@@ -5,6 +5,160 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.10] - 2026-06-17
+
+Completes the v0.2.9 non-breaking batch with three dashboard/CI follow-ups that belonged to the same
+improvement set. No breaking changes.
+
+### Fixed
+
+- **MessageTester (dashboard) resolves the recipient through the engine**, not a hand-built `…@c.us` JID:
+  it calls the check-number endpoint for the engine-canonical chat id and surfaces a clear "not registered
+  on WhatsApp" message for unknown numbers, instead of silently sending to a guessed id (#265). New
+  `messageTester.notOnWhatsApp` string across all 8 locales. (#279)
+- **Dashboard message bubbles use the engine-neutral `MessageType` vocabulary end-to-end** — incoming
+  websocket/revoked payloads are coerced via `asMessageType()`, and an attachment's optimistic bubble is
+  typed from its MIME (e.g. a PDF is `document`, not `application`), matching the backend normalization
+  shipped in #270. (#281)
+
+### Internal
+
+- CI: bump `docker/setup-qemu-action` v3 → v4 (Node 24), clearing the Node-20 deprecation warning on the
+  image-build/publish jobs. (#280)
+
+## [0.2.9] - 2026-06-17
+
+A reliability, security, and accessibility hardening release — no breaking changes. It tightens RBAC on
+write endpoints, patches the `ws`/`qs` advisories, makes the busy message path and graceful shutdown
+crash-resistant, fixes bulk-message terminal status, finally honors `LOG_LEVEL`, adds audit-log and
+webhook-job retention, and improves dashboard accessibility and load-error states.
+
+> ⚠️ **RBAC tightening (action may be required):** write endpoints for groups, contacts, labels, channels,
+> catalog, and status now require the `OPERATOR` role. If you used a `VIEWER` key for any of these writes,
+> switch it to `OPERATOR` (or `ADMIN`). Everything else is backward-compatible.
+
+### Security
+
+- **Write endpoints for groups, contacts, labels, channels, catalog, and status now require the
+  `OPERATOR` role**, closing an unintended privilege gap where a `VIEWER`-role API key could create/leave
+  groups, manage participants, block contacts, post statuses, send products, and mutate labels. Read
+  (`GET`) endpoints remain open to any valid key, matching the message/session controllers. (#284)
+  > ⚠️ If you used a `VIEWER` key for any of these write operations, switch it to `OPERATOR` (or `ADMIN`).
+- Patched a high-severity `ws` advisory (and a moderate `qs` DoS) on the live socket.io transport by
+  bumping in-range deps (`ws`→8.21.0, `engine.io`→6.6.9, `qs`→6.15.2, plus the incidental
+  re-resolutions `npm audit fix` pulled in) in both the API and dashboard. Lockfile-only — no
+  `package.json`/API change. The remaining advisories are build-only (`sqlite3`→`node-gyp`→`tar`)
+  and require a breaking `sqlite3` major, deferred. (#283)
+
+### Added
+
+- **`LOG_LEVEL` is now honored.** It was read into config/compose but never applied (logging was hardcoded
+  to `info`); the level (`error`/`warn`/`info`/`debug`/`verbose`) is now set at bootstrap. (#287)
+- **Automatic audit-log retention.** Audit logs older than `AUDIT_RETENTION_DAYS` (default 90; `0` disables)
+  are pruned daily and once at startup — the existing `cleanup()` was never scheduled, so `audit_logs` grew
+  without bound. (#287)
+
+### Fixed
+
+- **Bulk-message batch status is now correct on cancel and stop-on-error.** A cancelled batch could be
+  silently reverted to `PROCESSING` (the final save overwrote the `CANCELLED` status with the stale
+  in-memory one), and a `stopOnError` abort was reported as `COMPLETED` whenever at least one message had
+  already been sent. The terminal status is now re-derived (cancelled → `CANCELLED` with reconciled
+  counters; stop-on-error → `FAILED`; otherwise `COMPLETED`/`FAILED`). Bulk-message item `type` is also
+  validated against the allowed set (`text`/`image`/`video`/`audio`/`document`) with `@IsIn`, so an invalid
+  type is rejected up front instead of failing mid-send. (#286)
+- **Graceful shutdown is now robust.** `onModuleDestroy` clears reconnect timers first and destroys engines
+  in parallel, each isolated and time-bounded — so one hung/throwing Chromium can no longer abort teardown
+  of the other sessions or stall shutdown. A session that exhausts its reconnect attempts is now marked
+  `FAILED` with a reason (surfaced via `lastError`) instead of sitting silently `DISCONNECTED` forever, and
+  BullMQ webhook jobs are auto-evicted (`removeOnComplete`/`removeOnFail`) so completed/failed job payloads
+  no longer accumulate unbounded in Redis (audit M19). (#287)
+- **Engine-event handlers no longer risk unhandled promise rejections.** Webhook dispatch is now
+  self-contained (a failed webhook lookup is logged and swallowed, not rejected into the fire-and-forget
+  callers), the `onMessage`/`onMessageCreate` hook chains carry a `.catch()`, and a process-level
+  `unhandledRejection` backstop logs (instead of crashing) anything that still slips through. A transient
+  DB hiccup on the busy message path can no longer drop the event silently or take the process down.
+  Audit-log writes are also best-effort: a failed audit insert is logged and swallowed instead of turning
+  an otherwise-successful operation (create/delete/start/stop session, etc.) into a `500`. (#285)
+- **Dashboard accessibility:** toast notifications are now an ARIA live region (`role="region"`/`aria-live`,
+  with `role="alert"` on error/warning toasts) so screen readers announce success/error feedback, and the
+  toast close button has an accessible name. The API-key visibility toggles on the Login and API Keys pages
+  now have state-reflecting `aria-label`s (show/hide). New `common.showApiKey`/`common.hideApiKey` strings
+  across all locales. (#288)
+- **Dashboard no longer shows a misleading "nothing here" empty state when a list fetch fails.** The
+  Webhooks, API Keys, and Logs pages discarded the query error and rendered the empty state on failure;
+  they now surface an accessible error banner (`role="alert"`) so the user knows the data failed to load. (#291)
+
+### Internal
+
+- Added critical-path test coverage for `HookManager`, `AuditService`, and the Postgres-UUID migration
+  (497 tests total). (#289)
+- Dead-code sweep across the backend and dashboard (unused queue name, `MessageResult.ack`, duplicate
+  plugin config, `Skeleton` component, orphaned React Query hooks/keys). (#290)
+
+## [0.2.8] - 2026-06-17
+
+The engine-pluggability release: the whatsapp-web.js delivery-ack, message-type, and JID specifics are
+now decoupled behind the neutral engine interface (a different engine, e.g. Baileys, can map its own at
+the adapter boundary). Plus dashboard message templates, best-effort `@lid` → phone resolution, and a
+Docker fix for sessions stuck at "authenticating".
+
+> ⚠️ **Breaking for webhook consumers:** the `message.received`/`message.sent` `type` field is now a
+> neutral enum — incoming `chat` → `text`, `ptt` → `voice`, `vcard`/`multi_vcard` → `contact`. Update
+> any consumer that matched the raw whatsapp-web.js tokens. See **Changed** below.
+
+### Added
+
+- **Message templates (dashboard).** Manage reusable message templates from a new dashboard page
+  (create/edit/delete, `{{variable}}` placeholders), backed by the existing `sessions/:id/templates`
+  API, with full i18n across all locales. Thanks @Leslie-23 (#266).
+- **Resolve a `@lid` privacy id to a phone number** (#263), engine-neutral via a new
+  `IWhatsAppEngine.resolveContactPhone`. On-demand endpoint `GET /sessions/:id/contacts/:contactId/phone`
+  → `{ contactId, phone }` (MSISDN digits, or `null` when the engine can't map it — best-effort, since
+  `@lid` exists to hide numbers). Optional **inline** resolution: set `RESOLVE_LID_TO_PHONE=true` to attach
+  a best-effort `senderPhone` to the `message.received` webhook + websocket payload for `@lid` senders
+  (off by default; per-sender lookups are cached). A non-whatsapp-web.js engine implements its own mapping.
+
+### Changed
+
+- **Message delivery status is now engine-agnostic** (engine-pluggability decoupling, #265). The raw whatsapp-web.js
+  ack integer no longer leaks past the engine adapter — a neutral `DeliveryStatus`
+  (`pending`/`sent`/`delivered`/`read`/`failed`) flows through the interface, services, webhooks, websocket, and
+  dashboard, so a non-whatsapp-web.js engine (e.g. Baileys) can map its own delivery codes at the adapter boundary.
+  - The `message.ack`/`message.failed` webhooks now include a neutral **`status`** field. The legacy **`ack`** integer
+    is **kept (deprecated)** for backward compatibility — new consumers should read `status`.
+  - Dashboard chat delivery ticks now update **live** over the websocket (the ack push was previously never emitted).
+  - Minor deprecated-surface deltas: the legacy webhook `ack` reports `3` (not `4`) for a "played" voice/video receipt,
+    and a play-after-read no longer emits a second `message.ack` (both map to `status: 'read'`).
+- **Message `type` is now an engine-neutral enum** (engine-pluggability decoupling, #265). Raw whatsapp-web.js
+  message-type tokens no longer leak past the engine adapter — incoming live/history messages, persisted rows, and the
+  `message.received`/`message.sent` webhooks now use a neutral `MessageType`
+  (`text`/`image`/`video`/`audio`/`voice`/`document`/`sticker`/`location`/`contact`/`revoked`/`unknown`), consistent with
+  outgoing sends. A non-whatsapp-web.js engine maps its own tokens at the adapter boundary.
+  - **Webhook contract change** (both `message.received` and `message.sent`): incoming `type` was previously raw — e.g.
+    `chat` → **`text`**, `ptt` → **`voice`**, `vcard` → **`contact`**. New consumers should expect the neutral enum.
+  - An idempotent startup backfill rewrites existing `messages.type` rows to the neutral vocabulary (runs in every DB
+    mode, including the zero-config SQLite default where data migrations don't), so historical chats render correctly
+    and message-type stats don't split the same kind across old/new tokens.
+  - Fixes a latent dashboard bug where incoming text (`chat`) was mis-styled as media and shown as `[chat]` in reply previews.
+- **JID construction moved into the engine** (engine-pluggability decoupling, #265). The check-number endpoint
+  (`GET /sessions/:id/contacts/check/:number`) now returns the engine's canonical chat id via a new
+  `IWhatsAppEngine.getNumberId(number)` instead of the controller hand-building a `…@c.us` JID. As a result the
+  returned `whatsappId` is the engine-resolved id and may be normalized — it can differ from the submitted number's
+  `…@c.us` form (e.g. a `@lid` identifier) rather than echoing the input. And status/story
+  broadcasts are flagged with a neutral `isStatusBroadcast` on the message payload, so engine-neutral code no longer
+  matches the engine-specific `status@broadcast` pseudo-JID. A non-whatsapp-web.js engine supplies its own JID scheme.
+
+### Fixed
+
+- The `WWEBJS_WEB_VERSION` (and `WWEBJS_WEB_VERSION_REMOTE_PATH`) workaround for sessions stuck at
+  "authenticating" (#251) is now actually passed through by the Docker Compose files. The `environment:`
+  blocks enumerate vars explicitly with no `env_file`, so setting `WWEBJS_WEB_VERSION` in `.env` previously
+  never reached the container — making the documented fix a no-op for Compose users. Added the passthrough
+  (empty default = auto-select, no behavior change when unset) to `docker-compose.yml` and
+  `docker-compose.dev.yml`. (#273)
+- Refined the Italian (`it`) dashboard translations. Thanks @albanobattistella (#272).
+
 ## [0.2.7] - 2026-06-16
 
 A feature + fix release: typing simulation (anti-ban, on by default), a delete-chat endpoint, and a fix
