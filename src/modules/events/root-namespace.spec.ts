@@ -6,7 +6,8 @@ import { rejectRootNamespace } from './redis-io.adapter';
 
 /**
  * What matters here is which peers Socket.IO's connect timeout reaps, so this runs a real server and raw
- * Engine.IO frames instead of mocks. The timers are short; the behaviour is the same at the 45 s default.
+ * Engine.IO frames instead of mocks. The connect timeout is short, but the heartbeat budget leaves room for
+ * the event loop to be busy while the full Jest suite is running.
  */
 describe('rejectRootNamespace', () => {
   const CONNECT_TIMEOUT = 2000;
@@ -17,7 +18,7 @@ describe('rejectRootNamespace', () => {
   beforeEach(async () => {
     peers = [];
     httpServer = createServer();
-    io = new Server(httpServer, { connectTimeout: CONNECT_TIMEOUT, pingInterval: 150, pingTimeout: 150 });
+    io = new Server(httpServer, { connectTimeout: CONNECT_TIMEOUT, pingInterval: 60_000, pingTimeout: 60_000 });
     rejectRootNamespace(io);
     io.of('/events');
     await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve));
@@ -50,7 +51,7 @@ describe('rejectRootNamespace', () => {
     return { frames, closed: () => closed };
   };
   const wait = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms));
-  const waitFor = async (condition: () => boolean, timeout = 2000): Promise<void> => {
+  const waitFor = async (condition: () => boolean, timeout = CONNECT_TIMEOUT + 2_000): Promise<void> => {
     const deadline = Date.now() + timeout;
     while (!condition() && Date.now() < deadline) await wait(10);
   };
@@ -62,7 +63,9 @@ describe('rejectRootNamespace', () => {
     expect(peer.frames.some(frame => frame.startsWith('44') && frame.includes('Invalid namespace'))).toBe(true);
     expect(peer.closed()).toBe(false);
 
-    await wait(CONNECT_TIMEOUT + 100);
+    // The server closes the Engine.IO transport at the timeout, but the websocket close event can arrive
+    // later while the runner is busy.
+    await waitFor(() => peer.closed(), CONNECT_TIMEOUT + 2_000);
     expect(peer.closed()).toBe(true);
   });
 
