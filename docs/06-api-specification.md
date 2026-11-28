@@ -6180,7 +6180,7 @@ The document is streamed. It goes out in pieces of about 64 KiB while the rows a
 
 > **A failed export does not answer with an error status once it has started.** A refusal, or a read that fails before the first byte, answers with its own status. After that the status line has gone out, so the gateway resets the connection: `curl` exits with a non-zero status (56 when the reset reaches it, 18 through a proxy that ends the response short) and what it received does not parse as JSON. Use `curl -f` and check its exit status. A reset can still be lost on the way (a proxy that buffers the response, a gateway that is killed), so check the file as well: a complete export ends with its last member, `"omittedInlineMedia":{"messages":N,"messageBatches":N}}`, which `tail -c 80 data-backup.json` shows. Rows have left the gateway by the time such an export fails, so the audit log records an export that failed or was abandoned after its first byte as `infra_data_exported` too, with `incomplete: true` and the rows written up to that point.
 
-**Auth:** API key (ADMIN)
+**Auth:** API key (ADMIN) with no `allowedSessions`, `allowedChats` or `deniedPermissions`
 
 **Query parameters**
 
@@ -6274,7 +6274,7 @@ Replace all Data DB rows with the supplied export. **Destructive and transaction
 
 > **The replace covers all 16 migration tables, not just the ones you send.** Inside the transaction every table in the migration set is emptied first and only then re-populated from the payload, so a table you omit ends up **empty**, not untouched. Always restore a payload produced by `GET /api/infra/export-data` of the same or a newer build — a hand-built body carrying only a subset silently wipes the rest.
 
-**Auth:** API key (ADMIN)
+**Auth:** API key (ADMIN) with no `allowedSessions`, `allowedChats` or `deniedPermissions`
 
 **Request body** — `ImportDataDto`. Post the whole export file: alongside `tables`, `force` and `stopOrphans`, the DTO accepts and ignores the export's `exportedAt`, `dataDbType`, `counts`, `skippedTables` and `omittedInlineMedia`. Any other property is rejected with `400`.
 
@@ -6399,7 +6399,7 @@ File count and total size in the active storage backend. The count follows the e
 
 Export all storage files into a `tar.gz` under `data/exports` and return its **server-side path** (not a download stream).
 
-**Auth:** API key (ADMIN)
+**Auth:** API key (ADMIN) with no `allowedSessions`, `allowedChats` or `deniedPermissions`
 
 **Response** `200`
 
@@ -6417,7 +6417,7 @@ Export all storage files into a `tar.gz` under `data/exports` and return its **s
 
 Import storage files from a `tar.gz` located inside the `data/` directory.
 
-**Auth:** API key (ADMIN)
+**Auth:** API key (ADMIN) with no `allowedSessions`, `allowedChats` or `deniedPermissions`
 
 **Request body** — `ImportStorageDto` (class-validated; path-safety is additionally enforced manually)
 
