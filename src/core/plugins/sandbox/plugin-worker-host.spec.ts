@@ -917,6 +917,36 @@ describe('PluginWorkerHost', () => {
       },
     );
 
+    it('lets the next event of a row go once the late claim of the first is given back', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const wedged = paced(host, 'message:persisted', row('row-1'), 100);
+        const next = paced(host, 'message:deleted', row('row-1'), 100);
+        await flush();
+        jest.advanceTimersByTime(100);
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+
+        // 32 dispatches of another event time out unanswered too, pushing the row's late claim past the bound.
+        const others = Array.from({ length: 32 }, () =>
+          host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 100 }),
+        );
+        await flush();
+        expect(sent.posted.filter(message => message.event === 'message:deleted')).toHaveLength(0);
+        jest.advanceTimersByTime(100);
+        await Promise.all(others);
+
+        await sent.posts(34);
+        expect(sent.posted[33]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+        sent.answer(sent.posted[33]);
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it(`keeps the calls of handlers past their budget within the host's ${SANDBOX_MAX_INFLIGHT_CAPS}, refusing none`, async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {

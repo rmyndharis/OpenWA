@@ -61,9 +61,10 @@ export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persiste
 
 /**
  * `message:persisted` dispatches one plugin may have waiting for their turn (see PACED_HOOK_EVENTS). A wedged handler
- * lets each of its turns go only at the hook timeout, so messages arriving faster would otherwise grow the host's heap
- * for good; past this, one is refused with an error, which the bridge logs and shows in the plugin's health. A
- * `message:deleted` is neither counted nor refused: a purge fires one per row it removed, so a burst of them ends.
+ * keeps its turn until the turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise
+ * grow the host's heap for good; past this, one is refused with an error, which the bridge logs and shows in the
+ * plugin's health. A `message:deleted` is neither counted nor refused: a purge fires one per row it removed, so a
+ * burst of them ends.
  */
 export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
 
