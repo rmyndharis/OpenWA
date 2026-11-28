@@ -12,7 +12,15 @@ import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { throwIfCutByReload, toMessageMedia } from './wwebjs-messaging';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
-import { type WwebjsEngineHost, navigationsSeen, requireClient, withPageWrite, reportPageDeath } from './wwebjs-host';
+import {
+  type WwebjsEngineHost,
+  endsPageRead,
+  navigationsSeen,
+  requireClient,
+  rethrowIfNavigation,
+  withPageWrite,
+  reportPageDeath,
+} from './wwebjs-host';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
 
 /**
@@ -77,7 +85,8 @@ export class WwebjsStatus {
 
   async getContactStatuses(): Promise<Status[]> {
     this.host.ensureReady();
-    return this.collectStatuses(await this.withPage('getContactStatuses', () => this.client().getBroadcasts()));
+    const since = navigationsSeen(this.host);
+    return this.collectStatuses(await this.withPage('getContactStatuses', () => this.client().getBroadcasts()), since);
   }
 
   async getContactStatus(contactId: string): Promise<Status[]> {
@@ -85,8 +94,9 @@ export class WwebjsStatus {
     // A contact with no active 24h story resolves to an "empty" Broadcast (id/msgs/getContact
     // undefined — Broadcast._patch only runs when data is truthy). That is the common case, so guard
     // it: return [] rather than dereferencing undefined inside collectStatuses (→ 500).
+    const since = navigationsSeen(this.host);
     const broadcast = await this.withPage('getContactStatus', () => this.client().getBroadcastById(contactId));
-    return broadcast?.msgs?.length ? this.collectStatuses([broadcast]) : [];
+    return broadcast?.msgs?.length ? this.collectStatuses([broadcast], since) : [];
   }
 
   /**
@@ -94,13 +104,15 @@ export class WwebjsStatus {
    * Broadcast is one contact's story (its `msgs`); we flatten across broadcasts. type collapses to
    * the Status union (image/video, else text — audio/other stories are rare and become 'text').
    * expiresAt is timestamp + 24h (WhatsApp status TTL). Broadcasts without msgs are skipped (a story
-   * that expired between getBroadcasts and here, or a phantom entry).
+   * that expired between getBroadcasts and here, or a phantom entry). `since` is {@link navigationsSeen}
+   * from before the broadcasts were read: a reload while they are walked answers the 409.
    */
   private async collectStatuses(
     broadcasts: ReadonlyArray<{
       msgs?: Message[];
       getContact: () => Promise<{ id: { _serialized: string }; name?: string; pushname?: string }>;
     }>,
+    since: number,
   ): Promise<Status[]> {
     const statuses: Status[] = [];
     for (const broadcast of broadcasts) {
@@ -120,6 +132,7 @@ export class WwebjsStatus {
       try {
         contact = await broadcast.getContact();
       } catch (error) {
+        rethrowIfNavigation(this.host, error, since);
         if (this.host.isPageTransportError(error)) {
           this.host.reportIfPageTransportError(error, 'collectStatuses');
           throw new EngineTransportError('Transport died during collectStatuses');
@@ -139,9 +152,10 @@ export class WwebjsStatus {
         if (msg.hasMedia) {
           try {
             media = await this.host.capInboundMediaFor(msg, undefined, undefined, error =>
-              this.host.isPageTransportError(error),
+              endsPageRead(this.host, error, since),
             );
           } catch (error) {
+            rethrowIfNavigation(this.host, error, since);
             if (this.host.isPageTransportError(error)) {
               this.host.reportIfPageTransportError(error, 'collectStatuses');
               throw new EngineTransportError('Transport died during collectStatuses');

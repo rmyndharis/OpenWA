@@ -87,6 +87,15 @@ export function rethrowIfNavigation(host: WwebjsEngineHost, error: unknown, sinc
 }
 
 /**
+ * Whether a failure ends a read that walks a page (history, statuses) rather than leave one item without a field: the
+ * page died, or navigated since `since`, which the read's catch answers with the 503 or the 409 of
+ * {@link rethrowIfNavigation}. Handed to capInboundMediaFor so a download the page loses reaches that catch.
+ */
+export function endsPageRead(host: WwebjsEngineHost, error: unknown, since: number): boolean {
+  return host.isPageTransportError(error) || isNavigationError(error, navigationsSeen(host) !== since);
+}
+
+/**
  * Answer the retryable 409 when a navigation was stamped since `since` ({@link navigationsSeen} where the call
  * started), for a page function that answered "no such job" and not with a failure. A document a reload has just
  * opened has not defined its modules yet, so a lookup on it finds none, as on a build that lacks the job, and the 501

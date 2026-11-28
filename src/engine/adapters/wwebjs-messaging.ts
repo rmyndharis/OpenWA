@@ -46,8 +46,10 @@ import { EngineNotSentError, markNothingSent, markOutcomeUnknown } from '../../c
 import { RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
 import {
   type WwebjsEngineHost,
+  endsPageRead,
   navigationsSeen,
   requireClient,
+  rethrowIfNavigation,
   throwIfNavigatedSince,
   withPageWrite,
 } from './wwebjs-host';
@@ -1259,6 +1261,8 @@ export class WwebjsMessaging {
     signal?: AbortSignal,
   ): Promise<IncomingMessage[]> {
     this.host.ensureReady();
+    // A reload while the page is walked fails every later lookup: the read answers the 409, not a list without them.
+    const since = navigationsSeen(this.host);
     // Chat.fetchMessages only caps the page when `limit > 0` (Chat.js), so a 0/negative/NaN limit fails
     // OPEN and returns every loaded message. Substitute the default, as getChannelMessages does.
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
@@ -1341,6 +1345,7 @@ export class WwebjsMessaging {
           const contact = await msg.getContact();
           if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
         } catch (error) {
+          rethrowIfNavigation(this.host, error, since);
           if (this.host.isPageTransportError(error)) {
             this.host.reportIfPageTransportError(error, 'getChatHistory');
             throw new EngineTransportError('Transport died during getChatHistory');
@@ -1373,6 +1378,7 @@ export class WwebjsMessaging {
           const quoted = await msg.getQuotedMessage();
           out.quotedMessage = { id: quoted.id._serialized, body: wwebjsBody(quoted) };
         } catch (error) {
+          rethrowIfNavigation(this.host, error, since);
           if (this.host.isPageTransportError(error)) {
             this.host.reportIfPageTransportError(error, 'getChatHistory');
             throw new EngineTransportError('Transport died during getChatHistory');
@@ -1388,7 +1394,7 @@ export class WwebjsMessaging {
             // Same pre-gate + limiter as live media: a large historical blob shouldn't bloat the
             // response/heap. Callers (the status seed) can tighten the cap below the global default.
             const capped = await this.host.capInboundMediaFor(msg, mediaMaxBytes, undefined, error =>
-              this.host.isPageTransportError(error),
+              endsPageRead(this.host, error, since),
             );
             if (capped) {
               out.media = capped;
@@ -1398,6 +1404,7 @@ export class WwebjsMessaging {
               }
             }
           } catch (error) {
+            rethrowIfNavigation(this.host, error, since);
             if (this.host.isPageTransportError(error)) {
               this.host.reportIfPageTransportError(error, 'getChatHistory');
               throw new EngineTransportError('Transport died during getChatHistory');

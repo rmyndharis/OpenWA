@@ -4,6 +4,7 @@ import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 import type { WwebjsEngineHost } from './wwebjs-host';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 
 const logger = createLogger('wwebjs-messaging.spec');
 
@@ -72,6 +73,7 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
   const makeMsgHost = (chat: Record<string, unknown>, extraClient: Record<string, unknown> = {}) => {
     const transportErr = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
     const reportIfPageTransportError = jest.fn();
+    const navigations = { stamped: 0 };
     const client = {
       getChatById: jest.fn().mockResolvedValue(chat),
       getNumberId: jest.fn().mockResolvedValue(undefined),
@@ -84,11 +86,19 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
       getNumberId: jest.fn().mockResolvedValue(undefined),
       isPageTransportError: (err: unknown) => err === transportErr,
       reportIfPageTransportError,
+      navigationCount: () => navigations.stamped,
       capInboundMediaFor: jest.fn(),
       config: {},
       logger,
     } as unknown as WwebjsEngineHost;
-    return { messaging: new WwebjsMessaging(host), host, client, reportIfPageTransportError, transportErr };
+    return {
+      messaging: new WwebjsMessaging(host),
+      host,
+      client,
+      reportIfPageTransportError,
+      transportErr,
+      navigations,
+    };
   };
 
   it('matches bare message IDs in replyToMessage, forwardMessage, reactToMessage, and getMessageReactions', async () => {
@@ -133,9 +143,14 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
       id: { _serialized: '628111@c.us' },
       fetchMessages: jest.fn().mockResolvedValue([m1, m2, m3]),
     });
-    const failSecond = (site: 'sender' | 'quoted message', error: unknown) => {
-      if (site === 'sender') m2.getContact.mockRejectedValue(error);
-      else m2.getQuotedMessage.mockRejectedValue(error);
+    // `navigate` stamps a navigation as the call fails, as a reload landing under it does.
+    const failSecond = (site: 'sender' | 'quoted message', error: Error, navigate = false) => {
+      const fail = () => {
+        if (navigate) setup.navigations.stamped++;
+        return Promise.reject(error);
+      };
+      if (site === 'sender') m2.getContact.mockImplementation(fail);
+      else m2.getQuotedMessage.mockImplementation(fail);
     };
     return { ...setup, m3, failSecond };
   };
@@ -149,6 +164,23 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
 
       await expect(messaging.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EngineTransportError);
       expect(reportIfPageTransportError).toHaveBeenCalledWith(transportErr, 'getChatHistory');
+      expect(m3.getContact).not.toHaveBeenCalled();
+    },
+  );
+
+  // A reload takes every later lookup with it, so a message left without its sender or quote would pass for one
+  // that has none. On the new document, before WhatsApp Web's helpers are back, the lookup fails with a plain error.
+  it.each([
+    ...SITES.map(site => [site, new Error('Execution context was destroyed, most likely because of a navigation.')]),
+    ...SITES.map(site => [site, new TypeError("Cannot read properties of undefined (reading 'getContact')")]),
+  ] as Array<[(typeof SITES)[number], Error]>)(
+    'answers a reload that cuts the read of the %s of a message with the 409: %s',
+    async (site, error) => {
+      const { messaging, reportIfPageTransportError, m3, failSecond } = historyPage();
+      failSecond(site, error, error instanceof TypeError);
+
+      await expect(messaging.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EnginePageReloadingError);
+      expect(reportIfPageTransportError).not.toHaveBeenCalled();
       expect(m3.getContact).not.toHaveBeenCalled();
     },
   );
@@ -191,10 +223,12 @@ describe('getChatHistory on the adapter when a media download fails', () => {
       id: { _serialized: '628111@c.us' },
       fetchMessages: jest.fn().mockResolvedValue([msg(1), msg(2), msg(3)]),
     });
-    const internals = adapter as unknown as { lifecycle: { client: unknown; status: EngineStatus } };
+    const internals = adapter as unknown as {
+      lifecycle: { client: unknown; status: EngineStatus; navigationCount: number };
+    };
     internals.lifecycle.client = client;
     internals.lifecycle.status = EngineStatus.READY;
-    return { adapter, pupPage, message: msg };
+    return { adapter, pupPage, message: msg, lifecycle: internals.lifecycle };
   };
 
   it('answers a page that dies downloading the media of a message with the 503, and asks it for nothing more', async () => {
@@ -204,6 +238,25 @@ describe('getChatHistory on the adapter when a media download fails', () => {
     expect(pupPage.evaluate).toHaveBeenCalledTimes(1);
     // Reported as the death it is.
     expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+  });
+
+  // A reload cuts a download as it cuts a sender or quote lookup, and is no death.
+  it.each([
+    ['the navigation error', new Error('Execution context was destroyed, most likely because of a navigation.')],
+    [
+      'a plain error once a navigation was stamped',
+      new TypeError("Cannot read properties of undefined (reading 'Msg')"),
+    ],
+  ])('answers a reload that cuts a media download with the 409: %s', async (_, error) => {
+    const { adapter, pupPage, lifecycle } = setup(error, false);
+    pupPage.evaluate.mockImplementation(() => {
+      if (error instanceof TypeError) lifecycle.navigationCount++;
+      return Promise.reject(error);
+    });
+
+    await expect(adapter.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EnginePageReloadingError);
+    expect(pupPage.evaluate).toHaveBeenCalledTimes(1);
+    expect(adapter.getStatus()).toBe(EngineStatus.READY);
   });
 
   // Live delivery passes no endsRead: a received message is emitted with the marker whatever the download did.
