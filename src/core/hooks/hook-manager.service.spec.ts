@@ -1077,8 +1077,15 @@ describe('HookManager async message:sent echo origin guard', () => {
       failSend(new Error('engine send failed'));
 
       await expect(failingSend).rejects.toThrow('engine send failed');
-      await waitUntil(() => hookCalls.length >= 2);
+      // Announced only once committed, after its hook chain ran: the unrelated echo did not stall, and none of its
+      // work runs on after the test.
+      const announced = (mock: jest.Mock, at: number): boolean =>
+        (mock.mock.calls as unknown[][]).some(
+          args => (args[at] as { id?: string } | undefined)?.id === 'WA-UNRELATED-3',
+        );
+      await waitUntil(() => announced(emitMessageSent, 1) && announced(webhookDispatch, 2));
       expect(hookCalls).toEqual(['WA-EARLY-1', 'WA-UNRELATED-3']);
+      expect(announced(webhookDispatch, 2)).toBe(true);
     } finally {
       await db.destroy();
     }
