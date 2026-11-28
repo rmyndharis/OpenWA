@@ -11,12 +11,18 @@ import { SessionService } from '../../../modules/session/session.service';
 
 type DispatchResult = Awaited<ReturnType<PluginWorkerHost['dispatchHook']>>;
 
-/** A worker whose handlers answer at once (a healthy index), `answerMs` after their dispatch, or never (wedged). */
+/**
+ * A worker whose handlers answer at once (a healthy index), `answerMs` after their dispatch, or never (wedged); the one
+ * for the row `stuckId`, if given, never answers.
+ */
 class IndexChannel implements PluginWorkerChannel {
   hooks = 0;
   private readonly waits: Array<{ n: number; resolve: () => void }> = [];
   private onMsg?: (m: WorkerToHostMessage) => void;
-  constructor(private readonly answerMs: number | 'never') {}
+  constructor(
+    private readonly answerMs: number | 'never',
+    private readonly stuckId?: string,
+  ) {}
   postMessage(message: HostToWorkerMessage): void {
     if (message.kind !== 'hook') return;
     this.hooks++;
@@ -24,7 +30,8 @@ class IndexChannel implements PluginWorkerChannel {
       this.waits.splice(this.waits.indexOf(wait), 1);
       wait.resolve();
     }
-    if (this.answerMs === 'never') return;
+    const row = (message.data as { message?: { id?: unknown } } | undefined)?.message?.id;
+    if (this.answerMs === 'never' || (this.stuckId !== undefined && row === this.stuckId)) return;
     const answer = (): void => this.onMsg?.({ kind: 'hook-result', id: message.id, continue: true });
     if (this.answerMs === 0) queueMicrotask(answer);
     else setTimeout(answer, this.answerMs);
@@ -312,5 +319,51 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(a.hooks).toBe(ROWS);
     expect(quick.refusals).toEqual([]);
     await quick.host.terminate();
+  });
+
+  it('a plugin answering in 200 ms with one stored row left open takes a clear 6 s later at its pace, refusing none', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200, 'stuck');
+    subscribe(hooks, 'index-a', a);
+    const mostly = subscribe(hooks, 'mostly-b', b, 30_000);
+    // One stored row whose handler never returns holds its place, and nothing else comes back for 6 s.
+    store(mostly.host, 'stuck');
+    await jest.advanceTimersByTimeAsync(6_000);
+    let drained = false;
+    const chain = purge(hooks).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(ROWS);
+    expect(mostly.refusals).toEqual([]);
+    await mostly.host.terminate();
+  });
+
+  it('a later clear into a wedged plugin whose waiting deletions all went out waits once, then skips it', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel('never');
+    subscribe(hooks, 'index-a', a);
+    const wedged = subscribe(hooks, 'wedged-b', b, 30_000);
+    // A first clear of one row: its deletion takes a place at once, nothing waits behind it, and it never returns.
+    await purge(hooks, 1);
+    await jest.advanceTimersByTimeAsync(10_000);
+
+    // A later clear: its first deletion joins the empty waiting ones, which gives the clear its 5 s to see a result.
+    const chain = purge(hooks);
+    await a.received(FULL + 1);
+    await flush();
+    expect(a.hooks).toBeLessThan(1 + ROWS);
+    await jest.advanceTimersByTimeAsync(5_000);
+    await flush();
+    expect(a.hooks).toBe(1 + ROWS);
+    await chain;
+    const refusals = wedged.refusals;
+    expect(refusals[0]).toMatch(/after waiting 5000ms$/);
+    expect(refusals.slice(1).every(error => error.endsWith('and the plugin returned nothing in 5000ms'))).toBe(true);
+    await wedged.host.terminate();
   });
 });

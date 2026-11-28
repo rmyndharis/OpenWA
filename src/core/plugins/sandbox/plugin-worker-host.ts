@@ -402,8 +402,12 @@ export class PluginWorkerHost {
     }
     const bytes = payload.length;
     const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
-      // Handed over while no paced dispatch runs or waits: the host's stretch of paced work begins with this one.
-      if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(other => other.count === 0)) {
+      // A stretch of paced work begins with one handed over while no paced dispatch runs or waits, and with a clear's
+      // deletion joining its tally while none waits there, so a clear always gets a budget to see a result.
+      if (
+        (waitForRoom && waiting.count === 0) ||
+        (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(other => other.count === 0))
+      ) {
         this.pacedBusySince = Date.now();
       }
       waiting.count++;
@@ -463,8 +467,9 @@ export class PluginWorkerHost {
 
   /**
    * When the plugin last moved: the later of a paced dispatch's result coming back from the worker, on time or late,
-   * and the start of the host's current stretch of paced work, so a plugin idle before it gets its first budget. A turn
-   * that starts because a late claim was given back, or at the ceiling, moves nothing: no result came back.
+   * and the start of the host's current stretch of paced work, so a plugin idle before it gets its first budget, as
+   * does a clear whose deletions find none of an earlier one waiting. A turn that starts because a late claim was given
+   * back, or at the ceiling, moves nothing: no result came back.
    */
   private pacedMovedAt(): number {
     return Math.max(this.pacedResultAt, this.pacedBusySince);
