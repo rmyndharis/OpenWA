@@ -212,6 +212,17 @@ class ClientTest {
     }
 
     @Test
+    void authResponseKeepsTheConstructorOfSdk0140() {
+        // Code built against SDK 0.14.0 constructs the response with four components, a test double above all.
+        AuthValidateResponse legacy = new AuthValidateResponse(true, "admin", "baileys", false);
+        assertTrue(legacy.valid());
+        assertEquals("admin", legacy.role());
+        assertEquals("baileys", legacy.engineType());
+        assertEquals(Boolean.FALSE, legacy.scoped());
+        assertNull(legacy.deniedPermissions());
+    }
+
+    @Test
     void emptyBodyReturnsNull() {
         tx.respond(204, "");
         SuccessResult r = client.request(HttpMethod.DELETE, "/api/x", null, null, SuccessResult.class);
