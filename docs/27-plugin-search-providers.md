@@ -315,6 +315,10 @@ ctx interface is planned; for now the search contract types above are the stable
 - **`message:persisted` is fire-and-forget.** An error in the indexing handler is swallowed (it must not
   break the send/receive pipeline). Log errors via `ctx.logger` and retry/mirror in your backend's own
   retry queue if you need stronger delivery guarantees.
+- **`message:persisted` and `message:deleted` reach a sandboxed plugin one at a time, in the order they
+  were fired.** A backlog stored at reconnect or a cleared chat fires hundreds at once; paced this way, a
+  handler that makes one backend call per message stays within the sandbox's bound on concurrent
+  capability calls (32 per plugin), and a slow handler delays the ones after it rather than losing them.
 
 ---
 

@@ -49,10 +49,32 @@ function workerText(value: unknown): string {
  */
 const MAX_LATE_HOOK_CLAIMS = 32;
 
+/**
+ * Hook events the gateway fires for every message it stores or removes and never awaits: a backlog stored at
+ * reconnect, or a cleared chat, brings hundreds at once. They reach the worker one at a time, in the order they came,
+ * so the capability calls of a handler that mirrors each (an outside index) stay within the host's bound instead of
+ * being refused. No caller reads their result, so nothing waits on the pace.
+ */
+const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
+
 /** Bounded cache sizing for per-dispatch deterministic send deduplication across webhook retries. */
 const WEBHOOK_SEND_DEDUP_MAX = 1024;
 const WEBHOOK_SEND_DEDUP_TTL_MS = 15 * 60 * 1000;
 const MAX_NET_SCOPE_CACHE = 4096;
+
+interface HookDispatchOptions {
+  event: string;
+  data: unknown;
+  source: string;
+  sessionId?: string;
+  config?: Record<string, unknown>;
+  // Events already in flight on the host's hook chain when this dispatch fires (the caller's
+  // ancestors); forwarded so a capability call the handler makes is guarded against all of them.
+  inFlight?: string[];
+  failClosed?: boolean;
+  timeoutMs: number;
+  onTimeout?: () => void;
+}
 
 interface ActiveCapEntry {
   controller: AbortController;
@@ -153,6 +175,8 @@ export class PluginWorkerHost {
   // Dispatches that timed out host-side while their handler may still be running in the worker, oldest
   // first, each with the release of the in-flight claim it still holds. See holdLateClaim.
   private readonly lateHookClaims = new Map<number, () => void>();
+  // The last paced hook dispatch (see PACED_HOOK_EVENTS): the next one starts once it has settled.
+  private pacedHooks: Promise<unknown> = Promise.resolve();
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
   // capability call so the host never trusts worker-supplied session, instance, or hook claims.
@@ -261,21 +285,19 @@ export class PluginWorkerHost {
    * worker's handler is slow or wedged, this resolves `{ continue: true }` so the host's hook chain
    * is never stalled by an untrusted plugin (and `onTimeout` flags it for the caller). When the worker
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
-   * caller can surface it — the chain still fails open.
+   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) waits for the one
+   * before it, and its timeout runs from when it is dispatched.
    */
-  dispatchHook(options: {
-    event: string;
-    data: unknown;
-    source: string;
-    sessionId?: string;
-    config?: Record<string, unknown>;
-    // Events already in flight on the host's hook chain when this dispatch fires (the caller's
-    // ancestors); forwarded so a capability call the handler makes is guarded against all of them.
-    inFlight?: string[];
-    failClosed?: boolean;
-    timeoutMs: number;
-    onTimeout?: () => void;
-  }): Promise<{ continue: boolean; data?: unknown; error?: string }> {
+  dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
+    if (!PACED_HOOK_EVENTS.has(options.event)) return this.dispatchHookNow(options);
+    const dispatched = this.pacedHooks.then(() => this.dispatchHookNow(options));
+    this.pacedHooks = dispatched.catch(() => undefined);
+    return dispatched;
+  }
+
+  private dispatchHookNow(
+    options: HookDispatchOptions,
+  ): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     // Fail fast on a dead worker: a post-crash dispatchHook (the hook shim still holds the stale host
     // reference) would otherwise post to the dead worker and stall the chain for the full timeout before
     // resolving. Populating `error` lets fail-closed callers reject the send while fail-open callers continue.
