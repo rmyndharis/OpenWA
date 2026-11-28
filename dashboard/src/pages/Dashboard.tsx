@@ -30,9 +30,9 @@ export function Dashboard() {
   const { t } = useTranslation();
   useDocumentTitle(t('dashboard.title'));
   const navigate = useNavigate();
-  const { canWrite, isAdmin, scoped } = useRole();
-  // The cross-session statistics also refuse a session-scoped key, whatever its role.
-  const canReadStats = isAdmin && !scoped;
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
+  // The cross-session statistics also refuse a session-scoped key, whatever its role, and a key that blocks them.
+  const canReadStats = isAdmin && !scoped && !deniedPermissions.includes('stats:read');
   const toast = useToast();
   const {
     data: sessions = [],

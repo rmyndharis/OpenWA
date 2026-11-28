@@ -113,18 +113,47 @@ test('an operator opening /number-checker gets the Number Checker page', async (
 for (const [page, capability] of [
   ['sessions', 'sessions:read'],
   ['chats', 'chats:read'],
+  // Chats and Templates both start from the session list, and can show nothing but its refusal without it.
+  ['chats', 'sessions:read'],
   ['number-checker', 'contacts:read'],
   ['webhooks', 'webhooks:read'],
   ['templates', 'templates:read'],
+  ['templates', 'sessions:read'],
   ['message-tester', 'messages:send'],
 ] as const) {
   test(`blocking ${capability} hides /${page} and rejects its direct route`, async () => {
     deniedPermissions = [capability];
     window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(deniedPermissions));
     renderAt(`/${page}`, 'operator');
-    await rtl.waitFor(() => assert.ok(document.querySelector('a[href="/sessions"], a[href="/chats"]')));
+    // Webhooks stays for a key blocking sessions:read, which loses Sessions and Chats.
+    await rtl.waitFor(() =>
+      assert.ok(document.querySelector('a[href="/sessions"], a[href="/chats"], a[href="/webhooks"]')),
+    );
     await rtl.waitFor(() => assert.notEqual(window.location.pathname, `/${page}`));
     assert.equal(document.querySelector(`a[href="/${page}"]`), null);
+  });
+}
+
+// Only an unscoped admin's overview reads statistics, so blocking them takes that part away, never the page.
+for (const role of ['operator', 'admin']) {
+  test(`an ${role} blocked from stats:read keeps the overview, which reads no statistics`, async () => {
+    deniedPermissions = ['stats:read'];
+    window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(deniedPermissions));
+    renderAt('/', role);
+    await rtl.waitFor(
+      () => assert.ok(document.querySelector('.dashboard .stats-grid'), 'the overview did not render'),
+      {
+        timeout: 10_000,
+      },
+    );
+    assert.equal(window.location.pathname, '/');
+    assert.ok(document.querySelector('a[href="/"]'), 'the overview link is missing');
+    // The statistics read starts with the session list's, which the rendered cards have already waited for.
+    assert.deepEqual(
+      requested.filter(path => path.startsWith('/api/stats/')),
+      [],
+      'statistics were read for a key that blocks them',
+    );
   });
 }
 
