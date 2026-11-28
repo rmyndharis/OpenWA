@@ -762,7 +762,7 @@
             }
           },
           "403": {
-            "description": "Key lacks the OPERATOR role, is restricted to specific sessions, or set proxyUrl without the ADMIN role. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Key lacks the OPERATOR role, is restricted to specific sessions, set proxyUrl without the ADMIN role, or set proxyUrl or proxyType while blocked from sessions:proxy, or config while blocked from sessions:config. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19910,7 +19910,7 @@
           },
           "proxyUrl": {
             "type": "string",
-            "description": "Optional per-session egress proxy URL (http/https/socks4/socks5; credentialed form \"http://user:pass@host\" allowed). Must be a REAL, REACHABLE proxy — an unreachable value silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. Setting it requires an ADMIN key (403 otherwise).",
+            "description": "Optional per-session egress proxy URL (http/https/socks4/socks5; credentialed form \"http://user:pass@host\" allowed). Must be a REAL, REACHABLE proxy — an unreachable value silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. Setting it requires an ADMIN key not blocked from sessions:proxy (403 otherwise).",
             "maxLength": 255
           },
           "proxyType": {

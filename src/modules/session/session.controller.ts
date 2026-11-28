@@ -57,7 +57,7 @@ import {
   RequireUnscopedKey,
   SessionScoped,
 } from '../auth/decorators/auth.decorators';
-import { ApiKeyCapability } from '../auth/api-key-permissions';
+import { ApiKeyCapability, isCapabilityDenied } from '../auth/api-key-permissions';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import {
@@ -108,7 +108,8 @@ export class SessionController {
   @ApiResponse({
     status: 403,
     description:
-      'Key lacks the OPERATOR role, is restricted to specific sessions, or set proxyUrl without the ADMIN role',
+      'Key lacks the OPERATOR role, is restricted to specific sessions, set proxyUrl without the ADMIN role, or set ' +
+      'proxyUrl or proxyType while blocked from sessions:proxy, or config while blocked from sessions:config',
   })
   @ApiResponse({
     status: 400,
@@ -127,6 +128,13 @@ export class SessionController {
     // global guard always attaches the key, so a missing one is refused too.
     if (dto.proxyUrl && apiKey?.role !== ApiKeyRole.ADMIN) {
       throw new ForbiddenException('Setting proxyUrl requires an ADMIN key');
+    }
+    // What PATCH :sessionId/proxy and PATCH :sessionId/config refuse a blocked key, creation must not set either.
+    if ((dto.proxyUrl || dto.proxyType) && isCapabilityDenied(apiKey, ApiKeyCapability.SESSIONS_PROXY)) {
+      throw new ForbiddenException(`API key is blocked from this capability (${ApiKeyCapability.SESSIONS_PROXY})`);
+    }
+    if (dto.config && isCapabilityDenied(apiKey, ApiKeyCapability.SESSIONS_CONFIG)) {
+      throw new ForbiddenException(`API key is blocked from this capability (${ApiKeyCapability.SESSIONS_CONFIG})`);
     }
     const session = await this.sessionService.create(dto);
     await this.auditService.logInfo(AuditAction.SESSION_CREATED, {

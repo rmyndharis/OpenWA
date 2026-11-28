@@ -146,6 +146,34 @@ describe('SessionController: session proxy writes are ADMIN only', () => {
 
     expect(sessionService.create).toHaveBeenCalledTimes(2);
   });
+
+  // PATCH :sessionId/proxy and PATCH :sessionId/config refuse a key blocked from them; creating a session must not
+  // set what they guard.
+  const blocking = (role: ApiKeyRole, ...deniedPermissions: string[]) =>
+    ({ id: 'k', role, deniedPermissions }) as unknown as ApiKey;
+
+  it.each([
+    ['proxyUrl', ApiKeyRole.ADMIN, 'sessions:proxy', { proxyUrl: 'http://proxy.internal:8080' }],
+    ['proxyType', ApiKeyRole.ADMIN, 'sessions:proxy', { proxyType: 'http' as const }],
+    ['config', ApiKeyRole.ADMIN, 'sessions:config', { config: { autoRejectCalls: true } }],
+    ['config', ApiKeyRole.OPERATOR, 'sessions:config', { config: { reconnectBaseDelay: 12345 } }],
+  ])('POST /sessions with %s from an %s key blocked from %s is refused', async (_, role, capability, fields) => {
+    await expect(controller.create({ name: 'blocked', ...fields }, blocking(role, capability))).rejects.toMatchObject({
+      status: 403,
+      message: `API key is blocked from this capability (${capability})`,
+    });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('POST /sessions creates for a key blocked from both without either field, and for one without the blocks', async () => {
+    await controller.create({ name: 'plain' }, blocking(ApiKeyRole.ADMIN, 'sessions:proxy', 'sessions:config'));
+    await controller.create(
+      { name: 'with-both', proxyUrl: 'http://proxy.internal:8080', config: { autoRejectCalls: true } },
+      blocking(ApiKeyRole.ADMIN, 'messages:send'),
+    );
+
+    expect(sessionService.create).toHaveBeenCalledTimes(2);
+  });
 });
 
 // POST /sessions/:sessionId/logout audits SESSION_LOGGED_OUT only after the service resolves — an
