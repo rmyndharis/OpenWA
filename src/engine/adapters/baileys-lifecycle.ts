@@ -1536,6 +1536,16 @@ export class BaileysLifecycle {
       // retry. localSocketShutdown is identity-safe: it only nulls this.sock if it still points at
       // sourceSock (a concurrent reconnect may have already swapped in a fresh socket).
       this.localSocketShutdown(sourceSock);
+      // Not a refused link's credentials: kept, they would link that account again at the next start, and an unlink
+      // WhatsApp sent it later would clear the session's stores, which are the bound account's. That phone may list the
+      // device until it is removed there.
+      if (options.refusedLink) {
+        await this.clearAuthState().catch((removal: unknown) =>
+          this.host.logger.warn('Failed to remove the credentials of a refused link', {
+            error: removal instanceof Error ? removal.message : String(removal),
+          }),
+        );
+      }
       throw err;
     }
   }

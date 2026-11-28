@@ -985,6 +985,47 @@ describe('BaileysAdapter lifecycle & status', () => {
       }
     });
 
+    it("removes its credentials even when WhatsApp does not acknowledge the unlink, keeping the session's stores", async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onStoredAccountCleared = jest.fn();
+        const adapter = newAdapter();
+        await adapter.initialize(noopCallbacks({ onStoredAccountCleared }));
+        fakeSock.user = { id: '628777:3@s.whatsapp.net', name: 'Another number' };
+        fakeSock.query.mockRejectedValueOnce(new Error('Timed Out'));
+
+        await expect(adapter.logout({ refusedLink: true })).rejects.toThrow('Timed Out');
+
+        // Kept, they would link that account again at the next start, and an unlink WhatsApp sent it later would clear
+        // the session's stores, which are the bound account's.
+        expect(rmSpy).toHaveBeenCalledWith(
+          path.join('./data/baileys', 'sess-1'),
+          expect.objectContaining({ recursive: true, force: true }),
+        );
+        expect(fakeStore.clearSession).not.toHaveBeenCalled();
+        expect(onStoredAccountCleared).not.toHaveBeenCalled();
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+
+    it('leaves an API logout whose unlink WhatsApp did not acknowledge holding its credentials, to be tried again', async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const adapter = newAdapter();
+        await adapter.initialize(noopCallbacks({}));
+        fakeSock.user = { id: '628999:12@s.whatsapp.net', name: 'Me' };
+        fakeSock.query.mockRejectedValueOnce(new Error('Timed Out'));
+
+        await expect(adapter.logout()).rejects.toThrow('Timed Out');
+
+        expect(rmSpy).not.toHaveBeenCalled();
+        expect(fakeStore.clearSession).not.toHaveBeenCalled();
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+
     it('leaves an API logout wiping the account it unlinks', async () => {
       const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
       try {
