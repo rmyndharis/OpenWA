@@ -1,8 +1,9 @@
 /**
  * An engine that hands back a message it kept for a stored message it could not read (see
  * EngineEventCallbacks.onInboundUnreadable): processed as it would have been on arrival, resolving true, or false when
- * it cannot run yet: the session is not connected, or a stop or another teardown of the engine cut the processing
- * before what the message carries went out. Rejects with the store's failure while that message still cannot be read.
+ * it cannot run yet: the session is not connected, a stop or another teardown of the engine cut the processing before
+ * what the message carries went out, or that would have to wait for the message it changes, still being processed.
+ * Rejects with the store's failure while that message still cannot be read.
  * Not part of IWhatsAppEngine: Baileys alone keeps such messages.
  */
 export interface InboundRedelivery {

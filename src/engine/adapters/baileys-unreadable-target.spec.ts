@@ -649,3 +649,58 @@ describe('a kept message handed back while a teardown lands', () => {
     expect(announced(run)).toEqual([]);
   });
 });
+
+describe('a kept change handed back while the message it changes is still being processed', () => {
+  const pollMessage = (): WAMessage =>
+    ({
+      key: { id: 'POLL1', remoteJid: group, participant: author, fromMe: false },
+      messageTimestamp: 1_786_000_010,
+      message: {
+        pollCreationMessage: { name: 'Lunch?', options: [{ optionName: 'Yes' }, { optionName: 'No' }] },
+        messageContextInfo: { messageSecret: secret.toString('base64') },
+      },
+    }) as unknown as WAMessage;
+  const original = (): WAMessage =>
+    ({
+      key: { id: 'ORIG1', remoteJid: group, participant: author, fromMe: false },
+      messageTimestamp: 1_786_000_000,
+      message: { conversation: 'old text', messageContextInfo: { messageSecret: secret.toString('base64') } },
+    }) as unknown as WAMessage;
+  const vote = (): WAMessage => ({
+    key: { id: 'VOTE-1', remoteJid: group, participant: author, fromMe: false },
+    messageTimestamp: 1_786_000_400,
+    message: {
+      pollUpdateMessage: {
+        pollCreationMessageKey: { id: 'POLL1', remoteJid: group, participant: author, fromMe: false },
+        vote: { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      },
+    },
+  });
+
+  it.each([
+    ['a poll vote', pollMessage, vote, 'voted', 'Yes'],
+    ['an encrypted edit', original, edit, 'edited', 'edited text'],
+  ] as const)(
+    'answers false for %s, announcing nothing, and it goes out once on a later pass',
+    async (_l, target, make, list, landed) => {
+      const run = setup();
+      // The message it changes arrives again and is held at its repeat check: it is still being processed.
+      const read = run.holdRead();
+      run.upsert(target());
+      await read.reached;
+      const handBack = (): Promise<boolean> =>
+        run.events.redeliverInbound(revivedInbound(real, keptInboundRaw(real, make())));
+
+      expect(await handBack()).toBe(false);
+      expect(run[list]).toEqual([]);
+      read.release();
+      await until(
+        () => !(run.events as unknown as { inboundInFlight: Map<string, unknown> }).inboundInFlight.size,
+        'the message to be processed',
+      );
+      expect(run[list]).toEqual([]);
+      expect(await handBack()).toBe(true);
+      expect(run[list]).toEqual([landed]);
+    },
+  );
+});

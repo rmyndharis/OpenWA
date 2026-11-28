@@ -295,11 +295,13 @@ class StoreUnreadable extends Error {
 
 /**
  * A kept message being handed back (see BaileysEvents.redeliverInbound): `unread`, the store failure that kept it from
- * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out.
+ * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out; `held`, set
+ * when that would have to wait for the message it changes, still being processed (see announceWhenHandedOn).
  */
 interface Redelivery {
   unread?: unknown;
   announced?: boolean;
+  held?: boolean;
 }
 
 export interface BaileysEventsHost {
@@ -723,9 +725,10 @@ export class BaileysEvents {
    * A message kept because the stored message it needs could not be read (see keepUnreadInbound), handed back once the
    * store answers: processed as it would have been on arrival. Throws the store's failure when it still cannot read the
    * target, so the caller keeps it, rather than keeping it again here. False when a stop or another teardown cut the
-   * processing before what it carries went out, so the caller keeps it for the session's next engine; true otherwise:
-   * once it went out (kept, it would be announced twice), and once an unlink came, as the session dropped what it kept
-   * for that account.
+   * processing before what it carries went out, so the caller keeps it for the session's next engine, and when it would
+   * have to wait for the message it changes, still being processed, so the caller hands it back on a later pass; true
+   * otherwise: once it went out (kept, it would be announced twice), and once an unlink came, as the session dropped
+   * what it kept for that account.
    */
   async redeliverInbound(msg: WAMessage): Promise<boolean> {
     const generation = this.storeGeneration;
@@ -735,9 +738,9 @@ export class BaileysEvents {
     if (redelivery.unread !== undefined) {
       throw redelivery.unread instanceof Error ? redelivery.unread : new Error('The message store could not be read');
     }
-    return (
-      generation === this.storeGeneration || redelivery.announced === true || clears !== this.host.accountClears?.()
-    );
+    if (clears !== this.host.accountClears?.()) return true;
+    if (redelivery.held) return false;
+    return generation === this.storeGeneration || redelivery.announced === true;
   }
 
   /**
@@ -1726,10 +1729,16 @@ export class BaileysEvents {
           { kind: 'text', envelope: msg.key, anyAuthor: false, body: edited.body },
           resolveStored,
         );
-        this.announceWhenHandedOn(edited.messageId, opts.ticket, () => {
-          if (opts.redelivery) opts.redelivery.announced = true;
-          this.host.getOnMessageEdited()?.(edited);
-        });
+        this.announceWhenHandedOn(
+          edited.messageId,
+          opts.ticket,
+          () => {
+            if (opts.redelivery) opts.redelivery.announced = true;
+            this.host.getOnMessageEdited()?.(edited);
+          },
+          false,
+          opts.redelivery,
+        );
         return;
       }
       // Other protocol messages (ephemeral, history sync, etc.) — skip silently.
@@ -1751,10 +1760,16 @@ export class BaileysEvents {
           keyParticipant(msg.key) ?? (msg.key.fromMe === true ? this.host.normalizedSelfJid() : remoteJid),
         ),
       };
-      this.announceWhenHandedOn(rm?.key?.id, opts.ticket, () => {
-        if (opts.redelivery) opts.redelivery.announced = true;
-        this.host.getOnMessageReaction()?.(event);
-      });
+      this.announceWhenHandedOn(
+        rm?.key?.id,
+        opts.ticket,
+        () => {
+          if (opts.redelivery) opts.redelivery.announced = true;
+          this.host.getOnMessageReaction()?.(event);
+        },
+        false,
+        opts.redelivery,
+      );
       return;
     }
   }
@@ -1767,18 +1782,24 @@ export class BaileysEvents {
    * (`behindChangesOnly`) never waits for the message: it waits only behind the changes already waiting, so they
    * are announced in the order they arrived. A change waits at most the three media deadlines a change aimed at a
    * delivery in flight waits (see targetsForeignMessage), and no more than CHANGES_PARKED_LIMIT wait at once, the
-   * limit of those changes.
+   * limit of those changes. A kept change handed back (`redelivery`) waits for nothing: one that would is marked held
+   * and not announced, so the session keeps it and hands it back once its message is out.
    */
   private announceWhenHandedOn(
     messageId: string | null | undefined,
     ticket: InboundTicket | undefined,
     announce: () => void,
     behindChangesOnly = false,
+    redelivery?: Redelivery,
   ): void {
     const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
     const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
     if (!messageId || !waits || this.changesAwaiting >= BaileysEvents.CHANGES_PARKED_LIMIT) {
       announce();
+      return;
+    }
+    if (redelivery) {
+      redelivery.held = true;
       return;
     }
     this.changesAwaiting++;
@@ -3667,10 +3688,16 @@ export class BaileysEvents {
         timestamp: Math.floor(timestampMs / 1000),
         timestampMs,
       };
-      this.announceWhenHandedOn(targetId, undefined, () => {
-        if (opts.redelivery) opts.redelivery.announced = true;
-        this.host.getOnPollVote()?.(event);
-      });
+      this.announceWhenHandedOn(
+        targetId,
+        undefined,
+        () => {
+          if (opts.redelivery) opts.redelivery.announced = true;
+          this.host.getOnPollVote()?.(event);
+        },
+        false,
+        opts.redelivery,
+      );
     } catch (error) {
       this.host.logger.debug('Could not process poll vote', {
         action: 'baileys_poll_vote_failed',

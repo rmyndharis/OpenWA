@@ -388,9 +388,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** A message kept because a stored message it needs could not be read, handed back (see InboundRedelivery). */
   async redeliverInbound(raw: string): Promise<boolean> {
-    // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id).
-    if (this.getStatus() !== EngineStatus.READY) return false;
     const lib = await this.lifecycle.loadLib();
+    // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id). Checked with
+    // no await before the delegate reads the store generation: every teardown leaves READY in the step it fences in.
+    if (this.getStatus() !== EngineStatus.READY) return false;
     return this.events.redeliverInbound(revivedInbound(lib, raw));
   }
 

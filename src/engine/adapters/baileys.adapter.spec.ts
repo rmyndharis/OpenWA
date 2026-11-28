@@ -14612,6 +14612,75 @@ describe('a message whose stored target the store fails to read', () => {
     },
   );
 
+  describe('a handed-back reaction', () => {
+    const kept = {
+      key: { remoteJid: chat, fromMe: false, id: 'REACT-1' },
+      message: { reactionMessage: { key: { id: 'M1', remoteJid: chat, fromMe: false }, text: 'heart' } },
+      messageTimestamp: 1700000080,
+    };
+    const ready = async (callbacks: EngineEventCallbacks): Promise<BaileysAdapter> => {
+      fakeStore.getMessage.mockResolvedValue(null);
+      const adapter = newAdapter();
+      await adapter.initialize(callbacks);
+      fakeSock.fire('connection.update', { connection: 'open' });
+      return adapter;
+    };
+
+    it('goes out once and settles', async () => {
+      const onMessageReaction = jest.fn();
+      const adapter = await ready({ onMessageReaction });
+
+      expect(await adapter.redeliverInbound(JSON.stringify(kept))).toBe(true);
+      expect(onMessageReaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('answers false, announcing nothing, when a stop fenced the engine while the library was loading', async () => {
+      const onMessageReaction = jest.fn();
+      const adapter = await ready({ onMessageReaction });
+      const handing = adapter.redeliverInbound(JSON.stringify(kept));
+
+      void adapter.disconnect();
+
+      expect(await handing).toBe(false);
+      expect(onMessageReaction).not.toHaveBeenCalled();
+    });
+
+    it('answers false while its message is still being processed, and goes out once on a later pass', async () => {
+      const onMessage = jest.fn();
+      const onMessageReaction = jest.fn();
+      const adapter = await ready({ onMessage, onMessageReaction });
+      let release!: () => void;
+      const downloading = new Promise<void>(started =>
+        baileys.downloadMediaMessage.mockImplementationOnce(() => {
+          started();
+          return new Promise(resolve => (release = () => resolve(streamOf(Buffer.from('JPEG')))));
+        }),
+      );
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [
+          {
+            key: { remoteJid: chat, fromMe: false, id: 'M1' },
+            message: { imageMessage: { mimetype: 'image/jpeg' } },
+            messageTimestamp: 1700000079,
+          },
+        ],
+      });
+      await downloading;
+
+      // Its announcement would wait for the photo's: nothing goes out, and the session keeps it.
+      expect(await adapter.redeliverInbound(JSON.stringify(kept))).toBe(false);
+      expect(onMessageReaction).not.toHaveBeenCalled();
+      release();
+      await waitUntil(() => onMessage.mock.calls.length > 0);
+      // What follows the photo's emit is microtasks alone.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(onMessageReaction).not.toHaveBeenCalled();
+      expect(await adapter.redeliverInbound(JSON.stringify(kept))).toBe(true);
+      expect(onMessageReaction).toHaveBeenCalledTimes(1);
+    });
+  });
+
   // A stop, a replaced connection and a destroy leave the account linked: a store write they overtook is still the
   // session's to land once the database answers. An unlink clears the account, and what it overtook goes with it.
   describe('when a teardown lands while the store write is out', () => {
