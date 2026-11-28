@@ -169,7 +169,7 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     await expect(host.terminate()).resolves.toBeUndefined();
   });
 
-  const probingHost = (onUnresponsive: () => void): PluginWorkerHost =>
+  const probingHost = (onUnresponsive: () => void, livenessTimeoutMs = 300): PluginWorkerHost =>
     new PluginWorkerHost(
       makeChannel(),
       undefined,
@@ -181,20 +181,30 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
       undefined,
       undefined,
       undefined,
-      300,
+      livenessTimeoutMs,
       onUnresponsive,
     );
+  // Far above any work these workers do: what a case below checks is that the real worker answers the probe a
+  // dispatch timeout sends, not how soon. The window and the results that restart it are covered with a fake channel
+  // in plugin-worker-host.spec.ts.
+  const UNBOUNDED_WINDOW_MS = 60_000;
+  // The port is FIFO: a health check sent after the timeout's ping is answered after the pong, and the pong settles
+  // the probe, so nothing can be reported for it however long the window.
+  const expectProbeAnswered = async (host: PluginWorkerHost): Promise<void> => {
+    await expect(host.healthCheck(5000)).resolves.toMatchObject({ healthy: true });
+    expect(host['probe']?.id).toBeUndefined();
+  };
 
   it('a slow async hook handler answers the liveness probe, so it is not reported', async () => {
     const onUnresponsive = jest.fn();
-    const host = probingHost(onUnresponsive);
+    const host = probingHost(onUnresponsive, UNBOUNDED_WINDOW_MS);
     try {
       await host.load(HOOK_HANG_FIXTURE);
       await host.runLifecycle('onEnable');
       await flushAsync();
 
       await host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 200 });
-      await new Promise(resolve => setTimeout(resolve, 900));
+      await expectProbeAnswered(host);
       expect(onUnresponsive).not.toHaveBeenCalled();
     } finally {
       await host.terminate();
@@ -203,19 +213,19 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
 
   it('a worker working through a burst of short synchronous handlers is not reported', async () => {
     const onUnresponsive = jest.fn();
-    const host = probingHost(onUnresponsive);
+    const host = probingHost(onUnresponsive, UNBOUNDED_WINDOW_MS);
     try {
       await host.load(BUSY_HOOK_FIXTURE);
       await host.runLifecycle('onEnable');
       await flushAsync();
 
-      // ~1 s of queued work against a 300 ms hook budget and a 300 ms probe: most dispatches time out
-      // and the ping waits behind the backlog, but results keep arriving the whole time.
+      // ~1 s of queued work against a 300 ms hook budget: most dispatches time out and the ping waits
+      // behind the backlog, while results keep arriving.
       const burst = Array.from({ length: 100 }, () =>
         host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 300 }),
       );
       await Promise.all(burst);
-      await expect(host.healthCheck(5000)).resolves.toMatchObject({ healthy: true });
+      await expectProbeAnswered(host);
       expect(onUnresponsive).not.toHaveBeenCalled();
     } finally {
       await host.terminate();

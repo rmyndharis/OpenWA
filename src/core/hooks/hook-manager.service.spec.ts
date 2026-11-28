@@ -19,6 +19,7 @@ import type { EventsGateway } from '../../modules/events/events.gateway';
 import type { WebhookService } from '../../modules/webhook/webhook.service';
 import type { StatusStoreService } from '../../modules/status-store/status-store.service';
 import type { SessionLidResolver } from '../../modules/session/session-lid-resolver.service';
+import { waitUntil } from '../../../test/helpers/wait-until';
 
 describe('HookManager', () => {
   let hm: HookManager;
@@ -914,7 +915,8 @@ describe('HookManager async message:sent echo origin guard', () => {
         kind: 'individual',
       };
       projector.handleOwnSendEcho('s1', engine, firstEcho);
-      for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve));
+      // A message is committed only once its hook chain has run: both committed, both hook decisions are made.
+      await waitUntil(() => emitMessageSent.mock.calls.length >= 2 && webhookDispatch.mock.calls.length >= 2);
 
       // The message:sent hook ran ONLY for WA-MSG-1; WA-MSG-2's echo was suppressed from re-entering the hook.
       expect(hookCalls).toEqual(['WA-MSG-1']);
@@ -1024,7 +1026,9 @@ describe('HookManager async message:sent echo origin guard', () => {
         kind: 'individual',
       });
 
-      await new Promise(resolve => setTimeout(resolve, 180));
+      // A message is committed only once its hook chain has run, so both being committed means the early echo's
+      // hook decision is made, and so is every send a hook made.
+      await waitUntil(() => emitMessageSent.mock.calls.length >= 2 && webhookDispatch.mock.calls.length >= 2);
 
       expect(hookCalls).toEqual(['WA-EARLY-1']);
       expect(sendTextMessage).toHaveBeenCalledTimes(1);
@@ -1034,19 +1038,27 @@ describe('HookManager async message:sent echo origin guard', () => {
       expect(hm.consumeEchoOrigin('s1', 'WA-EARLY-2')).toBe(false);
 
       // A failing engine send initiated inside message:sent must release pending waiters so
-      // unrelated echoes on the same session never stall.
-      sendTextMessage.mockImplementationOnce(
-        () =>
-          new Promise((_resolve, reject) => {
-            setTimeout(() => reject(new Error('engine send failed')), 20);
-          }),
-      );
+      // unrelated echoes on the same session never stall. The send fails only once that echo waits on it.
+      let inEngine!: () => void;
+      const sendInEngine = new Promise<void>(resolve => (inEngine = resolve));
+      let failSend!: (error: Error) => void;
+      sendTextMessage.mockImplementationOnce(() => {
+        inEngine();
+        return new Promise((_resolve, reject) => (failSend = reject));
+      });
       const failingSend = hm.runInFlight(['message:sent'], () =>
         sender.sendText('s1', { chatId: '628111@c.us', text: 'will-fail' }),
       );
       failingSend.catch(() => undefined);
+      const waitForSends = hm.waitForPendingEchoOriginSends.bind(hm);
+      let echoWaits!: () => void;
+      const echoWaiting = new Promise<void>(resolve => (echoWaits = resolve));
+      jest.spyOn(hm, 'waitForPendingEchoOriginSends').mockImplementation((sessionId: string) => {
+        echoWaits();
+        return waitForSends(sessionId);
+      });
 
-      await new Promise(resolve => setTimeout(resolve, 5));
+      await sendInEngine;
       runAtRoot(() => {
         projector.handleOwnSendEcho('s1', engine, {
           id: 'WA-UNRELATED-3',
@@ -1061,9 +1073,11 @@ describe('HookManager async message:sent echo origin guard', () => {
           kind: 'individual',
         });
       });
+      await echoWaiting;
+      failSend(new Error('engine send failed'));
 
       await expect(failingSend).rejects.toThrow('engine send failed');
-      await new Promise(resolve => setTimeout(resolve, 120));
+      await waitUntil(() => hookCalls.length >= 2);
       expect(hookCalls).toEqual(['WA-EARLY-1', 'WA-UNRELATED-3']);
     } finally {
       await db.destroy();
@@ -1175,9 +1189,10 @@ describe('HookManager async message:sent echo origin guard', () => {
         kind: 'individual',
       });
 
-      await new Promise(resolve => setTimeout(resolve, 200));
+      // The hook fires both sends; each send's echo is committed only once its hook chain has run.
+      await waitUntil(() => detachedSends.length >= 2);
       await Promise.all(detachedSends);
-      await new Promise(resolve => setTimeout(resolve, 60));
+      await waitUntil(() => emitMessageSent.mock.calls.length >= 3 && webhookDispatch.mock.calls.length >= 3);
 
       expect(hookCalls).toEqual(['WA-FF-1']);
       expect(sendTextMessage).toHaveBeenCalledTimes(2);
