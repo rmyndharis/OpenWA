@@ -1169,6 +1169,19 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       expect(await rows()).toEqual([['H-1', 'edited text']]);
     });
 
+    it('hold a revoke with no actor of one of them until its row is stored, which it then clears', async () => {
+      outage = 'writes';
+      await projector.persistHistoryMessages(sessionId, engine, [history('H-1')]);
+      outage = 'off';
+      // whatsapp-web.js reports a revoke with no actor.
+      await projector.recordRevoke(sessionId, 'H-1', undefined, true);
+
+      await recover();
+      await recover();
+
+      expect(await rows()).toEqual([['H-1', '']]);
+    });
+
     it('have a bound of their own, the oldest batch given up with a loss logged, the received messages untouched', async () => {
       outage = 'writes';
       void projector.handleInboundMessage(sessionId, engine, history('R-9', 'live text'));

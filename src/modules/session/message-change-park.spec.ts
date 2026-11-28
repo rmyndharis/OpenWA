@@ -881,6 +881,25 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
     });
   });
 
+  describe('a revoke of a message whose row is kept to be written', () => {
+    // whatsapp-web.js reports a revoke with no actor (handleMessageRevoked passes no source); Baileys names one.
+    it.each([
+      ['with no actor', undefined],
+      ['with an actor', { kind: 'revoke', chatId: CHAT, fromMe: false }],
+    ] as const)('waits for the row, and clears it once it is stored (%s)', async (_label, source) => {
+      outage = 'on';
+      await projector.handleInboundMessage(sessionId, engine, message('W-1'))?.settled;
+      outage = 'off';
+      expect(await rowOf('W-1')).toBeNull();
+
+      await projector.recordRevoke(sessionId, 'W-1', source, true);
+      expect(keptFor('W-1')).toBe(true);
+      await recover();
+
+      expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
+    });
+  });
+
   describe('an ack the database refused', () => {
     // The change records the queue keeps for a message, under its key and the index of its claim.
     const keptChangesOf = (id: string) =>

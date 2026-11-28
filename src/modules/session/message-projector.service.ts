@@ -2857,7 +2857,15 @@ export class MessageProjector {
       }
       return judged;
     };
-    let verdict = slot.own ? ownRowVerdict(slot.own) : await judge();
+    // One with no claim (whatsapp-web.js names no actor) is not judged, yet it waits for a row kept to be written as a
+    // judged one does: cleared now, it would find no row, and the row would land later with the text.
+    let verdict = slot.own
+      ? ownRowVerdict(slot.own)
+      : judgeBy
+        ? await judge()
+        : this.rowPending(sessionId, waMessageId)
+          ? { exists: false, reason: null, unread: true, error: new Error('The row of the message is not written yet') }
+          : undefined;
     if (verdict?.reason) return;
     if (verdict?.unread) {
       if (!slot.outboxSettled) {
@@ -3625,7 +3633,8 @@ export class MessageProjector {
       this.eventsGateway.emitMessageRevoked(id, revokedPayload);
     };
     // whatsapp-web.js reports only what WhatsApp Web itself accepted, so it passes no actor and is applied at
-    // once: its ids name the chat, so no row of another chat can hold the id. An engine that applies no
+    // once (waiting only for a row kept to be written): its ids name the chat, so no row of another chat can hold the
+    // id. An engine that applies no
     // validation to a revoke says who made it, and the stored row says whose message it names: a revoke the
     // row proves foreign is dropped, announcement included.
     if (!source) {

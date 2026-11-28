@@ -287,6 +287,19 @@ describe('the SENT write of a send the database refused', () => {
     expect(await rows()).toEqual([{ waMessageId: ID, status: 'sent', bytes: false, reactions: undefined }]);
   });
 
+  it('holds a revoke with no actor until the SENT write lands, and clears the row then', async () => {
+    const { queue, projector, sender } = start();
+    echoInside = false;
+    sentWriteFails = 1;
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+
+    // whatsapp-web.js reports a revoke with no actor.
+    await projector.recordRevoke('s1', ID, undefined, true);
+    await queue.flush();
+
+    expect(await messages.findOneByOrFail({ sessionId: 's1' })).toMatchObject({ waMessageId: ID, type: 'revoked' });
+  });
+
   it('holds a change naming the message until the SENT write lands, rather than reading no row', async () => {
     const { queue, projector, sender } = start();
     echoInside = false;
