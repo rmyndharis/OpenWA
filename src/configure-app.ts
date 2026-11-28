@@ -345,7 +345,7 @@ export function configureApp(app: INestApplication, options: ConfigureAppOptions
       if (!keyIndex) return false;
       return keyIndex
         .refresh()
-        .then(() => keyIndex.isUnscopedAdmin(req.headers, resolveClientIp(req, trustedProxies), req.path));
+        .then(() => keyIndex.isUnrestrictedAdmin(req.headers, resolveClientIp(req, trustedProxies), req.path));
     }),
   );
   // The `verify` callback stashes the EXACT bytes json() received on req.rawBody, byte-identical to

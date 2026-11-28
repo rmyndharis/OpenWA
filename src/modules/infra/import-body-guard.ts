@@ -60,9 +60,9 @@ function decodesToOneByteText(body: Buffer): boolean {
  *
  * Installed ahead of the body parser, which is where the memory goes, and so ahead of the guards.
  * Only a caller the route would let restore (`mayRestore`: an admin key no session or chat
- * restriction limits) is weighed against the heap and told the figures: the route restores nothing
- * for anyone else, so a body above the default cap is refused at that size, and where the refusal
- * starts says nothing about the memory that is free.
+ * restriction or blocked capability limits) is weighed against the heap and told the figures: the
+ * route restores nothing for anyone else, so a body above the default cap is refused at that size,
+ * and where the refusal starts says nothing about the memory that is free.
  */
 export function refuseUnrestorableImport(
   bodyLimitBytes: number,
@@ -76,7 +76,7 @@ export function refuseUnrestorableImport(
     const judge = (allowed: boolean): void => {
       let message =
         `A backup above ${ALWAYS_ACCEPTED_BYTES} bytes is read only from a caller with an admin API key ` +
-        'that no session or chat restriction limits.';
+        'that no session or chat restriction or blocked capability limits.';
       if (allowed) {
         const limit = restorableBytes(RESTORE_HEAP_PER_ONE_BYTE_TEXT_BYTE);
         if (bytes <= limit) return next();

@@ -6,7 +6,7 @@ import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 const sha = (key: string) => createHash('sha256').update(key).digest('hex');
 
 type Row = Pick<ApiKey, 'keyHash' | 'allowedIps' | 'expiresAt'> &
-  Partial<Pick<ApiKey, 'id' | 'role' | 'allowedSessions' | 'allowedChats'>>;
+  Partial<Pick<ApiKey, 'id' | 'role' | 'allowedSessions' | 'allowedChats' | 'deniedPermissions'>>;
 
 const indexOver = (rows: Row[] | (() => Promise<Row[]>)) => {
   const find = jest.fn(typeof rows === 'function' ? rows : () => Promise.resolve(rows));
@@ -84,7 +84,7 @@ describe('ActiveKeyIndex', () => {
     expect(index.recognise({}, '192.0.2.1')).toBeUndefined();
   });
 
-  it('names as an unscoped admin only an admin key that no session or chat restriction limits', async () => {
+  it('names as an unrestricted admin only an admin key that no session or chat restriction limits', async () => {
     const { index } = indexOver([
       row('admin', { role: ApiKeyRole.ADMIN }),
       row('operator', { role: ApiKeyRole.OPERATOR }),
@@ -95,7 +95,7 @@ describe('ActiveKeyIndex', () => {
     ]);
     await index.onApplicationBootstrap();
     index.onModuleDestroy();
-    const asked = (key: string) => index.isUnscopedAdmin({ 'x-api-key': key }, '192.0.2.1');
+    const asked = (key: string) => index.isUnrestrictedAdmin({ 'x-api-key': key }, '192.0.2.1');
 
     expect(['admin', 'empty-lists'].map(asked)).toEqual([true, true]);
     expect(['operator', 'viewer', 'one-session', 'one-chat', 'nope'].map(asked)).toEqual([
@@ -107,6 +107,24 @@ describe('ActiveKeyIndex', () => {
     ]);
     // Still a recognised key for the body budget, whatever its role.
     expect(index.recognise({ 'x-api-key': 'viewer' }, '192.0.2.1')).toBe(sha('viewer'));
+  });
+
+  // The restore route refuses a key with any blocked capability, a name this release does not know included.
+  it('does not name an admin key with a blocked capability, which the restore route refuses', async () => {
+    const { index, find } = indexOver([
+      row('blocks-one', { role: ApiKeyRole.ADMIN, deniedPermissions: ['messages:send'] as never }),
+      row('blocks-unknown', { role: ApiKeyRole.ADMIN, deniedPermissions: ['future:cap'] as never }),
+      // simple-array reads a stored '' back as [], which blocks nothing.
+      row('blocks-nothing', { role: ApiKeyRole.ADMIN, deniedPermissions: [] }),
+    ]);
+    await index.onApplicationBootstrap();
+    index.onModuleDestroy();
+    const asked = (key: string) => index.isUnrestrictedAdmin({ 'x-api-key': key }, '192.0.2.1');
+
+    expect(find).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ deniedPermissions: true }) as never }),
+    );
+    expect(['blocks-one', 'blocks-unknown', 'blocks-nothing'].map(asked)).toEqual([false, false, true]);
   });
 
   it('reads X-API-Key before the Bearer token, as the guard does', async () => {

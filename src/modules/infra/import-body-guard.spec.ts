@@ -5,7 +5,11 @@ import { text } from 'stream/consumers';
 import type { AddressInfo } from 'net';
 import express from 'express';
 import { HttpException } from '@nestjs/common';
+import type { Repository } from 'typeorm';
 import { refuseUnrestorableImport, refuseUnrestorableImportBody } from './import-body-guard';
+import { ActiveKeyIndex } from '../auth/active-key-index';
+import { hashApiKey } from '../auth/api-key-hash';
+import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 
 // The module object the guard reads: a namespace import would be a copy, which cannot be spied on.
 const v8 = jest.requireActual<typeof import('v8')>('v8');
@@ -19,12 +23,14 @@ describe('the body guard of POST /api/infra/import-data', () => {
   let server: http.Server;
   let port: number;
   let reached: string[];
+  let mayRestore: (req: express.Request) => boolean | Promise<boolean>;
 
   beforeEach(async () => {
     reached = [];
+    mayRestore = req => req.headers['x-api-key'] === 'a-known-key';
     const app = express();
     // As the gateway does: a caller is known by its key before any guard has run.
-    app.use(refuseUnrestorableImport(BODY_CAP, req => req.headers['x-api-key'] === 'a-known-key'));
+    app.use(refuseUnrestorableImport(BODY_CAP, req => mayRestore(req)));
     app.use((req, res) => {
       reached.push(`${req.method} ${req.path}`);
       req.resume();
@@ -122,10 +128,47 @@ describe('the body guard of POST /api/infra/import-data', () => {
       });
       expect(refused.body.message).toBe(
         `A backup above ${25 * MB} bytes is read only from a caller with an admin API key ` +
-          'that no session or chat restriction limits.',
+          'that no session or chat restriction or blocked capability limits.',
       );
     }
     expect(reached).toHaveLength(3);
+  });
+
+  // The route refuses a key with any blocked capability, so the guard must not weigh such a key against the heap.
+  it('cuts an admin key with a blocked capability off at the default cap, judged by the key index, with no figure', async () => {
+    const key = (apiKey: string, deniedPermissions: string[] | null) => ({
+      id: apiKey,
+      keyHash: hashApiKey(apiKey, process.env.API_KEY_PEPPER),
+      allowedIps: null,
+      expiresAt: null,
+      role: ApiKeyRole.ADMIN,
+      allowedSessions: null,
+      allowedChats: null,
+      deniedPermissions,
+    });
+    const rows = [key('unrestricted-admin', null), key('restricted-admin', ['messages:send'])];
+    const index = new ActiveKeyIndex({ find: jest.fn().mockResolvedValue(rows) } as unknown as Repository<ApiKey>);
+    // As configure-app.ts asks it.
+    mayRestore = req => index.refresh().then(() => index.isUnrestrictedAdmin(req.headers, '127.0.0.1', req.path));
+    const restricted = { 'X-API-Key': 'restricted-admin' };
+
+    for (const free of [64 * 1024 * MB, 1 * MB]) {
+      freeHeap(free);
+      await expect(declare({ ...restricted, 'Content-Length': 25 * MB })).resolves.toMatchObject({ status: 200 });
+      const refused = await declare({ ...restricted, 'Content-Length': 25 * MB + 1 });
+
+      expect(refused).toMatchObject({ status: 413, body: { code: 'IMPORT_TOO_LARGE' } });
+      expect(refused.body.message).toBe(
+        `A backup above ${25 * MB} bytes is read only from a caller with an admin API key ` +
+          'that no session or chat restriction or blocked capability limits.',
+      );
+    }
+    // The same index lets an admin key nothing restricts through, and names it the figures.
+    freeHeap(900 * MB);
+    const unrestricted = { 'X-API-Key': 'unrestricted-admin' };
+    await expect(declare({ ...unrestricted, 'Content-Length': 268 * MB })).resolves.toMatchObject({ status: 200 });
+    const refused = await declare({ ...unrestricted, 'Content-Length': 483 * MB });
+    expect(refused.body.message).toContain(`it can restore at most ${360 * MB}.`);
   });
 
   it('never refuses a backup within the default body cap, which has always been accepted', async () => {

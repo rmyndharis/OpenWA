@@ -5,6 +5,7 @@ import type { IncomingHttpHeaders } from 'http';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { BrowserSession } from './entities/browser-session.entity';
 import { hashApiKey } from './api-key-hash';
+import { hasBlockedCapabilities } from './api-key-permissions';
 import {
   extractBrowserSessionCookie,
   hashBrowserSessionToken,
@@ -22,8 +23,8 @@ interface IndexedKey {
   keyHash: string;
   allowedIps: string[] | null;
   expiresAt: Date | null;
-  /** Admin with no session or chat restriction, which the routes for the whole instance require. */
-  unscopedAdmin: boolean;
+  /** Admin with no session or chat restriction and no blocked capability: the only key the restore route accepts. */
+  unrestrictedAdmin: boolean;
 }
 
 interface IndexedSession {
@@ -134,10 +135,10 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     return key.keyHash;
   }
 
-  /** Whether `recognise` names a key that is an unscoped admin. Advisory like the rest of the index. */
-  isUnscopedAdmin(headers: IncomingHttpHeaders, clientIp: string, path?: string): boolean {
+  /** Whether `recognise` names a key that is an unrestricted admin. Advisory like the rest of the index. */
+  isUnrestrictedAdmin(headers: IncomingHttpHeaders, clientIp: string, path?: string): boolean {
     const keyHash = this.recognise(headers, clientIp, path);
-    return keyHash !== undefined && this.keys.get(keyHash)?.unscopedAdmin === true;
+    return keyHash !== undefined && this.keys.get(keyHash)?.unrestrictedAdmin === true;
   }
 
   private isKeyUsable(key: IndexedKey, clientIp: string): boolean {
@@ -160,6 +161,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
           role: true,
           allowedSessions: true,
           allowedChats: true,
+          deniedPermissions: true,
         },
         where: { isActive: true },
       });
@@ -170,7 +172,12 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
           keyHash: row.keyHash,
           allowedIps: row.allowedIps,
           expiresAt: row.expiresAt,
-          unscopedAdmin: row.role === ApiKeyRole.ADMIN && !row.allowedSessions?.length && !row.allowedChats?.length,
+          // As @RequireUnrestrictedKey() judges it.
+          unrestrictedAdmin:
+            row.role === ApiKeyRole.ADMIN &&
+            !row.allowedSessions?.length &&
+            !row.allowedChats?.length &&
+            !hasBlockedCapabilities(row),
         };
         nextKeys.set(row.keyHash, entry);
         if (row.id) nextKeysById.set(row.id, entry);
