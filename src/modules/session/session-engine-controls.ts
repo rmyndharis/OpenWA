@@ -964,8 +964,17 @@ export class SessionEngineControls {
           live?.end();
         }
       };
-      await (this.host.writePhone?.(id, clearPhone) ?? clearPhone());
-      await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true });
+      const failed = await (this.host.writePhone?.(id, clearPhone) ?? clearPhone()).then(
+        () => undefined,
+        (error: unknown) => ({ error }),
+      );
+      // Written even when the clear failed, so a status write the database refuses is kept as every other one is; the
+      // clear's error stays the logout's answer.
+      if (!failed) await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true });
+      else {
+        await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true }).catch(() => undefined);
+        throw failed.error;
+      }
     } finally {
       if (!teardownLaunched) {
         releaseTeardown();

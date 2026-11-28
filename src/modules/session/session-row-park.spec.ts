@@ -930,6 +930,27 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
 
       expect((await rowOf()).phone).toBeNull();
     });
+
+    it.each([
+      ['answered', (patch: Record<string, unknown>) => 'phone' in patch],
+      ['refused too', (patch: Record<string, unknown>) => 'phone' in patch || 'status' in patch],
+    ])(
+      'of a logout is written once the database answers, with the status that logout writes after it, %s',
+      async (_label, refused) => {
+        const node = boot();
+        await node.service.start(id, { explicit: true });
+        node.callbacks().onReady!('628111', 'Alice');
+        await landing(patch => patch.status === SessionStatus.READY);
+        refuse = patch => (refused(patch) ? unavailable() : undefined);
+
+        await expect(node.service.logout(id)).rejects.toThrow('disk I/O error');
+        refuse = undefined;
+        await node.queue.flush();
+
+        expect(await rowOf()).toMatchObject({ phone: null, status: SessionStatus.DISCONNECTED });
+        expect(node.events.emitSessionStatus).toHaveBeenLastCalledWith(id, SessionStatus.DISCONNECTED);
+      },
+    );
   });
 
   describe('a write the shutdown pass left for the next start', () => {
