@@ -2087,8 +2087,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   /**
    * Per session, the chain that emits `message:deleted` for the rows its chat purges removed, one at a time, each
    * waiting for room among a sandboxed plugin's waiting deletions (see HookExecuteOptions.waitForRoom): a chat of any
-   * size reaches every plugin whole, and none holds all of its deletions at once. No request waits for it; it is
-   * removed once drained, and a restart loses the deletions it had not emitted yet.
+   * size reaches every plugin that keeps up, at the pace of the slowest of them, and none holds all of its deletions
+   * at once. No request waits for it; it is removed once drained, and a restart loses the deletions it had not emitted
+   * yet.
    */
   private readonly purgeEmissions = new Map<string, Promise<void>>();
 

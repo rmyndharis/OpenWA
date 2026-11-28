@@ -1384,6 +1384,78 @@ describe('PluginWorkerHost', () => {
       }
     });
 
+    it('refuses at once a deletion waiting for room into waiting ones that took no turn for its budget, until one does', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // The first waits its whole budget for room, which none of the waiting ones makes.
+        const first = purge(host, row('purged-1'), 5000);
+        jest.advanceTimersByTime(5000);
+        await expect(first.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+
+        // Nothing has moved for a whole budget: the next is refused at once.
+        const second = purge(host, row('purged-2'), 5000);
+        await expect(stillWaiting(second.result)).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and none took its turn in 5000ms`,
+        });
+        // One takes its turn: the room goes to the next row, and the one after waits again for the next turn.
+        sent.answer(sent.posted[0]);
+        await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+        const third = purge(host, row('purged-3'), 5000);
+        expect(third.onQueued).toHaveBeenCalledTimes(1);
+        const fourth = purge(host, row('purged-4'), 5000);
+        await expect(stillWaiting(fourth.result)).resolves.toBe('waiting');
+        sent.answer(sent.posted[1]);
+        await sent.posts(SANDBOX_PACED_HOOK_LANES + 2);
+        expect(fourth.onQueued).toHaveBeenCalledTimes(1);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...removed, third.result, fourth.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('waits for room, not refusing at once, when the waiting ones only began behind other events long busy', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        // Every place busy with a stored row whose handler runs on, ten seconds with no turn taken anywhere.
+        const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+        await flush();
+        jest.advanceTimersByTime(10_000);
+        // A purge then fills its waiting deletions behind them, and its next row waits for room.
+        const purged = Array.from(
+          { length: SANDBOX_MAX_QUEUED_HOOKS },
+          (_, i) => purge(host, row(`purged-${i}`)).result,
+        );
+        const next = purge(host, row('purged-next'), 5000);
+        await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toBe('waiting');
+
+        // A stored row is answered: the deletion behind it takes its turn, which lets the waiting one in.
+        sent.answer(sent.posted[0]);
+        await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+        expect(next.onQueued).toHaveBeenCalledTimes(1);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...busy, ...purged, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it.each(['exits', 'is terminated'] as const)(
       'lets a message:deleted waiting for room go at once when the worker %s',
       async how => {

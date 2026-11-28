@@ -137,8 +137,10 @@ ctx.registerHook('message:deleted', async hookCtx => {
 Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messages`) or deleting a chat
 (`POST /api/sessions/:sessionId/chats/delete`) also emits `message:deleted` for every stored row it removes, so
 the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
-follow one at a time, each waiting for room among the plugin's waiting deletions: every one reaches a sandboxed
-plugin unless its handlers stay so slow that no room comes within the 5 s hook budget.
+follow one at a time, each waiting for room among a sandboxed plugin's waiting deletions, so they reach every
+sandboxed subscriber at the pace of the slowest one that keeps up. A plugin whose waiting deletions from the clear
+make no progress for 5 s (the hook budget) is skipped: the deletions that come meanwhile are refused for it at once,
+and the others go on at their own pace until one of its waiting deletions takes its turn again.
 Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. So does a restart while a cleared chat's deletions are still being delivered, for those not yet delivered.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on

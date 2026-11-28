@@ -66,7 +66,8 @@ export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persiste
  * room of the others; SANDBOX_MAX_QUEUED_HOOK_BYTES bounds what they hold. A wedged handler keeps its turn until the
  * turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past
  * either bound, one is refused with an error, which the bridge logs and shows in the plugin's health, unless its
- * emitter waits for room: the chat purge does, handing its deletions over one at a time as room is made.
+ * emitter waits for room: the chat purge does, handing its deletions over one at a time as room is made, unless the
+ * waiting ones took no turn for a whole budget (a wedged plugin, which then costs the purge one wait, not one per row).
  */
 export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
 
@@ -110,6 +111,8 @@ function pacedTally(event: string, waitForRoom?: boolean): string {
 interface PacedWaiting {
   count: number;
   bytes: number;
+  // When one of them last took its turn, or the first of them began waiting (see PluginWorkerHost.dispatchHook).
+  movedAt: number;
   // Oldest first; each lets its dispatch in and answers true when it fits (see PluginWorkerHost.dispatchHook).
   roomWaiters: Array<() => boolean>;
 }
@@ -257,7 +260,7 @@ export class PluginWorkerHost {
   private readonly pacedWaiting = new Map<string, PacedWaiting>(
     [...PACED_HOOK_EVENTS]
       .flatMap(event => [pacedTally(event), pacedTally(event, true)])
-      .map(tally => [tally, { count: 0, bytes: 0, roomWaiters: [] }]),
+      .map(tally => [tally, { count: 0, bytes: 0, movedAt: 0, roomWaiters: [] }]),
   );
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
@@ -371,8 +374,8 @@ export class PluginWorkerHost {
    * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); one past
    * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES of its tally (see pacedTally) waiting is refused, unless
    * it waits for room (waitForRoom): it is let in where a waiting one of its tally has its turn, or refused once its
-   * timeoutMs ran out. Its timeout runs from when it is dispatched and answers the caller, while the lane waits until
-   * the handler is done (see startTurn).
+   * timeoutMs ran out, or at once when none of them has taken its turn for that long. Its timeout runs from when it is
+   * dispatched and answers the caller, while the lane waits until the handler is done (see startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     const waiting = this.pacedWaiting.get(pacedTally(options.event, options.waitForRoom));
@@ -393,6 +396,7 @@ export class PluginWorkerHost {
     }
     const bytes = payload.length;
     const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
+      if (waiting.count === 0) waiting.movedAt = Date.now();
       waiting.count++;
       waiting.bytes += bytes;
       let endTurn!: () => void;
@@ -400,6 +404,7 @@ export class PluginWorkerHost {
       const dispatched = this.pacedHooks[lane].then(() => {
         waiting.count--;
         waiting.bytes -= bytes;
+        waiting.movedAt = Date.now();
         // The room this makes goes to those waiting for it, oldest first, each one that fits.
         waiting.roomWaiters = waiting.roomWaiters.filter(letIn => !letIn());
         // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
@@ -415,6 +420,13 @@ export class PluginWorkerHost {
     const full = pacedFull(waiting, bytes);
     if (full === undefined) return enqueue();
     if (!waitForRoom) return Promise.resolve({ continue: true, error: `hook dispatch refused: ${full}` });
+    // None of them took a turn in a whole budget: a wedged plugin, and a wait would only hold the emitter.
+    if (Date.now() - waiting.movedAt >= queued.timeoutMs) {
+      return Promise.resolve({
+        continue: true,
+        error: `hook dispatch refused: ${full} and none took its turn in ${queued.timeoutMs}ms`,
+      });
+    }
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== letIn);
