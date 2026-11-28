@@ -1,5 +1,9 @@
 import { SessionEngineEventWiring, SessionEngineWiringHost } from './session-engine-event-wiring';
-import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
+import type {
+  EngineEventCallbacks,
+  IncomingMessage,
+  IWhatsAppEngine,
+} from '../../engine/interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 
 describe('onMessage wiring', () => {
@@ -36,7 +40,7 @@ describe('onMessage wiring', () => {
 });
 
 describe('onInboundUnreadable wiring', () => {
-  const setup = (live: boolean) => {
+  const setup = (live: boolean, retired = false) => {
     const keepUnreadInbound = jest.fn();
     const isChangeKept = jest.fn((_sessionId: string, targetId: string) => targetId === 'M1');
     const keepStoredCopy = jest.fn();
@@ -44,8 +48,12 @@ describe('onInboundUnreadable wiring', () => {
     const keepStoredChange = jest.fn();
     const keepStoredWipe = jest.fn();
     const isStoredCopyKept = jest.fn((_sessionId: string, messageId: string) => messageId === 'M1');
+    const forgetRetired = jest.fn();
     const host = {
       isLiveEngine: () => live,
+      // The lifecycle retired the engine by a stop or the like, the account staying linked.
+      keepsRetired: () => retired,
+      forgetRetired,
       messages: {
         keepUnreadInbound,
         isChangeKept,
@@ -64,6 +72,7 @@ describe('onInboundUnreadable wiring', () => {
     );
     return {
       callbacks,
+      forgetRetired,
       keepUnreadInbound,
       isChangeKept,
       keepStoredCopy,
@@ -114,7 +123,7 @@ describe('onInboundUnreadable wiring', () => {
     expect(keepStoredWipe).toHaveBeenCalledWith('sess-1', { raw: '{}' });
   });
 
-  it('keeps a change of a stored copy the store refused with the projector, from a live engine only', () => {
+  it('keeps a change of a stored copy the store refused with the projector, not from an engine no longer live', () => {
     const kept = { messageId: 'M1', changeId: 'RV-1', raw: '{}', kind: 'blank' as const };
     const live = setup(true);
     const gone = setup(false);
@@ -133,5 +142,38 @@ describe('onInboundUnreadable wiring', () => {
 
     expect(keepStoredCopy).toHaveBeenCalledWith('sess-1', { messageId: 'M1', raw: '{}' });
     expect([callbacks.isStoredCopyKept?.('M1'), callbacks.isStoredCopyKept?.('M2')]).toEqual([true, false]);
+  });
+
+  /** What an engine hands on: a message it could not read, a copy and a change of a copy the store refused. */
+  const handOn = (callbacks: EngineEventCallbacks): void => {
+    callbacks.onInboundUnreadable?.({ messageId: 'ENV-A', raw: '{}', targetId: 'M1' });
+    callbacks.onStoredCopyRefused?.({ messageId: 'M1', raw: '{}' });
+    callbacks.onStoredChangeRefused?.({ messageId: 'M1', changeId: 'RV-1', raw: '{}', kind: 'blank' });
+  };
+
+  it('keeps what an engine no longer live hands on when the lifecycle retired it with the account linked', () => {
+    const { callbacks, keepUnreadInbound, keepStoredCopy, keepStoredChange } = setup(false, true);
+
+    handOn(callbacks);
+
+    expect(keepUnreadInbound).toHaveBeenCalledTimes(1);
+    expect(keepStoredCopy).toHaveBeenCalledTimes(1);
+    expect(keepStoredChange).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['live', true, false],
+    ['retired with the account linked', false, true],
+  ] as const)('keeps nothing an engine %s hands on once it cleared its account for an unlink', (_l, live, retired) => {
+    const { callbacks, forgetRetired, keepUnreadInbound, keepStoredCopy, keepStoredChange } = setup(live, retired);
+
+    callbacks.onStoredAccountCleared?.();
+    handOn(callbacks);
+
+    // The engines the lifecycle retired before go too.
+    expect(forgetRetired).toHaveBeenCalledWith('sess-1');
+    expect(keepUnreadInbound).not.toHaveBeenCalled();
+    expect(keepStoredCopy).not.toHaveBeenCalled();
+    expect(keepStoredChange).not.toHaveBeenCalled();
   });
 });

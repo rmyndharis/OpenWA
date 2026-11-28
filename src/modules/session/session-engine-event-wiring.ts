@@ -68,6 +68,15 @@ export interface SessionEngineWiringHost {
    * while this is already false. TRUE when no ownership service is wired (single process).
    */
   ownsSession(id: string): boolean;
+  /**
+   * True for an engine this node retired by a stop, a force-kill, a shutdown, a terminal close or a reconnect that
+   * replaced it, while it owned the session, as long as no delete, unlink or claim lost to a peer came since: those
+   * leave the account linked, so a store write it hands on once refused is still the session's, though the stop may
+   * have handed the claim back. False without it.
+   */
+  keepsRetired?(id: string, engine: IWhatsAppEngine): boolean;
+  /** An engine of the session cleared its unlinked account's stores: no engine retired before keeps for it any more. */
+  forgetRetired?(id: string): void;
   /** True when SessionOwnershipService is wired so DB-fenced side-effect gating applies. */
   hasOwnership?(): boolean;
   /** Confirms against the database that this node still holds a live claim on `id`. */
@@ -201,6 +210,14 @@ export class SessionEngineEventWiring {
      * automatic recovery path until an operator restarts it by hand.
      */
     const owns = (): boolean => (host.ownsSession ? host.ownsSession(id) : true);
+    // Set once this engine cleared its account's stores for an unlink: what it hands on after that is that account's.
+    let accountCleared = false;
+    // A store write the database refused, handed on to land once it answers: kept from the live engine while this node
+    // owns the session, and from one this node retired with the account still linked (see keepsRetired), whose claim a
+    // stop may have handed back. Not from one evicted for a refused rebind, torn down by an unlink or a logout, of a
+    // deleted session, or of a claim lost to a peer.
+    const keeps = (): boolean =>
+      !accountCleared && ((host.isLiveEngine(id, engine) && owns()) || host.keepsRetired?.(id, engine) === true);
     const persistStatus = (status: SessionStatus): void => {
       if (!host.ownsSession(id)) {
         this.logger.warn('Skipped an engine status write for a session this node no longer owns', {
@@ -380,20 +397,24 @@ export class SessionEngineEventWiring {
         host.messages.applyMessageEditQueued(id, message);
       },
       onInboundUnreadable: (kept): void => {
-        if (!host.isLiveEngine(id, engine) || !owns()) return;
+        if (!keeps()) return;
         host.messages.keepUnreadInbound(id, kept);
       },
       isChangeKept: (targetId): boolean => host.messages.isChangeKept(id, targetId),
       onStoredCopyRefused: (kept): void => {
-        if (!host.isLiveEngine(id, engine) || !owns()) return;
+        if (!keeps()) return;
         host.messages.keepStoredCopy(id, kept);
       },
       isStoredCopyKept: (messageId): boolean => host.messages.isStoredCopyKept(id, messageId),
-      onStoredAccountCleared: (): void => host.messages.forgetKeptInbound(id),
+      onStoredAccountCleared: (): void => {
+        accountCleared = true;
+        host.forgetRetired?.(id);
+        host.messages.forgetKeptInbound(id);
+      },
       // Not guarded either: the clear it keeps is of the session's own stores.
       onStoredAccountWipeRefused: (kept): void => host.messages.keepStoredWipe(id, kept),
       onStoredChangeRefused: (kept): void => {
-        if (!host.isLiveEngine(id, engine) || !owns()) return;
+        if (!keeps()) return;
         host.messages.keepStoredChange(id, kept);
       },
       onEventResponse: (event): void => {
