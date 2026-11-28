@@ -403,3 +403,37 @@ test('an RSVP whose answer was held for a kept change of its event is kept when 
     ],
   );
 });
+
+test('an RSVP whose answer the update already announced is not kept behind a change of its event kept since', async () => {
+  const { GOING, NOT_GOING } = lib.proto.Message.EventResponseMessage.EventResponseType;
+  const s = session();
+  s.answer();
+  // The library decrypts the answer while nothing of the event is kept: it is announced from the update.
+  const answered = rsvpFor('RSVP-2', NOT_GOING, 1_786_000_000_200);
+  s.events.handleMessagesUpdate([
+    {
+      key: EVENT_KEY,
+      update: {
+        eventResponses: [
+          {
+            eventResponseMessageKey: answered.key,
+            senderTimestampMs: 1_786_000_000_200,
+            response: { response: NOT_GOING, timestampMs: 1_786_000_000_200 },
+          },
+        ],
+      },
+    },
+  ]);
+  await s.until(() => s.landed.length === 1);
+  // A change of the event is kept (another answer the store could not read) before RSVP-2's own message is read.
+  s.kept.push({ raw: keptInboundRaw(lib, rsvpFor('RSVP-3', GOING, 1_786_000_000_300)), targetId: 'EVT1' });
+  s.events.handleMessagesUpsert({ messages: [answered], type: 'notify' });
+  await s.until(() => s.handled.includes('RSVP-2'));
+  for (const k of s.kept.slice(1)) await s.events.redeliverInbound(revivedInbound(lib, k.raw));
+
+  assert.deepEqual(
+    s.landed.map(l => [l.payload.responseMessageId, l.payload.response]),
+    [['RSVP-2', 'not_going']],
+  );
+  assert.equal(s.kept.length, 1);
+});

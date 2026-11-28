@@ -495,11 +495,12 @@ export class BaileysEvents {
   private readonly deletedForEveryone = new Set<string>();
 
   /**
-   * Ids of RSVPs whose answer the library decrypted while their event had a change kept: not announced from the update,
-   * their own message is kept when it arrives, to be read after the kept change (see keptBehind), even once that change
-   * left. Bounded as deletedForEveryone is: an entry goes when its message arrives.
+   * What became of the answer the library decrypted for an RSVP, by the RSVP's id, until its own message arrives: held
+   * while its event had a change kept (not announced from the update; the message is kept when it arrives, to be read
+   * after the kept change, see keptBehind, even once that change left), or announced (the message is not kept, even
+   * behind a change kept since, or the answer would go out twice). Bounded as deletedForEveryone is.
    */
-  private readonly heldResponses = new Set<string>();
+  private readonly decryptedResponses = new Map<string, 'held' | 'announced'>();
 
   /**
    * The latest edit of a message still being processed, by id, with the key it was sent under. The
@@ -756,7 +757,7 @@ export class BaileysEvents {
    * Whether an edit, reaction, poll vote or RSVP is kept behind a change of the same message the session keeps (see
    * keepUnreadInbound): applied now, it would be undone by the older one handed back after it (a vote or an RSVP
    * replaces the voter's last one). Handed back itself, it comes after that one, in the order both arrived in. `held`
-   * keeps one whose answer was held for such a change (see heldResponses), whatever the session keeps by now.
+   * keeps one whose answer was held for such a change (see decryptedResponses), whatever the session keeps by now.
    */
   private keptBehind(
     msg: WAMessage,
@@ -1229,9 +1230,11 @@ export class BaileysEvents {
               eventKey.id ?? undefined,
             );
           } else {
-            // Read after a kept change of its event, from this message (its decrypted answer was held, see
-            // handleMessagesUpdate).
-            this.keptBehind(msg, eventKey?.id, opts, !!msg.key.id && this.heldResponses.delete(msg.key.id));
+            // Read after a kept change of its event, from this message, unless the update announced its answer (see
+            // decryptedResponses).
+            const decrypted = msg.key.id ? this.decryptedResponses.get(msg.key.id) : undefined;
+            if (msg.key.id) this.decryptedResponses.delete(msg.key.id);
+            if (decrypted !== 'announced') this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
           }
         }
         this.host.logger.debug('Dropping a message that carries no content of its own', {
@@ -2422,17 +2425,17 @@ export class BaileysEvents {
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;
         this.host.getOnMessageAck()?.(u.key.id, status, chatId);
       }
-      // An RSVP of an event with a change kept is read after it, from its own message (see heldResponses).
+      // An RSVP of an event with a change kept is read after it, from its own message (see decryptedResponses).
       const held = !!u.key?.id && this.host.isChangeKept?.(u.key.id) === true;
       for (const rsvp of u.update?.eventResponses ?? []) {
         const responseId = rsvp.eventResponseMessageKey?.id;
-        if (held && responseId) {
-          this.heldResponses.add(responseId);
-          if (this.heldResponses.size > BaileysEvents.DELETED_FOR_EVERYONE_LIMIT) {
-            const [oldest] = this.heldResponses;
-            this.heldResponses.delete(oldest);
+        if (responseId) {
+          this.decryptedResponses.set(responseId, held ? 'held' : 'announced');
+          if (this.decryptedResponses.size > BaileysEvents.DELETED_FOR_EVERYONE_LIMIT) {
+            const [oldest] = this.decryptedResponses.keys();
+            this.decryptedResponses.delete(oldest);
           }
-          continue;
+          if (held) continue;
         }
         void this.emitEventResponse(u.key, rsvp).catch(err =>
           this.host.logger.warn('Failed to report an event response', {
