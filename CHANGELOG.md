@@ -86,15 +86,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages: keep the Baileys copy of a message received or sent while the database was down and write it once it answers; later edits, reactions, votes and RSVPs of the message were dropped as unreadable.
 - Messages: keep a delete or edit of a Baileys message copy refused while the database was down and apply it once it answers; a delete left the taken-back text in the copy, to quote, forward or resend.
 - Messages: keep a delivery or read ack the database refused and advance the message once it answers; the status stayed behind for good.
-- Baileys: keep a clear of an unlinked account's stored messages and chat states the database refused, and run it once it answers; the next account to link the session saw them.
-- Baileys: never give up a kept clear of an unlinked account for a full lane; a burst of received messages in the same outage dropped it.
-- Baileys: run a kept clear of an unlinked account once the database answers, with no engine on the node; it waited for the session's engine, which may never run there again.
-- Baileys: hide an unlinked account's stored rows from the start after a restart while its kept clear waits; they were readable until it ran.
-- Backups: leave out the stored messages and chat states an unlinked account left while its kept clear waits; a restore handed them to the next account.
+- Baileys: keep a clear of an unlinked account's stored messages and chat states the database refused, and run it once it answers, hiding those rows until then; the next account to link the session saw them.
+- Backups: leave out an unlinked account's stored messages and chat states while their clear is pending; a restore handed them to the next account.
 - Baileys: keep a chat's pin, mute, archive or deletion mark the database refused and write it once it answers unless a newer one landed; it was lost, and a deleted chat came back after a restart.
 - Messages: keep history messages the database refused and store them once it answers; they were lost and never synced again.
 - Chats: keep the removal of a cleared or deleted chat's stored messages the database refused and run it once it answers; they stayed in the API.
-- Statuses: give up a kept status with its media first once the recovery byte budget is spent; a burst of them pushed out kept messages and changes.
 - Baileys: keep the removal of a stored copy a conflicting delivery left, refused by the database, and run it once it answers; the copy judged the real message's changes.
 - Statuses: keep a received status, or its poster's delete, the database refused and apply it once it answers; the status was never stored, or a deleted one stayed listed until it expired.
 - Messages: keep the replace of a forward placeholder by its send's echo, refused by the database, and run it once it answers; the row stayed a forward with no content.
@@ -126,7 +122,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: an Escape pressed the moment a dialog or a hovered filter popover appears closes it, instead of being lost until its key handling was bound.
 - Sessions: when the status write for a ready, QR or terminal failure fails with a database error, the `session.authenticated` and `session.qr` notifications, their hooks, the ready follow-ups and the `session:error` hook still run while the node owns the session, instead of being dropped.
 - API: a request the database cannot serve, such as one PostgreSQL refuses a connection for, answers `503` instead of `500`.
-- Recovery: keep a write the database refused because its host did not resolve or could not be reached, instead of giving it up after three tries.
 - Integration: a redrive takes each delivery before it dispatches it, so neither the reconciler nor another redrive sends it again meanwhile; a take left unsettled by a stopped node or a failed database write is taken again after five minutes.
 - Integration and webhooks: a redrive that fails part way is audited with the deliveries it re-sent and the error; it left no audit row.
 - Messages: a keyed send that never reached the engine frees its `Idempotency-Key` when the database refused it, or once its request has stalled for ten minutes, so the retry sends it once instead of answering `409`.
