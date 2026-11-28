@@ -1171,7 +1171,8 @@ if [ -f "$BACKUP_DIR/database.sql" ]; then
         grep -qE '^DATABASE_HOST=(postgres|openwa-postgres)$' .env || {
             echo "External PostgreSQL: rollback INCOMPLETE, nothing after step 1 has been restored."
             echo "Load $BACKUP_DIR/database.sql by hand (11 - Runbook: Restore from Backup, step 3),"
-            echo "then run steps 2-6 of this script by hand without the PostgreSQL block."
+            echo "then run steps 2-6 of this script by hand without the PostgreSQL block,"
+            echo "moving the recovery journal aside as step 2 ends."
             exit 1
         }
         docker compose --profile postgres up -d postgres
@@ -1192,6 +1193,11 @@ fi
 rm -f ./data/main.sqlite-{wal,shm,journal}
 cp "$BACKUP_DIR/main.sqlite" ./data/
 [ -f "$BACKUP_DIR/.api-key" ] && cp "$BACKUP_DIR/.api-key" ./data/
+# What the stopped app kept to retry, in its recovery journal, belongs to the data store just replaced: move
+# it aside, as scripts/restore.sh does, so no later start replays it into the restored one; read it or delete
+# it. A RECOVERY_JOURNAL_PATH set in .env names another file: move that one instead.
+[ -s ./data/recovery-journal.jsonl ] &&
+    mv ./data/recovery-journal.jsonl "./data/recovery-journal.jsonl.pre-restore-$(date +%Y%m%d%H%M%S)"
 
 # 3. Restore auth sessions (SESSION_DATA_PATH + BAILEYS_AUTH_DIR)
 echo "📥 Restoring auth sessions..."
