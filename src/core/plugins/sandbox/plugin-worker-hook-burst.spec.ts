@@ -32,7 +32,8 @@ type DispatchResult = Awaited<ReturnType<PluginWorkerHost['dispatchHook']>>;
  * time, each waiting for room among the plugin's waiting ones. A sandboxed plugin that mirrors them through a
  * capability (an outside index, one call per message, as docs/27 shows) must see every one of them, though the host
  * runs at most SANDBOX_MAX_INFLIGHT_CAPS of its capability calls at once and keeps at most SANDBOX_MAX_QUEUED_HOOKS of
- * each event waiting. Each case runs the real hook manager into a real worker thread behind the host's real bounds.
+ * each event waiting, a purge's deletions counted apart. Each case runs the real hook manager into a real worker
+ * thread behind the host's real bounds.
  */
 describe('a sandboxed plugin mirroring every stored and removed message through a slow capability', () => {
   jest.setTimeout(60_000);

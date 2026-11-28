@@ -1296,18 +1296,24 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     });
 
-    /** p1 subscribed to message:deleted, every place busy, and as many waiting behind them as a plugin may have. */
-    const filled = async () => {
+    /**
+     * p1 subscribed to message:deleted, every place busy, and as many waiting behind them as a plugin may have: of a
+     * purge, or of an emitter that does not wait.
+     */
+    const filled = async (fromPurge: boolean) => {
       const harness = await createSandboxedHarness(false);
       const warn = jest
         .spyOn((harness.loader as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
         .mockImplementation(() => undefined);
       harness.channel.reply({ kind: 'hook-subscribe', event: 'message:deleted' });
       for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS + SANDBOX_PACED_HOOK_LANES; i++) {
-        await harness.hookManager.execute('message:deleted', deleted(`row-${i}`), {
-          sessionId: SESSION,
-          source: 'MessageSendService',
-        });
+        await harness.hookManager.execute(
+          'message:deleted',
+          deleted(`row-${i}`),
+          fromPurge
+            ? { sessionId: SESSION, source: 'SessionService', waitForRoom: true }
+            : { sessionId: SESSION, source: 'MessageSendService' },
+        );
       }
       expect(hookMessages(harness.channel)).toHaveLength(SANDBOX_PACED_HOOK_LANES);
       return { ...harness, warn };
@@ -1325,7 +1331,7 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
     };
 
     it('holds the purge until one of the waiting deletions has its turn, then answers', async () => {
-      const { hookManager, channel, warn } = await filled();
+      const { hookManager, channel, warn } = await filled(true);
       const purged = purge(hookManager);
       await flush();
       expect(purged.answered()).toBe(false);
@@ -1336,7 +1342,7 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
     });
 
     it('refuses the purge and records it like any refusal when no room comes within the hook budget', async () => {
-      const { hookManager, loader, warn } = await filled();
+      const { hookManager, loader, warn } = await filled(true);
       const purged = purge(hookManager);
       jest.advanceTimersByTime(4999);
       await flush();
@@ -1353,7 +1359,7 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
     });
 
     it('answers a deletion of any other emitter past the bound at once, and records its refusal', async () => {
-      const { hookManager, loader, warn } = await filled();
+      const { hookManager, loader, warn } = await filled(false);
 
       await expect(
         hookManager.execute('message:deleted', deleted('twin'), { sessionId: SESSION, source: 'MessageSendService' }),

@@ -54,9 +54,10 @@ from disk is user-installed and sandboxed.
   dispatched if it never does, so a slow handler delays the ones after it rather than losing them. Up to
   `SANDBOX_MAX_QUEUED_HOOKS` (10,000) of each event wait per plugin, the two counted apart, holding up to
   `SANDBOX_MAX_QUEUED_HOOK_BYTES` (64 MiB) of serialized rows each, inline media included; one past either bound
-  is refused and recorded as a hook error, though a single larger row still goes when none of its event is
-  waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time and waits for room past
-  the bounds instead, holding the chain up to the 5 s budget; past it that deletion is refused the same way.
+  is refused and recorded as a hook error, though a single larger row still goes when none of its kind is
+  waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time, counted apart from the
+  other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
+  holding the chain up to the 5 s budget; past it that deletion is refused the same way.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out
@@ -180,8 +181,8 @@ Built-in plugins were unaffected and still run in-process.
 | `SANDBOX_MAX_OLD_GEN_MB` (worker `maxOldGenerationSizeMb`) | 256     | per-plugin V8-heap cap; a heap OOM kills the worker, not the host (native/Buffer memory is outside it, see the memory-kind boundary above) |
 | `SANDBOX_HOOK_TIMEOUT_MS`                                  | 5000 ms | budget before a sandboxed hook handler is skipped                                                                                          |
 | `SANDBOX_PACED_HOOK_LANES`                                 | 16      | `message:persisted` and `message:deleted` dispatches one plugin runs at once, half of `SANDBOX_MAX_INFLIGHT_CAPS`; per message in order    |
-| `SANDBOX_MAX_QUEUED_HOOKS`                                 | 10000   | `message:persisted` or `message:deleted` dispatches one plugin may have waiting, counted apart; past it one is refused (a purge waits)     |
-| `SANDBOX_MAX_QUEUED_HOOK_BYTES`                            | 64 MiB  | serialized bytes of each event's waiting dispatches (inline media included); one past it is refused unless none of its event waits         |
+| `SANDBOX_MAX_QUEUED_HOOKS`                                 | 10000   | waiting `message:persisted`, `message:deleted` or a purge's deletions per plugin, counted apart; past it one is refused (a purge waits)    |
+| `SANDBOX_MAX_QUEUED_HOOK_BYTES`                            | 64 MiB  | serialized bytes of each count's waiting dispatches (inline media included); one past it is refused unless none of its count waits         |
 
 All are hardcoded constants (`SANDBOX_MAX_OLD_GEN_MB` in `plugin-loader.service.ts`, `SANDBOX_HOOK_TIMEOUT_MS`
 in `plugin-sandbox-bridge.ts`, `SANDBOX_PACED_HOOK_LANES`, `SANDBOX_MAX_QUEUED_HOOKS` and

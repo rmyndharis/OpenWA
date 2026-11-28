@@ -325,8 +325,9 @@ ctx interface is planned; for now the search contract types above are the stable
   hook budget, or 120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler
   that makes more than two capability calls at once can still meet that bound, and the calls past it are refused.
   Past 10,000 `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is
-  refused, and the same holds for `message:deleted`, counted apart; a chat clear or delete waits for room
-  instead, up to the 5 s hook budget (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
+  refused, and the same holds for `message:deleted`, counted apart; a chat clear or delete has a count of its
+  own, so it never takes the room of other deletions, and waits for room instead, up to the 5 s hook budget (see
+  [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 
