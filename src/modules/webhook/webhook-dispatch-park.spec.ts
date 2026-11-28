@@ -71,6 +71,8 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
   // 'on': every statement fails; 'writes': the database reads but refuses every write.
   // 'outbox writes': the database answers everything but a write of the outbox table.
   let outage: 'off' | 'on' | 'writes' | 'outbox writes';
+  // The statements refused since a test last cleared it.
+  let refusals: number;
   let retryDelay: number;
   let retentionHours: number;
 
@@ -80,6 +82,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
     mockFetch.mockReset();
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
     outage = 'off';
+    refusals = 0;
     retryDelay = 50;
     retentionHours = 0;
     owns = true;
@@ -103,6 +106,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       const write = !/^\s*SELECT/i.test(String(args[0]));
       const outboxWrite = write && String(args[0]).includes('webhook_outbox_events');
       if (outage === 'on' || (outage === 'writes' && write) || (outage === 'outbox writes' && outboxWrite)) {
+        refusals++;
         return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
       }
       return realQuery.apply(this, args);
@@ -1504,6 +1508,39 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
         expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'change edit', 'change blank']);
         expect(projector.isChangeKept(sessionId, 'E-1')).toBe(false);
+      });
+
+      it('stores a row and writes the copy kept before it once the database answers, after passes it refused', async () => {
+        const second = {
+          id: 'E-2',
+          chatId: CHAT,
+          from: CHAT,
+          to: '628222@c.us',
+          fromMe: false,
+          type: 'text',
+          body: 'second text',
+          timestamp: 1_700_000_000,
+        } as IncomingMessage;
+        outage = 'writes';
+        projector.keepStoredCopy(sessionId, { messageId: 'E-2', raw: copyOf('E-2') });
+        await projector.handleInboundMessage(sessionId, engine, second)?.settled;
+        // Its announcement goes out live, its outbox row refused: done with before the passes are counted.
+        await waitUntil(() => mockFetch.mock.calls.length === 1);
+        expect(projector.isStoredCopyKept(sessionId, 'E-2')).toBe(true);
+        expect(projector.recoveryQueue().get('receive', `${sessionId}:E-2`)).toBeDefined();
+        // The copy comes first and waits for its row: each pass ends at the row, the first statement refused.
+        for (let pass = 0; pass < 2; pass++) {
+          refusals = 0;
+          await projector.retryParkedChanges();
+          expect(refusals).toBe(1);
+        }
+
+        await recover();
+        await recover();
+
+        const row = await ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: 'E-2' });
+        expect([row.type, row.body]).toEqual(['text', 'second text']);
+        expect(calls).toEqual([`copy ${copyOf('E-2')}`]);
       });
 
       it('names a lost delete of a copy in its log, as a deleted text may survive in the copy', async () => {

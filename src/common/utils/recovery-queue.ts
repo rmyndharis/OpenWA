@@ -39,7 +39,10 @@ export interface RecoveryRecord {
   pinned?(): boolean;
   /** A step that must run for every record before any record's retry (the outbox steps of message changes). */
   prepare?(): Promise<void>;
-  /** One more try: resolves true once nothing is left of the record, and throws when the database fails. */
+  /**
+   * One more try: resolves true once nothing is left of the record, and throws when the database fails, never resolving
+   * false for a statement it refused (a pass while failing goes on past a record that does not settle).
+   */
   retry(): Promise<boolean>;
   /** The record was given up on: it logs what is lost. */
   lost(reason: RecoveryLoss): void;
@@ -137,10 +140,11 @@ export function isDatabaseUnavailable(error: unknown): boolean {
 /**
  * Retries what the database refused, one unref'd timer while anything is kept. A pass runs every record's
  * `prepare` first, then every `retry`, lanes in order and records oldest first. An error that says the database
- * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries one
- * record, and the first that settles resets the wait and lets the pass drain the rest. Any other error counts against
- * its record alone, which is given up on after {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will
- * never take cannot hold back the others.
+ * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries the
+ * records in order until one settles, which resets the wait and lets the pass drain the rest, and the first refusal
+ * still ends it. A record that does not settle (one that waits for another) does not end it, so a record waiting first
+ * cannot hold back the one it waits for. Any other error counts against its record alone, which is given up on after
+ * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others.
  */
 export class RecoveryQueue {
   // Per lane, in the order the records were first kept: one kept again under its key keeps its place, so the first is
@@ -356,9 +360,17 @@ export class RecoveryQueue {
     this.evictAged();
     try {
       if (this.failing && !final) {
-        const [first] = this.entries(lanes);
-        if (first && (await this.step(first, true))) this.recovered();
-        else return;
+        // One that does not settle asked the database nothing it refused (a refusal throws): it waits for another
+        // record, its row say, which may come later in the queue, so the next is tried.
+        let settled = false;
+        for (const entry of this.entries(lanes)) {
+          if (this.kept(...entry) && (await this.step(entry, true))) {
+            settled = true;
+            break;
+          }
+        }
+        if (!settled) return;
+        this.recovered();
       }
       // The outbox steps of every lane still kept go first, also in a pass that tries only some lanes.
       const prepared = [...new Set([...lanes, ...this.live()])];

@@ -99,7 +99,7 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['retry a']);
   });
 
-  it('backs off while the database fails, probes one record a pass, and drains every record once it answers', async () => {
+  it('backs off while the database fails, ends each pass at the record it refuses, and drains every record once it answers', async () => {
     const queue = new RecoveryQueue(options());
     let available = false;
     const flaky = (name: string) => () => {
@@ -120,6 +120,37 @@ describe('RecoveryQueue', () => {
     await jest.advanceTimersByTimeAsync(8000);
 
     expect(log).toEqual(['retry a', 'retry a', 'retry a', 'retry a', 'retry a', 'retry b']);
+    expect(queue.size).toBe(0);
+  });
+
+  it('goes on past a record that waits while the database fails, so one waiting first holds nothing back', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    let waiting = true;
+    const flaky = (name: string) => () => {
+      log.push(`retry ${name}`);
+      return available ? Promise.resolve(true) : Promise.reject(down());
+    };
+    // A copy that waits for its row, say: it settles nothing and asks the database nothing.
+    const first = () => (log.push('retry first'), Promise.resolve(!waiting));
+    queue.park('first', record('first', 'receive', { retry: first }));
+    queue.park('a', record('a', 'change', { retry: flaky('a') }));
+    queue.park('b', record('b', 'change', { retry: flaky('b') }));
+
+    await queue.flush();
+    expect(log).toEqual(['retry first', 'retry a']);
+    // While failing, the pass still ends at the first record the database refuses.
+    log.length = 0;
+    await queue.flush();
+    expect(log).toEqual(['retry first', 'retry a']);
+    available = true;
+    log.length = 0;
+    await queue.flush();
+
+    expect(log).toEqual(['retry first', 'retry a', 'retry first', 'retry b']);
+    expect(queue.size).toBe(1);
+    waiting = false;
+    await queue.flush();
     expect(queue.size).toBe(0);
   });
 
