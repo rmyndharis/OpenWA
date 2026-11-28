@@ -9,6 +9,7 @@ import { AuditService } from '../../audit/audit.service';
 import {
   CAPABILITIES_KEY,
   CAPABILITY_AGNOSTIC_KEY,
+  CHAT_QUOTED_ALLOWED_KEY,
   PUBLIC_KEY,
   REQUIRED_ROLE_KEY,
   UNRESTRICTED_KEY,
@@ -36,13 +37,14 @@ function createMockApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
   };
 }
 
-function createMockContext(): ExecutionContext {
+function createMockContext(body?: unknown): ExecutionContext {
   const request = {
     headers: { 'x-api-key': 'k' },
     params: {},
     ip: '127.0.0.1',
     socket: { remoteAddress: '127.0.0.1' },
     query: {},
+    body,
   };
   return {
     switchToHttp: () => ({ getRequest: () => request }),
@@ -57,10 +59,10 @@ describe('ApiKeyGuard blocked capabilities', () => {
   let metadata: Record<string, unknown>;
 
   /** Reflector metadata is read by key, so every test states only the marks it cares about. */
-  const authorize = async (apiKey: ApiKey, marks: Record<string, unknown>) => {
+  const authorize = async (apiKey: ApiKey, marks: Record<string, unknown>, body?: unknown) => {
     metadata = { [PUBLIC_KEY]: false, ...marks };
     (authService.validateApiKey as jest.Mock).mockResolvedValue(apiKey);
-    return guard.canActivate(createMockContext());
+    return guard.canActivate(createMockContext(body));
   };
 
   beforeEach(() => {
@@ -114,6 +116,33 @@ describe('ApiKeyGuard blocked capabilities', () => {
     const key = createMockApiKey({ deniedPermissions: Object.values(ApiKeyCapability) });
 
     await expect(authorize(key, {})).rejects.toThrow('Capability-restricted API keys are not permitted on this route');
+  });
+
+  describe('a send that quotes a stored message', () => {
+    // A quote copies the stored message into the chat the send names, as a forward does.
+    const send = { [CAPABILITIES_KEY]: [ApiKeyCapability.MESSAGES_SEND] };
+    const quoting = { chatId: '628111@c.us', text: 'x', quotedMessageId: 'M1' };
+    const readBlocked = () => createMockApiKey({ deniedPermissions: [ApiKeyCapability.MESSAGES_READ] });
+
+    it('is refused to a key blocked from messages:read', async () => {
+      await expect(authorize(readBlocked(), send, quoting)).rejects.toThrow(
+        new ForbiddenException('API key is blocked from this capability (messages:read)'),
+      );
+    });
+
+    it('is not needed for the same send without a quote', async () => {
+      await expect(authorize(readBlocked(), send, { chatId: '628111@c.us', text: 'x' })).resolves.toBe(true);
+    });
+
+    it('is admitted on the reply route, which binds the quote to the chat it sends into', async () => {
+      await expect(authorize(readBlocked(), { ...send, [CHAT_QUOTED_ALLOWED_KEY]: true }, quoting)).resolves.toBe(true);
+    });
+
+    it('is admitted for a key that does not block messages:read', async () => {
+      const key = createMockApiKey({ deniedPermissions: [ApiKeyCapability.MESSAGES_DELETE] });
+
+      await expect(authorize(key, send, quoting)).resolves.toBe(true);
+    });
   });
 
   it('allows an explicitly capability-agnostic self-check', async () => {

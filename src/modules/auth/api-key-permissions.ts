@@ -13,7 +13,10 @@ import type { ApiKey } from './entities/api-key.entity';
  * blocking `messages:send` on an ADMIN key only removes the send routes.
  */
 export enum ApiKeyCapability {
-  /** Read stored messages: history, chat history, reactions, receipts, media downloads, batch status, and forwarding one. */
+  /**
+   * Read stored messages: history, chat history, reactions, receipts, media downloads, batch status, and forwarding or
+   * quoting one. A reply's quote is not a read: it resolves inside the chat the reply goes to.
+   */
   MESSAGES_READ = 'messages:read',
   /** Send messages: text, media, template, location, contact, sticker, poll, reply, forward, react, bulk, product, typing, presence. */
   MESSAGES_SEND = 'messages:send',

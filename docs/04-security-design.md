@@ -152,7 +152,9 @@ dashboard browser-session endpoints) bypass that classification.
 | API keys     | `apikeys:manage`                                                                                               | Key lifecycle (create/list/get/update/revoke/delete)                                                                                                                                                      |
 
 A route that touches more than one surface lists every capability (forwarding needs `messages:send`
-and `messages:read`, since it hands a stored message to another chat), and blocking **any** of them
+and `messages:read`, since it hands a stored message to another chat; so does a send that names a
+`quotedMessageId`, which copies the quoted message into the chat it sends to, except a reply, whose
+quote resolves inside that chat), and blocking **any** of them
 refuses it — the safe direction, since the operator blocked a capability for the data it reaches.
 The role is still checked first: blocking nothing cannot lift a `viewer` key above its role, and
 blocking `messages:send` on an `admin` key only removes the send routes. A stored list holding a name
