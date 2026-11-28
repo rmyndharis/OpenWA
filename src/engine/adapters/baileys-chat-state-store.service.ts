@@ -173,8 +173,8 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   private writeSeq = 0;
   /**
    * Per session: its writes queued or running, a count bumped like {@link writeSeq} by its own writes
-   * only, so a refresh is not held up by another session's traffic, and the generation
-   * {@link clearSession} bumps, so a write queued before an unlink cannot re-create a row after it.
+   * only, so a refresh is not held up by another session's traffic, and the generation the live
+   * unlink's {@link clearSession} bumps, so a write queued before it cannot re-create a row after it.
    */
   private readonly sessionWrites = new Map<string, SessionWrites>();
   private warnedEviction = false;
@@ -585,14 +585,15 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   /**
    * Fences the session's writes first: one queued before the unlink skips its write, and the delete
    * waits for any already writing, so none can land after it and hand the old account's chat to the
-   * next one.
+   * next one. The clear of an unlinked account kept for later (`before`) fences nothing: the writes it
+   * meets are the next account's.
    */
   async clearSession(sessionId: string, before?: Date): Promise<void> {
     // An unlink (`before`) hides the rows it deletes until the delete lands, which a database that refused it runs
     // again later: rows the next account writes meanwhile stay, and it is handed none of the old ones.
     if (before) this.hideUpTo(sessionId, before);
     const writes = this.writesOf(sessionId);
-    writes.generation++;
+    if (!before) writes.generation++;
     await Promise.allSettled([...writes.pending]);
     // Whole once every row went: then the empty cache still holds all of them, and a miss needs no query.
     let whole = false;
