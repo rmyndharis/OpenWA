@@ -499,7 +499,8 @@
       "preparing": "QR 코드를 준비하는 중...",
       "showQr": "QR 표시",
       "loading": "로딩 중...",
-      "scanToConnect": "QR 코드를 스캔해 연결하세요"
+      "scanToConnect": "QR 코드를 스캔해 연결하세요",
+      "refused": "QR 코드를 사용할 수 없음"
     },
     "details": {
       "title": "세션 상세 정보",

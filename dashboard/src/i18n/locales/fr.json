@@ -504,7 +504,8 @@
       "preparing": "Préparation du code QR...",
       "showQr": "Afficher le QR",
       "loading": "Chargement...",
-      "scanToConnect": "Scannez le code QR pour vous connecter"
+      "scanToConnect": "Scannez le code QR pour vous connecter",
+      "refused": "Code QR indisponible"
     },
     "details": {
       "title": "Détails de la session",

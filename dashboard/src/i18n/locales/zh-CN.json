@@ -499,7 +499,8 @@
       "preparing": "正在准备 QR 码...",
       "showQr": "显示 QR",
       "loading": "正在加载...",
-      "scanToConnect": "扫描 QR 码以连接"
+      "scanToConnect": "扫描 QR 码以连接",
+      "refused": "QR 码不可用"
     },
     "details": {
       "title": "会话详情",

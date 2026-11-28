@@ -504,7 +504,8 @@
       "preparing": "Menyiapkan kode QR...",
       "showQr": "Tampilkan QR",
       "loading": "Memuat...",
-      "scanToConnect": "Pindai kode QR untuk terhubung"
+      "scanToConnect": "Pindai kode QR untuk terhubung",
+      "refused": "Kode QR Tidak Tersedia"
     },
     "details": {
       "title": "Detail Sesi",

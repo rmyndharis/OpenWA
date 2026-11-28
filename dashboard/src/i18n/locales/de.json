@@ -499,7 +499,8 @@
       "preparing": "QR-Code wird vorbereitet...",
       "showQr": "QR-Code anzeigen",
       "loading": "Wird geladen...",
-      "scanToConnect": "QR-Code scannen, um die Verbindung herzustellen"
+      "scanToConnect": "QR-Code scannen, um die Verbindung herzustellen",
+      "refused": "QR-Code nicht verfügbar"
     },
     "details": {
       "title": "Sitzungsdetails",

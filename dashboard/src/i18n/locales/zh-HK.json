@@ -499,7 +499,8 @@
       "preparing": "正在準備 QR 碼...",
       "showQr": "顯示 QR",
       "loading": "正在載入...",
-      "scanToConnect": "掃描 QR 碼以連線"
+      "scanToConnect": "掃描 QR 碼以連線",
+      "refused": "QR 碼無法使用"
     },
     "details": {
       "title": "工作階段詳情",

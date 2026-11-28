@@ -520,7 +520,8 @@
       "preparing": "جارٍ تحضير رمز QR...",
       "showQr": "عرض رمز QR",
       "loading": "جارٍ التحميل...",
-      "scanToConnect": "امسح رمز QR للاتصال"
+      "scanToConnect": "امسح رمز QR للاتصال",
+      "refused": "رمز QR غير متاح"
     },
     "details": {
       "title": "تفاصيل الجلسة",

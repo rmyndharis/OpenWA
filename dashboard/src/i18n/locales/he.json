@@ -510,7 +510,8 @@
       "preparing": "מכין קוד QR...",
       "showQr": "הצגת QR",
       "loading": "טוען...",
-      "scanToConnect": "יש לסרוק את ה-QR כדי להתחבר"
+      "scanToConnect": "יש לסרוק את ה-QR כדי להתחבר",
+      "refused": "קוד ה-QR אינו זמין"
     },
     "details": {
       "title": "פרטי Session",

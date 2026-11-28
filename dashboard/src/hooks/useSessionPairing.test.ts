@@ -203,6 +203,64 @@ test('a session that became ready closes the modal without a request', async () 
   assert.equal(outcome.qrData, null);
 });
 
+// A QR read refused with 403 (a key blocked from sessions:pair, or one whose blocklist the gateway can no longer read)
+// is final, while the session read beside it still answers. Asked again every 5 s, each refusal would be audited as a
+// failed authentication, and the modal would spin with no reason given.
+const refusal = Object.assign(new Error('API key is blocked from this capability (sessions:pair)'), { status: 403 });
+
+function renderRefusedQr(getQR: () => Promise<unknown>) {
+  const api = sessionApi as unknown as { getQR: () => Promise<unknown>; get: () => Promise<Session> };
+  mock.restoreAll();
+  mock.timers.reset();
+  const getQrCalls = mock.method(api, 'getQR', getQR);
+  mock.method(api, 'get', () => Promise.resolve(session));
+  mock.timers.enable({ apis: ['setInterval'] });
+  const refused: string[] = [];
+  const sessions = [session];
+  const hook = rtl.renderHook(() =>
+    useSessionPairing({
+      sessions,
+      sessionsRef: { current: sessions },
+      reloadSessions: async () => sessions,
+      onQrRefused: message => refused.push(message),
+    }),
+  );
+  const tick = () =>
+    rtl.act(async () => {
+      mock.timers.tick(5000);
+      await new Promise(resolve => setImmediate(resolve));
+    });
+  return { ...hook, getQrCalls, refused, tick };
+}
+
+test('a QR read refused with 403 when the modal opens closes it and hands on the gateway reason', async () => {
+  const { result, getQrCalls, refused, tick } = renderRefusedQr(() => Promise.reject(refusal));
+  await rtl.act(async () => {
+    await result.current.handleShowQR('s1');
+  });
+  assert.equal(result.current.qrData, null, 'the modal stayed open');
+  assert.deepEqual(refused, [refusal.message]);
+  await tick();
+  assert.equal(getQrCalls.mock.callCount(), 1, 'the refused code was asked for again');
+});
+
+test('a QR poll refused with 403 stops polling, closes the modal and hands on the gateway reason', async () => {
+  let reads = 0;
+  const { result, getQrCalls, refused, tick } = renderRefusedQr(() =>
+    ++reads === 1 ? Promise.resolve({ qrCode: 'FIRST', status: 'qr_ready' }) : Promise.reject(refusal),
+  );
+  await rtl.act(async () => {
+    await result.current.handleShowQR('s1');
+  });
+  assert.equal(result.current.qrData?.qrCode, 'FIRST');
+  await tick();
+  assert.equal(result.current.qrData, null, 'the modal stayed open');
+  assert.deepEqual(refused, [refusal.message]);
+  await tick();
+  await tick();
+  assert.equal(getQrCalls.mock.callCount(), 2, 'the refused code was asked for again');
+});
+
 interface QrReplyPlan {
   path: string;
   answer: Response | Promise<Response>;

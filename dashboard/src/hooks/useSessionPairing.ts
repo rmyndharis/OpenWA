@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next';
 import { sessionApi, type Session } from '../services/api';
 import { isValidPairingPhone } from '../utils/sessionForm';
 
+const isRefusal = (error: unknown) => (error as { status?: number } | null)?.status === 403;
+
 export interface QrData {
   sessionId: string;
   sessionName: string;
@@ -14,6 +16,8 @@ export interface UseSessionPairingArgs {
   sessions: Session[];
   sessionsRef: RefObject<Session[]>;
   reloadSessions: () => Promise<Session[]>;
+  /** Given the gateway's reason when it refuses a QR read with 403; the modal has closed. Keep it stable. */
+  onQrRefused?: (message: string) => void;
 }
 
 export interface SessionPairing {
@@ -46,7 +50,12 @@ export interface SessionPairing {
  * (held by the page's stop/force-kill/unlink handlers), rotating its identity for a reason none of
  * those callers care about.
  */
-export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: UseSessionPairingArgs): SessionPairing {
+export function useSessionPairing({
+  sessions,
+  sessionsRef,
+  reloadSessions,
+  onQrRefused,
+}: UseSessionPairingArgs): SessionPairing {
   const { t } = useTranslation();
   const [qrData, setQrData] = useState<QrData | null>(null);
   const [pairingMode, setPairingMode] = useState(false);
@@ -74,6 +83,18 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
       pairingGen.current += 1;
     },
     [],
+  );
+
+  // A QR read refused with 403 (a key blocked from sessions:pair, or one whose blocklist the gateway cannot read) is
+  // final while the session read beside it still answers: asked again every 5 s, each refusal would be audited as a
+  // failed authentication while the modal spun with no reason given. The modal closes and the reason is handed on.
+  const refuseQr = useCallback(
+    (sessionId: string, error: unknown) => {
+      qrVisit.current = { sessionId: null, requested: 0, applied: 0 };
+      setQrData(cur => (cur?.sessionId === sessionId ? null : cur));
+      onQrRefused?.(error instanceof Error && error.message ? error.message : t('common.errorGeneric'));
+    },
+    [onQrRefused, t],
   );
 
   const fetchQR = useCallback(
@@ -132,8 +153,12 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
         visit.applied = request;
         setQrData(cur => (cur?.sessionId === sessionId ? { ...cur, qrCode: qr.qrCode } : cur));
         if (qr.status === 'ready') close();
-      } catch {
+      } catch (error) {
         if (!isCurrent()) return;
+        if (isRefusal(error)) {
+          refuseQr(sessionId, error);
+          return;
+        }
         // Keep qrData alive so the polling interval keeps retrying until the QR is ready. Only stop polling if the
         // session itself has failed.
         const updated = await readSession();
@@ -142,7 +167,7 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
         if (!stillStarting(updated)) close();
       }
     },
-    [reloadSessions, sessionsRef],
+    [reloadSessions, sessionsRef, refuseQr],
   );
 
   useEffect(() => {
@@ -229,6 +254,10 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
         visit.applied = request;
         setQrData(cur => (cur?.sessionId === id ? { ...cur, qrCode: qr.qrCode } : cur));
       } catch (err) {
+        if (isRefusal(err)) {
+          if (qrVisit.current === visit && request >= visit.applied) refuseQr(id, err);
+          return;
+        }
         console.error('Failed to get QR:', err);
         // Do not clear qrData here — keep the loading modal open so the
         // polling interval (every 5 s) retries until the QR becomes available.

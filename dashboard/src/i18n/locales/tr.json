@@ -504,7 +504,8 @@
       "preparing": "QR kodu hazırlanıyor...",
       "showQr": "QR Göster",
       "loading": "Yükleniyor...",
-      "scanToConnect": "Bağlanmak için QR kodunu tarayın"
+      "scanToConnect": "Bağlanmak için QR kodunu tarayın",
+      "refused": "QR Kodu Kullanılamıyor"
     },
     "details": {
       "title": "Oturum Detayları",
