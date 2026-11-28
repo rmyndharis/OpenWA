@@ -94,6 +94,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   private readonly events: BaileysEvents;
   private readonly lifecycle: BaileysLifecycle;
   private callbacks: EngineEventCallbacks = {};
+  // How many times the account was unlinked and its stored state cleared (see onStoredAccountCleared).
+  private accountClears = 0;
   /** Connection-lifecycle state is owned by the lifecycle delegate; these accessors alias it by
    *  reference so delegate host closures (and an unmodified spec poking `adapter.sock` via a cast)
    *  keep working byte-identically — the liveCalls precedent below. */
@@ -180,14 +182,15 @@ export class BaileysAdapter implements IWhatsAppEngine {
         accept?: Parameters<BaileysSessionStore['recordMessageEdit']>[4],
       ) => this.sessionStore.recordMessageEdit(chatId, messageId, text, type, accept),
       // A copy the database could not take is kept to be written once it answers (see restoreStoredCopy): a later edit,
-      // reaction, vote or RSVP of the message is read with the secret it holds. Not one an unlink fenced while it was
-      // written: the session dropped what it kept for that account before the unlink's clear waited for this write.
+      // reaction, vote or RSVP of the message is read with the secret it holds. Not one an unlink overtook while it was
+      // written: the session dropped what it kept for that account before the unlink's clear waited for this write. A
+      // stop or a replaced connection unlinks nothing, so a copy refused across one is still kept.
       putStoredMessage: msg => {
-        const generation = this.events.getStoredWriteGeneration();
+        const clears = this.accountClears;
         return this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
           const lib = this.lifecycle.loadedLib;
           const callback = this.callbacks.onStoredCopyRefused;
-          const current = generation === this.events.getStoredWriteGeneration();
+          const current = clears === this.accountClears;
           if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
             callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg) });
           }
@@ -239,7 +242,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
-      onStoredAccountCleared: () => this.callbacks.onStoredAccountCleared?.(),
+      onStoredAccountCleared: () => {
+        this.accountClears++;
+        this.callbacks.onStoredAccountCleared?.();
+      },
       onStoredAccountWipeRefused: before =>
         this.callbacks.onStoredAccountWipeRefused?.({ raw: JSON.stringify({ before: before.toISOString() }) }),
       keepStoredChange: (messageId, changeId, change) =>

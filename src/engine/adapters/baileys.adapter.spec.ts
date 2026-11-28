@@ -638,6 +638,40 @@ describe('BaileysAdapter lifecycle & status', () => {
     }
   });
 
+  it('on a plain disconnect: still keeps a copy the database refused while the socket was torn down', async () => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    const onStoredCopyRefused = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize(noopCallbacks({ onMessage: jest.fn(), onStoredCopyRefused }));
+    fakeSock.fire('connection.update', { connection: 'open' });
+    let refuse!: (error: Error) => void;
+    let put!: Promise<void>;
+    const writing = new Promise<void>(reached =>
+      fakeStore.put.mockImplementationOnce(() => {
+        reached();
+        return (put = new Promise<void>((_resolve, reject) => (refuse = reject)));
+      }),
+    );
+    fakeSock.fire('messages.upsert', {
+      type: 'notify',
+      messages: [
+        {
+          key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' },
+          message: { conversation: 'text of the linked account' },
+          messageTimestamp: 1700000000,
+        },
+      ],
+    });
+    await writing;
+
+    // A stop is no unlink: the account stays linked, and its copy is written once the database answers.
+    await adapter.disconnect();
+    refuse(Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }));
+    await put.catch(() => undefined);
+
+    expect(onStoredCopyRefused.mock.calls).toEqual([[expect.objectContaining({ messageId: 'M1' })]]);
+  });
+
   it('on a logged-out close: keeps a clear of the stored messages the database refused, up to the unlink', async () => {
     const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
     try {
