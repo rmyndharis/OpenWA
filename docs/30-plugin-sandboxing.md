@@ -58,10 +58,11 @@ from disk is user-installed and sandboxed.
   is refused and recorded as a hook error, though a single larger row still goes when none of its kind is
   waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time, counted apart from the
   other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
-  holding the chain while the plugin keeps starting handlers, so a cleared chat's deletions reach every sandboxed
-  subscriber at the pace of the slowest one that keeps up. A plugin that starts no `message:persisted` or
-  `message:deleted` handler for 5 s is skipped: the deletion waiting then is refused and recorded the same way, and
-  each further one at once, until it starts one again.
+  holding the chain while the plugin's handlers keep returning, so a cleared chat's deletions reach every sandboxed
+  subscriber at the pace of the slowest one that keeps up. A plugin whose `message:persisted` and `message:deleted`
+  handlers return nothing for 5 s, counted from its first event when it was idle, is skipped: the deletion waiting
+  then is refused and recorded the same way, and each further one at once, until one of them returns. A handler
+  that runs past the 5 s budget on every event therefore has its plugin skipped at the start of a clear.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

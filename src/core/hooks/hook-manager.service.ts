@@ -180,7 +180,8 @@ export interface HookExecuteOptions<T> {
   failClosed?: boolean;
   /**
    * Wait for room among a sandboxed plugin's waiting dispatches like this one, instead of having it refused past their
-   * bounds, for as long as the plugin keeps starting handlers: one that starts none for its hook budget refuses it.
+   * bounds, for as long as the plugin's handlers keep returning: one whose handlers return nothing for its hook budget
+   * refuses it.
    * Only for an emitter that awaits each call before the next (the chat purge): the wait holds the chain.
    */
   waitForRoom?: boolean;

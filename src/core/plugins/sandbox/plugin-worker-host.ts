@@ -67,8 +67,8 @@ export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persiste
  * turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past
  * either bound, one is refused with an error, which the bridge logs and shows in the plugin's health, unless its
  * emitter waits for room: the chat purge does, handing its deletions over one at a time as room is made, and waits on
- * while the plugin keeps taking turns; one that took no turn at all for a whole budget is wedged, and costs the purge
- * one wait, not one per row.
+ * while the plugin's handlers keep returning (see PluginWorkerHost.pacedMovedAt); one whose handlers returned nothing
+ * for a whole budget is wedged, and costs the purge one wait, not one per row.
  */
 export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
 
@@ -220,6 +220,8 @@ export class PluginWorkerHost {
     {
       resolve: (result: { continue: boolean; data?: unknown; error?: string }) => void;
       timer: ReturnType<typeof setTimeout>;
+      // A paced dispatch: its result, on time or late, is the plugin moving (see pacedMovedAt).
+      paced?: boolean;
     }
   >();
   private readonly webhookPending = new Map<
@@ -261,8 +263,10 @@ export class PluginWorkerHost {
       .flatMap(event => [pacedTally(event), pacedTally(event, true)])
       .map(tally => [tally, { count: 0, bytes: 0, roomWaiters: [] }]),
   );
-  // When a paced dispatch of this plugin, of either event or tally, last took its turn: whether the plugin is moving.
-  private pacedTurnAt = 0;
+  // When a result of a paced dispatch, of either event or tally, last came back from the worker, and when the host's
+  // current stretch of paced work began (see pacedMovedAt).
+  private pacedResultAt = 0;
+  private pacedBusySince = 0;
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
   // capability call so the host never trusts worker-supplied session, instance, or hook claims.
@@ -374,9 +378,9 @@ export class PluginWorkerHost {
    * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is serialized
    * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); one past
    * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES of its tally (see pacedTally) waiting is refused, unless
-   * it waits for room (waitForRoom): it is let in where a waiting one of its tally has its turn, and waits on while any
-   * paced dispatch of the plugin takes its turn, refused only once its timeoutMs pass with no turn at all, or at once
-   * when none was taken for that long before it. Its timeout runs from when it is dispatched and answers the caller,
+   * it waits for room (waitForRoom): it is let in where a waiting one of its tally has its turn, and waits on while the
+   * plugin keeps moving (see pacedMovedAt), refused only once its timeoutMs pass with the plugin not moving, or at once
+   * when it had not moved for that long before. Its timeout runs from when it is dispatched and answers the caller,
    * while the lane waits until the handler is done (see startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
@@ -398,6 +402,10 @@ export class PluginWorkerHost {
     }
     const bytes = payload.length;
     const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
+      // Handed over while no paced dispatch runs or waits: the host's stretch of paced work begins with this one.
+      if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(other => other.count === 0)) {
+        this.pacedBusySince = Date.now();
+      }
       waiting.count++;
       waiting.bytes += bytes;
       let endTurn!: () => void;
@@ -405,7 +413,6 @@ export class PluginWorkerHost {
       const dispatched = this.pacedHooks[lane].then(() => {
         waiting.count--;
         waiting.bytes -= bytes;
-        this.pacedTurnAt = Date.now();
         // The room this makes goes to those waiting for it, oldest first, each one that fits.
         waiting.roomWaiters = waiting.roomWaiters.filter(letIn => !letIn());
         // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
@@ -421,19 +428,19 @@ export class PluginWorkerHost {
     const full = pacedFull(waiting, bytes);
     if (full === undefined) return enqueue();
     if (!waitForRoom) return Promise.resolve({ continue: true, error: `hook dispatch refused: ${full}` });
-    // No turn at all in a whole budget: a wedged plugin, and a wait would only hold the emitter.
-    if (Date.now() - this.pacedTurnAt >= queued.timeoutMs) {
+    // Not moving for a whole budget: a wedged plugin, and a wait would only hold the emitter.
+    if (Date.now() - this.pacedMovedAt() >= queued.timeoutMs) {
       return Promise.resolve({
         continue: true,
-        error: `hook dispatch refused: ${full} and the plugin took no turn in ${queued.timeoutMs}ms`,
+        error: `hook dispatch refused: ${full} and the plugin returned nothing in ${queued.timeoutMs}ms`,
       });
     }
     return new Promise(resolve => {
       const since = Date.now();
       let timer: ReturnType<typeof setTimeout>;
-      // Once its budget passed, it waits on until a whole budget passes with no turn of the plugin at all.
+      // Once its budget passed, it waits on until a whole budget passes with the plugin not moving.
       const expire = (): void => {
-        const left = this.pacedTurnAt + queued.timeoutMs - Date.now();
+        const left = this.pacedMovedAt() + queued.timeoutMs - Date.now();
         if (left > 0) {
           timer = setTimeout(expire, left);
           return;
@@ -452,6 +459,15 @@ export class PluginWorkerHost {
       };
       waiting.roomWaiters.push(letIn);
     });
+  }
+
+  /**
+   * When the plugin last moved: the later of a paced dispatch's result coming back from the worker, on time or late,
+   * and the start of the host's current stretch of paced work, so a plugin idle before it gets its first budget. A turn
+   * that starts because a late claim was given back, or at the ceiling, moves nothing: no result came back.
+   */
+  private pacedMovedAt(): number {
+    return Math.max(this.pacedResultAt, this.pacedBusySince);
   }
 
   /**
@@ -527,7 +543,7 @@ export class PluginWorkerHost {
         resolve({ continue: true, error: `hook timed out after ${timeoutMs}ms` });
         this.holdLateClaim(id, release);
       }, timeoutMs);
-      this.hookPending.set(id, { resolve: settle, timer });
+      this.hookPending.set(id, { resolve: settle, timer, paced: endTurn !== undefined });
       fail = error => {
         clearTimeout(timer);
         this.hookPending.delete(id);
@@ -910,6 +926,7 @@ export class PluginWorkerHost {
       case 'hook-result': {
         const waiter = this.hookPending.get(message.id);
         if (!waiter) return;
+        if (waiter.paced) this.pacedResultAt = Date.now();
         this.hookPending.delete(message.id);
         clearTimeout(waiter.timer);
         if (typeof message.continue !== 'boolean') {

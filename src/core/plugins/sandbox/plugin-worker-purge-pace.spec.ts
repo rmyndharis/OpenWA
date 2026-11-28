@@ -123,8 +123,9 @@ async function advanceUntil(done: () => boolean, seconds: number): Promise<void>
 
 /**
  * A cleared chat hands its rows' message:deleted over one at a time, each to every subscriber in turn, so a sandboxed
- * plugin that is slow to make room sets the pace for the others while it keeps taking turns. One that takes no turn at
- * all for a whole hook budget is skipped instead, so a wedged plugin costs the clear one wait, not one per row.
+ * plugin that is slow to make room sets the pace for the others while its handlers keep returning. One whose handlers
+ * return nothing for a whole hook budget is skipped instead, so a wedged plugin costs the clear one wait, not one per
+ * row.
  */
 describe("a cleared chat's deletions beside a plugin that is slow to take them", () => {
   jest.setTimeout(60_000);
@@ -201,8 +202,8 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     const b = new IndexChannel(6_000);
     subscribe(hooks, 'index-a', a);
     const slow = subscribe(hooks, 'slow-b', b, 30_000);
-    // Busy before the clear: a stored message reaches each of its places 300 ms after the one before, so from 6 s on
-    // one of its handlers finishes every 300 ms.
+    // Busy before the clear: a stored message reaches each of its places 375 ms after the one before, so by the clear
+    // its handlers return one every 375 ms.
     const perLane = new Map<number, string>();
     for (let i = 0; perLane.size < SANDBOX_PACED_HOOK_LANES; i++) {
       const lane = pacedHookLane('s1', { message: { id: `stored-${i}` } });
@@ -210,8 +211,9 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     }
     for (const id of perLane.values()) {
       store(slow.host, id);
-      await jest.advanceTimersByTimeAsync(300);
+      await jest.advanceTimersByTimeAsync(375);
     }
+    await jest.advanceTimersByTimeAsync(500);
     let drained = false;
     const chain = purge(hooks).then(() => (drained = true));
     await a.received(SANDBOX_MAX_QUEUED_HOOKS + 1);
@@ -245,5 +247,70 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(index.refusals).toEqual([]);
     expect(index.dispatches).toHaveLength(FULL + 1_000);
     await index.host.terminate();
+  });
+
+  it('beside a wedged plugin kept turning by hooks it never answers, a later clear reaches a healthy index at once', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel('never');
+    subscribe(hooks, 'index-a', a);
+    const wedged = subscribe(hooks, 'wedged-b', b, 30_000);
+    // Two message:received a second, which the wedged plugin never answers: each times out, and past 32 late claims
+    // each gives back the oldest, which ends the turn of a deletion stuck in its handler and starts the next one's.
+    const inbound = (): void => {
+      for (let i = 0; i < 2; i++) {
+        void wedged.host.dispatchHook({
+          event: 'message:received',
+          data: {},
+          sessionId: 's1',
+          source: 'Engine',
+          timeoutMs: 5_000,
+        });
+      }
+    };
+    // A first clear fills the wedged plugin's queue; the rest is refused after one wait.
+    let firstDone = false;
+    const first = purge(hooks).then(() => (firstDone = true));
+    await a.received(FULL + 1);
+    for (let s = 0; s < 10 && !firstDone; s++) {
+      inbound();
+      await jest.advanceTimersByTimeAsync(1_000);
+    }
+    await first;
+    for (let s = 0; s < 40; s++) {
+      inbound();
+      await jest.advanceTimersByTimeAsync(1_000);
+    }
+
+    // A later clear: the wedged plugin has returned nothing all along, so each of its rows is refused at once.
+    const before = a.hooks;
+    const second = purge(hooks, 300);
+    for (let s = 0; s < 5; s++) {
+      inbound();
+      await jest.advanceTimersByTimeAsync(1_000);
+    }
+    expect(a.hooks - before).toBe(300);
+    await second;
+    await wedged.host.terminate();
+  });
+
+  it('a plugin idle before a clear whose handlers answer in 200 ms takes it at its pace, refusing none', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200);
+    subscribe(hooks, 'index-a', a);
+    const quick = subscribe(hooks, 'quick-b', b, 30_000);
+    // Ten minutes with nothing to do: none of its handlers has returned for that long.
+    await jest.advanceTimersByTimeAsync(600_000);
+    let drained = false;
+    const chain = purge(hooks).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(ROWS);
+    expect(quick.refusals).toEqual([]);
+    await quick.host.terminate();
   });
 });

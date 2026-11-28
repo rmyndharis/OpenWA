@@ -901,8 +901,8 @@ tier automatically. Key properties:
   worker, not the host.
 - A sandboxed hook handler has a **5 s** time budget (`SANDBOX_HOOK_TIMEOUT_MS`, fixed, not a setting); on timeout the host
   resolves `{ continue: true }` (fail-open), so each sandboxed subscriber delays the hook chain by at most
-  5 s per event, but for a chat clear's deletions, which wait for room while the plugin keeps starting
-  handlers (docs/30). The same fail-open value drains in-flight hooks if the worker crashes. The timeout is
+  5 s per event, but for a chat clear's deletions, which wait for room while the plugin's handlers keep
+  returning (docs/30). The same fail-open value drains in-flight hooks if the worker crashes. The timeout is
   logged at most once per event per minute and shows as the last hook error in plugin health.
 - A sandboxed **webhook** handler (`ctx.registerWebhook`) has a **5 s** inline budget (`INGRESS_DISPATCH_TIMEOUT_MS`, fixed, not a setting), which is the budget of every dispatch without the queue, replays included. Queued dispatch gets `SIMULATE_TYPING_MAX_MS` plus 5 s, capped at 25 s (10 s by default). The host
   cannot cancel a handler that overruns it: the delivery is retried while the first run still lands, so a handler must key

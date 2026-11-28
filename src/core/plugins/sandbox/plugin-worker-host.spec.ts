@@ -1384,7 +1384,7 @@ describe('PluginWorkerHost', () => {
       }
     });
 
-    it('refuses at once a deletion waiting for room into a plugin that took no turn for its budget, until it takes one', async () => {
+    it('refuses at once a deletion waiting for room into a plugin that returned nothing for its budget, until it returns', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
         const ch = new FakeChannel();
@@ -1404,7 +1404,7 @@ describe('PluginWorkerHost', () => {
         const second = purge(host, row('purged-2'), 5000);
         await expect(stillWaiting(second.result)).resolves.toEqual({
           continue: true,
-          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin took no turn in 5000ms`,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
         });
         // One takes its turn: the room goes to the next row, and the one after waits again for the next turn.
         sent.answer(sent.posted[0]);
@@ -1425,7 +1425,7 @@ describe('PluginWorkerHost', () => {
       }
     });
 
-    it('keeps a deletion waiting for room past its budget while the plugin takes turns of other events, until its own come', async () => {
+    it('keeps a deletion waiting for room past its budget while the plugin returns results of other events, until room comes', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
         const ch = new FakeChannel();
@@ -1450,7 +1450,7 @@ describe('PluginWorkerHost', () => {
           await flush();
         };
         for (let s = 0; s < 6; s++) await aSecond();
-        // Six seconds on, past its budget, it still waits: the plugin kept taking turns, of stored rows only.
+        // Six seconds on, past its budget, it still waits: the plugin kept returning results, of stored rows only.
         await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toBe('waiting');
         expect(next.onQueued).not.toHaveBeenCalled();
 
@@ -1461,6 +1461,45 @@ describe('PluginWorkerHost', () => {
         await host.terminate();
         sent.answerAll();
         await Promise.all([...stored, ...purged, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reads no turn that a given-back late claim starts as the plugin moving', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        // Deletions of one row, so all in one place: the first in flight and never answered, the rest at the bound.
+        const first = purge(host, row('row-1'), 1000);
+        await flush();
+        const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, () => purge(host, row('row-1')).result);
+        // Its budget runs out, then 32 hooks nobody paces time out after it: its late claim is given back, which ends
+        // its turn while its handler still runs, and the next deletion of the row takes its turn.
+        jest.advanceTimersByTime(1000);
+        const received = Array.from({ length: 32 }, () =>
+          host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 1000 }),
+        );
+        await flush();
+        jest.advanceTimersByTime(1000);
+        await flush();
+        expect(sent.posted.filter(message => message.event === 'message:deleted')).toHaveLength(2);
+        const filler = purge(host, row('filler'));
+        expect(filler.onQueued).toHaveBeenCalledTimes(1);
+
+        // Five seconds since its work began, and nothing came back: the next deletion is refused at once.
+        jest.advanceTimersByTime(3000);
+        const next = purge(host, row('purged-next'), 5000);
+        await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([first.result, ...waiting, ...received, filler.result]);
       } finally {
         jest.useRealTimers();
       }
