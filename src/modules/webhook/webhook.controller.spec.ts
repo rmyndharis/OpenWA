@@ -205,7 +205,7 @@ describe('Webhook controllers (secret leak + read authz)', () => {
       result,
     );
 
-    expect(redrive.redrive).toHaveBeenCalledWith({ sessionId: 'sess-1', limit: 10 }, ['sess-1']);
+    expect(redrive.redrive).toHaveBeenCalledWith({ sessionId: 'sess-1', limit: 10 }, ['sess-1'], expect.any(Object));
     expect(audit.logInfo).toHaveBeenCalledWith(AuditAction.WEBHOOK_DELIVERIES_REDRIVEN, {
       apiKey,
       sessionId: 'sess-1',

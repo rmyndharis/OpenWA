@@ -128,6 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API: a request the database cannot serve, such as one PostgreSQL refuses a connection for, answers `503` instead of `500`.
 - Recovery: keep a write the database refused because its host did not resolve or could not be reached, instead of giving it up after three tries.
 - Integration: a redrive takes each delivery before it dispatches it, so neither the reconciler nor another redrive sends it again meanwhile; a take left unsettled by a stopped node or a failed database write is taken again after five minutes.
+- Integration and webhooks: a redrive that fails part way is audited with the deliveries it re-sent and the error; it left no audit row.
 - Messages: a keyed send that never reached the engine frees its `Idempotency-Key` when the database refused it, or once its request has stalled for ten minutes, so the retry sends it once instead of answering `409`.
 - whatsapp-web.js: a session that is not linked yet gets a QR code again on WhatsApp Web's `/login/` page, where the start failed with `auth timeout`. Thanks @pycriador for the fix, and @ebnhatem, @JBrito19 and @JosueAshton for the reports.
 - Sessions: a logout during a database failure marks the session `disconnected` once the database answers, where it could stay `ready` with no engine.

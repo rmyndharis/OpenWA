@@ -8,6 +8,11 @@ import { WebhookDeliveryService } from './webhook-delivery.service';
 import { MAX_WEBHOOK_REDRIVE_LIMIT, WebhookRedriveService } from './webhook-redrive.service';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import { recordWebhookDeliveryFailure } from './utils/record-delivery-failure';
+import { WebhooksListController } from './webhooks-list.controller';
+import { WebhookService } from './webhook.service';
+import { AuditService } from '../audit/audit.service';
+import { AuditAction } from '../audit/entities/audit-log.entity';
+import type { ApiKey } from '../auth/entities/api-key.entity';
 
 describe('WebhookRedriveService', () => {
   let ds: DataSource;
@@ -544,6 +549,34 @@ describe('WebhookRedriveService', () => {
     expect(await queued).toMatchObject({ delivered: 0, remaining: 2 });
     expect(select).not.toHaveBeenCalled();
     expect(delivery.redeliver).toHaveBeenCalledTimes(4);
+  });
+
+  // A redrive sends real events, and can then fail on a later database read: its controller audits what went out.
+  it('has its controller audit what a batch sent before it failed, with the error, and still fail', async () => {
+    await addFailure();
+    const locked = new Error('SQLITE_BUSY: database is locked');
+    // The count of what is left, read once the replays are done, is refused.
+    jest.spyOn(SelectQueryBuilder.prototype, 'getCount').mockRejectedValueOnce(locked);
+    const audit = { logInfo: jest.fn() };
+    const controller = new WebhooksListController({} as WebhookService, service, audit as unknown as AuditService);
+    const apiKey = { allowedSessions: null } as unknown as ApiKey;
+
+    await expect(controller.redriveDeliveryFailures({}, apiKey)).rejects.toBe(locked);
+
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledWith(AuditAction.WEBHOOK_DELIVERIES_REDRIVEN, {
+      apiKey,
+      sessionId: undefined,
+      metadata: {
+        webhookId: undefined,
+        ids: undefined,
+        redriven: 1,
+        failed: 0,
+        skipped: 0,
+        error: 'SQLITE_BUSY: database is locked',
+      },
+    });
   });
 
   describe('shutdown wait bound', () => {

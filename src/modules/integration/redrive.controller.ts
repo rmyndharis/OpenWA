@@ -68,12 +68,21 @@ export class RedriveController {
     // unrestricted key replay them too, although dispatch refuses a delivery of an earlier binding, so
     // each would be retired here and dead-lettered again. The binding is read from the PERSISTED instance
     // (not the request body).
-    const result = await this.redrive.redriveInstance(pluginId, instanceId, inst.sessionScope);
-    // A redrive can trigger real downstream sends, so every successful batch is audited with its
-    // outcome counts (no payload content — the DLQ rows themselves hold those).
-    void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_REDRIVEN, {
-      metadata: { pluginId, instanceId, redriven: result.redriven, remaining: result.remaining },
-    });
+    // A redrive can trigger real downstream sends, so every batch is audited with its outcome counts (no payload
+    // content, the DLQ rows themselves hold those): one that fails part way with what went out before, and the error.
+    const progress = { redriven: 0 };
+    const result = await this.redrive
+      .redriveInstance(pluginId, instanceId, inst.sessionScope, progress)
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        this.record({ pluginId, instanceId, redriven: progress.redriven, error: message });
+        throw error;
+      });
+    this.record({ pluginId, instanceId, redriven: result.redriven, remaining: result.remaining });
     return result;
+  }
+
+  private record(metadata: Record<string, unknown>): void {
+    void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_REDRIVEN, { metadata });
   }
 }
