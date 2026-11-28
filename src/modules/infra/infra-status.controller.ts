@@ -23,6 +23,7 @@ import { DockerService, namesBundledContainer } from '../docker';
 import { CacheService } from '../../common/cache/cache.service';
 import { StorageService } from '../../common/storage/storage.service';
 import { createLogger } from '../../common/services/logger.service';
+import { selectOne } from '../../common/utils/shared-connection';
 import { readGeneratedEnv } from './generated-env';
 import { effectiveBuiltInFlag } from './saved-builtin-mode';
 import { isEnvPinned } from '../../config/env-precedence';
@@ -140,14 +141,15 @@ export class InfraStatusController {
    * Active DB liveness probe: run `SELECT 1`, not just read `DataSource.isInitialized`. A backend
    * (notably Postgres) that dies AFTER init keeps `isInitialized` true until an explicit `.destroy()`,
    * so the old check reported the tile green while the DB was actually down. Bounded by a short
-   * timeout; any error or timeout resolves to `false`. Mirrors `/health/ready`'s authoritative probe.
+   * timeout; any error or timeout resolves to `false`. Mirrors `/health/ready`'s authoritative probe,
+   * down to going past a SQLite restore's hold, which would otherwise read as a dead database.
    */
   private async probeDbConnected(ds: DataSource): Promise<boolean> {
     if (!ds.isInitialized) return false;
     let timer: NodeJS.Timeout | undefined;
     try {
       await Promise.race([
-        ds.query('SELECT 1'),
+        selectOne(ds),
         new Promise((_resolve, reject) => {
           timer = setTimeout(() => reject(new Error('db probe timeout')), InfraStatusController.DB_PROBE_TIMEOUT_MS);
         }),
