@@ -365,6 +365,25 @@ describe('the SENT write of a send the database refused', () => {
     expect(await rows()).toEqual([{ waMessageId: ID, status: 'sent', bytes: true, reactions: undefined }]);
   });
 
+  it('stamps a bulk item inserted again with the time it was kept, so it lists before a later message of its chat', async () => {
+    const { queue, sender, service } = start();
+    sentWriteFails = 1;
+    // Kept a few seconds before the next message of the chat is stored: the clock is shifted, never frozen.
+    const realNow = Date.now.bind(Date);
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+    const item = { chatId: PHONE, type: 'text', status: MessageStatus.SENT, timestamp: 1_786_000_000 };
+    await expect(sender.saveOutgoingMessage('s1', { ...item, waMessageId: ID, body: 'first' })).rejects.toThrow(
+      'SQLITE_IOERR',
+    );
+    clock.mockRestore();
+    await sender.saveOutgoingMessage('s1', { ...item, waMessageId: 'BULK-2', body: 'second' });
+
+    await queue.flush();
+
+    const { messages: listed } = await service.getMessages('s1');
+    expect(listed.map(row => row.waMessageId)).toEqual(['BULK-2', ID]);
+  });
+
   // whatsapp-web.js reads the id of a send and of its echo the same way: when one cannot be read, neither can the
   // other, and the echo is the row that records the message. A bulk item of it is a second row, with no id to merge on.
   it('stores each own-send echo whose id the engine could not read once the database answers', async () => {

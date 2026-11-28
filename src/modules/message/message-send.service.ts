@@ -135,7 +135,7 @@ class SentRerun implements RecoveryRecord {
     readonly write: SentWrite,
     readonly since: number,
     private readonly owner: {
-      rerunSentWrite(write: SentWrite): Promise<boolean>;
+      rerunSentWrite(write: SentWrite, since: number): Promise<boolean>;
       sentWriteGone(write: SentWrite, loss?: RecoveryLoss): void;
     },
   ) {
@@ -152,7 +152,7 @@ class SentRerun implements RecoveryRecord {
   }
 
   retry(): Promise<boolean> {
-    return this.owner.rerunSentWrite(this.write);
+    return this.owner.rerunSentWrite(this.write, this.since);
   }
 
   lost(reason: RecoveryLoss): void {
@@ -206,6 +206,11 @@ export interface SaveOutgoingMessageData {
   resolvedChatId?: string;
   /** The chat the engine delivered the message to (see MessageResult.engineChatId). */
   engineChatId?: string;
+  /**
+   * When the row counts as created, which the message list orders by; the time of the insert when absent. A bulk item
+   * written again once the database answers keeps the time of its first try.
+   */
+  createdAt?: Date;
 }
 
 /**
@@ -1168,6 +1173,7 @@ export class MessageSendService {
         status: data.status ?? MessageStatus.PENDING,
         metadata: quotedMessage ? { ...data.metadata, quotedMessage } : data.metadata,
         engineRef,
+        ...(data.createdAt ? { createdAt: data.createdAt } : {}),
       });
       // No transaction of its own: the unique violation handled below is routine (the own-send echo wins the
       // race), and on SQLite's single shared connection its rollback would discard what other callers wrote
@@ -1385,11 +1391,13 @@ export class MessageSendService {
   /**
    * One more try of a kept SENT write: true once nothing is left of it, and throws while the database refuses it. The
    * update of a single send runs as it did, the echo row's id met included; a row another node's reaper failed
-   * meanwhile is marked SENT without the payload it dropped. A bulk item is inserted again, unless its session is gone.
+   * meanwhile is marked SENT without the payload it dropped. A bulk item is inserted again, unless its session is gone,
+   * stamped with the time it was kept (`since`), as its first try would have been, not the time the database answered.
    */
-  async rerunSentWrite(write: SentWrite): Promise<boolean> {
+  async rerunSentWrite(write: SentWrite, since: number): Promise<boolean> {
     if (write.kind === 'insert') {
-      await this.storeOutgoing(write.sessionId, write.data).catch((error: unknown) => {
+      const data = { ...write.data, createdAt: new Date(since) };
+      await this.storeOutgoing(write.sessionId, data).catch((error: unknown) => {
         if (!(error instanceof NotFoundException)) throw error;
       });
       return true;

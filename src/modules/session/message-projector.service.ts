@@ -948,7 +948,9 @@ export class MessageProjector {
    * `message:persisted` runs once for the row that lands. Throws while the database refuses it.
    */
   private async storeReceivedRow(record: ReceivedRow): Promise<boolean> {
-    const { sessionId, row, direction } = record;
+    const { sessionId, direction } = record;
+    // Stamped when it arrived, as a live insert is, not when the database answers: the message list orders by it.
+    const row = { ...record.row, createdAt: new Date(record.since) };
     const connection = this.messageRepository.manager?.connection;
     const writes = captureSessionWrites(connection ?? this.messageRepository, sessionId);
     let stored: Message;

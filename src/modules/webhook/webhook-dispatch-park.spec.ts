@@ -29,6 +29,7 @@ import { WebhookService } from './webhook.service';
 import { WebhookReconcilerService } from './webhook-reconciler.service';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { MessageProjector } from '../session/message-projector.service';
+import { MessageService } from '../message/message.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { HookManager } from '../../core/hooks';
@@ -1269,6 +1270,34 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
           expect(persisted).toEqual(['R-1 text first text']);
         },
       );
+
+      it('stamped with its arrival, so it lists before a later message of its chat stored live', async () => {
+        // The message arrives a few seconds before the next one of its chat: the clock is shifted, never frozen.
+        const realNow = Date.now.bind(Date);
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+        outage = 'writes';
+        await projector.handleInboundMessage(sessionId, engine, msg)?.settled;
+        clock.mockRestore();
+        expect(projector.recoveryQueue().get('receive', `${sessionId}:R-1`)).toBeDefined();
+        // The database answers for the next message of the chat before the queue's pass.
+        outage = 'off';
+        const later = { ...msg, id: 'R-2', body: 'second text', timestamp: 1_700_000_005 };
+        await projector.handleInboundMessage(sessionId, engine, later)?.settled;
+
+        await recover();
+
+        const service = new MessageService(
+          ds.getRepository(Message),
+          engines,
+          projector,
+          hookManager,
+          {} as never,
+          {} as never,
+          {} as never,
+        );
+        const { messages } = await service.getMessages(sessionId);
+        expect(messages.map(row => row.waMessageId)).toEqual(['R-2', 'R-1']);
+      });
 
       it('with a revoke that came while its row was kept written to it, not read as absent', async () => {
         outage = 'writes';
