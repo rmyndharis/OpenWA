@@ -2124,7 +2124,9 @@ describe('WebhookDeliveryService', () => {
       ['still waiting', () => Promise.resolve({ getState: () => Promise.resolve('delayed') }), false],
       ['unknown while Redis cannot answer', () => Promise.reject(new Error('connection is closed')), false],
     ] as const)('drops at start a restored copy whose job is %s: %s', async (_label, getJob, dropped) => {
-      const restored = jest.fn().mockReturnValue([{ webhookId: 'wh-1', idempotencyKey: 'k', deliveryId: 'd' }]);
+      const restored = jest
+        .fn()
+        .mockReturnValue([{ webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', deliveryId: 'd' }]);
       const forget = jest.fn();
       Object.assign(outboxService, { queuedCopies: restored, forgetUnwritten: forget });
       webhookQueue.getJob = jest.fn(getJob as () => Promise<unknown>);
@@ -2137,7 +2139,7 @@ describe('WebhookDeliveryService', () => {
       await new Promise(resolve => setImmediate(resolve));
 
       expect(webhookQueue.getJob).toHaveBeenCalledWith('d');
-      expect(forget.mock.calls).toEqual(dropped ? [['wh-1', 'k']] : []);
+      expect(forget.mock.calls).toStrictEqual(dropped ? [['wh-1', 'k', 'message.received']] : []);
     });
 
     // A worker of another node has no copy of a job this node queued with no outbox row: the job tells it instead.
