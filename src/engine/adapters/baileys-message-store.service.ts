@@ -241,17 +241,22 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
   }
 
   /**
-   * Whether a row read raw from the table (a backup) is one an unlinked account left, hidden until its kept clear lands.
-   * Its stamp is read as the ORM reads it for an entity, so it compares as the reads of this store do.
+   * Whether a row read raw from the table (a backup) is one an unlinked account left, by the clears kept when this is
+   * called: a backup asks as its snapshot is taken, so a clear that lands during the download, which deletes from the
+   * live table only, does not let through the rows the snapshot still holds. Its stamp is read as the ORM reads it for
+   * an entity, so it compares as the reads of this store do.
    */
-  hidesRaw(row: { sessionId?: unknown; createdAt?: unknown }): boolean {
-    const hidden = typeof row.sessionId === 'string' ? this.clearedUpTo.get(row.sessionId) : undefined;
-    if (!hidden) return false;
-    const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
-    const stamp: unknown = column
-      ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
-      : row.createdAt;
-    return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+  rawRowHider(): (row: { sessionId?: unknown; createdAt?: unknown }) => boolean {
+    const clearedUpTo = new Map(this.clearedUpTo);
+    return row => {
+      const hidden = typeof row.sessionId === 'string' ? clearedUpTo.get(row.sessionId) : undefined;
+      if (!hidden) return false;
+      const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
+      const stamp: unknown = column
+        ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
+        : row.createdAt;
+      return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+    };
   }
 
   // Up to when an unlinked account's rows read as absent, by session, until clearSession deletes them.

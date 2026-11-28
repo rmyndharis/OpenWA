@@ -16,6 +16,7 @@ import { InfraDataService, type InfraExportDataResult } from './infra-data.servi
 import { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
 import { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-store.service';
 import { EXPORT_TABLES } from './export-tables';
+import * as exportSnapshot from './export-snapshot';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
@@ -485,8 +486,11 @@ describe('GET /infra/export-data over HTTP', () => {
     CLIENT_PROCESS_TIMEOUT_MS,
   );
 
-  it('leaves out the stored messages and chat states an unlinked account left while its clear is kept', async () => {
-    await seedSession('s1');
+  /**
+   * A row an unlinked account left in each Baileys store and one the next account wrote, the stores over them, and an
+   * export that asks them. `hide` keeps the unlink's clear, so its rows read as absent; `clear` runs it.
+   */
+  const seedUnlinkedRows = async () => {
     const unlinkedAt = new Date('2026-11-28T00:00:00.000Z');
     const before = new Date(unlinkedAt.getTime() - 60_000);
     const after = new Date(unlinkedAt.getTime() + 60_000);
@@ -498,9 +502,7 @@ describe('GET /infra/export-data over HTTP', () => {
     await states.insert({ sessionId: 's1', chatId: 'new@c.us', pinned: true, updatedAt: after });
     const messageStore = new BaileysMessageStoreService(stored);
     const chatStates = new ChatStateStoreService(states);
-    messageStore.hideUpTo('s1', unlinkedAt);
-    chatStates.hideUpTo('s1', unlinkedAt);
-    const fenced = new InfraDataService(
+    const service = new InfraDataService(
       cfg as never,
       ds,
       auditLog as never,
@@ -512,13 +514,87 @@ describe('GET /infra/export-data over HTTP', () => {
       undefined,
       messageStore,
     );
+    return {
+      stored,
+      states,
+      messageStore,
+      chatStates,
+      service,
+      hide: () => {
+        messageStore.hideUpTo('s1', unlinkedAt);
+        chatStates.hideUpTo('s1', unlinkedAt);
+      },
+      clear: async () => {
+        await messageStore.clearSession('s1', unlinkedAt);
+        await chatStates.clearSession('s1', unlinkedAt);
+      },
+    };
+  };
 
-    let document = '';
-    for await (const piece of fenced.exportData()) document += piece;
-
+  const expectOnlyTheNextAccountsRows = (document: string): void => {
     const { tables } = JSON.parse(document) as InfraExportDataResult;
     expect(tables.baileysStoredMessages.map(row => row.waMessageId)).toEqual(['NEW']);
     expect(tables.chatStates?.map(row => row.chatId)).toEqual(['new@c.us']);
+  };
+
+  it('leaves out the stored messages and chat states an unlinked account left while its clear is kept', async () => {
+    await seedSession('s1');
+    const { service, hide } = await seedUnlinkedRows();
+    hide();
+
+    let document = '';
+    for await (const piece of service.exportData()) document += piece;
+
+    expectOnlyTheNextAccountsRows(document);
+  });
+
+  // The snapshot still holds the rows the clear deletes from the live tables, and the clear lifts the hiding.
+  it('still leaves those rows out when their kept clear lands while the download is under way', async () => {
+    await seedSession('s1');
+    // More than one piece of messages, which are written ahead of both stores' tables.
+    await seedHistory(100, 2000);
+    const { stored, states, messageStore, chatStates, service, hide, clear } = await seedUnlinkedRows();
+    const [oldMessage] = await ds.query<Array<Record<string, unknown>>>(
+      `SELECT * FROM baileys_stored_messages WHERE "waMessageId" = 'OLD'`,
+    );
+    const [oldChat] = await ds.query<Array<Record<string, unknown>>>(
+      `SELECT * FROM chat_states WHERE "chatId" = 'old@c.us'`,
+    );
+    hide();
+
+    const pieces = service.exportData();
+    let document = (await pieces.next()).value as string;
+    expect(document).not.toContain('"baileysStoredMessages"');
+    await clear();
+    expect((await stored.findBy({ sessionId: 's1' })).map(row => row.waMessageId)).toEqual(['NEW']);
+    expect((await states.findBy({ sessionId: 's1' })).map(row => row.chatId)).toEqual(['new@c.us']);
+    expect([messageStore.rawRowHider()(oldMessage), chatStates.rawRowHider()(oldChat)]).toEqual([false, false]);
+    for await (const piece of pieces) document += piece;
+
+    expect((JSON.parse(document) as InfraExportDataResult).tables.messages).toHaveLength(100);
+    expectOnlyTheNextAccountsRows(document);
+  });
+
+  // A copy or a PostgreSQL snapshot is taken only by the end of its open, a WAL reader at its start.
+  it.each([
+    ['a kept clear that lands once the snapshot is taken', 'after'],
+    ['an unlink kept before the snapshot is taken', 'before'],
+  ] as const)('leaves those rows out for %s, while it opens', async (_case, when) => {
+    await seedSession('s1');
+    const { service, hide, clear } = await seedUnlinkedRows();
+    if (when === 'after') hide();
+    const open = exportSnapshot.openExportSnapshot;
+    jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+      if (when === 'before') hide();
+      const snapshot = await open(...args);
+      if (when === 'after') await clear();
+      return snapshot;
+    });
+
+    let document = '';
+    for await (const piece of service.exportData()) document += piece;
+
+    expectOnlyTheNextAccountsRows(document);
   });
 
   it('hands the document on in pieces of bounded size, never as one string', async () => {

@@ -551,8 +551,9 @@ describe('BaileysMessageStoreService', () => {
       'SELECT * FROM "baileys_stored_messages" ORDER BY "waMessageId"',
     );
     const hydrate = jest.spyOn(ds.driver, 'prepareHydratedValue');
+    const hides = service.rawRowHider();
 
-    expect(raw.map(row => [row.waMessageId, service.hidesRaw(row)])).toEqual([
+    expect(raw.map(row => [row.waMessageId, hides(row)])).toEqual([
       ['NEW', false],
       ['OLD', true],
     ]);
