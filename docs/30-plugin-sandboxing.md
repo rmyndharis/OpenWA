@@ -49,9 +49,12 @@ from disk is user-installed and sandboxed.
   event, never indefinitely. `message:persisted` and `message:deleted`, which the gateway fires for every
   message it stores or removes and never awaits, do not delay it at all: the worker receives at most
   `SANDBOX_PACED_HOOK_LANES` (16) of them at a time, those of one message in the order they were fired, each
-  with its own budget, and their result neither stops nor changes the chain. Up to `SANDBOX_MAX_QUEUED_HOOKS`
-  (10,000) `message:persisted` wait per plugin; one past it is refused and recorded as a hook error. A
-  `message:deleted` is never refused, so a chat clear reaches the plugin for every row it removed.
+  with its own budget, and their result neither stops nor changes the chain. A turn ends when its handler
+  returns, even after its budget ran out, or four times `PLUGIN_CAP_TIMEOUT_MS` (120 s by default) after it was
+  dispatched if it never does, so a slow handler delays the ones after it rather than losing them. Up to
+  `SANDBOX_MAX_QUEUED_HOOKS` (10,000) `message:persisted` wait per plugin; one past it is refused and recorded
+  as a hook error. A `message:deleted` is never refused, so a chat clear reaches the plugin for every row it
+  removed.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

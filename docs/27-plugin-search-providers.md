@@ -319,9 +319,11 @@ ctx interface is planned; for now the search contract types above are the stable
   message (one `message.id`) in the order they were fired.** A backlog stored at reconnect or a cleared chat
   fires hundreds at once; paced this way, a handler that makes up to two backend calls at a time stays within
   the sandbox's bound on concurrent capability calls (32 per plugin), and a slow handler delays the ones after
-  it rather than losing them. A handler that makes more than two capability calls at once can still meet that
-  bound, and the calls past it are refused. Past 10,000 `message:persisted` waiting per plugin the next one is
-  refused; a `message:deleted` never is (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
+  it rather than losing them: an event's turn ends when its handler returns, even after the 5 s hook budget, or
+  120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler that makes more
+  than two capability calls at once can still meet that bound, and the calls past it are refused. Past 10,000
+  `message:persisted` waiting per plugin the next one is refused; a `message:deleted` never is (see
+  [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 

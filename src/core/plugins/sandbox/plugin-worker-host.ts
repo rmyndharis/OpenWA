@@ -204,11 +204,13 @@ export class PluginWorkerHost {
   // Dispatches that timed out host-side while their handler may still be running in the worker, oldest
   // first, each with the release of the in-flight claim it still holds. See holdLateClaim.
   private readonly lateHookClaims = new Map<number, () => void>();
-  // The last paced hook dispatch of each lane (see pacedHookLane): the next one of that lane starts once it has
-  // settled. And how many `message:persisted` are waiting for their turn (see SANDBOX_MAX_QUEUED_HOOKS).
+  // The turn of the last paced hook dispatch of each lane (see pacedHookLane): the next one of that lane starts once
+  // it has ended. The ends of the turns still running (see startTurn), and how many `message:persisted` are waiting
+  // for their turn (see SANDBOX_MAX_QUEUED_HOOKS).
   private readonly pacedHooks: Array<Promise<unknown>> = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () =>
     Promise.resolve(),
   );
+  private readonly pacedTurns = new Set<() => void>();
   private pacedWaiting = 0;
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
@@ -320,7 +322,8 @@ export class PluginWorkerHost {
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
    * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is copied as
    * fired, then waits for the earlier ones of its lane (see pacedHookLane); a `message:persisted` past
-   * SANDBOX_MAX_QUEUED_HOOKS waiting is refused. Its timeout runs from when it is dispatched.
+   * SANDBOX_MAX_QUEUED_HOOKS waiting is refused. Its timeout runs from when it is dispatched and answers the caller,
+   * while the lane waits until the handler is done (see startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     if (!PACED_HOOK_EVENTS.has(options.event)) return this.dispatchHookNow(options);
@@ -341,21 +344,45 @@ export class PluginWorkerHost {
     }
     if (counted) this.pacedWaiting++;
     const lane = pacedHookLane(options.sessionId, data);
+    let endTurn!: () => void;
+    const turn = new Promise<void>(resolve => (endTurn = resolve));
     const dispatched = this.pacedHooks[lane].then(() => {
       if (counted) this.pacedWaiting--;
-      return this.dispatchHookNow({ ...options, data });
+      return this.dispatchHookNow({ ...options, data }, endTurn);
     });
-    this.pacedHooks[lane] = dispatched.catch(() => undefined);
+    void dispatched.catch(() => endTurn()); // a dispatch that failed holds no lane
+    this.pacedHooks[lane] = turn;
     return dispatched;
+  }
+
+  /**
+   * Start the turn of a paced dispatch about to be posted. It ends once, through the returned function, when the
+   * dispatch is over (the worker's result, a late one included, or its late claim given back), at once when the worker
+   * exits or is terminated, or at a ceiling: the longest one capability call may wait on the host, so a handler that
+   * never returns holds its lane no longer than its calls are counted. No ceiling without a capability timeout.
+   */
+  private startTurn(onEnd: () => void): () => void {
+    let ceiling: ReturnType<typeof setTimeout> | undefined;
+    const end = (): void => {
+      if (!this.pacedTurns.delete(end)) return;
+      clearTimeout(ceiling);
+      onEnd();
+    };
+    this.pacedTurns.add(end);
+    if (this.capTimeoutMs !== undefined) ceiling = setTimeout(end, this.capTimeoutMs * SEND_CAP_TIMEOUT_FACTOR);
+    return end;
   }
 
   private dispatchHookNow(
     options: HookDispatchOptions,
+    // The end of a paced dispatch's turn, which can come after its result was resolved (see startTurn).
+    endTurn?: () => void,
   ): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     // Fail fast on a dead worker: a post-crash dispatchHook (the hook shim still holds the stale host
     // reference) would otherwise post to the dead worker and stall the chain for the full timeout before
     // resolving. Populating `error` lets fail-closed callers reject the send while fail-open callers continue.
     if (this.dead || this.terminated) {
+      endTurn?.();
       return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
     }
     const id = this.nextId++;
@@ -373,11 +400,13 @@ export class PluginWorkerHost {
     });
     return new Promise((resolve, reject) => {
       let released = false;
+      const turn = endTurn && this.startTurn(endTurn);
       const release = (): void => {
         if (released) return;
         released = true;
         this.lateHookClaims.delete(id);
         this.inFlightDispatches.delete(dispatchId);
+        turn?.();
       };
       // settle gives the in-flight claim back on every exit path that ends the dispatch (the worker's
       // result, a late one included, or the crash drain) since it is what the hookPending entry's resolve
@@ -702,6 +731,7 @@ export class PluginWorkerHost {
   /** Tear the worker down. */
   terminate(): Promise<void> {
     this.terminated = true;
+    for (const end of [...this.pacedTurns]) end();
     this.stopIdleLivenessMonitor();
     this.abortActiveCaps(new Error('plugin worker terminated'));
     this.inFlightDispatches.clear();

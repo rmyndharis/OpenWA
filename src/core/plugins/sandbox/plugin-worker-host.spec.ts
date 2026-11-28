@@ -5,7 +5,13 @@ import {
   SANDBOX_PACED_HOOK_LANES,
   pacedHookLane,
 } from './plugin-worker-host';
-import { PluginWorkerChannel, HostToWorkerMessage, WorkerToHostMessage, SANDBOX_MAX_PENDING_CAPS } from './protocol';
+import {
+  PluginWorkerChannel,
+  HostToWorkerMessage,
+  WorkerToHostMessage,
+  SANDBOX_MAX_INFLIGHT_CAPS,
+  SANDBOX_MAX_PENDING_CAPS,
+} from './protocol';
 import { WorkerCapabilityClient } from './worker-capability';
 import { WorkerHookRegistry } from './worker-hooks';
 import { WebhookRegistry } from './worker-webhooks';
@@ -824,22 +830,158 @@ describe('PluginWorkerHost', () => {
       ]);
     });
 
-    it('lets the next event of a row go when one runs out its budget, so a wedged handler holds none for good', async () => {
-      jest.useFakeTimers();
+    it('holds the next event of a row while the first, past its budget, still runs, and lets it go on the late answer', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
         const ch = new FakeChannel();
         const host = new PluginWorkerHost(ch);
         const sent = watch(ch);
         const wedged = paced(host, 'message:persisted', row('row-1'), 100);
         const next = paced(host, 'message:deleted', row('row-1'), 100);
-        await sent.posts(1);
+        await flush();
         jest.advanceTimersByTime(100);
 
+        // The caller is answered at the budget; the row's turn is not over while its handler runs.
         await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+        await flush();
+        expect(sent.posted).toHaveLength(1);
+        sent.answer(sent.posted[0]);
         await sent.posts(2);
         expect(sent.posted[1]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
         sent.answer(sent.posted[1]);
         await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('lets the next event of a row go at the ceiling when a handler past its budget never answers', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        // capTimeoutMs = 100 (10th argument): the longest one capability call may wait is 4 x 100 ms.
+        const host = new PluginWorkerHost(
+          ch,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          100,
+        );
+        const sent = watch(ch);
+        const wedged = paced(host, 'message:persisted', row('row-1'), 50);
+        const next = paced(host, 'message:deleted', row('row-1'), 50);
+        await flush();
+        jest.advanceTimersByTime(399);
+
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 50ms' });
+        await flush();
+        expect(sent.posted).toHaveLength(1);
+        jest.advanceTimersByTime(1);
+        await sent.posts(2);
+        expect(sent.posted[1]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+        sent.answer(sent.posted[1]);
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each(['exits', 'is terminated'] as const)(
+      'lets the next event of a row go at once when the worker %s while a handler past its budget still runs',
+      async how => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        try {
+          const ch = new FakeChannel();
+          const host = new PluginWorkerHost(ch);
+          const sent = watch(ch);
+          const wedged = paced(host, 'message:persisted', row('row-1'), 100);
+          const next = paced(host, 'message:deleted', row('row-1'), 100);
+          await flush();
+          jest.advanceTimersByTime(100);
+          await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+          await flush();
+          expect(sent.posted).toHaveLength(1);
+
+          if (how === 'exits') ch.crash(1);
+          else await host.terminate();
+          await expect(next).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+          expect(sent.posted).toHaveLength(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    it(`keeps the calls of handlers past their budget within the host's ${SANDBOX_MAX_INFLIGHT_CAPS}, refusing none`, async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        // An outside index that stops answering: every call waits until it recovers.
+        const stalled: Array<() => void> = [];
+        let recovered = false;
+        const dispatcher = jest.fn((): Promise<unknown> =>
+          recovered ? Promise.resolve(null) : new Promise(resolve => stalled.push(() => resolve(null))),
+        );
+        const host = new PluginWorkerHost(
+          ch,
+          dispatcher,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          SANDBOX_MAX_INFLIGHT_CAPS,
+        );
+        // The worker: each handler makes one capability call and returns once it is answered.
+        const posted: HookMessage[] = [];
+        const refused: string[] = [];
+        const handlerOf = new Map<number, number>();
+        const post = ch.postMessage.bind(ch);
+        ch.postMessage = message => {
+          post(message);
+          if (message.kind === 'hook') {
+            posted.push(message);
+            const call = posted.length;
+            handlerOf.set(call, message.id);
+            const request: WorkerToHostMessage = {
+              kind: 'cap',
+              id: call,
+              verb: 'storage.set',
+              args: [rowOf(message)],
+              dispatchId: message.dispatchId,
+            };
+            void Promise.resolve().then(() => ch.reply(request));
+          } else if (message.kind === 'cap-result') {
+            if (!message.ok) refused.push(message.error);
+            ch.reply({ kind: 'hook-result', id: handlerOf.get(message.id)!, continue: true });
+          }
+        };
+        const ids = idsPerLane(3);
+        const dispatches = ids.map(id => paced(host, 'message:persisted', row(id), 100));
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(SANDBOX_PACED_HOOK_LANES);
+
+        // Two budgets go by with the index silent.
+        jest.advanceTimersByTime(100);
+        await flush();
+        jest.advanceTimersByTime(100);
+        await flush();
+        expect(refused).toEqual([]);
+        expect(posted).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+
+        // It answers again: each handler returns, and the rows behind them go on.
+        recovered = true;
+        stalled.splice(0).forEach(answer => answer());
+        const results = await Promise.all(dispatches);
+        expect(refused).toEqual([]);
+        expect(posted).toHaveLength(ids.length);
+        expect(results.filter(result => result.error !== undefined)).toEqual(
+          Array(SANDBOX_PACED_HOOK_LANES).fill({ continue: true, error: 'hook timed out after 100ms' }),
+        );
       } finally {
         jest.useRealTimers();
       }
