@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RecoveryJournal } from './recovery-journal';
@@ -741,6 +741,81 @@ describe('RecoveryQueue with a journal', () => {
         .take('change')
         .map(([key]) => key),
     ).toEqual(['a', 'late']);
+  });
+
+  /** Runs `rewrite` with a growing count until the journal file is written again with only what is kept. */
+  const compactedBy = (rewrite: (i: number) => void): void => {
+    let size = statSync(journal.path).size;
+    for (let i = 0; i < 100; i++) {
+      rewrite(i);
+      const now = statSync(journal.path).size;
+      if (now < size) return;
+      size = now;
+    }
+    throw new Error('the journal file was never written again');
+  };
+  /** 60 kB that differ for each `i`. */
+  const large = (i: number): string => String(i).padStart(6, '0').repeat(10_000);
+
+  it('keeps what the shutdown pass left for the next start through a later compaction of the file', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('change', codec('change'));
+    queue.register('dispatch', codec('dispatch'));
+    queue.park('a', kept('a', 'change', { retry: () => Promise.reject(down()) }));
+    await queue.drain(1000, ['change']);
+    // Teardown goes on: an event of a lane still running is kept and rewritten until the file is written again.
+    const event = kept('event', 'dispatch', { retry: () => Promise.reject(down()) });
+    queue.park('event', event);
+    compactedBy(i => {
+      event.held = large(i);
+      queue.remeasure('dispatch', 'event');
+    });
+
+    expect(
+      restart()
+        .take('change')
+        .map(([key]) => key),
+    ).toEqual(['a']);
+  });
+
+  it('keeps what is kept in a lane after its shutdown pass through a compaction, one its own write starts included', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('change', codec('change'));
+    await queue.drain(1000, ['change']);
+    queue.park('late', kept('late'));
+    // More of the lane is kept after its pass, each write appending to the file, until one of them compacts it.
+    const churn = kept('churn');
+    let last = '';
+    compactedBy(i => {
+      churn.held = last = large(i);
+      queue.park('churn', churn);
+    });
+
+    const restored = new Map(restart().take('change'));
+    expect([...restored.keys()]).toEqual(['late', 'churn']);
+    expect((restored.get('churn') as { held: string }).held).toBe(last);
+  });
+
+  it('tries nothing a shutdown pass left, nor gives it up for a bound or the age cap of the lanes still running', async () => {
+    const queue = new RecoveryQueue(options({ maxBytes: 3 }));
+    queue.register('change', codec('change'));
+    queue.register('dispatch', codec('dispatch'));
+    queue.park('a', kept('a', 'change', { retry: () => (log.push('retry a'), Promise.reject(down())) }));
+    await queue.drain(1000, ['change']);
+    // More of the lane is kept after its pass than its count cap allows.
+    for (const name of ['b', 'c', 'd']) queue.park(name, kept(name));
+    // Events kept during teardown fill the byte budget the lanes share: none is given up for what the pass left.
+    for (const name of ['e1', 'e2', 'e3']) {
+      queue.park(name, kept(name, 'dispatch', { retry: () => Promise.resolve(false) }));
+    }
+    await queue.flush();
+    expect(log).toEqual(['retry a']);
+    // Long past the age cap, a pass gives up the events, and keeps what the shutdown pass left.
+    now += 120_000;
+    await queue.flush();
+
+    expect(log).toEqual(['retry a', 'lost e1 age', 'lost e2 age', 'lost e3 age']);
+    expect(['a', 'b', 'c', 'd'].map(key => journal.has('change', key))).toEqual([true, true, true, true]);
   });
 
   it('loses what is kept after the shutdown pass when the journal cannot take it', async () => {

@@ -170,7 +170,8 @@ export class RecoveryQueue {
   private running?: Promise<void>;
   private failing = false;
   private delayMs: number;
-  // Lanes whose shutdown pass ran: what is kept in them after it is lost.
+  // Lanes whose shutdown pass ran: nothing in them is tried again in this process. What the journal holds of them stays
+  // in them for the next start, read as kept and written again by a compaction, but counted against no bound.
   private readonly stopped = new Set<RecoveryLane>();
   private readonly codecs: Partial<Record<RecoveryLane, RecoveryCodec>> = {};
   // Lanes the journal restores records to whose owner has not registered yet: no pass runs until none is left, so the
@@ -251,9 +252,15 @@ export class RecoveryQueue {
       return;
     }
     if (this.stopped.has(record.lane)) {
-      // After the shutdown pass: kept for the next start when the journal takes it, else lost.
+      // After the shutdown pass: kept for the next start when the journal takes it, else lost. In the lane before the
+      // write, so a compaction the write starts keeps it.
+      const lane = this.lanes[record.lane];
+      lane.set(key, record);
       if (this.journal(key, record)) this.options.journal!.noteKept(1);
-      else record.lost('shutdown');
+      else {
+        lane.delete(key);
+        record.lost('shutdown');
+      }
       return;
     }
     const lane = this.lanes[record.lane];
@@ -288,17 +295,21 @@ export class RecoveryQueue {
 
   /**
    * One pass at shutdown over `lanes`, bounded by `budgetMs` (the outbox steps of every lane run first, as in any pass),
-   * then the loss of whatever is left in them is logged. Nothing is kept in them or retried after it; the other lanes
-   * go on until their own pass.
+   * then the loss of whatever is left in them that the journal does not hold is logged. Nothing in them is tried after
+   * it: what the journal holds stays kept for the next start, as does what is kept in them afterwards (see park), each
+   * read by get() and records() and written again by a compaction, and counted against no bound. The other lanes go on
+   * until their own pass.
    */
   async drain(budgetMs: number, lanes: readonly RecoveryLane[] = LANES): Promise<void> {
-    for (const lane of lanes) this.stopped.add(lane);
+    // A lane whose pass ran already is not tried again.
+    const fresh = lanes.filter(lane => !this.stopped.has(lane));
+    for (const lane of fresh) this.stopped.add(lane);
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.entries(lanes).length) {
+    if (this.entries(fresh).length) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        (this.running ?? Promise.resolve()).then(() => this.pass(true, lanes)),
+        (this.running ?? Promise.resolve()).then(() => this.pass(true, fresh)),
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, budgetMs);
           timer.unref?.();
@@ -306,16 +317,23 @@ export class RecoveryQueue {
       ]);
       clearTimeout(timer);
     }
-    // What the journal holds stays there for the next start; the rest is lost.
     let kept = 0;
-    for (const [key, record] of this.entries(lanes)) {
-      const journaled = this.options.journal?.has(record.lane, key) === true;
-      this.drop(key, record, !journaled);
-      if (journaled) kept++;
-      else record.lost('shutdown');
+    for (const [key, record] of this.entries(fresh)) {
+      if (this.options.journal?.has(record.lane, key) === true) {
+        this.forgetSize(record);
+        kept++;
+      } else {
+        this.drop(key, record);
+        record.lost('shutdown');
+      }
     }
     this.options.journal?.noteKept(kept);
     this.schedule();
+  }
+
+  /** Whether the lane's shutdown pass ran: nothing in it is tried again in this process. */
+  isStopped(lane: RecoveryLane): boolean {
+    return this.stopped.has(lane);
   }
 
   /** Run a pass now (tests, and the recovery of a database that answers again). */
@@ -422,6 +440,8 @@ export class RecoveryQueue {
   }
 
   private measure(key: string, record: RecoveryRecord): void {
+    // What a stopped lane keeps is for the next start: it must not push out what the lanes still running keep.
+    if (this.stopped.has(record.lane)) return;
     const size = record.bytes();
     this.bytes += size - (this.sizes.get(record) ?? 0);
     this.sizes.set(record, size);
@@ -477,7 +497,7 @@ export class RecoveryQueue {
    */
   private bound(lane: RecoveryLane): void {
     const inLane = this.lanes[lane];
-    while (inLane.size > this.options.maxRecords[lane]) {
+    while (!this.stopped.has(lane) && inLane.size > this.options.maxRecords[lane]) {
       const entries = [...inLane.entries()].filter(([, kept]) => kept.pinned?.() !== true);
       const entry = entries.find(([, kept]) => kept.expendable?.() === true) ?? entries[0];
       if (!entry) break;
@@ -495,7 +515,7 @@ export class RecoveryQueue {
 
   private evictAged(): void {
     const now = this.now();
-    for (const [key, record] of this.entries()) {
+    for (const [key, record] of this.entries(this.live())) {
       if (record.ageCapped() && now - record.since > this.options.maxAgeMs[record.lane]) {
         this.drop(key, record);
         record.lost('age');

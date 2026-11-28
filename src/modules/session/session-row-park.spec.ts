@@ -29,7 +29,7 @@ import { resolveEngineInitTimeoutMs } from '../../engine/engine-init-timeout';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EngineStatus, type EngineEventCallbacks } from '../../engine/interfaces/whatsapp-engine.interface';
 import { RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
-import { LIVE_WRITE_WAIT_MS } from './session-row-park';
+import { LIVE_WRITE_WAIT_MS, type SessionRowWrite } from './session-row-park';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { LoggerService } from '../../common/services/logger.service';
 import { postgresUtcExtra } from '../../database/postgres-utc';
@@ -929,6 +929,42 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       await node.queue.flush();
 
       expect((await rowOf()).phone).toBeNull();
+    });
+  });
+
+  describe('a write the shutdown pass left for the next start', () => {
+    /** A write of the status to `to` is kept, and the shutdown pass of the session lane meets the database still away. */
+    async function leftForNextStart(to: SessionStatus) {
+      const node = boot();
+      const moves: SessionRowWrite['moves'] = [[SessionStatus.DISCONNECTED, to]];
+      node.lifecycle.rows.keep(id, { field: 'status', moves }, unavailable());
+      refuse = () => unavailable();
+      await node.queue.drain(5_000, ['session']);
+      return node;
+    }
+
+    it('composes with a write of its column refused after that pass, as a kept write does', async () => {
+      const node = await leftForNextStart(SessionStatus.INITIALIZING);
+      const moves: SessionRowWrite['moves'] = [[SessionStatus.INITIALIZING, SessionStatus.FAILED]];
+      node.lifecycle.rows.keep(id, { field: 'status', moves }, unavailable());
+      refuse = undefined;
+      crash(node);
+
+      await boot().lifecycle.rows.landRestored();
+
+      expect((await rowOf()).status).toBe(SessionStatus.FAILED);
+    });
+
+    it('is not tried again in this process, so its session keeps the claim, and the next start lands it', async () => {
+      const node = await leftForNextStart(SessionStatus.FAILED);
+      refuse = undefined;
+
+      await expect(node.lifecycle.rows.landKept(id)).resolves.toBe(false);
+      expect((await rowOf()).status).toBe(SessionStatus.DISCONNECTED);
+      crash(node);
+      await boot().lifecycle.rows.landRestored();
+
+      expect((await rowOf()).status).toBe(SessionStatus.FAILED);
     });
   });
 

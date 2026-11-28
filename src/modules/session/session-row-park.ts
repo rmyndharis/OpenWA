@@ -392,8 +392,9 @@ export class SessionRows {
     // The claim it was written under ended: whatever was written since is newer.
     if (record.claim && !record.claim()) return true;
     // A restore holds the connection: issued now, the write would land on the row it puts back (see restored()). A
-    // live write of the column in flight: it may have landed already.
-    if (sharedConnectionHeld() || this.writing.has(record.key)) return false;
+    // live write of the column in flight: it may have landed already. After the shutdown pass of the lane, what it
+    // keeps is the next start's to land.
+    if (sharedConnectionHeld() || this.writing.has(record.key) || this.deps.queue?.isStopped('session')) return false;
     const trying = this.land(record);
     const settled = trying.then(
       () => undefined,
