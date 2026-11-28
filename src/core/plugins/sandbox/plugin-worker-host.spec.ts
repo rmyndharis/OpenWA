@@ -667,13 +667,14 @@ describe('PluginWorkerHost', () => {
     };
     /**
      * Every place busy with an unanswered deletion, and as many more waiting behind them as one plugin may have: of a
-     * purge, which waits for room, or of an emitter that does not.
+     * purge, which waits for room (one clear, its first deletion marked), or of an emitter that does not.
      */
     const fillWithDeletions = async (host: PluginWorkerHost, fromPurge = false) => {
-      const fire = (id: string) => (fromPurge ? purge(host, row(id)).result : paced(host, 'message:deleted', row(id)));
+      const fire = (id: string, i: number) =>
+        fromPurge ? purge(host, row(id), 60_000, i === 0).result : paced(host, 'message:deleted', row(id));
       const inFlight = idsPerLane(1).map(fire);
       await flush();
-      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) => fire(`waiting-${i}`));
+      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) => fire(`waiting-${i}`, 1));
       return [...inFlight, ...waiting];
     };
     /**
@@ -977,7 +978,7 @@ describe('PluginWorkerHost', () => {
       // 60 MiB of a purge's deletions wait behind the first three rows: one more of 20 MiB would take them past the
       // budget.
       const blob = Buffer.alloc(20 * MIB);
-      const removed = ids.slice(0, 3).map(id => purge(host, row(id, { blob })).result);
+      const removed = ids.slice(0, 3).map((id, i) => purge(host, row(id, { blob }), 60_000, i === 0).result);
       const purged = purge(host, row('purged', { blob }));
       await flush();
       expect(purged.onQueued).not.toHaveBeenCalled();
@@ -1441,7 +1442,7 @@ describe('PluginWorkerHost', () => {
         // A purge fills its waiting deletions behind them, and its next row waits for room.
         const purged = Array.from(
           { length: SANDBOX_MAX_QUEUED_HOOKS },
-          (_, i) => purge(host, row(`purged-${i}`)).result,
+          (_, i) => purge(host, row(`purged-${i}`), 60_000, i === 0).result,
         );
         const next = purge(host, row('purged-next'), 5000);
         // Each second the plugin finishes the row in flight in each place, and the next stored row takes its turn.
@@ -1465,6 +1466,46 @@ describe('PluginWorkerHost', () => {
         await host.terminate();
         sent.answerAll();
         await Promise.all([...stored, ...purged, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("lets a clear in another session move nothing of a session's 5 s", async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        const afterWaiting = {
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        };
+        // A deletion of this session's clear waits; 3 s on, another session's clear starts, its first deletion waiting.
+        const mine = purge(host, row('mine'), 5000);
+        jest.advanceTimersByTime(3000);
+        const theirs = host.dispatchHook({
+          event: 'message:deleted',
+          data: { sessionId: 's2', message: { id: 'theirs' } },
+          sessionId: 's2',
+          source: 'SessionService',
+          timeoutMs: 5000,
+          waitForRoom: true,
+          startsBurst: true,
+        });
+
+        // Each is refused 5 s after its own clear began, the first not held for the other's.
+        jest.advanceTimersByTime(2000);
+        await expect(stillWaiting(mine.result)).resolves.toEqual(afterWaiting);
+        await expect(stillWaiting(theirs)).resolves.toBe('waiting');
+        jest.advanceTimersByTime(3000);
+        await expect(stillWaiting(theirs)).resolves.toEqual(afterWaiting);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(removed);
       } finally {
         jest.useRealTimers();
       }
@@ -1510,7 +1551,7 @@ describe('PluginWorkerHost', () => {
         const host = new PluginWorkerHost(ch);
         const sent = watch(ch);
         // Deletions of one row, so all in one place: the first in flight and never answered, the rest at the bound.
-        const first = purge(host, row('row-1'), 1000);
+        const first = purge(host, row('row-1'), 1000, true);
         await flush();
         const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, () => purge(host, row('row-1')).result);
         // Its budget runs out, then 32 hooks nobody paces time out after it: its late claim is given back, which ends

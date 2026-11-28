@@ -59,11 +59,11 @@ from disk is user-installed and sandboxed.
   waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time, counted apart from the
   other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
   holding the chain while the plugin's handlers keep returning, so a cleared chat's deletions reach every sandboxed
-  subscriber at the pace of the slowest one that keeps up. Each clear gives a plugin 5 s from its first deletion to
-  return something; one whose `message:persisted` and `message:deleted` handlers return nothing for 5 s is skipped
-  for the rest of that clear: the deletion waiting then is refused and recorded the same way, and each further one at
-  once, until one of them returns. A handler that runs past the 5 s budget on every event so has its plugin skipped
-  at the start of a clear.
+  subscriber at the pace of the slowest one that keeps up. A deletion of a clear that has to wait for room is refused
+  once 5 s have passed since the later of the clear's first deletion and the plugin's last returned
+  `message:persisted` or `message:deleted` handler, recorded the same way, and so is each later deletion of that clear
+  at once until a handler returns; a clear in another session never extends that time. A handler that runs past the
+  5 s budget on every event so has its plugin skipped at the start of a clear.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

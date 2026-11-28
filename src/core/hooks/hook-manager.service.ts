@@ -183,14 +183,15 @@ export interface HookExecuteOptions<T> {
   failClosed?: boolean;
   /**
    * Wait for room among a sandboxed plugin's waiting dispatches like this one, instead of having it refused past their
-   * bounds, for as long as the plugin's handlers keep returning: one whose handlers return nothing for its hook budget
-   * refuses it.
-   * Only for an emitter that awaits each call before the next (the chat purge): the wait holds the chain.
+   * bounds, until the plugin's hook budget has passed since the later of this session's burst start (`startsBurst`) and
+   * the plugin's last returned handler. Only for an emitter that awaits each call before the next (the chat purge):
+   * the wait holds the chain.
    */
   waitForRoom?: boolean;
   /**
-   * With `waitForRoom`: this call is the first of a new burst (a chat clear's first deletion), so each sandboxed plugin
-   * gets its hook budget anew from it to return something before it is skipped for the rest of the burst.
+   * With `waitForRoom`: this call is the first of a new burst of its session (a chat clear's first deletion), so each
+   * sandboxed plugin gets its hook budget anew from it to return something before it is skipped for the rest of the
+   * burst. A burst of another session moves nothing of it.
    */
   startsBurst?: boolean;
 }

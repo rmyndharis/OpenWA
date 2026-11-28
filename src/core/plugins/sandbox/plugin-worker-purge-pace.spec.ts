@@ -99,10 +99,10 @@ const FULL = SANDBOX_PACED_HOOK_LANES + SANDBOX_MAX_QUEUED_HOOKS;
 const ROWS = FULL + 200;
 
 /**
- * The removal of a cleared chat of `count` rows, through SessionService's own chain, as one clear (its first deletion
- * marked); settles once it is drained.
+ * The removal of a cleared chat of `count` rows of `sessionId`, through SessionService's own chain, as one clear (its
+ * first deletion marked); settles once it is drained.
  */
-function purge(hooks: HookManager, count = ROWS): Promise<void> {
+function purge(hooks: HookManager, count = ROWS, sessionId = 's1'): Promise<void> {
   const service = Object.assign(Object.create(SessionService.prototype) as SessionService, {
     hookManager: hooks,
     purgeEmissions: new Map(),
@@ -114,10 +114,10 @@ function purge(hooks: HookManager, count = ROWS): Promise<void> {
     id: `row-${i}`,
     waMessageId: `wa-${i}`,
     chatId: '628111@c.us',
-    sessionId: 's1',
+    sessionId,
   }));
-  service.emitPurged('s1', rows, true);
-  return service.purgeEmissions.get('s1')!;
+  service.emitPurged(sessionId, rows, true);
+  return service.purgeEmissions.get(sessionId)!;
 }
 
 /** A stored message handed to a plugin, as the projector does without waiting for room. */
@@ -401,5 +401,66 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(a.hooks).toBe(1_000 + ROWS);
     expect(mostly.refusals).toEqual([]);
     await mostly.host.terminate();
+  });
+
+  /**
+   * A clear of 10 rows in a new session every 3 s for 30 s beside the clear `s1`, the clock going on a second at a
+   * time until every clear drained (at most 60 s).
+   */
+  const withClearsElsewhere = async (hooks: HookManager, s1: Promise<unknown>, onSecond?: (second: number) => void) => {
+    const others: Array<Promise<void>> = [];
+    let left = 1;
+    const done = (): void => {
+      left--;
+    };
+    void s1.then(done);
+    for (let s = 1; s <= 60 && left > 0; s++) {
+      if (s % 3 === 0 && s <= 30) {
+        left++;
+        others.push(purge(hooks, 10, `other-${s}`).then(done));
+      }
+      await jest.advanceTimersByTimeAsync(1_000);
+      onSecond?.(s);
+    }
+    return { count: others.length, all: Promise.all([s1, ...others]) };
+  };
+
+  it('beside a wedged plugin, clears in other sessions every 3 s cost each one wait and hold no other clear', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel('never');
+    subscribe(hooks, 'index-a', a);
+    const wedged = subscribe(hooks, 'wedged-b', b, 30_000);
+    let drained = false;
+    const s1 = purge(hooks).then(() => (drained = true));
+    await a.received(FULL + 1);
+
+    // The clear of s1 is skipped by the wedged plugin after its own 5 s, however many clears start elsewhere.
+    let drainedBy6s = false;
+    const elsewhere = await withClearsElsewhere(hooks, s1, second => {
+      if (second === 6) drainedBy6s = drained;
+    });
+    expect(drainedBy6s).toBe(true);
+    await elsewhere.all;
+    expect(a.hooks).toBe(ROWS + 10 * elsewhere.count);
+    // Each clear waited once for the wedged plugin, then was refused by it at once.
+    expect(wedged.refusals.filter(error => error.endsWith('after waiting 5000ms'))).toHaveLength(1 + elsewhere.count);
+    await wedged.host.terminate();
+  });
+
+  it('a healthy plugin loses nothing of a clear while clears start in other sessions every 3 s', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200);
+    subscribe(hooks, 'index-a', a);
+    const quick = subscribe(hooks, 'quick-b', b, 30_000);
+
+    const elsewhere = await withClearsElsewhere(hooks, purge(hooks));
+    await elsewhere.all;
+    await flush();
+
+    expect(a.hooks).toBe(ROWS + 10 * elsewhere.count);
+    expect(quick.refusals).toEqual([]);
+    await quick.host.terminate();
   });
 });

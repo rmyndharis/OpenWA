@@ -1336,7 +1336,12 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
           'message:deleted',
           deleted(`row-${i}`),
           fromPurge
-            ? { sessionId: SESSION, source: 'SessionService', waitForRoom: true }
+            ? {
+                sessionId: SESSION,
+                source: 'SessionService',
+                waitForRoom: true,
+                ...(i === 0 ? { startsBurst: true } : {}),
+              }
             : { sessionId: SESSION, source: 'MessageSendService' },
         );
       }
