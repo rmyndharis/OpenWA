@@ -1,7 +1,6 @@
 import { MessageChannel } from 'worker_threads';
 import {
   PluginWorkerHost,
-  SANDBOX_MAX_QUEUED_DELETION_BYTES,
   SANDBOX_MAX_QUEUED_HOOK_BYTES,
   SANDBOX_MAX_QUEUED_HOOKS,
   SANDBOX_PACED_HOOK_LANES,
@@ -637,6 +636,20 @@ describe('PluginWorkerHost', () => {
     const mediaRow = (id: string, data: string) => row(id, { metadata: { media: { mimetype: 'image/jpeg', data } } });
     const paced = (host: PluginWorkerHost, event: string, data: unknown, timeoutMs = 60_000) =>
       host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', timeoutMs });
+    /** A deletion whose emitter waits for room (the chat purge), and the call reporting it joined the waiting ones. */
+    const purge = (host: PluginWorkerHost, data: unknown, timeoutMs = 60_000) => {
+      const onQueued = jest.fn();
+      const result = host.dispatchHook({
+        event: 'message:deleted',
+        data,
+        sessionId: SESSION,
+        source: 'SessionService',
+        timeoutMs,
+        waitForRoom: true,
+        onQueued,
+      });
+      return { result, onQueued };
+    };
     /** `perLane` row ids for each of the SANDBOX_PACED_HOOK_LANES places, in their order. */
     const idsPerLane = (perLane: number): string[] => {
       const byLane: string[][] = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () => []);
@@ -645,6 +658,15 @@ describe('PluginWorkerHost', () => {
         if (ids.length < perLane) ids.push(`row-${i}`);
       }
       return byLane.flat();
+    };
+    /** Every place busy with an unanswered deletion, and as many more waiting behind them as one plugin may have. */
+    const fillWithDeletions = async (host: PluginWorkerHost) => {
+      const inFlight = idsPerLane(1).map(id => paced(host, 'message:deleted', row(id)));
+      await flush();
+      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) =>
+        paced(host, 'message:deleted', row(`waiting-${i}`)),
+      );
+      return [...inFlight, ...waiting];
     };
     /**
      * Watches the hook messages the host posts: the most it left unanswered at once, a wait for the n-th, and the
@@ -827,43 +849,43 @@ describe('PluginWorkerHost', () => {
     const blobOf = (message: HookMessage): number =>
       (message.data as { message: { blob: Uint8Array } }).message.blob.length;
 
-    it('refuses a message:deleted that would take the waiting deletion bytes past their budget, while the earlier ones wait', async () => {
+    it('refuses a message:deleted that would take the waiting bytes past the budget, while the earlier ones wait', async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
       const sent = watch(ch);
       const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
       await flush();
-      // 60 MiB each: four fit in the 256 MiB, the fifth does not.
-      const blob = Buffer.alloc(60 * MIB);
+      // 20 MiB each: three fit in the 64 MiB, the fourth and the fifth do not.
+      const blob = Buffer.alloc(20 * MIB);
       const removed = [1, 2, 3, 4, 5].map(n => paced(host, 'message:deleted', row(`twin-${n}`, { blob })));
       sent.answerAll();
       const results = await Promise.all([...busy, ...removed]);
 
       const refused = {
         continue: true,
-        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_DELETION_BYTES} bytes`,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
       };
       expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
         { continue: true },
         { continue: true },
         { continue: true },
-        { continue: true },
+        refused,
         refused,
       ]);
       const posted = sent.posted.filter(message => rowOf(message).startsWith('twin-'));
-      expect(posted.map(rowOf).sort()).toEqual(['twin-1', 'twin-2', 'twin-3', 'twin-4']);
+      expect(posted.map(rowOf).sort()).toEqual(['twin-1', 'twin-2', 'twin-3']);
       expect(posted.every(message => blobOf(message) === blob.length)).toBe(true);
       // Gone out, they no longer count: the next one is taken.
       await expect(paced(host, 'message:deleted', row('twin-6', { blob }))).resolves.toEqual({ continue: true });
     });
 
-    it('queues and posts whole a single message:deleted larger than its budget when none waits', async () => {
+    it('queues and posts whole a single message:deleted larger than the budget when none waits', async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
       const sent = watch(ch);
       const busy = paced(host, 'message:persisted', row('row-1'));
       await flush();
-      const blob = Buffer.alloc(SANDBOX_MAX_QUEUED_DELETION_BYTES + MIB);
+      const blob = Buffer.alloc(SANDBOX_MAX_QUEUED_HOOK_BYTES + MIB);
       const large = paced(host, 'message:deleted', row('row-1', { blob }));
       sent.answerAll();
 
@@ -878,9 +900,9 @@ describe('PluginWorkerHost', () => {
       const sent = watch(ch);
       const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
       await flush();
-      // 200 MiB of deletions and 60 MiB of stored rows waiting: past either budget, were they one total.
+      // 60 MiB of deletions and 60 MiB of stored rows waiting: past the budget, were they one total.
       const blob = Buffer.alloc(20 * MIB);
-      const removed = Array.from({ length: 10 }, (_, i) => paced(host, 'message:deleted', row(`twin-${i}`, { blob })));
+      const removed = Array.from({ length: 3 }, (_, i) => paced(host, 'message:deleted', row(`twin-${i}`, { blob })));
       const stored = Array.from({ length: 3 }, (_, i) =>
         paced(host, 'message:persisted', row(`stored-${i}`, { blob })),
       );
@@ -891,6 +913,31 @@ describe('PluginWorkerHost', () => {
       const all = [...busy, ...removed, ...stored, oneMoreStored, oneMoreRemoved];
       await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
       expect(sent.posted).toHaveLength(all.length);
+    });
+
+    it('waits for room for a message:deleted past the byte budget whose emitter asks to, and queues it once bytes go out', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const ids = idsPerLane(1);
+      const busy = ids.map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // 60 MiB of deletions wait behind the first three rows: one more of 20 MiB would take them past the budget.
+      const blob = Buffer.alloc(20 * MIB);
+      const removed = ids.slice(0, 3).map(id => paced(host, 'message:deleted', row(id, { blob })));
+      const purged = purge(host, row('purged', { blob }));
+      await flush();
+      expect(purged.onQueued).not.toHaveBeenCalled();
+
+      // The first row is answered: the deletion behind it has its turn, and its 20 MiB go out.
+      sent.answer(sent.posted[0]);
+      await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+      expect(rowOf(sent.posted[SANDBOX_PACED_HOOK_LANES])).toBe(ids[0]);
+      expect(purged.onQueued).toHaveBeenCalledTimes(1);
+      sent.answerAll();
+      const all = [...busy, ...removed, purged.result];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(blobOf(sent.posted.find(message => rowOf(message) === 'purged')!)).toBe(blob.length);
     });
 
     it('refuses at once a payload that cannot be copied, as posting it would', async () => {
@@ -1184,23 +1231,98 @@ describe('PluginWorkerHost', () => {
       expect(sent.posted).toHaveLength(SANDBOX_PACED_HOOK_LANES);
     });
 
-    it('counts no waiting message:deleted toward the 10000, nor against message:persisted', async () => {
+    it(`refuses a message:deleted past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting, counted apart from message:persisted`, async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
       const sent = watch(ch);
-      // A purge of more rows than the bound: past the first of each place, their deletions all wait.
-      const purged = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS + SANDBOX_PACED_HOOK_LANES + 1 }, (_, i) =>
-        paced(host, 'message:deleted', row(`purged-${i}`)),
-      );
-      await flush();
+      const removed = await fillWithDeletions(host);
+
+      const oneMore = paced(host, 'message:deleted', row('one-more'));
+      await expect(Promise.race([oneMore, flush().then(() => 'still waiting')])).resolves.toEqual({
+        continue: true,
+        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
+      });
+      // The deletions waiting take no room from message:persisted.
       const stored = paced(host, 'message:persisted', row('stored'));
       sent.answerAll();
-
-      await expect(Promise.all([...purged, stored])).resolves.toEqual(
-        [...purged, stored].map(() => ({ continue: true })),
+      await expect(Promise.all([...removed, stored])).resolves.toEqual(
+        [...removed, stored].map(() => ({ continue: true })),
       );
-      expect(sent.posted).toHaveLength(purged.length + 1);
+      expect(sent.posted).toHaveLength(removed.length + 1);
     });
+
+    it(`waits for room for a message:deleted past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting whose emitter asks to, and queues it once one has its turn`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const removed = await fillWithDeletions(host);
+      const purged = purge(host, row('purged'));
+      await flush();
+      expect(purged.onQueued).not.toHaveBeenCalled();
+
+      // One in flight is answered: the next of its place has its turn, which makes room for one.
+      sent.answer(sent.posted[0]);
+      await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+      expect(purged.onQueued).toHaveBeenCalledTimes(1);
+      sent.answerAll();
+      const all = [...removed, purged.result];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(sent.posted.filter(message => rowOf(message) === 'purged')).toHaveLength(1);
+    });
+
+    it('refuses a message:deleted whose emitter waits for room when none comes within its budget', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host);
+        const purged = purge(host, row('purged'), 5000);
+        let settled = false;
+        void purged.result.then(() => (settled = true));
+        jest.advanceTimersByTime(4999);
+        await flush();
+        expect(settled).toBe(false);
+
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(settled).toBe(true);
+        await expect(purged.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+        expect(purged.onQueued).not.toHaveBeenCalled();
+        // Room made later does not let it in.
+        sent.answerAll();
+        await Promise.all(removed);
+        expect(sent.posted).toHaveLength(removed.length);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each(['exits', 'is terminated'] as const)(
+      'lets a message:deleted waiting for room go at once when the worker %s',
+      async how => {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host);
+        const purged = purge(host, row('purged'));
+        await flush();
+        expect(purged.onQueued).not.toHaveBeenCalled();
+
+        if (how === 'exits') ch.crash(1);
+        else await host.terminate();
+
+        await expect(purged.result).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+        expect(purged.onQueued).toHaveBeenCalledTimes(1);
+        // The ones in flight are answered as the worker stops (a terminated one's channel says nothing more).
+        sent.answerAll();
+        await Promise.all(removed);
+        expect(hooks(ch)).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+      },
+    );
   });
 
   describe('logger + static context', () => {

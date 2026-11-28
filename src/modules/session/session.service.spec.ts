@@ -9656,6 +9656,33 @@ describe('SessionService', () => {
       }));
     const deletedHooks = (): unknown[][] =>
       ((hookManager.execute as jest.Mock).mock.calls as unknown[][]).filter(([e]) => e === 'message:deleted');
+    const deletedIds = (): string[] =>
+      deletedHooks().map(([, data]) => (data as { message: { id: string } }).message.id);
+    /** Per session, the chain that still fires the message:deleted of the rows its purges removed. */
+    const emissions = (): Map<string, Promise<void>> =>
+      (service as unknown as { purgeEmissions: Map<string, Promise<void>> }).purgeEmissions;
+    const emitted = (): Promise<unknown> => Promise.all([...emissions().values()]);
+    /** Holds every message:deleted fired: `fired(n)` waits until n were, `release(i)` lets the i-th settle. */
+    const holdDeleted = () => {
+      const held: Array<() => void> = [];
+      const waits: Array<{ n: number; resolve: () => void }> = [];
+      (hookManager.execute as jest.Mock).mockImplementation((event: string, data: unknown) =>
+        event !== 'message:deleted'
+          ? Promise.resolve({ continue: true, data })
+          : new Promise(resolve => {
+              held.push(() => resolve({ continue: true, data }));
+              for (const wait of waits.filter(w => held.length >= w.n)) {
+                waits.splice(waits.indexOf(wait), 1);
+                wait.resolve();
+              }
+            }),
+      );
+      return {
+        fired: (n: number): Promise<void> =>
+          held.length >= n ? Promise.resolve() : new Promise(resolve => waits.push({ n, resolve })),
+        release: (i: number): void => held[i](),
+      };
+    };
 
     beforeEach(async () => {
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
@@ -9681,6 +9708,7 @@ describe('SessionService', () => {
         createdAt: LessThanOrEqual(expect.any(Date)),
       });
       expect(messageRepository.delete).toHaveBeenCalledWith({ id: In(['row-0', 'row-1']) });
+      await emitted();
       expect(deletedHooks()).toEqual([
         ['message:deleted', { sessionId: 'sess-uuid-1', message: rows(1)[0] }, expect.anything()],
         ['message:deleted', { sessionId: 'sess-uuid-1', message: rows(1, 1)[0] }, expect.anything()],
@@ -9880,7 +9908,83 @@ describe('SessionService', () => {
 
       expect(messageRepository.find).toHaveBeenCalledTimes(2);
       expect(messageRepository.delete).toHaveBeenCalledTimes(2);
+      await emitted();
       expect(deletedHooks()).toHaveLength(503);
+    });
+
+    it('answers before the message:deleted of the removed rows settle, and fires them one at a time in order', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(3));
+
+      await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+      await deleted.fired(1);
+      // The next one waits until the plugins took this one.
+      expect(deletedHooks()).toHaveLength(1);
+      const chain = emissions().get('sess-uuid-1');
+      deleted.release(0);
+      await deleted.fired(2);
+      expect(deletedHooks()).toHaveLength(2);
+      deleted.release(1);
+      await deleted.fired(3);
+      deleted.release(2);
+      await chain;
+
+      expect(deletedHooks()).toEqual(
+        rows(3).map(message => [
+          'message:deleted',
+          { sessionId: 'sess-uuid-1', message },
+          { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true },
+        ]),
+      );
+      // Drained, the chain is gone.
+      expect(emissions().has('sess-uuid-1')).toBe(false);
+    });
+
+    it('fires the rows of a purge that comes while another of the session still fires after them', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock)
+        .mockResolvedValueOnce(rows(1, 0))
+        .mockResolvedValueOnce(rows(1, 1))
+        .mockResolvedValueOnce(rows(1, 2));
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+      await deleted.fired(1);
+      await service.deleteChat('sess-uuid-1', '123@c.us');
+      deleted.release(0);
+      await deleted.fired(2);
+
+      // The first purge's part of the chain is over; a third purge still waits behind the second.
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(deletedIds()).toEqual(['row-0', 'row-1']);
+      deleted.release(1);
+      await deleted.fired(3);
+      deleted.release(2);
+      await emitted();
+
+      expect(deletedIds()).toEqual(['row-0', 'row-1', 'row-2']);
+      expect(emissions().has('sess-uuid-1')).toBe(false);
+    });
+
+    it('fires the rows of a removal kept until the database answered the same way, after its replay returns', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock)
+        .mockRejectedValueOnce(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+        .mockResolvedValueOnce(rows(2));
+      await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+      expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+
+      await recovery.flush();
+      await deleted.fired(1);
+      expect(deletedHooks()).toHaveLength(1);
+      const chain = emissions().get('sess-uuid-1');
+      deleted.release(0);
+      await deleted.fired(2);
+      deleted.release(1);
+      await chain;
+
+      expect(deletedIds()).toEqual(['row-0', 'row-1']);
+      expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+      expect(emissions().has('sess-uuid-1')).toBe(false);
     });
 
     it('keeps the stored rows when the engine declines or fails', async () => {

@@ -4,7 +4,12 @@
 import { AsyncLocalStorage } from 'async_hooks';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
-import { HookExecutionError, HookManager, PRE_EGRESS_HOOK_EVENTS } from './hook-manager.service';
+import {
+  HOOK_WAIT_FOR_ROOM_SYMBOL,
+  HookExecutionError,
+  HookManager,
+  PRE_EGRESS_HOOK_EVENTS,
+} from './hook-manager.service';
 import { HookContext, HookHandler, HookResult, HookEvent } from './hook.interfaces';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -303,6 +308,21 @@ describe('HookManager', () => {
 
     hm.unregisterPlugin('A');
     expect(hm.getHookCount('session:ready')).toBe(1); // only B remains
+  });
+
+  it('tells the handlers of a call that waits for room so, out of sight of a key walk', async () => {
+    const seen: HookContext[] = [];
+    hm.register('p', 'message:deleted', async ctx => {
+      seen.push(ctx);
+      return { continue: true };
+    });
+
+    await hm.execute('message:deleted', {}, { source: 'test', waitForRoom: true });
+    await hm.execute('message:deleted', {}, { source: 'test' });
+
+    const marks = seen.map(ctx => (ctx as unknown as Record<symbol, unknown>)[HOOK_WAIT_FOR_ROOM_SYMBOL]);
+    expect(marks).toEqual([true, false]);
+    expect(Object.prototype.propertyIsEnumerable.call(seen[0], HOOK_WAIT_FOR_ROOM_SYMBOL)).toBe(false);
   });
 });
 

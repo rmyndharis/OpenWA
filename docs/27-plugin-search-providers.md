@@ -136,8 +136,10 @@ ctx.registerHook('message:deleted', async hookCtx => {
 
 Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messages`) or deleting a chat
 (`POST /api/sessions/:sessionId/chats/delete`) also emits `message:deleted` for every stored row it removes, so
-the same handler keeps your index in step.
-Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself.
+the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
+follow one at a time, each waiting for room among the plugin's waiting deletions: every one reaches a sandboxed
+plugin unless its handlers stay so slow that no room comes within the 5 s hook budget.
+Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. So does a restart while a cleared chat's deletions are still being delivered, for those not yet delivered.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on
 a deployment with existing message history must perform its own one-time backfill. The only sanctioned
@@ -315,15 +317,16 @@ ctx interface is planned; for now the search contract types above are the stable
 - **`message:persisted` is fire-and-forget.** An error in the indexing handler is swallowed (it must not
   break the send/receive pipeline). Log errors via `ctx.logger` and retry/mirror in your backend's own
   retry queue if you need stronger delivery guarantees.
-- **`message:persisted` and `message:deleted` reach a sandboxed plugin at most 16 at a time, those of one
-  message (one `message.id`) in the order they were fired.** A backlog stored at reconnect or a cleared chat
-  fires hundreds at once; paced this way, a handler that makes up to two backend calls at a time stays within
-  the sandbox's bound on concurrent capability calls (32 per plugin), and a slow handler delays the ones after
-  it rather than losing them: an event's turn ends when its handler returns, even after the 5 s hook budget, or
-  120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler that makes more
-  than two capability calls at once can still meet that bound, and the calls past it are refused. Past 10,000
-  `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is refused; a
-  `message:deleted` only past 256 MiB of waiting deletions (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
+- **`message:persisted` and `message:deleted` reach a sandboxed plugin at most 16 at a time, those of one message
+  (one `message.id`) in the order they were fired.** A backlog stored at reconnect fires hundreds at once, and a
+  cleared chat hands over one per removed row; paced this way, a handler that makes up to two backend calls at a
+  time stays within the sandbox's bound on concurrent capability calls (32 per plugin), and a slow handler delays
+  the ones after it rather than losing them: an event's turn ends when its handler returns, even after the 5 s
+  hook budget, or 120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler
+  that makes more than two capability calls at once can still meet that bound, and the calls past it are refused.
+  Past 10,000 `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is
+  refused, and the same holds for `message:deleted`, counted apart; a chat clear or delete waits for room
+  instead, up to the 5 s hook budget (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 

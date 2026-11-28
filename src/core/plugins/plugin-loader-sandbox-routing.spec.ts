@@ -11,7 +11,7 @@ import {
   HOOK_FAIL_CLOSED_SYMBOL,
 } from '../hooks';
 import { IPlugin, PluginInstance, PluginManifest, PluginStatus, PluginType } from './plugin.interfaces';
-import { PluginWorkerHost } from './sandbox/plugin-worker-host';
+import { PluginWorkerHost, SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_PACED_HOOK_LANES } from './sandbox/plugin-worker-host';
 import { HostToWorkerMessage, PluginLogLevel, PluginWorkerChannel, WorkerToHostMessage } from './sandbox/protocol';
 import { WorkerHookHandler, WorkerHookRegistry } from './sandbox/worker-hooks';
 import { LoggerService } from '../../common/services/logger.service';
@@ -1277,6 +1277,95 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  // The chat purge awaits each deletion it fires and asks to wait for room among a plugin's waiting ones, up to the
+  // hook budget; a deletion of any other emitter past the bound is refused at once.
+  describe("a chat purge's message:deleted through a real worker host", () => {
+    const SESSION = 's1';
+    const deleted = (id: string) => ({ sessionId: SESSION, message: { id } });
+    const hookMessages = (channel: ManualChannel) =>
+      channel.sent.filter((m): m is Extract<HostToWorkerMessage, { kind: 'hook' }> => m.kind === 'hook');
+    const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+    const lastHookErrorOf = (loader: RealHostLoader) =>
+      (
+        loader as unknown as { lastSandboxHookError: Map<string, { event: string; error: string }> }
+      ).lastSandboxHookError.get('p1');
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    });
+
+    /** p1 subscribed to message:deleted, every place busy, and as many waiting behind them as a plugin may have. */
+    const filled = async () => {
+      const harness = await createSandboxedHarness(false);
+      const warn = jest
+        .spyOn((harness.loader as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      harness.channel.reply({ kind: 'hook-subscribe', event: 'message:deleted' });
+      for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS + SANDBOX_PACED_HOOK_LANES; i++) {
+        await harness.hookManager.execute('message:deleted', deleted(`row-${i}`), {
+          sessionId: SESSION,
+          source: 'MessageSendService',
+        });
+      }
+      expect(hookMessages(harness.channel)).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+      return { ...harness, warn };
+    };
+    const purge = (hookManager: HookManager) => {
+      let answered = false;
+      const result = hookManager
+        .execute('message:deleted', deleted('purged'), {
+          sessionId: SESSION,
+          source: 'SessionService',
+          waitForRoom: true,
+        })
+        .finally(() => (answered = true));
+      return { result, answered: () => answered };
+    };
+
+    it('holds the purge until one of the waiting deletions has its turn, then answers', async () => {
+      const { hookManager, channel, warn } = await filled();
+      const purged = purge(hookManager);
+      await flush();
+      expect(purged.answered()).toBe(false);
+
+      channel.reply({ kind: 'hook-result', id: hookMessages(channel)[0].id, continue: true });
+      await expect(purged.result).resolves.toEqual({ continue: true, data: deleted('purged') });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('refuses the purge and records it like any refusal when no room comes within the hook budget', async () => {
+      const { hookManager, loader, warn } = await filled();
+      const purged = purge(hookManager);
+      jest.advanceTimersByTime(4999);
+      await flush();
+      expect(purged.answered()).toBe(false);
+
+      jest.advanceTimersByTime(1);
+      await expect(purged.result).resolves.toEqual({ continue: true, data: deleted('purged') });
+      const refusal = `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`;
+      expect(warn).toHaveBeenCalledWith(
+        `Sandboxed plugin p1 hook 'message:deleted' handler failed: ${refusal}`,
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event: 'message:deleted' }),
+      );
+      expect(lastHookErrorOf(loader)).toMatchObject({ event: 'message:deleted', error: refusal });
+    });
+
+    it('answers a deletion of any other emitter past the bound at once, and records its refusal', async () => {
+      const { hookManager, loader, warn } = await filled();
+
+      await expect(
+        hookManager.execute('message:deleted', deleted('twin'), { sessionId: SESSION, source: 'MessageSendService' }),
+      ).resolves.toEqual({ continue: true, data: deleted('twin') });
+      await flush();
+      const refusal = `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`;
+      expect(warn).toHaveBeenCalledWith(
+        `Sandboxed plugin p1 hook 'message:deleted' handler failed: ${refusal}`,
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event: 'message:deleted' }),
+      );
+      expect(lastHookErrorOf(loader)).toMatchObject({ event: 'message:deleted', error: refusal });
+    });
   });
 
   /** Channel wired directly to a real WorkerHookRegistry so worker-side dispatch logic runs end to end. */

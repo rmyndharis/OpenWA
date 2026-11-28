@@ -52,38 +52,31 @@ function workerText(value: unknown): string {
 const MAX_LATE_HOOK_CLAIMS = 32;
 
 /**
- * Hook events the gateway fires for every message it stores or removes and never awaits: a backlog stored at
- * reconnect, or a cleared chat, brings hundreds at once. They reach the worker at most SANDBOX_PACED_HOOK_LANES at a
- * time, those of one stored row in the order they came (see pacedHookLane), so the capability calls of a handler that
- * mirrors each (an outside index) stay within the host's bound instead of being refused. No caller reads their
- * result, and the bridge does not hold the hook chain for one.
+ * Hook events the gateway fires for every message it stores or removes: a backlog stored at reconnect, or a cleared
+ * chat, brings hundreds. They reach the worker at most SANDBOX_PACED_HOOK_LANES at a time, those of one stored row in
+ * the order they came (see pacedHookLane), so the capability calls of a handler that mirrors each (an outside index)
+ * stay within the host's bound instead of being refused. No caller reads their result, and the bridge holds the hook
+ * chain for one only while it waits for room (see HookDispatchOptions.waitForRoom), never for its handler.
  */
 export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
 
 /**
- * How many `message:persisted` dispatches one plugin may have waiting for their turn (see PACED_HOOK_EVENTS);
- * SANDBOX_MAX_QUEUED_HOOK_BYTES bounds what they hold. A wedged handler keeps its turn until the turn's ceiling (see
- * PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past either bound, one is
- * refused with an error, which the bridge logs and shows in the plugin's health. A `message:deleted` is not counted: a
- * purge fires one per row it removed, so a burst of them ends; SANDBOX_MAX_QUEUED_DELETION_BYTES bounds what they hold.
+ * How many dispatches of each paced event (see PACED_HOOK_EVENTS) one plugin may have waiting for their turn, the two
+ * events counted apart; SANDBOX_MAX_QUEUED_HOOK_BYTES bounds what they hold. A wedged handler keeps its turn until the
+ * turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past
+ * either bound, one is refused with an error, which the bridge logs and shows in the plugin's health, unless its
+ * emitter waits for room: the chat purge does, handing its deletions over one at a time as room is made.
  */
 export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
 
 /**
- * The serialized bytes of the `message:persisted` dispatches one plugin may have waiting for their turn (a stored row
- * can carry its media inline, up to MEDIA_DOWNLOAD_MAX_BYTES): 64 MiB, the recovery queue's budget. One that would take
- * the total past it is refused like one past SANDBOX_MAX_QUEUED_HOOKS, unless none is waiting, so a single larger row
- * still goes. A waiting `message:deleted` counts against SANDBOX_MAX_QUEUED_DELETION_BYTES instead.
+ * The serialized bytes (payload and config) of the dispatches of each paced event one plugin may have waiting for their
+ * turn, the two events counted apart: 64 MiB, the recovery queue's budget. A stored row can carry its media inline, up
+ * to MEDIA_DOWNLOAD_MAX_BYTES, and an echo merge's deletion the whole dropped row. One that would take its event's
+ * total past it is refused like one past SANDBOX_MAX_QUEUED_HOOKS, unless none of that event is waiting, so a single
+ * larger row still goes.
  */
 export const SANDBOX_MAX_QUEUED_HOOK_BYTES = 64 * 1024 * 1024;
-
-/**
- * The serialized bytes of the `message:deleted` dispatches one plugin may have waiting, counted apart from
- * `message:persisted`: four times SANDBOX_MAX_QUEUED_HOOK_BYTES (256 MiB). A purge's rows are four columns, a few
- * hundred bytes each, so it takes over a million waiting to reach it; an echo merge's deletion carries the whole dropped
- * row, media included. One that would take the total past it is refused, unless none is waiting.
- */
-export const SANDBOX_MAX_QUEUED_DELETION_BYTES = SANDBOX_MAX_QUEUED_HOOK_BYTES * 4;
 
 /**
  * Paced hook dispatches one plugin runs at once, each lane a chain of its own: half the capability calls the host runs
@@ -104,6 +97,25 @@ export function pacedHookLane(sessionId: string | undefined, data: unknown): num
   return (hash >>> 0) % SANDBOX_PACED_HOOK_LANES;
 }
 
+/** The dispatches of one paced event waiting for their turn, and those still waiting for room to join them. */
+interface PacedWaiting {
+  count: number;
+  bytes: number;
+  // Oldest first; each lets its dispatch in and answers true when it fits (see PluginWorkerHost.dispatchHook).
+  roomWaiters: Array<() => boolean>;
+}
+
+/** Why one more dispatch of `bytes` serialized bytes finds no room among the waiting ones of its event, if so. */
+function pacedFull(waiting: PacedWaiting, bytes: number): string | undefined {
+  if (waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
+    return `too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`;
+  }
+  if (waiting.bytes > 0 && waiting.bytes + bytes > SANDBOX_MAX_QUEUED_HOOK_BYTES) {
+    return `queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`;
+  }
+  return undefined;
+}
+
 /** Bounded cache sizing for per-dispatch deterministic send deduplication across webhook retries. */
 const WEBHOOK_SEND_DEDUP_MAX = 1024;
 const WEBHOOK_SEND_DEDUP_TTL_MS = 15 * 60 * 1000;
@@ -121,6 +133,10 @@ interface HookDispatchOptions {
   failClosed?: boolean;
   timeoutMs: number;
   onTimeout?: () => void;
+  // A paced event only: wait up to timeoutMs for room among the waiting ones of its event instead of being refused past
+  // their bounds. onQueued is called once it has joined them, whether it waited or not.
+  waitForRoom?: boolean;
+  onQueued?: () => void;
 }
 
 interface ActiveCapEntry {
@@ -223,16 +239,15 @@ export class PluginWorkerHost {
   // first, each with the release of the in-flight claim it still holds. See holdLateClaim.
   private readonly lateHookClaims = new Map<number, () => void>();
   // The turn of the last paced hook dispatch of each lane (see pacedHookLane): the next one of that lane starts once
-  // it has ended. The ends of the turns still running (see startTurn), how many `message:persisted` are waiting for
-  // their turn and their serialized bytes (see SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_MAX_QUEUED_HOOK_BYTES), and those of
-  // the waiting `message:deleted` (see SANDBOX_MAX_QUEUED_DELETION_BYTES).
+  // it has ended. The ends of the turns still running (see startTurn), and per paced event the dispatches waiting for
+  // their turn (see SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_MAX_QUEUED_HOOK_BYTES) and those waiting for room among them.
   private readonly pacedHooks: Array<Promise<unknown>> = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () =>
     Promise.resolve(),
   );
   private readonly pacedTurns = new Set<() => void>();
-  private pacedWaiting = 0;
-  private pacedWaitingBytes = 0;
-  private pacedDeletionBytes = 0;
+  private readonly pacedWaiting = new Map<string, PacedWaiting>(
+    [...PACED_HOOK_EVENTS].map(event => [event, { count: 0, bytes: 0, roomWaiters: [] }]),
+  );
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
   // capability call so the host never trusts worker-supplied session, instance, or hook claims.
@@ -342,64 +357,68 @@ export class PluginWorkerHost {
    * is never stalled by an untrusted plugin (and `onTimeout` flags it for the caller). When the worker
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
    * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is serialized
-   * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); a `message:persisted` past
-   * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES waiting is refused, and a `message:deleted` past
-   * SANDBOX_MAX_QUEUED_DELETION_BYTES. Its timeout runs from when it is dispatched and answers the caller, while the
-   * lane waits until the handler is done (see startTurn).
+   * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); one past
+   * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES of its event waiting is refused, unless it waits for room
+   * (waitForRoom): it is let in where a waiting one has its turn, or refused once its timeoutMs ran out. Its timeout
+   * runs from when it is dispatched and answers the caller, while the lane waits until the handler is done (see
+   * startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
-    if (!PACED_HOOK_EVENTS.has(options.event)) return this.dispatchHookNow(options);
-    const persisted = options.event === 'message:persisted';
-    if (persisted && this.pacedWaiting >= SANDBOX_MAX_QUEUED_HOOKS) {
-      return Promise.resolve({
-        continue: true,
-        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
-      });
+    const waiting = this.pacedWaiting.get(options.event);
+    if (!waiting) return this.dispatchHookNow(options);
+    // The waiting closures keep `queued` and the serialized copy, never the emitter's object or a config built for it.
+    const { data: fired, config, waitForRoom, onQueued, ...queued } = options;
+    if (!waitForRoom && waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
+      return Promise.resolve({ continue: true, error: `hook dispatch refused: ${pacedFull(waiting, 0)}` });
     }
-    const lane = pacedHookLane(options.sessionId, options.data);
-    // The waiting closure keeps `queued` and the serialized copy, never the emitter's object.
-    const { data: fired, ...queued } = options;
+    const lane = pacedHookLane(options.sessionId, fired);
     let payload: Buffer | undefined;
     try {
       // Posted when its turn comes: serialized now, as posting would copy it, since an emitter may change it meanwhile
       // (a failed send drops the media bytes of the row it announced as PENDING); one that cannot be is refused here.
-      payload = serialize(fired);
+      payload = serialize({ data: fired, config });
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
     const bytes = payload.length;
-    // Each event's waiting bytes are a total of their own, against a budget of their own.
-    const waitingBytes = persisted ? this.pacedWaitingBytes : this.pacedDeletionBytes;
-    const budget = persisted ? SANDBOX_MAX_QUEUED_HOOK_BYTES : SANDBOX_MAX_QUEUED_DELETION_BYTES;
-    if (waitingBytes > 0 && waitingBytes + bytes > budget) {
-      return Promise.resolve({
-        continue: true,
-        error: `hook dispatch refused: queued notifications past ${budget} bytes`,
+    const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
+      waiting.count++;
+      waiting.bytes += bytes;
+      let endTurn!: () => void;
+      const turn = new Promise<void>(resolve => (endTurn = resolve));
+      const dispatched = this.pacedHooks[lane].then(() => {
+        waiting.count--;
+        waiting.bytes -= bytes;
+        // The room this makes goes to those waiting for it, oldest first, each one that fits.
+        waiting.roomWaiters = waiting.roomWaiters.filter(letIn => !letIn());
+        // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
+        const copy = deserialize(payload!) as Pick<HookDispatchOptions, 'data' | 'config'>;
+        payload = undefined; // posted from here on: the copy is not kept either
+        return this.dispatchHookNow({ ...queued, ...copy }, endTurn);
       });
-    }
-    if (persisted) {
-      this.pacedWaiting++;
-      this.pacedWaitingBytes += bytes;
-    } else {
-      this.pacedDeletionBytes += bytes;
-    }
-    let endTurn!: () => void;
-    const turn = new Promise<void>(resolve => (endTurn = resolve));
-    const dispatched = this.pacedHooks[lane].then(() => {
-      if (persisted) {
-        this.pacedWaiting--;
-        this.pacedWaitingBytes -= bytes;
-      } else {
-        this.pacedDeletionBytes -= bytes;
-      }
-      // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
-      const data = deserialize(payload!) as unknown;
-      payload = undefined; // posted from here on: the copy is not kept either
-      return this.dispatchHookNow({ ...queued, data }, endTurn);
+      void dispatched.catch(() => endTurn()); // a dispatch that failed holds no lane
+      this.pacedHooks[lane] = turn;
+      onQueued?.();
+      return dispatched;
+    };
+    const full = pacedFull(waiting, bytes);
+    if (full === undefined) return enqueue();
+    if (!waitForRoom) return Promise.resolve({ continue: true, error: `hook dispatch refused: ${full}` });
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== letIn);
+        const reason = pacedFull(waiting, bytes);
+        resolve({ continue: true, error: `hook dispatch refused: ${reason} after waiting ${queued.timeoutMs}ms` });
+      }, queued.timeoutMs);
+      // Let in where the room is made, before another waiter or a dispatch that does not wait can take it.
+      const letIn = (): boolean => {
+        if (pacedFull(waiting, bytes) !== undefined) return false;
+        clearTimeout(timer);
+        resolve(enqueue());
+        return true;
+      };
+      waiting.roomWaiters.push(letIn);
     });
-    void dispatched.catch(() => endTurn()); // a dispatch that failed holds no lane
-    this.pacedHooks[lane] = turn;
-    return dispatched;
   }
 
   /**

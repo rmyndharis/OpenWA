@@ -2024,9 +2024,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   /**
    * Remove the stored rows of a chat the engine just cleared or deleted, under every id form of the
    * same chat (the GET messages filter's rules), and emit `message:deleted` per row so search
-   * providers drop them. The FTS index follows through its delete trigger, archived media through
-   * the orphan sweep. Runs only after the engine succeeded; a failure here is logged, not thrown:
-   * WhatsApp already applied the change, and repeating the call finishes the purge.
+   * providers drop them, one at a time after this returns (see purgeEmissions). The FTS index
+   * follows through its delete trigger, archived media through the orphan sweep. Runs only after
+   * the engine succeeded; a failure here is logged, not thrown: WhatsApp already applied the
+   * change, and repeating the call finishes the purge.
    *
    * Only rows stored before the second `cutoff` (taken before the engine call) falls in go: a busy
    * chat keeps receiving messages while the batches run, and those arrived after the clear and still
@@ -2083,6 +2084,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     );
   }
 
+  /**
+   * Per session, the chain that emits `message:deleted` for the rows its chat purges removed, one at a time, each
+   * waiting for room among a sandboxed plugin's waiting deletions (see HookExecuteOptions.waitForRoom): a chat of any
+   * size reaches every plugin whole, and none holds all of its deletions at once. No request waits for it; it is
+   * removed once drained, and a restart loses the deletions it had not emitted yet.
+   */
+  private readonly purgeEmissions = new Map<string, Promise<void>>();
+
   /** One run of a chat purge (see purgeStoredChat); throws when the database fails. */
   private async purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void> {
     const BATCH = 500;
@@ -2100,13 +2109,36 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       });
       if (rows.length === 0) return;
       await this.messageRepository.delete({ id: In(rows.map(row => row.id)) });
-      for (const message of rows) {
-        void this.hookManager
-          .execute('message:deleted', { sessionId, message }, { sessionId, source: 'SessionService' })
-          .catch(() => undefined);
-      }
+      this.emitPurged(
+        sessionId,
+        rows.map(row => ({ id: row.id, waMessageId: row.waMessageId, chatId: row.chatId, sessionId: row.sessionId })),
+      );
       if (rows.length < BATCH) return;
     }
+  }
+
+  /** Append the rows a purge removed to the session's chain (see purgeEmissions). */
+  private emitPurged(
+    sessionId: string,
+    rows: Array<Pick<Message, 'id' | 'waMessageId' | 'chatId' | 'sessionId'>>,
+  ): void {
+    const chain: Promise<void> = (this.purgeEmissions.get(sessionId) ?? Promise.resolve())
+      .then(async () => {
+        for (const message of rows) {
+          await this.hookManager
+            .execute(
+              'message:deleted',
+              { sessionId, message },
+              { sessionId, source: 'SessionService', waitForRoom: true },
+            )
+            .catch(() => undefined);
+        }
+      })
+      .finally(() => {
+        // A later purge may have appended to it meanwhile; that tail stays until it drains in turn.
+        if (this.purgeEmissions.get(sessionId) === chain) this.purgeEmissions.delete(sessionId);
+      });
+    this.purgeEmissions.set(sessionId, chain);
   }
 
   async sendChatState(id: string, chatId: string, state: ChatState): Promise<void> {

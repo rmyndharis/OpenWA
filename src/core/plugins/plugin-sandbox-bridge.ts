@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import {
   HOOK_FAIL_CLOSED_SYMBOL,
+  HOOK_WAIT_FOR_ROOM_SYMBOL,
   HookContext,
   HookEvent,
   HookManager,
@@ -580,12 +581,17 @@ export class PluginSandboxBridge {
             }
           }
           let timedOut = false;
+          const waitForRoom =
+            (hookCtx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean })[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+          let onQueued: (() => void) | undefined;
+          const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
           const dispatched = liveHost
             .dispatchHook({
               event,
               data: hookCtx.data,
               sessionId: hookCtx.sessionId,
               source: hookCtx.source,
+              ...(waitForRoom ? { waitForRoom, onQueued } : {}),
               // The host resolves the per-session slice (real secrets; the worker is the plugin's
               // trusted execution context) and ships it; the worker exposes it as ctx.config.
               config: resolvePluginConfig(
@@ -629,9 +635,10 @@ export class PluginSandboxBridge {
               };
             });
           // No caller reads the result of a paced event, which may wait behind the plugin's earlier ones (see
-          // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles.
+          // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles. A chat
+          // purge's deletion holds the chain until it has joined the plugin's waiting ones or was refused.
           if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
-            void dispatched.catch((error: unknown) =>
+            const recorded = dispatched.catch((error: unknown) =>
               this.recordSandboxHookError(
                 pluginId,
                 event,
@@ -639,6 +646,7 @@ export class PluginSandboxBridge {
                 hookErrorLogState,
               ),
             );
+            if (queued) await Promise.race([queued, recorded]);
             return { continue: true };
           }
           return dispatched;

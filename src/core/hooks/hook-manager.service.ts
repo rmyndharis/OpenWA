@@ -21,6 +21,12 @@ const ECHO_ORIGIN_TTL_MS = 5 * 60_000;
 export const HOOK_FAIL_CLOSED_SYMBOL: unique symbol = Symbol('openwa.hookFailClosed');
 
 /**
+ * Attached to `HookContext` the same way (not enumerable, not writable), carrying
+ * {@link HookExecuteOptions.waitForRoom} to the sandbox bridge.
+ */
+export const HOOK_WAIT_FOR_ROOM_SYMBOL: unique symbol = Symbol('openwa.hookWaitForRoom');
+
+/**
  * Thrown when fail-closed hook execution is active and a plugin handler throws, reports an error,
  * or returns a payload rejected by `options.accept`.
  */
@@ -172,6 +178,12 @@ export interface HookExecuteOptions<T> {
    * Defaults to `isPreEgressFailClosed()` for {@link PRE_EGRESS_HOOK_EVENTS} and `false` otherwise.
    */
   failClosed?: boolean;
+  /**
+   * Wait, up to a sandboxed plugin's hook budget, until its waiting `message:persisted` or `message:deleted` have room
+   * for this one, instead of having it refused past their bounds. Only for an emitter that awaits each call before the
+   * next (the chat purge): the wait holds the chain.
+   */
+  waitForRoom?: boolean;
 }
 
 @Injectable()
@@ -559,6 +571,7 @@ export class HookManager {
       configurable: false,
       writable: false,
     });
+    Object.defineProperty(ctx, HOOK_WAIT_FOR_ROOM_SYMBOL, { value: options.waitForRoom === true });
 
     for (const registration of registrations) {
       let shouldContinue: boolean;
