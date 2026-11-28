@@ -14566,4 +14566,205 @@ describe('a message whose stored target the store fails to read', () => {
 
     expect(written).toEqual({ ...stored, message: null });
   });
+
+  // A stop, a replaced connection and a destroy leave the account linked: a store write they overtook is still the
+  // session's to land once the database answers. An unlink clears the account, and what it overtook goes with it.
+  describe('when a teardown lands while the store write is out', () => {
+    const unavailable = (): Error =>
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' });
+    const revoke = {
+      key: { remoteJid: chat, fromMe: false, id: 'REV-1' },
+      message: { protocolMessage: { type: 0, key: { remoteJid: chat, fromMe: false, id: 'M1' } } },
+      messageTimestamp: 1700000070,
+    };
+    type Run = { onMessageRevoked: jest.Mock };
+    /** A store call that waits: `reached` once it is made, `settle` answers it as a database that cannot. */
+    const refusedLater = (mock: jest.Mock): { reached: Promise<void>; settle: () => void } => {
+      let refuse!: () => void;
+      const reached = new Promise<void>(resolve =>
+        mock.mockImplementationOnce(() => {
+          resolve();
+          return new Promise((_resolve, reject) => (refuse = () => reject(unavailable())));
+        }),
+      );
+      return { reached, settle: () => refuse() };
+    };
+    /** Each write: fired, out once `reached`, answered by `settle` after the teardown. */
+    const writes: Record<string, (run: Run) => { reached: Promise<unknown>; settle: () => void; check?: () => void }> =
+      {
+        'a delete of a stored copy': () => {
+          const update = refusedLater(fakeStore.update);
+          fakeSock.fire('messages.upsert', { type: 'notify', messages: [revoke] });
+          return update;
+        },
+        'a delete waiting for its message, still downloading': run => {
+          let release!: () => void;
+          baileys.downloadMediaMessage.mockReturnValueOnce(
+            new Promise(resolve => (release = () => resolve(streamOf(Buffer.from('JPEG'))))),
+          );
+          const photo = {
+            key: { remoteJid: chat, fromMe: false, id: 'M1' },
+            message: { imageMessage: { mimetype: 'image/jpeg', caption: 'about to be deleted' } },
+            messageTimestamp: 1700000069,
+          };
+          fakeSock.fire('messages.upsert', { type: 'notify', messages: [photo, revoke] });
+          return {
+            // Announced once its store change waits for the photo.
+            reached: waitUntil(() => run.onMessageRevoked.mock.calls.length > 0),
+            settle: () => release(),
+            check: () => expect(fakeStore.update).not.toHaveBeenCalled(),
+          };
+        },
+        'a delete the store reaches after the teardown': () => {
+          const stored = { key: { remoteJid: chat, fromMe: false, id: 'M1' }, message: { conversation: 'hello' } };
+          let written: unknown = 'not reached';
+          let apply!: () => void;
+          const reached = new Promise<void>(resolve =>
+            fakeStore.update.mockImplementationOnce(
+              (_session: string, _id: string, change: (m: unknown) => unknown) =>
+                new Promise<void>(done => {
+                  apply = () => {
+                    written = change(stored);
+                    done();
+                  };
+                  resolve();
+                }),
+            ),
+          );
+          fakeSock.fire('messages.upsert', { type: 'notify', messages: [revoke] });
+          // The retired engine writes nothing: the change lands through the session's next one.
+          return { reached, settle: () => apply(), check: () => expect(written).toBeNull() };
+        },
+        'an encrypted edit whose message could not be read': () => {
+          const read = refusedLater(fakeStore.getMessage);
+          fakeSock.fire('messages.upsert', {
+            type: 'notify',
+            messages: [
+              {
+                key: { remoteJid: chat, fromMe: false, id: 'ENV-A' },
+                message: {
+                  secretEncryptedMessage: {
+                    targetMessageKey: { id: 'M1', remoteJid: chat, fromMe: false },
+                    encPayload: 'eA==',
+                    encIv: 'eA==',
+                    secretEncType: 2,
+                  },
+                },
+                messageTimestamp: 1700000071,
+              },
+            ],
+          });
+          return read;
+        },
+        'a poll vote whose poll could not be read': () => {
+          const read = refusedLater(fakeStore.getMessage);
+          fakeSock.fire('messages.upsert', {
+            type: 'notify',
+            messages: [
+              {
+                key: { remoteJid: chat, fromMe: false, id: 'VOTE-1' },
+                message: {
+                  pollUpdateMessage: {
+                    pollCreationMessageKey: { id: 'POLL1', remoteJid: chat, fromMe: true },
+                    vote: {
+                      encPayload: Buffer.alloc(20, 1).toString('base64'),
+                      encIv: Buffer.alloc(12, 2).toString('base64'),
+                    },
+                  },
+                },
+                messageTimestamp: 1700000072,
+              },
+            ],
+          });
+          return read;
+        },
+      };
+    const kept: Record<string, string> = {
+      'a delete of a stored copy': 'change M1 REV-1 blank',
+      'a delete waiting for its message, still downloading': 'change M1 REV-1 blank',
+      'a delete the store reaches after the teardown': 'change M1 REV-1 blank',
+      'an encrypted edit whose message could not be read': 'message ENV-A M1',
+      'a poll vote whose poll could not be read': 'message VOTE-1 POLL1',
+    };
+    type Teardown = (adapter: BaileysAdapter, cleanup: () => Promise<void>) => Promise<unknown>;
+    const close = (statusCode: number): void =>
+      fakeSock.fire('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode } } },
+      });
+    const linked: Array<[string, Teardown]> = [
+      ['a stop', adapter => adapter.disconnect()],
+      ['a replaced connection (440)', () => Promise.resolve(close(440))],
+      ['a destroy', adapter => adapter.destroy()],
+    ];
+    const unlinks: Array<[string, Teardown]> = [
+      [
+        'an unlink WhatsApp reported (401)',
+        (_adapter, cleanup) => {
+          close(401);
+          return cleanup();
+        },
+      ],
+      ['a logout', adapter => adapter.logout()],
+    ];
+
+    /** Fires the write, lands the teardown while it is out, then answers it; what the engine handed on to keep. */
+    const keptAcross = async (write: string, teardown: Teardown, expectKept: boolean): Promise<string[]> => {
+      const rm = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onStoredChangeRefused = jest.fn();
+        const onInboundUnreadable = jest.fn();
+        const onMessageRevoked = jest.fn();
+        let cleanup = Promise.resolve();
+        const adapter = newAdapter();
+        await adapter.initialize({
+          onMessage: jest.fn(),
+          onMessageRevoked,
+          onStoredChangeRefused,
+          onInboundUnreadable,
+          onCredentialTeardownStarted: operation => {
+            cleanup = operation.catch(() => undefined);
+          },
+        });
+        const out = writes[write]({ onMessageRevoked });
+        await out.reached;
+        await teardown(adapter, () => cleanup);
+        out.settle();
+        const handedOn = (): string[] => [
+          ...(onStoredChangeRefused.mock.calls as Array<[{ messageId: string; changeId: string; kind: string }]>).map(
+            ([change]) => `change ${change.messageId} ${change.changeId} ${change.kind}`,
+          ),
+          ...(onInboundUnreadable.mock.calls as Array<[{ messageId: string; targetId?: string }]>).map(
+            ([message]) => `message ${message.messageId} ${message.targetId}`,
+          ),
+        ];
+        // The database's answer reaches the gate in microtasks alone, so one turn shows that nothing was kept.
+        if (expectKept) await waitUntil(() => handedOn().length > 0, 2_000);
+        else await new Promise(resolve => setImmediate(resolve));
+        out.check?.();
+        return handedOn();
+      } finally {
+        rm.mockRestore();
+      }
+    };
+
+    beforeEach(() => {
+      fakeStore.update.mockReset().mockResolvedValue(undefined);
+    });
+
+    describe.each(linked)('across %s', (_l, teardown) => {
+      it.each(Object.keys(writes))('keeps %s', async write => {
+        expect(await keptAcross(write, teardown, true)).toEqual([kept[write]]);
+      });
+    });
+
+    describe.each(unlinks)('across %s', (_l, teardown) => {
+      it.each(Object.keys(writes).filter(write => !write.includes('still downloading')))(
+        'keeps nothing of %s',
+        async write => {
+          expect(await keptAcross(write, teardown, false)).toEqual([]);
+        },
+      );
+    });
+  });
 });

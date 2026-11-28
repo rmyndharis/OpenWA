@@ -350,6 +350,12 @@ export interface BaileysEventsHost {
   /** Whether the session keeps the copy of `messageId` the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
   /**
+   * How many times the account was unlinked and its stored state cleared. A write the store refused, or a read it could
+   * not answer, is kept only while this has not moved since it began: a stop, a replaced connection or a destroy leave
+   * the account linked, an unlink does not.
+   */
+  accountClears?(): number;
+  /**
    * Keep a change of the stored copy of `messageId` the store refused (`changeId` names the message that made it), for
    * the session to hand back once the store answers (see BaileysEvents.restoreStoredChange); undefined without one.
    */
@@ -575,10 +581,12 @@ export class BaileysEvents {
   private static readonly OUTCOME_HOLD_MS = 5 * 60_000;
 
   /**
-   * Bumped by fenceStoredWrites when the account is unlinked. A message stores its copy only while the
-   * generation it arrived under is current: one still processing when the store is wiped (a media
-   * download outlives the socket, and the limiter queue is unbounded) must not recreate a row of the
-   * unlinked account afterwards.
+   * Bumped by fenceStoredWrites at every teardown: a stop, a destroy, a terminal close and an unlink. A
+   * message stores its copy only while the generation it arrived under is current: one still processing
+   * when the store is wiped (a media download outlives the socket, and the limiter queue is unbounded)
+   * must not recreate a row of the unlinked account afterwards. What a teardown overtook once it was out
+   * is kept by the unlink count instead (see BaileysEventsHost.accountClears), as only an unlink ends
+   * the account.
    */
   private storeGeneration = 0;
 
@@ -1166,6 +1174,7 @@ export class BaileysEvents {
               handled = true;
               return;
             }
+            const clears = this.host.accountClears?.();
             const revealed = await this.revealEncryptedModification(
               b,
               msg,
@@ -1173,12 +1182,16 @@ export class BaileysEvents {
               contentType,
               opts.generation,
             );
-            if (!revealed || opts.generation !== this.storeGeneration) return;
-            handled = true;
-            // The target could not be read: kept to be read once the store answers, not dropped for good.
+            if (!revealed) return;
+            // The target could not be read: kept to be read once the store answers, not dropped for good. Across a
+            // stop or another teardown too, which leaves the account linked, but not once an unlink cleared it.
             if ('unread' in revealed) {
+              if (clears !== this.host.accountClears?.()) return;
+              handled = true;
               return this.keepUnread(msg, opts, revealed.unread, encrypted?.targetMessageKey?.id ?? undefined);
             }
+            if (opts.generation !== this.storeGeneration) return;
+            handled = true;
             await this.processMessageChange(b, msg, revealed.content, revealed.contentType, {
               ...opts,
               yieldSlot,
@@ -2246,8 +2259,12 @@ export class BaileysEvents {
   ): void {
     if (!messageId) return;
     const generation = this.storeGeneration;
-    // Kept rather than lost: a delete the copy misses leaves the taken-back text in it, to quote, forward or resend.
-    const keep = (error?: unknown): void => {
+    const clears = this.host.accountClears?.();
+    // Kept rather than lost: a delete the copy misses leaves the taken-back text in it, to quote, forward or resend. One
+    // a stop or another teardown overtook too, for the session's next engine to apply, as the account stays linked; not
+    // one an unlink overtook, which goes with the account. True once kept.
+    const keep = (error?: unknown): boolean => {
+      if (clears !== this.host.accountClears?.()) return false;
       this.host.logger.warn('Keeping an edit or delete of a stored copy, to apply it once the store answers', {
         msgId: messageId,
         kind: change.kind,
@@ -2255,19 +2272,31 @@ export class BaileysEvents {
         action: 'baileys_copy_change_kept',
       });
       this.host.keepStoredChange?.(messageId, changeId || messageId, change);
+      return true;
     };
     // A copy kept to be written is not in the store yet: the change applies after it lands, not to nothing now.
-    if (this.host.isStoredCopyKept?.(messageId)) return keep();
+    if (this.host.isStoredCopyKept?.(messageId)) {
+      keep();
+      return;
+    }
     const apply = async (): Promise<void> => {
-      if (generation !== this.storeGeneration) return;
+      // Torn down while the change waited for its message: this engine writes nothing more.
+      if (generation !== this.storeGeneration) {
+        keep();
+        return;
+      }
       const changed = this.storedChangeOf(b, change, resolve);
-      await this.host.updateStoredMessage(messageId, stored =>
-        generation === this.storeGeneration ? changed(stored) : null,
-      );
+      let fenced = false;
+      await this.host.updateStoredMessage(messageId, stored => {
+        if (generation === this.storeGeneration) return changed(stored);
+        fenced = true;
+        return null;
+      });
+      if (fenced) keep();
     };
     const inFlight = this.inboundInFlight.get(messageId)?.done;
     void (inFlight ? inFlight.then(apply) : apply()).catch(err => {
-      if (generation === this.storeGeneration && isDatabaseUnavailable(err)) return keep(err);
+      if (isDatabaseUnavailable(err) && keep(err)) return;
       this.host.logger.warn('Failed to apply an edit or delete to the message store', {
         msgId: messageId,
         error: err instanceof Error ? err.message : String(err),
@@ -3515,12 +3544,14 @@ export class BaileysEvents {
       }
 
       let original: Awaited<ReturnType<BaileysEvents['readTarget']>>;
+      const clears = this.host.accountClears?.();
       try {
         original = await this.readTarget(targetId, 'reading the poll a vote targets', true);
       } catch (error) {
         if (!(error instanceof StoreUnreadable)) throw error;
-        // The poll could not be read: the vote is kept to be read once the store answers, not dropped for good.
-        if (generation === this.storeGeneration) this.keepUnread(msg, opts, error.cause, targetId);
+        // The poll could not be read: the vote is kept to be read once the store answers, not dropped for good. Across
+        // a stop or another teardown too, which leaves the account linked, but not once an unlink cleared it.
+        if (clears === this.host.accountClears?.()) this.keepUnread(msg, opts, error.cause, targetId);
         return;
       }
       if (generation !== this.storeGeneration) return;

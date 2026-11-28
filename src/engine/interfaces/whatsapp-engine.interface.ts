@@ -1099,7 +1099,8 @@ export interface EngineEventCallbacks {
    * Fired for a message the engine could not read because the stored message it needs (the secret an encrypted edit,
    * reaction, poll vote or RSVP is read with) could not be read: the store failed, not answered that it holds none.
    * `raw` is the message as the engine keeps it, for the session to keep and hand back once the store answers, through
-   * the engine's InboundRedelivery (inbound-redelivery.ts). Baileys only.
+   * the engine's InboundRedelivery (inbound-redelivery.ts). Fired after a stop, a replaced connection or a destroy
+   * overtook the read too, as they leave the account linked; not for one an unlink overtook. Baileys only.
    */
   onInboundUnreadable?: (kept: { messageId: string; raw: string; targetId?: string }) => void;
   /**
@@ -1121,7 +1122,8 @@ export interface EngineEventCallbacks {
    * Fired when a change of the engine's copy of `messageId` could not be written because the database could not answer
    * (`changeId` names the message that made it; `kind` a delete, `blank`, an edit, `text`, or the removal of a copy a
    * conflicting delivery stored, `remove`): `raw` is the change, for the session to keep and hand back once it answers,
-   * through the engine's InboundRedelivery. Baileys only.
+   * through the engine's InboundRedelivery. Fired too for a delete or edit a stop, a replaced connection or a destroy
+   * kept from reaching the copy, as they leave the account linked; not for one an unlink overtook. Baileys only.
    */
   onStoredChangeRefused?: (kept: {
     messageId: string;
