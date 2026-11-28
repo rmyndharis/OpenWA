@@ -1,6 +1,7 @@
 import { AuthValidateController } from './auth-validate.controller';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { EngineFactory } from '../../engine/engine.factory';
+import { API_KEY_CAPABILITIES, ApiKeyCapability, isCapabilityDenied } from './api-key-permissions';
 
 describe('AuthValidateController', () => {
   const engineFactory = { getCurrentEngine: () => 'baileys' } as unknown as EngineFactory;
@@ -45,6 +46,16 @@ describe('AuthValidateController', () => {
       scoped: false,
       deniedPermissions: [],
     });
+  });
+
+  it('reports every capability blocked when the stored list holds a name this release does not know', () => {
+    // The guard refuses such a key every capability: a list of only the names it knows reads as a usable key.
+    for (const stored of [['messages:future'], ['messages:future', ApiKeyCapability.CONTACTS_READ]]) {
+      const key = makeKey({ deniedPermissions: stored as ApiKeyCapability[] });
+      const enforced = API_KEY_CAPABILITIES.filter(capability => isCapabilityDenied(key, capability));
+      expect(enforced).toEqual(API_KEY_CAPABILITIES);
+      expect(controller.validate(key).deniedPermissions).toEqual(enforced);
+    }
   });
 
   it('returns valid:false when no key is attached (defense-in-depth)', () => {

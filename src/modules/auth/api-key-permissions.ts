@@ -137,7 +137,10 @@ export function normalizeDeniedCapabilities(list: readonly string[] | null | und
   return cleaned.length > 0 ? cleaned : null;
 }
 
-/** The capabilities a stored key is blocked from; empty for a key with nothing blocked. */
+/**
+ * The known capabilities a stored key lists; empty for a key with nothing blocked. A name this build does not know is
+ * left out, though it blocks everything: enforcedDeniedCapabilities reports what is refused.
+ */
 export function apiKeyDeniedCapabilities(
   apiKey: Pick<ApiKey, 'deniedPermissions'> | null | undefined,
 ): ApiKeyCapability[] {
@@ -153,6 +156,17 @@ export function hasUnrecognizedDeniedEntry(apiKey: Pick<ApiKey, 'deniedPermissio
     const value = typeof entry === 'string' ? entry.trim() : entry;
     return value !== '' && !KNOWN.has(value);
   });
+}
+
+/**
+ * The capabilities the guard refuses a key, as the self-checks report them: all of them when the stored list holds a
+ * name this build does not know. Key management keeps reading the stored names (apiKeyDeniedCapabilities): read as all
+ * of them, such a key would pass the checks on a capability-restricted admin's update.
+ */
+export function enforcedDeniedCapabilities(
+  apiKey: Pick<ApiKey, 'deniedPermissions'> | null | undefined,
+): ApiKeyCapability[] {
+  return hasUnrecognizedDeniedEntry(apiKey) ? [...API_KEY_CAPABILITIES] : apiKeyDeniedCapabilities(apiKey);
 }
 
 /** True when the key blocks at least one capability. */

@@ -32,7 +32,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction, AuditLog } from '../audit/entities/audit-log.entity';
 import { ApiKeyUsageTracker } from './api-key-usage-tracker.service';
-import { ApiKeyCapability } from './api-key-permissions';
+import { API_KEY_CAPABILITIES, ApiKeyCapability } from './api-key-permissions';
 
 describe('browser-session.util', () => {
   const savedSecure = process.env.DASHBOARD_SESSION_COOKIE_SECURE;
@@ -1184,6 +1184,20 @@ describe('BrowserSessionController', () => {
       apiKeyId: 'k-op',
     });
     expect(setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+  });
+
+  it('both session answers report every capability blocked for a stored name this release does not know', async () => {
+    // The guard refuses such a key every capability, and the dashboard gates its pages on this list.
+    const apiKey = {
+      id: 'k-op',
+      role: ApiKeyRole.OPERATOR,
+      deniedPermissions: ['messages:future'],
+    } as unknown as ApiKey;
+    const res = { setHeader: jest.fn() } as unknown as Response;
+    expect(controller.getSession(apiKey, res).deniedPermissions).toEqual(API_KEY_CAPABILITIES);
+    createSession.mockResolvedValue({ token: 'opaque-browser-token', session: { id: 'bs-3' }, ttlMs: 3600_000 });
+    const req = { secure: true, headers: { 'x-api-key': 'ow_raw_secret' } } as unknown as Request;
+    expect((await controller.createSession(apiKey, req, res)).deniedPermissions).toEqual(API_KEY_CAPABILITIES);
   });
 
   it('DELETE /auth/session enforces CSRF when a cookie is present, revokes on valid same-origin request, and stays idempotent without a cookie', async () => {
