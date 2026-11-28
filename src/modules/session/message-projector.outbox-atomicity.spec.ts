@@ -25,7 +25,8 @@ import { WebhookOutboxService } from '../webhook/webhook-outbox.service';
 import { WebhookDeliveryService } from '../webhook/webhook-delivery.service';
 import { WebhookService } from '../webhook/webhook.service';
 import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service';
-import { ACK_RECONCILE_DELAY_MS, MessageProjector } from './message-projector.service';
+import { ACK_RECONCILE_DELAY_MS, MessageProjector, PERSIST_RETRY_DELAY_MS } from './message-projector.service';
+import { deferred } from './inbound-room';
 import { MessageBatch, BatchStatus } from '../message/entities/message-batch.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { Template } from '../template/entities/template.entity';
@@ -890,10 +891,12 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
         ]);
         engines.delete(sessionId);
       };
-      // The first commit is refused and rolled back; while it waits to be tried again, the edit is held, the id is
-      // taken by a message of another chat, and the engine retires.
+      // The first commit is refused and rolled back, the edit held meanwhile. The wait before its retry is held here:
+      // the id is taken by a message of another chat and the engine retires before the retry runs, however long either
+      // takes.
       const realOpenBatch = outbox.openBatch.bind(outbox);
       let first = true;
+      let holdRetry = false;
       jest.spyOn(outbox, 'openBatch').mockImplementation((rows, manager) => {
         if (!manager || !first) return realOpenBatch(rows, manager);
         first = false;
@@ -903,14 +906,38 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
           body: 'edited text',
           fromMe,
         } as never);
-        setTimeout(() => void takeTheIdAndRetire(), 50);
+        holdRetry = true;
         return Promise.reject(busy());
+      });
+      const retryWaits = deferred<() => void>();
+      const realSetTimeout = global.setTimeout;
+      jest.spyOn(global, 'setTimeout').mockImplementation(((
+        callback: (...args: unknown[]) => void,
+        ms?: number,
+        ...args: unknown[]
+      ) => {
+        if (!holdRetry || ms !== PERSIST_RETRY_DELAY_MS) return realSetTimeout(callback, ms, ...args);
+        holdRetry = false;
+        retryWaits.resolve(() => callback(...args));
+        return realSetTimeout(() => undefined, 0);
+      }) as typeof setTimeout);
+      // What the assertions below are about: the retired engine's changes settled, awaited as it ends.
+      const internals = projector as unknown as { settleOnRetire: (...args: unknown[]) => Promise<void> };
+      const settleOnRetire = internals.settleOnRetire.bind(projector);
+      const settles: Array<Promise<void>> = [];
+      jest.spyOn(internals, 'settleOnRetire').mockImplementation((...args: unknown[]) => {
+        const settle = settleOnRetire(...args);
+        settles.push(settle);
+        return settle;
       });
 
       hand(msg);
-      await waitFor(() => !engines.has(sessionId));
-      await new Promise(resolve => setTimeout(resolve, 400));
-      await turns(10);
+      const runRetry = await retryWaits.promise;
+      await takeTheIdAndRetire();
+      runRetry();
+      await waitUntil(() => settles.length > 0, 3_000);
+      expect(settles).toHaveLength(1);
+      await settles[0];
 
       const stored = await storedRow(msg.id);
       expect(stored).toMatchObject({ chatId: other.chatId, type: 'text', body: other.body });
