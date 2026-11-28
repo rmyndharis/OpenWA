@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A send to a number WhatsApp holds under other digits (a Brazilian, Mexican or Argentine mobile written in its other spelling) is stored under the number WhatsApp resolved, no longer under the `chatId` of the request, also when it went out to the contact's `@lid`. Read its history and follow up with the id `GET /api/sessions/{sessionId}/contacts/check/{number}` returns, and name that id in `allowedChats`: a key scoped to the other spelling no longer reads the rows of its own sends. Rows stored before the upgrade keep their chat id.
 - On whatsapp-web.js, a send whose number lookup answers the contact's `@lid` is stored under that `@lid`, not under the `chatId` of the request, whatever digits it names; the phone number's chat, and a key scoped to it, list it through the pair the send reports, which is not reported over another number already reported for that `@lid`.
 - On Baileys, an API send that went out to a contact's `@lid` is stored under the phone id it was addressed to in both orders of the gateway's writes, so the `@lid` chat lists it only once WhatsApp reports the pair; a key scoped to that phone id sees the `@lid` as the reactor id of a reaction to its own send.
+- The first boot builds an index on `messages` without `CONCURRENTLY`, and on PostgreSQL holds the table until its migrations commit; on a large table run the migrations first, or build the index beforehand as the docs/14 upgrade hazards show.
 
 ### Added
 
