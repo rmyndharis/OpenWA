@@ -1543,6 +1543,49 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         expect(calls).toEqual([`copy ${copyOf('E-2')}`]);
       });
 
+      describe('and a revoke of the message kept, its row refused', () => {
+        beforeEach(async () => {
+          await ds.getRepository(Message).insert({
+            sessionId,
+            waMessageId: 'E-1',
+            chatId: CHAT,
+            from: CHAT,
+            to: '628222@c.us',
+            body: 'secret',
+            type: 'text',
+            direction: MessageDirection.INCOMING,
+            timestamp: 1_700_000_000,
+          });
+          outage = 'on';
+          projector.keepStoredCopy(sessionId, { messageId: 'E-1', raw: copyOf('E-1') });
+          void projector.recordRevoke(sessionId, 'E-1', undefined, true);
+          await waitUntil(() => [...projector.recoveryQueue().records('change')].length > 0);
+        });
+
+        const blank = async (): Promise<void> => {
+          // The copy never holds the text: it is written after the revoke cleared the row, blank.
+          expect(calls).toEqual([`copy ${copyOf('E-1')} revoked`]);
+          const row = await ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: 'E-1' });
+          expect([row.type, row.body]).toEqual(['revoked', '']);
+        };
+
+        it('writes the copy back blank, after the revoke', async () => {
+          await recover();
+          await recover();
+
+          await blank();
+        });
+
+        it('writes the copy back blank after a pass the database refused', async () => {
+          await projector.retryParkedChanges();
+
+          await recover();
+          await recover();
+
+          await blank();
+        });
+      });
+
       it('names a lost delete of a copy in its log, as a deleted text may survive in the copy', async () => {
         Object.assign(engine, { restoreStoredChange: jest.fn().mockRejectedValue(new Error('Unexpected token')) });
         projector.keepStoredChange(sessionId, { messageId: 'E-1', changeId: 'RV-1', raw: 'blank', kind: 'blank' });

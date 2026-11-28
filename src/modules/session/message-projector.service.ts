@@ -748,7 +748,9 @@ export class MessageProjector {
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
       const { sessionId, messageId } = kept;
-      if (this.rowPending(sessionId, messageId) || this.recovery.get('change', `${sessionId}:${messageId}`))
+      // The message's own records, as holdCopies reads them: each change record is kept under a key of its own.
+      const key = `${sessionId}:${messageId}`;
+      if (this.rowPending(sessionId, messageId) || this.parkedFor.get(key)?.length || this.parking.has(key))
         return false;
       const revoked = await this.messageRepository.exists({
         where: { sessionId, waMessageId: messageId, type: 'revoked' },
