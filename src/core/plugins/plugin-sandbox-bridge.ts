@@ -21,7 +21,7 @@ import {
   resolvePluginConfig,
   sessionScopeKey,
 } from './plugin-activation';
-import { PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
+import { PACED_HOOK_EVENTS, PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import { dispatchCapabilityVerb } from './sandbox/capability-router';
 import { PluginLogLevel, SANDBOX_LOG_MAX_PER_WINDOW, SANDBOX_LOG_WINDOW_MS } from './sandbox/protocol';
 import { shouldDispatchToPlugin } from './handover-gate';
@@ -580,7 +580,7 @@ export class PluginSandboxBridge {
             }
           }
           let timedOut = false;
-          return liveHost
+          const dispatched = liveHost
             .dispatchHook({
               event,
               data: hookCtx.data,
@@ -628,6 +628,20 @@ export class PluginSandboxBridge {
                 ...(hasError && failClosed ? { error: new Error(result.error || 'sandbox hook failed') } : {}),
               };
             });
+          // No caller reads the result of a paced event, which waits for the plugin's earlier ones (see
+          // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles.
+          if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
+            void dispatched.catch((error: unknown) =>
+              this.recordSandboxHookError(
+                pluginId,
+                event,
+                error instanceof Error ? error.message : String(error),
+                hookErrorLogState,
+              ),
+            );
+            return { continue: true };
+          }
+          return dispatched;
         },
         priority,
       );

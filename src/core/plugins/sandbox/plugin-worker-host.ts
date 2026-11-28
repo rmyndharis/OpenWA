@@ -53,9 +53,16 @@ const MAX_LATE_HOOK_CLAIMS = 32;
  * Hook events the gateway fires for every message it stores or removes and never awaits: a backlog stored at
  * reconnect, or a cleared chat, brings hundreds at once. They reach the worker one at a time, in the order they came,
  * so the capability calls of a handler that mirrors each (an outside index) stay within the host's bound instead of
- * being refused. No caller reads their result, so nothing waits on the pace.
+ * being refused. No caller reads their result, and the bridge does not hold the hook chain for one.
  */
-const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
+export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
+
+/**
+ * Paced hook dispatches one plugin may have waiting for their turn (see PACED_HOOK_EVENTS). A wedged handler drains
+ * one per hook timeout, so events arriving faster would otherwise grow the host's heap for good; past this, a paced
+ * dispatch is refused with an error, which the bridge logs and shows in the plugin's health.
+ */
+export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
 
 /** Bounded cache sizing for per-dispatch deterministic send deduplication across webhook retries. */
 const WEBHOOK_SEND_DEDUP_MAX = 1024;
@@ -175,8 +182,10 @@ export class PluginWorkerHost {
   // Dispatches that timed out host-side while their handler may still be running in the worker, oldest
   // first, each with the release of the in-flight claim it still holds. See holdLateClaim.
   private readonly lateHookClaims = new Map<number, () => void>();
-  // The last paced hook dispatch (see PACED_HOOK_EVENTS): the next one starts once it has settled.
+  // The last paced hook dispatch (see PACED_HOOK_EVENTS): the next one starts once it has settled. And how many
+  // are waiting for their turn (see SANDBOX_MAX_QUEUED_HOOKS).
   private pacedHooks: Promise<unknown> = Promise.resolve();
+  private pacedWaiting = 0;
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
   // capability call so the host never trusts worker-supplied session, instance, or hook claims.
@@ -285,12 +294,22 @@ export class PluginWorkerHost {
    * worker's handler is slow or wedged, this resolves `{ continue: true }` so the host's hook chain
    * is never stalled by an untrusted plugin (and `onTimeout` flags it for the caller). When the worker
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
-   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) waits for the one
-   * before it, and its timeout runs from when it is dispatched.
+   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) waits for the
+   * plugin's earlier ones, past SANDBOX_MAX_QUEUED_HOOKS is refused, and its timeout runs from when it is dispatched.
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     if (!PACED_HOOK_EVENTS.has(options.event)) return this.dispatchHookNow(options);
-    const dispatched = this.pacedHooks.then(() => this.dispatchHookNow(options));
+    if (this.pacedWaiting >= SANDBOX_MAX_QUEUED_HOOKS) {
+      return Promise.resolve({
+        continue: true,
+        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
+      });
+    }
+    this.pacedWaiting++;
+    const dispatched = this.pacedHooks.then(() => {
+      this.pacedWaiting--;
+      return this.dispatchHookNow(options);
+    });
     this.pacedHooks = dispatched.catch(() => undefined);
     return dispatched;
   }
@@ -301,7 +320,9 @@ export class PluginWorkerHost {
     // Fail fast on a dead worker: a post-crash dispatchHook (the hook shim still holds the stale host
     // reference) would otherwise post to the dead worker and stall the chain for the full timeout before
     // resolving. Populating `error` lets fail-closed callers reject the send while fail-open callers continue.
-    if (this.dead) return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
+    if (this.dead || this.terminated) {
+      return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
+    }
     const id = this.nextId++;
     const dispatchId = randomUUID();
     const netScopeId =

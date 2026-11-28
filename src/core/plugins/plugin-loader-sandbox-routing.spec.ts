@@ -415,6 +415,31 @@ describe('PluginLoaderService — sandbox hook error surfacing', () => {
     expect(after.message ?? '').not.toContain('last hook error');
   });
 
+  // Paced in the worker host one at a time, these two are read by no caller: the chain must not wait for the plugin's turn.
+  it.each(['message:persisted', 'message:deleted'] as const)(
+    'does not hold the chain for a sandboxed %s, and records its failure once it settles',
+    async event => {
+      const loader = makeLoader();
+      const handler = await setupShim(loader, event);
+      let answer!: (result: { continue: boolean; error?: string }) => void;
+      loader.hosts[0].dispatchHook.mockImplementation(() => new Promise(resolve => (answer = resolve)));
+      let warned!: () => void;
+      const recorded = new Promise<void>(resolve => (warned = resolve));
+      const warnSpy = jest.spyOn(loggerOf(loader), 'warn').mockImplementation(() => warned());
+
+      await expect(handler(ctx(event))).resolves.toEqual({ continue: true });
+      expect(loader.hosts[0].dispatchHook).toHaveBeenCalledWith(expect.objectContaining({ event }));
+      expect(warnSpy).not.toHaveBeenCalled();
+      answer({ continue: false, error: 'boom' });
+      await recorded;
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Sandboxed plugin p1 hook '${event}' handler failed: boom`),
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event }),
+      );
+    },
+  );
+
   it('does not log or record anything when the worker reports no error', async () => {
     const loader = makeLoader();
     const handler = await setupShim(loader, 'message:sent');

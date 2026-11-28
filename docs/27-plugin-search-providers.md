@@ -318,7 +318,8 @@ ctx interface is planned; for now the search contract types above are the stable
 - **`message:persisted` and `message:deleted` reach a sandboxed plugin one at a time, in the order they
   were fired.** A backlog stored at reconnect or a cleared chat fires hundreds at once; paced this way, a
   handler that makes one backend call per message stays within the sandbox's bound on concurrent
-  capability calls (32 per plugin), and a slow handler delays the ones after it rather than losing them.
+  capability calls (32 per plugin), and a slow handler delays the ones after it rather than losing them
+  (up to 10,000 waiting, see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 

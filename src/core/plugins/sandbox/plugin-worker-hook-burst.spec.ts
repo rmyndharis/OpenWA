@@ -92,7 +92,8 @@ describe('a sandboxed plugin mirroring every stored and removed message through 
       config: {},
     });
     await host.runLifecycle('onEnable');
-    // The bridge's shim (plugin-sandbox-bridge.ts), reduced to the dispatch.
+    // The bridge's shim (plugin-sandbox-bridge.ts), reduced to the dispatch and awaiting it, so a test can wait until each
+    // was delivered (the bridge itself does not hold the chain for these two events).
     for (const event of ['message:persisted', 'message:deleted'] as HookEvent[]) {
       hooks.register('index', event, async hookCtx => {
         const result = await host.dispatchHook({

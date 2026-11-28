@@ -1,5 +1,5 @@
 import { MessageChannel } from 'worker_threads';
-import { PluginWorkerHost } from './plugin-worker-host';
+import { PluginWorkerHost, SANDBOX_MAX_QUEUED_HOOKS } from './plugin-worker-host';
 import { PluginWorkerChannel, HostToWorkerMessage, WorkerToHostMessage, SANDBOX_MAX_PENDING_CAPS } from './protocol';
 import { WorkerCapabilityClient } from './worker-capability';
 import { WorkerHookRegistry } from './worker-hooks';
@@ -591,6 +591,109 @@ describe('PluginWorkerHost', () => {
       ch.crash(1);
 
       await expect(pending).resolves.toEqual({ continue: true, error: 'plugin worker exited during hook dispatch' });
+    });
+  });
+
+  // A cleared chat or a backlog stored at reconnect fires these by the hundred, and nobody awaits them.
+  describe('paced hook events (message:persisted, message:deleted)', () => {
+    type HookMessage = Extract<HostToWorkerMessage, { kind: 'hook' }>;
+    /** The next hook message the host posts. */
+    const nextHook = (ch: FakeChannel): Promise<HookMessage> =>
+      new Promise(resolve => {
+        const post = ch.postMessage.bind(ch);
+        ch.postMessage = message => {
+          post(message);
+          if (message.kind !== 'hook') return;
+          ch.postMessage = post;
+          resolve(message);
+        };
+      });
+    const hooks = (ch: FakeChannel): HookMessage[] => ch.sent.filter((m): m is HookMessage => m.kind === 'hook');
+    const paced = (host: PluginWorkerHost, event: string, n: number, timeoutMs = 1000) =>
+      host.dispatchHook({ event, data: { n }, source: 'SessionService', timeoutMs });
+
+    it('dispatches them one at a time, in the order they came, and other events at once', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const first = nextHook(ch);
+      const stored = paced(host, 'message:persisted', 1);
+      const removed = paced(host, 'message:deleted', 2);
+      const sentFirst = await first;
+      const other = host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 1000 });
+
+      expect(hooks(ch).map(m => m.event)).toEqual(['message:persisted', 'message:received']);
+      const second = nextHook(ch);
+      ch.reply({ kind: 'hook-result', id: sentFirst.id, continue: true });
+      const sentSecond = await second;
+      expect(sentSecond).toMatchObject({ event: 'message:deleted', data: { n: 2 } });
+      ch.reply({ kind: 'hook-result', id: sentSecond.id, continue: true });
+      ch.reply({ kind: 'hook-result', id: hooks(ch)[1].id, continue: true });
+      await expect(Promise.all([stored, removed, other])).resolves.toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+      ]);
+    });
+
+    it('lets the next one go when one times out, so a wedged handler holds none of the others for good', async () => {
+      jest.useFakeTimers();
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const first = nextHook(ch);
+        const wedged = paced(host, 'message:deleted', 1, 100);
+        const next = paced(host, 'message:deleted', 2, 100);
+        await first;
+        const second = nextHook(ch);
+        jest.advanceTimersByTime(100);
+
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+        const sentSecond = await second;
+        expect(sentSecond).toMatchObject({ data: { n: 2 } });
+        ch.reply({ kind: 'hook-result', id: sentSecond.id, continue: true });
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('posts none of those still waiting once the worker was terminated', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const first = nextHook(ch);
+      const dispatches = [1, 2, 3].map(n => paced(host, 'message:persisted', n, 60_000));
+      const sentFirst = await first;
+
+      await host.terminate();
+      // The one in flight is answered as the worker stops; the others' turn comes after it.
+      ch.reply({ kind: 'hook-result', id: sentFirst.id, continue: true });
+
+      await expect(Promise.all(dispatches)).resolves.toEqual([
+        { continue: true },
+        { continue: true, error: 'plugin worker is no longer running' },
+        { continue: true, error: 'plugin worker is no longer running' },
+      ]);
+      expect(hooks(ch)).toHaveLength(1);
+    });
+
+    it(`refuses one past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting for their turn`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const first = nextHook(ch);
+      const inFlight = paced(host, 'message:persisted', 0, 60_000);
+      const sentFirst = await first;
+      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) =>
+        paced(host, 'message:persisted', i + 1, 60_000),
+      );
+
+      await expect(paced(host, 'message:persisted', -1)).resolves.toEqual({
+        continue: true,
+        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
+      });
+      await host.terminate();
+      ch.reply({ kind: 'hook-result', id: sentFirst.id, continue: true });
+      await Promise.all([inFlight, ...waiting]);
+      expect(hooks(ch)).toHaveLength(1);
     });
   });
 
