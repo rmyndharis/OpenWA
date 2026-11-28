@@ -1412,7 +1412,8 @@ export class MessageSendService {
         updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.FAILED }, sent);
       }
       const row = await this.messageRepository.findOne({ where: { id: rowId } });
-      // The try that landed the write announced nothing; an echo's twin was announced when it was kept (keepAsEchoTwin).
+      // The try that landed the write announced nothing, so the row is announced now; not an echo's twin, whose settle
+      // announces what survives (keepAsEchoTwin, or the reaper's sweep in reconcileEchoTwins when that one failed).
       if (row && (updated.affected || !row.echoOf)) this.emitPersisted(sessionId, row);
       return true;
     } catch (error) {
