@@ -30,6 +30,7 @@ import { WebhookReconcilerService } from './webhook-reconciler.service';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { MessageProjector } from '../session/message-projector.service';
 import { MessageService } from '../message/message.service';
+import { SessionService } from '../session/session.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { HookManager } from '../../core/hooks';
@@ -1301,6 +1302,35 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         );
         const { messages } = await service.getMessages(sessionId);
         expect(messages.map(row => row.waMessageId)).toEqual(['R-2', 'R-1']);
+      });
+
+      it('arrived before a clear of its chat, goes with the purge that runs once it is stored', async () => {
+        // The removal a clear makes, through SessionService's own code (as a kept purge runs it).
+        const purger = Object.assign(Object.create(SessionService.prototype) as SessionService, {
+          messageRepository: ds.getRepository(Message),
+          lidMappingStore: {
+            findPhoneForLid: () => Promise.resolve(null),
+            findLidsForPhone: () => Promise.resolve([]),
+          },
+          hookManager,
+        }) as unknown as { purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void> };
+        // The message arrives a few seconds before the clear: the clock is shifted, never frozen.
+        const realNow = Date.now.bind(Date);
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+        outage = 'writes';
+        await projector.handleInboundMessage(sessionId, engine, msg)?.settled;
+        clock.mockRestore();
+        outage = 'off';
+        // The chat is cleared before the queue's pass stores the row: the purge finds nothing of it yet.
+        const cutoff = new Date();
+        await purger.purgeStoredChatOnce(sessionId, CHAT, cutoff);
+        await recover();
+        expect(await rows()).toEqual([['R-1', 'text', 'first text']]);
+
+        // The purge kept for the clear runs after the row, with the same cutoff.
+        await purger.purgeStoredChatOnce(sessionId, CHAT, cutoff);
+
+        expect(await rows()).toEqual([]);
       });
 
       it('with a revoke that came while its row was kept written to it, not read as absent', async () => {
