@@ -755,7 +755,7 @@ export class MessageProjector {
       const revoked = await this.messageRepository.exists({
         where: { sessionId, waMessageId: messageId, type: 'revoked' },
       });
-      return engine.restoreStoredCopy(kept.raw, revoked);
+      return engine.restoreStoredCopy(kept.raw, revoked, kept.since);
     },
     released: (kept, reason) => {
       if (!reason) return;

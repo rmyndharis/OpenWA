@@ -578,7 +578,9 @@ describe('What the database refused, across a restart', () => {
   it('writes a copy the store refused before a crash once the engine runs, blank when its message was revoked', async () => {
     await storeRow();
     outage = 'on';
+    const keptFrom = Date.now();
     node.projector.keepStoredCopy(sessionId, { messageId: 'J-1', raw: '{"key":{"id":"J-1"}}' });
+    const keptTo = Date.now();
     await revoke();
     await settle();
 
@@ -591,7 +593,10 @@ describe('What the database refused, across a restart', () => {
     await recover();
     await recover();
 
-    expect(restoreStoredCopy.mock.calls).toEqual([['{"key":{"id":"J-1"}}', true]]);
+    // With the time it was kept, which the journal kept through the crash.
+    expect(restoreStoredCopy.mock.calls).toEqual([['{"key":{"id":"J-1"}}', true, expect.any(Number)]]);
+    const [[, , keptAt]] = restoreStoredCopy.mock.calls as Array<[string, boolean, number]>;
+    expect(keptAt >= keptFrom && keptAt <= keptTo).toBe(true);
     expect(node.projector.isStoredCopyKept(sessionId, 'J-1')).toBe(false);
   });
 

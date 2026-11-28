@@ -1110,7 +1110,8 @@ export interface EngineEventCallbacks {
   /**
    * Fired when the engine's copy of a message (the one a later edit, reaction, poll vote or RSVP of it is read with)
    * could not be written because the database could not answer: `raw` is that copy, for the session to keep and hand
-   * back once it answers, through the engine's InboundRedelivery (inbound-redelivery.ts). Baileys only.
+   * back once it answers, through the engine's InboundRedelivery (inbound-redelivery.ts). Not fired for a write an
+   * unlink overtook (see onStoredAccountCleared). Baileys only.
    */
   onStoredCopyRefused?: (kept: { messageId: string; raw: string }) => void;
   /** Whether the session keeps the copy of `messageId` to be written (see onStoredCopyRefused). Baileys only. */

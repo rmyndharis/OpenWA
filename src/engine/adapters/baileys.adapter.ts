@@ -180,16 +180,20 @@ export class BaileysAdapter implements IWhatsAppEngine {
         accept?: Parameters<BaileysSessionStore['recordMessageEdit']>[4],
       ) => this.sessionStore.recordMessageEdit(chatId, messageId, text, type, accept),
       // A copy the database could not take is kept to be written once it answers (see restoreStoredCopy): a later edit,
-      // reaction, vote or RSVP of the message is read with the secret it holds.
-      putStoredMessage: msg =>
-        this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
+      // reaction, vote or RSVP of the message is read with the secret it holds. Not one an unlink fenced while it was
+      // written: the session dropped what it kept for that account before the unlink's clear waited for this write.
+      putStoredMessage: msg => {
+        const generation = this.events.getStoredWriteGeneration();
+        return this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
           const lib = this.lifecycle.loadedLib;
           const callback = this.callbacks.onStoredCopyRefused;
-          if (lib && callback && msg.key.id && isDatabaseUnavailable(error)) {
+          const current = generation === this.events.getStoredWriteGeneration();
+          if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
             callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg) });
           }
           throw error;
-        }),
+        });
+      },
       updateStoredMessage: (messageId, change) =>
         this.config.messageStore?.update(this.config.dbSessionId, messageId, change),
       removeStoredMessage: (messageId, shouldRemove) =>
@@ -392,12 +396,12 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
 
   /** A copy of a message the database refused, written once it answers (see InboundRedelivery). */
-  async restoreStoredCopy(raw: string, revoked: boolean): Promise<boolean> {
+  async restoreStoredCopy(raw: string, revoked: boolean, keptAt: number): Promise<boolean> {
     const store = this.config.messageStore;
     if (!store) return true;
     const msg = revivedInbound(await this.lifecycle.loadLib(), raw);
     const deleted = revoked || (!!msg.key.id && this.events.wasDeletedForEveryone(msg.key.id));
-    await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg);
+    await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg, new Date(keptAt));
     return true;
   }
 

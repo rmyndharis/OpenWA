@@ -8,9 +8,10 @@ export interface InboundRedelivery {
   redeliverInbound(raw: string): Promise<boolean>;
   /**
    * Write a copy of a message the database refused (see EngineEventCallbacks.onStoredCopyRefused), blank when the
-   * message was deleted for everyone meanwhile (`revoked`); resolves true once written, rejects while refused.
+   * message was deleted for everyone meanwhile (`revoked`), stamped with when it was kept (`keptAt`, epoch ms), so an
+   * unlink after that time hides it and its kept clear deletes it; resolves true once written, rejects while refused.
    */
-  restoreStoredCopy(raw: string, revoked: boolean): Promise<boolean>;
+  restoreStoredCopy(raw: string, revoked: boolean, keptAt: number): Promise<boolean>;
   /**
    * Apply an edit or delete of a stored copy the database refused (see EngineEventCallbacks.onStoredChangeRefused);
    * resolves true once applied (or nothing is left to change), rejects while refused.

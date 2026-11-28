@@ -530,6 +530,20 @@ describe('BaileysMessageStoreService', () => {
     expect(await repo.count({ where: { sessionId: 's1' } })).toBe(0);
   });
 
+  it('writes a copy put back with the time it was first written: hidden by a later unlink, and deleted with it', async () => {
+    await seedSession('s1');
+    const keptAt = new Date(Date.now() - 120_000);
+    const unlinkedAt = new Date(Date.now() - 60_000);
+    service.hideUpTo('s1', unlinkedAt);
+
+    await service.put('s1', msg('OLD'), keptAt);
+
+    expect(await service.getMessage('s1', 'OLD')).toBeNull();
+    expect(await repo.findOneByOrFail({ sessionId: 's1', waMessageId: 'OLD' })).toMatchObject({ createdAt: keptAt });
+    await service.clearSession('s1', unlinkedAt);
+    expect(await repo.count({ where: { sessionId: 's1' } })).toBe(0);
+  });
+
   // A backup reads the table raw: SQLite hands back the UTC text it stores, with no zone in it. Read in the host's zone,
   // a stamp moves by the zone's offset, which a host in UTC cannot see, so the stamp is also held to the ORM's reading.
   it('hides a raw row up to the unlink, its stamp read as the ORM reads its own rows', async () => {

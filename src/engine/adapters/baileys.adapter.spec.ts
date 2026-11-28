@@ -588,6 +588,56 @@ describe('BaileysAdapter lifecycle & status', () => {
     }
   });
 
+  it('on a logged-out close: keeps no copy the database refused while the clear waited for its write', async () => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    try {
+      fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+      const onStoredCopyRefused = jest.fn();
+      let loggedOut!: () => void;
+      const unlinked = new Promise<void>(resolve => (loggedOut = resolve));
+      const adapter = newAdapter();
+      await adapter.initialize(
+        noopCallbacks({ onMessage: jest.fn(), onStoredCopyRefused, onDisconnected: () => loggedOut() }),
+      );
+      fakeSock.fire('connection.update', { connection: 'open' });
+      // The old account receives M1; the write of its copy is still out when WhatsApp unlinks the device.
+      let refuse!: (error: Error) => void;
+      let put!: Promise<void>;
+      const writing = new Promise<void>(reached =>
+        fakeStore.put.mockImplementationOnce(() => {
+          reached();
+          return (put = new Promise<void>((_resolve, reject) => (refuse = reject)));
+        }),
+      );
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [
+          {
+            key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'M1' },
+            message: { conversation: 'text of the old account' },
+            messageTimestamp: 1700000000,
+          },
+        ],
+      });
+      await writing;
+      // The store's clear waits for the writes in flight; the database refuses that one meanwhile.
+      fakeStore.clearSession.mockImplementationOnce(async () => {
+        refuse(Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }));
+        await put.catch(() => undefined);
+      });
+
+      fakeSock.fire('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 401 } } },
+      });
+      await unlinked;
+
+      expect(onStoredCopyRefused).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+    }
+  });
+
   it('on a logged-out close: keeps a clear of the stored messages the database refused, up to the unlink', async () => {
     const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
     try {
@@ -14431,11 +14481,13 @@ describe('a message whose stored target the store fails to read', () => {
     // Kept only for a database that cannot answer, not for a write it refused for a reason of its own.
     expect(onStoredCopyRefused.mock.calls).toEqual([[{ messageId: 'M1', raw: JSON.stringify(received('M1')) }]]);
     fakeStore.put.mockReset().mockResolvedValue(undefined);
-    await expect(adapter.restoreStoredCopy(JSON.stringify(received('M1')), false)).resolves.toBe(true);
-    await expect(adapter.restoreStoredCopy(JSON.stringify(received('M1')), true)).resolves.toBe(true);
+    // Written with the time it was kept, so an unlink after that time hides it and its kept clear deletes it.
+    const keptAt = 1_786_000_000_000;
+    await expect(adapter.restoreStoredCopy(JSON.stringify(received('M1')), false, keptAt)).resolves.toBe(true);
+    await expect(adapter.restoreStoredCopy(JSON.stringify(received('M1')), true, keptAt)).resolves.toBe(true);
     expect(fakeStore.put.mock.calls).toEqual([
-      ['db-uuid-1', received('M1')],
-      ['db-uuid-1', { ...received('M1'), message: null }],
+      ['db-uuid-1', received('M1'), new Date(keptAt)],
+      ['db-uuid-1', { ...received('M1'), message: null }, new Date(keptAt)],
     ]);
   });
 

@@ -485,7 +485,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
         // Persisted but not indexed, so the session's cache no longer holds all of its rows.
         this.bumpWriteSeq(sessionId);
         this.completeSessions.delete(sessionId);
-        const ok = await this.persistBlind(sessionId, chatId, patch, !restatesDefaults);
+        const ok = await this.persistBlind(sessionId, chatId, patch, !restatesDefaults, generation);
         this.absent.delete(k);
         return ok;
       }
@@ -511,7 +511,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     next.updatedAt = at.getTime();
     this.bumpWriteSeq(sessionId);
     this.index(k, next);
-    const persisted = await this.persist(sessionId, chatId, next, at);
+    const persisted = await this.persist(sessionId, chatId, next, at, generation);
     if (!persisted) {
       // The value was never stored, so a later patch equal to it must not be read as a no-op, nor a fold
       // delete its twins on the strength of it: the next write reads the table again.
@@ -526,6 +526,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     chatId: string,
     values: Partial<ChatStateValue>,
     at: Date,
+    generation: number,
   ): Promise<boolean> {
     const columns: Record<string, unknown> = { ...values, observed: values.observed?.join(',') };
     delete columns.updatedAt;
@@ -533,7 +534,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
       await this.repo.upsert({ sessionId, chatId, ...columns, updatedAt: at }, ['sessionId', 'chatId']);
       return true;
     } catch (err) {
-      if (isDatabaseUnavailable(err)) {
+      if (isDatabaseUnavailable(err) && !this.cleared(sessionId, generation)) {
         this.refusedWrite?.({ sessionId, chatId, columns, create: true, at: at.getTime() });
       }
       this.logger.warn(
@@ -553,6 +554,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     chatId: string,
     patch: Partial<ChatStateValue>,
     create: boolean,
+    generation: number,
   ): Promise<boolean> {
     const carried = FIELDS.filter(f => Object.hasOwn(patch, f));
     const columns = Object.fromEntries(carried.map(f => [f, patch[f]]));
@@ -570,7 +572,7 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
       await this.repo.update({ sessionId, chatId }, { ...columns, updatedAt });
       return true;
     } catch (err) {
-      if (isDatabaseUnavailable(err)) {
+      if (isDatabaseUnavailable(err) && !this.cleared(sessionId, generation)) {
         this.refusedWrite?.({ sessionId, chatId, columns, create, observed, at: updatedAt.getTime() });
       }
       this.logger.warn(
@@ -624,7 +626,10 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     if (!hidden || hidden < upTo) this.clearedUpTo.set(sessionId, upTo);
   }
 
-  /** Where a write the database could not take is handed, as data, to be kept and replayed (see replayWrite). */
+  /**
+   * Where a write the database could not take is handed, as data, to be kept and replayed (see replayWrite). Not one an
+   * unlink fenced while it was written: the session dropped what it kept for that account before the unlink's clear.
+   */
   onRefusedWrite(listener: (write: KeptChatStateWrite) => void): void {
     this.refusedWrite = listener;
   }

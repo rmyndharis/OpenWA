@@ -214,6 +214,38 @@ describe('A chat state write the database refused', () => {
     expect(await row(PHONE)).toMatchObject({ muteEndTime: -1, archived: true });
   });
 
+  // The unlink's clear fences the session's writes, then waits for those already writing: what one leaves is the
+  // unlinked account's, and the session dropped what it kept for that account before the clear began.
+  it.each([
+    ['with its row read', 'upsert'],
+    ['blind, its row unreadable', 'update'],
+  ] as const)(
+    'is not handed on when an unlink cleared the session while it was writing (%s)',
+    async (_label, method) => {
+      const store = new ChatStateStoreService(repo);
+      const kept: KeptChatStateWrite[] = [];
+      store.onRefusedWrite(write => kept.push(write));
+      if (method === 'update') jest.spyOn(repo, 'findOne').mockRejectedValueOnce(unavailable());
+      let refuse!: (error: Error) => void;
+      const writing = new Promise<void>(reached =>
+        (jest.spyOn(repo, method) as jest.SpyInstance).mockImplementationOnce(() => {
+          reached();
+          return new Promise<never>((_resolve, reject) => (refuse = reject));
+        }),
+      );
+      const write = store.remember(SID, PHONE, { pinned: true });
+      await writing;
+
+      const cleared = store.clearSession(SID);
+      refuse(unavailable());
+      await write;
+      await cleared;
+
+      expect(kept).toEqual([]);
+      expect(await row(PHONE)).toBeNull();
+    },
+  );
+
   it('is not replayed when the account that made it was unlinked since, its clear kept', async () => {
     const store = new ChatStateStoreService(repo);
     store.hideUpTo(SID, new Date(5_000));

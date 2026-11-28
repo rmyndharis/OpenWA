@@ -60,12 +60,13 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     private readonly repo: Repository<BaileysStoredMessage>,
   ) {}
 
-  put(sessionId: string, msg: WAMessage): Promise<void> {
+  /** Store a message; `createdAt` dates a copy written back later as when it was first written (now by default). */
+  put(sessionId: string, msg: WAMessage, createdAt = new Date()): Promise<void> {
     const waMessageId = msg.key?.id;
     if (!waMessageId) {
       return Promise.resolve();
     }
-    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg));
+    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg, createdAt));
   }
 
   /**
@@ -131,7 +132,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     return write;
   }
 
-  private async write(sessionId: string, waMessageId: string, msg: WAMessage): Promise<void> {
+  private async write(sessionId: string, waMessageId: string, msg: WAMessage, createdAt: Date): Promise<void> {
     const { BufferJSON } = await this.loadLib();
     const serializedMessage = JSON.stringify(msg, BufferJSON.replacer);
     // Idempotent: the same message arrives from the send return AND the messages.upsert echo.
@@ -141,10 +142,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     // string-compares '…:11' < '…:11.000' = TRUE, causing every same-second row to be over-evicted
     // and the store to be wiped to ~0.
     try {
-      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt: new Date() }, [
-        'sessionId',
-        'waMessageId',
-      ]);
+      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt }, ['sessionId', 'waMessageId']);
     } catch (err) {
       if (isMissingParentSessionError(err)) {
         // Orphaned adapter: the sessions row was deleted/recreated (reconnect churn) while this
