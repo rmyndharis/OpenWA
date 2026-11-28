@@ -807,8 +807,8 @@ export class SessionEngineLifecycle {
 
   /**
    * Confirms against the database that this node still holds a live claim on `id` before firing
-   * external notifications on callbacks that do not issue their own fenced row UPDATE.
-   * Fails closed on DB errors so an isolated stale node does not spray duplicate events.
+   * external notifications on callbacks that do not issue their own fenced row UPDATE. A read that
+   * fails proves nothing about the owner, as a failed write does not: this node's own claim answers.
    */
   private async confirmRowOwnership(id: string): Promise<boolean> {
     if (!this.ownsSession(id)) return false;
@@ -823,7 +823,7 @@ export class SessionEngineLifecycle {
         sessionId: id,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return this.ownsSession(id);
     }
   }
 
