@@ -129,6 +129,7 @@ function KeyLimitFields({
   ips,
   chats,
   deniedPermissions,
+  unknownPermissions = [],
   expires,
   errors,
   onChange,
@@ -142,6 +143,8 @@ function KeyLimitFields({
   ips: string;
   chats: string;
   deniedPermissions: ApiKeyCapability[];
+  /** Stored names this release does not know, which block the key from everything until the list is replaced. */
+  unknownPermissions?: readonly string[];
   expires: string;
   errors: LimitErrors;
   onChange: (patch: { ips?: string; chats?: string; deniedPermissions?: ApiKeyCapability[]; expires?: string }) => void;
@@ -196,6 +199,11 @@ function KeyLimitFields({
         <span className="access-scope-label">
           {t('apiKeys.capabilities.accessLabel')} ({t('common.optional')})
         </span>
+        {unknownPermissions.length > 0 && (
+          <span className="key-field-hint" role="note">
+            {t('apiKeys.capabilities.unknownStored', { names: unknownPermissions.join(', ') })}
+          </span>
+        )}
         <details
           className="access-scope-picker key-permissions"
           open={capabilityExpanded}
@@ -452,12 +460,10 @@ export function ApiKeys() {
   const openEdit = useCallback((apiKey: ApiKey) => {
     editVisit.current = {};
     setEditingKey(apiKey);
-    const draft = apiKeyDraft(apiKey);
-    // A stored name this picker does not list cannot be saved back, so the save sends the checked ones.
-    setEditDraft({
-      ...draft,
-      deniedPermissions: draft.deniedPermissions.filter(capability => API_KEY_CAPABILITIES.includes(capability)),
-    });
+    // The draft keeps the stored list as it is, names this picker does not list included, so a save that leaves the
+    // picker alone sends no list (see apiKeyPatch) and the gateway keeps blocking everything for them. A change to the
+    // picker drops them (see the edit form's onChange): the save then sends the checked names in their place.
+    setEditDraft(apiKeyDraft(apiKey));
   }, []);
 
   const closeEdit = () => {
@@ -899,9 +905,17 @@ export function ApiKeys() {
             ips={editDraft.ips}
             chats={editDraft.chats}
             deniedPermissions={editDraft.deniedPermissions}
+            unknownPermissions={editingKey.deniedPermissions?.filter(name => !API_KEY_CAPABILITIES.includes(name))}
             expires={editDraft.expires}
             errors={editErrors ?? { ip: null, chat: null, chatCount: null }}
-            onChange={patch => setEditDraft(prev => (prev ? { ...prev, ...patch } : prev))}
+            onChange={patch =>
+              setEditDraft(prev => {
+                if (!prev) return prev;
+                // A change to the picker saves the names it lists, in place of any it does not (see openEdit).
+                const deniedPermissions = patch.deniedPermissions?.filter(name => API_KEY_CAPABILITIES.includes(name));
+                return { ...prev, ...patch, ...(deniedPermissions && { deniedPermissions }) };
+              })
+            }
             disabled={updateMutation.isPending}
             lockedPermissions={inheritedDeniedPermissions}
             lockAllCapabilities={isSignedInKey(editingKey) && inheritedDeniedPermissions.length > 0}

@@ -810,7 +810,8 @@
       "blockAll": "Block all",
       "clearAll": "Clear all",
       "inherited": "Restrictions inherited from your current API key cannot be removed.",
-      "selfLocked": "The API key in use cannot change its own restrictions."
+      "selfLocked": "The API key in use cannot change its own restrictions.",
+      "unknownStored": "This key is blocked from everything: its stored list holds names this release does not know ({{names}}). Saving a change to this list replaces it with the capabilities shown here; other edits keep it as stored."
     },
     "title": "API Keys",
     "subtitle": "Manage API keys for authentication and access control",

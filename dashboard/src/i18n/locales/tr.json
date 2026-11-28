@@ -810,7 +810,8 @@
       "blockAll": "Tümünü engelle",
       "clearAll": "Tümünü temizle",
       "inherited": "Geçerli API anahtarınızdan devralınan kısıtlamalar kaldırılamaz.",
-      "selfLocked": "Kullanılan API anahtarı kendi kısıtlamalarını değiştiremez."
+      "selfLocked": "Kullanılan API anahtarı kendi kısıtlamalarını değiştiremez.",
+      "unknownStored": "Bu anahtar her şeyden engellenmiş durumda: kayıtlı listesi bu sürümün tanımadığı adlar içeriyor ({{names}}). Bu listede bir değişiklik kaydetmek onu burada gösterilen yeteneklerle değiştirir; diğer düzenlemeler onu kayıtlı haliyle bırakır."
     },
     "title": "API Anahtarları",
     "subtitle": "Kimlik doğrulama ve erişim denetimi için API anahtarlarını yönetin",

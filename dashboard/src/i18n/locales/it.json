@@ -816,7 +816,8 @@
       "blockAll": "Blocca tutto",
       "clearAll": "Cancella tutto",
       "inherited": "Le restrizioni ereditate dalla chiave API corrente non possono essere rimosse.",
-      "selfLocked": "La chiave API in uso non può modificare le proprie restrizioni."
+      "selfLocked": "La chiave API in uso non può modificare le proprie restrizioni.",
+      "unknownStored": "Questa chiave è bloccata per tutto: il suo elenco salvato contiene nomi che questa versione non conosce ({{names}}). Salvare una modifica a questo elenco lo sostituisce con le capacità mostrate qui; le altre modifiche lo lasciano com'è salvato."
     },
     "title": "Chiavi API",
     "subtitle": "Gestisci le chiavi API per l'autenticazione e il controllo degli accessi",
