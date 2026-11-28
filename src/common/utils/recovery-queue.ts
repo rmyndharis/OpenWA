@@ -40,6 +40,11 @@ export interface RecoveryRecord {
   /** A step that must run for every record before any record's retry (the outbox steps of message changes). */
   prepare?(): Promise<void>;
   /**
+   * Whether its retry inserts rows of `messages` (a received row, a history batch, a bulk item): a chat purge that ran
+   * while it was kept runs again once it is stored (see SessionService.purgeStoredChat).
+   */
+  insertsMessages?(): boolean;
+  /**
    * One more try: resolves true once nothing is left of the record, and throws when the database fails, never resolving
    * false for a statement it refused (a pass while failing goes on past a record that does not settle).
    */

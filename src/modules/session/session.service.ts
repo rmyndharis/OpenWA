@@ -261,7 +261,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   private readonly purgeSteps: ChatPurgeSteps = {
     purge: async record => {
       await this.purgeStoredChatOnce(record.sessionId, record.chatId, new Date(record.cutoff));
-      return true;
+      // Rows refused before the clear may still be kept, to land in a later pass: it runs again after them.
+      return !this.insertsKept(record.sessionId);
     },
     released: (record, reason) => {
       if (!reason) return;
@@ -2031,25 +2032,33 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * chat keeps receiving messages while the batches run, and those arrived after the clear and still
    * exist on WhatsApp. The bound stops short of that second because SQLite stores createdAt as whole
    * seconds and compares it as text against a millisecond parameter, so a row stored later in the
-   * same second would match. A pre-clear row from that second stays until a repeat call.
+   * same second would match. A pre-clear row from that second stays until a repeat call. A row the
+   * database refused is stored later with the time it arrived, so the purge is kept while such rows of
+   * the session are, and runs again after them.
    */
   private async purgeStoredChat(sessionId: string, chatId: string, cutoff: Date): Promise<void> {
     try {
       await this.purgeStoredChatOnce(sessionId, chatId, cutoff);
+      // Rows of the session the database refused are kept to be inserted later, each stamped with when it arrived: the
+      // purge runs again after them (its lane comes after theirs), so those that arrived before the clear go too.
+      if (this.recovery && this.insertsKept(sessionId)) {
+        this.logger.warn('Keeping the removal of a cleared chat until the messages kept from before it are stored', {
+          sessionId,
+          chatId,
+          action: 'chat_purge_kept',
+        });
+        this.keepPurge(sessionId, chatId, cutoff);
+      }
     } catch (error) {
       // Kept rather than only logged: bounded by its cutoff, it removes nothing stored since when it runs late.
       if (this.recovery && isDatabaseUnavailable(error)) {
-        const key = chatPurgeKey(sessionId, chatId);
         this.logger.warn('Keeping the removal of a cleared chat the database refused, to run it once it answers', {
           sessionId,
           chatId,
           error: error instanceof Error ? error.message : String(error),
           action: 'chat_purge_kept',
         });
-        this.recovery.park(
-          key,
-          new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps),
-        );
+        this.keepPurge(sessionId, chatId, cutoff);
         return;
       }
       this.logger.error(
@@ -2058,6 +2067,20 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         { sessionId, action: 'chat_local_purge_failed' },
       );
     }
+  }
+
+  private keepPurge(sessionId: string, chatId: string, cutoff: Date): void {
+    const key = chatPurgeKey(sessionId, chatId);
+    this.recovery!.park(key, new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps));
+  }
+
+  /** Whether a record of the session kept by the recovery queue still has rows of `messages` to insert. */
+  private insertsKept(sessionId: string): boolean {
+    return (['send', 'receive', 'history'] as const).some(lane =>
+      [...(this.recovery?.records(lane) ?? [])].some(
+        record => record.sessionId === sessionId && record.insertsMessages?.() === true,
+      ),
+    );
   }
 
   /** One run of a chat purge (see purgeStoredChat); throws when the database fails. */

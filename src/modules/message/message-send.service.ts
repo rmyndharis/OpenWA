@@ -151,6 +151,11 @@ class SentRerun implements RecoveryRecord {
     return true;
   }
 
+  /** A bulk item's whole row is inserted; a single send's row exists already. */
+  insertsMessages(): boolean {
+    return this.write.kind === 'insert';
+  }
+
   retry(): Promise<boolean> {
     return this.owner.rerunSentWrite(this.write, this.since);
   }

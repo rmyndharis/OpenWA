@@ -395,6 +395,18 @@ describe('the SENT write of a send the database refused', () => {
     expect(await rows()).toEqual([{ waMessageId: null, status: 'pending', bytes: true, reactions: undefined }]);
   });
 
+  it('counts a kept bulk item as rows still to insert, and a single send kept for its SENT write as none', async () => {
+    const { queue, sender } = start();
+    echoInside = false;
+    sentWriteFails = 2;
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+    const item = { waMessageId: 'BULK-1', chatId: PHONE, type: 'text', status: MessageStatus.SENT };
+    await expect(sender.saveOutgoingMessage('s1', item)).rejects.toThrow('SQLITE_IOERR');
+
+    expect(queue.get('send', `s1:${ID}`)?.insertsMessages?.()).toBe(false);
+    expect(queue.get('send', 's1:BULK-1')?.insertsMessages?.()).toBe(true);
+  });
+
   it('inserts a bulk item again once the database answers', async () => {
     const { queue, sender } = start();
     sentWriteFails = 1;

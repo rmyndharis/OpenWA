@@ -83,7 +83,8 @@ import { MessageProjector } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
-import { RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import { RecoveryQueue, recoveryQueueOptions, type RecoveryRecord } from '../../common/utils/recovery-queue';
+import { KeptHistory, ReceivedRow } from './received-row';
 import { KeptChatPurge, journalChatPurge, restoredChatPurge, type ChatPurgeSteps } from './chat-purge-record';
 import { HookManager } from '../../core/hooks';
 import { StatusStoreService } from '../status-store/status-store.service';
@@ -9760,6 +9761,88 @@ describe('SessionService', () => {
         await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
 
         expect((await messages.find()).map(row => row.waMessageId)).toEqual(['after']);
+      });
+
+      describe('with rows of its session the database refused before the clear, kept to be inserted', () => {
+        const at = (time: string): number => Date.parse(`2026-09-29T${time}.000Z`);
+        const store = (waMessageId: string, createdAt: number): Promise<unknown> =>
+          messages.insert({
+            sessionId: 'sess-uuid-1',
+            chatId: '123@c.us',
+            from: 'a',
+            to: 'b',
+            waMessageId,
+            createdAt: new Date(createdAt),
+          });
+        const released = (): undefined => undefined;
+        /** A received message's row, kept with the time it arrived, as the projector keeps one. */
+        const received = (id: string, since: number): RecoveryRecord => {
+          const kept = new ReceivedRow(`sess-uuid-1:${id}`, 'sess-uuid-1', { waMessageId: id }, 'incoming', since, {
+            store: row => store(id, row.since).then(() => true),
+            released,
+          });
+          recovery.park(kept.key, kept);
+          return kept;
+        };
+        const kinds: Array<[string, () => void]> = [
+          ['received message', () => received('kept', at('13:38:00'))],
+          [
+            'history batch',
+            () => {
+              const synced = { id: 'kept', chatId: '123@c.us', timestamp: at('13:30:00') / 1000 } as IncomingMessage;
+              const batch = new KeptHistory('sess-uuid-1:history:1', 'sess-uuid-1', [synced], at('13:38:00'), {
+                store: () => store('kept', synced.timestamp * 1000).then(() => true),
+                released,
+              });
+              recovery.park(batch.key, batch);
+            },
+          ],
+          [
+            'bulk item, whose first insert fails for a reason of its own,',
+            () => {
+              let refused = true;
+              recovery.park('sess-uuid-1:kept', {
+                lane: 'send',
+                sessionId: 'sess-uuid-1',
+                since: at('13:38:00'),
+                bytes: () => 1,
+                ageCapped: () => true,
+                insertsMessages: () => true,
+                retry: () => {
+                  if (!refused) return store('kept', at('13:38:00')).then(() => true);
+                  refused = false;
+                  return Promise.reject(new Error('CHECK constraint failed'));
+                },
+                lost: released,
+              });
+            },
+          ],
+        ];
+
+        it.each(kinds)(
+          'runs again once the kept %s is stored, sparing a message stored after the clear',
+          async (_kind, keep) => {
+            await messages.clear();
+            Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+            jest.useFakeTimers({
+              now: at('13:39:01') + 500,
+              doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+            });
+            keep();
+
+            // The database answers the clear's own removal, which finds the kept row not stored yet.
+            await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+            expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+            await store('after', at('13:39:30'));
+            jest.setSystemTime(at('13:41:00'));
+            for (let pass = 0; pass < 3 && recovery.get('purge', 'sess-uuid-1:purge:123@c.us'); pass++) {
+              await recovery.flush();
+            }
+
+            expect((await messages.find()).map(row => row.waMessageId)).toEqual(['after']);
+            expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+          },
+        );
       });
 
       it('runs a removal kept while the database was away up to the clear, sparing a message stored since', async () => {

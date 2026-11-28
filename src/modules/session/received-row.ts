@@ -39,6 +39,10 @@ export class ReceivedRow implements RecoveryRecord {
     return true;
   }
 
+  insertsMessages(): boolean {
+    return true;
+  }
+
   retry(): Promise<boolean> {
     return this.steps.store(this);
   }
@@ -243,6 +247,10 @@ export class KeptHistory implements RecoveryRecord {
   }
 
   expendable(): boolean {
+    return true;
+  }
+
+  insertsMessages(): boolean {
     return true;
   }
 
