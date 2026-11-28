@@ -172,7 +172,7 @@ the last-admin invariant, and setting one on the last usable admin is refused wi
 session/chat scope, such a key can authenticate but may be blocked from key management, so counting
 it as a surviving admin would bless a management lockout.
 
-`POST /api/mcp` and the Bull Board queue dashboard refuse a key with any blocked capability (`403`):
+`POST /mcp` and the Bull Board queue dashboard refuse a key with any blocked capability (`403`):
 neither surface is split into capability-classified handlers, so the blocklist cannot be enforced
 there. Infrastructure data and storage export and import, `PUT /api/infra/config`,
 `POST /api/infra/restart` and the plugin lifecycle writes require a fully unrestricted key.
