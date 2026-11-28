@@ -46,21 +46,22 @@ from disk is user-installed and sandboxed.
 - **Hook safety.** Hook handlers run in the worker and are dispatched with a **time budget**
   (`SANDBOX_HOOK_TIMEOUT_MS`, a hardcoded 5s). A slow or wedged handler is skipped (`continue: true`)
   once the budget runs out, so each sandboxed subscriber can delay the hook chain by at most 5 s per
-  event, never indefinitely. `message:persisted` and `message:deleted`, which the gateway fires for every
-  message it stores or removes, never hold it for their handlers: the worker receives at most
-  `SANDBOX_PACED_HOOK_LANES` (16) of them at a time, those of one message in the order they were fired, each
-  with its own budget, and their result neither stops nor changes the chain. A turn ends when its handler
-  returns, even after its budget ran out, or four times `PLUGIN_CAP_TIMEOUT_MS` (120 s by default) after it was
-  dispatched if it never does, so a slow handler delays the ones after it rather than losing them. Up to
-  `SANDBOX_MAX_QUEUED_HOOKS` (10,000) of each event wait per plugin, the two counted apart, holding up to
+  event, never indefinitely, but for a chat clear's deletions (below). `message:persisted` and
+  `message:deleted`, which the gateway fires for every message it stores or removes, never hold it for their
+  handlers: the worker receives at most `SANDBOX_PACED_HOOK_LANES` (16) of them at a time, those of one
+  message in the order they were fired, each with its own budget, and their result neither stops nor changes
+  the chain. A turn ends when its handler returns, even after its budget ran out, or four times
+  `PLUGIN_CAP_TIMEOUT_MS` (120 s by default) after it was dispatched if it never does, so a slow handler delays
+  the ones after it rather than losing them. Up to `SANDBOX_MAX_QUEUED_HOOKS` (10,000) of each event wait per
+  plugin, the two counted apart, holding up to
   `SANDBOX_MAX_QUEUED_HOOK_BYTES` (64 MiB) of serialized rows each, inline media included; one past either bound
   is refused and recorded as a hook error, though a single larger row still goes when none of its kind is
   waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time, counted apart from the
   other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
-  holding the chain up to the 5 s budget; past it that deletion is refused the same way. A cleared chat's
-  deletions so reach every sandboxed subscriber at the pace of the slowest one that keeps up; a plugin whose
-  waiting deletions from the clear make no progress for 5 s is skipped, each further one refused at once, until
-  one of them takes its turn again.
+  holding the chain while the plugin keeps starting handlers, so a cleared chat's deletions reach every sandboxed
+  subscriber at the pace of the slowest one that keeps up. A plugin that starts no `message:persisted` or
+  `message:deleted` handler for 5 s is skipped: the deletion waiting then is refused and recorded the same way, and
+  each further one at once, until it starts one again.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

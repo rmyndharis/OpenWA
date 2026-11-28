@@ -1384,7 +1384,7 @@ describe('PluginWorkerHost', () => {
       }
     });
 
-    it('refuses at once a deletion waiting for room into waiting ones that took no turn for its budget, until one does', async () => {
+    it('refuses at once a deletion waiting for room into a plugin that took no turn for its budget, until it takes one', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
         const ch = new FakeChannel();
@@ -1404,7 +1404,7 @@ describe('PluginWorkerHost', () => {
         const second = purge(host, row('purged-2'), 5000);
         await expect(stillWaiting(second.result)).resolves.toEqual({
           continue: true,
-          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and none took its turn in 5000ms`,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin took no turn in 5000ms`,
         });
         // One takes its turn: the room goes to the next row, and the one after waits again for the next turn.
         sent.answer(sent.posted[0]);
@@ -1425,32 +1425,42 @@ describe('PluginWorkerHost', () => {
       }
     });
 
-    it('waits for room, not refusing at once, when the waiting ones only began behind other events long busy', async () => {
+    it('keeps a deletion waiting for room past its budget while the plugin takes turns of other events, until its own come', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
         const ch = new FakeChannel();
         const host = new PluginWorkerHost(ch);
         const sent = watch(ch);
-        // Every place busy with a stored row whose handler runs on, ten seconds with no turn taken anywhere.
-        const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+        // Seven stored rows in each place, one in flight and six behind it: a backlog the plugin works through.
+        const stored = idsPerLane(7).map(id => paced(host, 'message:persisted', row(id)));
         await flush();
-        jest.advanceTimersByTime(10_000);
-        // A purge then fills its waiting deletions behind them, and its next row waits for room.
+        // A purge fills its waiting deletions behind them, and its next row waits for room.
         const purged = Array.from(
           { length: SANDBOX_MAX_QUEUED_HOOKS },
           (_, i) => purge(host, row(`purged-${i}`)).result,
         );
         const next = purge(host, row('purged-next'), 5000);
+        // Each second the plugin finishes the row in flight in each place, and the next stored row takes its turn.
+        let answered = 0;
+        const aSecond = async (): Promise<void> => {
+          jest.advanceTimersByTime(1000);
+          const open = sent.posted.slice(answered);
+          answered = sent.posted.length;
+          open.forEach(message => sent.answer(message));
+          await flush();
+        };
+        for (let s = 0; s < 6; s++) await aSecond();
+        // Six seconds on, past its budget, it still waits: the plugin kept taking turns, of stored rows only.
         await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toBe('waiting');
+        expect(next.onQueued).not.toHaveBeenCalled();
 
-        // A stored row is answered: the deletion behind it takes its turn, which lets the waiting one in.
-        sent.answer(sent.posted[0]);
-        await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+        // The last stored row of each place is finished: the deletions behind take their turns, and room comes.
+        await aSecond();
         expect(next.onQueued).toHaveBeenCalledTimes(1);
 
         await host.terminate();
         sent.answerAll();
-        await Promise.all([...busy, ...purged, next.result]);
+        await Promise.all([...stored, ...purged, next.result]);
       } finally {
         jest.useRealTimers();
       }

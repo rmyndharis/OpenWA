@@ -1,6 +1,11 @@
 import { HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
 import type { HookContext } from '../../hooks/hook.interfaces';
-import { PluginWorkerHost, SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_PACED_HOOK_LANES } from './plugin-worker-host';
+import {
+  PluginWorkerHost,
+  SANDBOX_MAX_QUEUED_HOOKS,
+  SANDBOX_PACED_HOOK_LANES,
+  pacedHookLane,
+} from './plugin-worker-host';
 import type { HostToWorkerMessage, PluginWorkerChannel, WorkerToHostMessage } from './protocol';
 import { SessionService } from '../../../modules/session/session.service';
 
@@ -83,27 +88,43 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 // A plugin runs one deletion in each of its places and keeps as many waiting as it may; one more is past its bound.
 const FULL = SANDBOX_PACED_HOOK_LANES + SANDBOX_MAX_QUEUED_HOOKS;
 const ROWS = FULL + 200;
-const rows = Array.from({ length: ROWS }, (_, i) => ({
-  id: `row-${i}`,
-  waMessageId: `wa-${i}`,
-  chatId: '628111@c.us',
-  sessionId: 's1',
-}));
 
-/** The removal of a cleared chat of ROWS rows, through SessionService's own chain; settles once it is drained. */
-function purge(hooks: HookManager): Promise<void> {
+/** The removal of a cleared chat of `count` rows, through SessionService's own chain; settles once it is drained. */
+function purge(hooks: HookManager, count = ROWS): Promise<void> {
   const service = Object.assign(Object.create(SessionService.prototype) as SessionService, {
     hookManager: hooks,
     purgeEmissions: new Map(),
   }) as unknown as { emitPurged(sessionId: string, rows: unknown[]): void; purgeEmissions: Map<string, Promise<void>> };
+  const rows = Array.from({ length: count }, (_, i) => ({
+    id: `row-${i}`,
+    waMessageId: `wa-${i}`,
+    chatId: '628111@c.us',
+    sessionId: 's1',
+  }));
   service.emitPurged('s1', rows);
   return service.purgeEmissions.get('s1')!;
 }
 
+/** A stored message handed to a plugin, as the projector does without waiting for room. */
+function store(host: PluginWorkerHost, id: string): void {
+  void host.dispatchHook({
+    event: 'message:persisted',
+    data: { sessionId: 's1', message: { id } },
+    sessionId: 's1',
+    source: 'MessageProjector',
+    timeoutMs: 5_000,
+  });
+}
+
+/** Advance the clock a second at a time until `done` reads true, at most `seconds` times. */
+async function advanceUntil(done: () => boolean, seconds: number): Promise<void> {
+  for (let s = 0; s < seconds && !done(); s++) await jest.advanceTimersByTimeAsync(1_000);
+}
+
 /**
  * A cleared chat hands its rows' message:deleted over one at a time, each to every subscriber in turn, so a sandboxed
- * plugin that is slow to make room sets the pace for the others. One whose waiting deletions from the clear take no
- * turn for a whole hook budget is skipped instead, so a wedged plugin costs the clear one wait, not one per row.
+ * plugin that is slow to make room sets the pace for the others while it keeps taking turns. One that takes no turn at
+ * all for a whole hook budget is skipped instead, so a wedged plugin costs the clear one wait, not one per row.
  */
 describe("a cleared chat's deletions beside a plugin that is slow to take them", () => {
   jest.setTimeout(60_000);
@@ -172,5 +193,57 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(slow.refusals).toEqual([]);
     expect(slow.dispatches).toHaveLength(ROWS);
     await slow.host.terminate();
+  });
+
+  it('beside a plugin already busy that answers every call in 6 s, a healthy index waits on it, never skipping it', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(6_000);
+    subscribe(hooks, 'index-a', a);
+    const slow = subscribe(hooks, 'slow-b', b, 30_000);
+    // Busy before the clear: a stored message reaches each of its places 300 ms after the one before, so from 6 s on
+    // one of its handlers finishes every 300 ms.
+    const perLane = new Map<number, string>();
+    for (let i = 0; perLane.size < SANDBOX_PACED_HOOK_LANES; i++) {
+      const lane = pacedHookLane('s1', { message: { id: `stored-${i}` } });
+      if (!perLane.has(lane)) perLane.set(lane, `stored-${i}`);
+    }
+    for (const id of perLane.values()) {
+      store(slow.host, id);
+      await jest.advanceTimersByTimeAsync(300);
+    }
+    let drained = false;
+    const chain = purge(hooks).then(() => (drained = true));
+    await a.received(SANDBOX_MAX_QUEUED_HOOKS + 1);
+
+    // Ten seconds on, the clear goes at the slow plugin's pace, one row each time one of its handlers finishes.
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(a.hooks).toBeGreaterThan(SANDBOX_MAX_QUEUED_HOOKS + 1);
+    expect(a.hooks).toBeLessThan(ROWS);
+    await advanceUntil(() => drained, 120);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(ROWS);
+    expect(slow.refusals).toEqual([]);
+    await slow.host.terminate();
+  });
+
+  it('a healthy plugin busy with stored messages when a large chat is cleared waits on, refusing no deletion', async () => {
+    const hooks = new HookManager();
+    const channel = new IndexChannel(100);
+    const index = subscribe(hooks, 'index', channel, 30_000);
+    // 1,600 stored messages handed over just before: about ten seconds of work for each of its places at 100 ms a call.
+    for (let i = 0; i < 1_600; i++) store(index.host, `stored-${i}`);
+    let drained = false;
+    const chain = purge(hooks, FULL + 1_000).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 60);
+    await chain;
+    await flush();
+
+    expect(index.refusals).toEqual([]);
+    expect(index.dispatches).toHaveLength(FULL + 1_000);
+    await index.host.terminate();
   });
 });

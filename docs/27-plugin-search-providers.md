@@ -138,9 +138,9 @@ Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messa
 (`POST /api/sessions/:sessionId/chats/delete`) also emits `message:deleted` for every stored row it removes, so
 the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
 follow one at a time, each waiting for room among a sandboxed plugin's waiting deletions, so they reach every
-sandboxed subscriber at the pace of the slowest one that keeps up. A plugin whose waiting deletions from the clear
-make no progress for 5 s (the hook budget) is skipped: the deletions that come meanwhile are refused for it at once,
-and the others go on at their own pace until one of its waiting deletions takes its turn again.
+sandboxed subscriber at the pace of the slowest one that keeps up. A plugin that starts no `message:persisted` or
+`message:deleted` handler for 5 s (the hook budget) is skipped: the deletions that come meanwhile are refused for it at
+once, and the others go on at their own pace until it starts one again.
 Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. So does a restart while a cleared chat's deletions are still being delivered, for those not yet delivered.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on
@@ -328,8 +328,8 @@ ctx interface is planned; for now the search contract types above are the stable
   that makes more than two capability calls at once can still meet that bound, and the calls past it are refused.
   Past 10,000 `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is
   refused, and the same holds for `message:deleted`, counted apart; a chat clear or delete has a count of its
-  own, so it never takes the room of other deletions, and waits for room instead, up to the 5 s hook budget (see
-  [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
+  own, so it never takes the room of other deletions, and waits for room instead, for as long as the plugin keeps
+  starting handlers (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 
