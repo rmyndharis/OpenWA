@@ -38,6 +38,7 @@ import { onTabListKeyDown } from '../utils/tabKeys';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useTheme } from '../hooks/useTheme';
 import { usePluginsQuery, useSessionsQuery, queryKeys } from '../hooks/queries';
+import { useDeniedPermissions } from '../hooks/useRole';
 import { PageHeader } from '../components/PageHeader';
 import { Modal } from '../components/Modal';
 import { useToast } from '../hooks/useToast';
@@ -417,7 +418,9 @@ function SessionsTab({ plugin, onBusyDelta }: { plugin: Plugin; onBusyDelta?: (d
   const { t, i18n } = useTranslation();
   const toast = useToast();
   const queryClient = useQueryClient();
-  const { data: sessions = [] } = useSessionsQuery();
+  // The picker reads GET /sessions, which a key blocked from sessions:read is not sent.
+  const sessionsReadable = !useDeniedPermissions().includes('sessions:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, sessionsReadable);
   const mountedRef = useRef(true);
   const onBusyDeltaRef = useRef(onBusyDelta);
   useEffect(() => {

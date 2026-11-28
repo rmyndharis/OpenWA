@@ -36,7 +36,7 @@ import { PageHeader } from '../components/PageHeader';
 import { Modal } from '../components/Modal';
 import { SessionScopePicker } from '../components/SessionScopePicker';
 import { useToast } from '../hooks/useToast';
-import { RoleContext } from '../hooks/useRole';
+import { RoleContext, useDeniedPermissions } from '../hooks/useRole';
 import { getActiveApiKeyId } from '../utils/authLifecycle';
 import { copyToClipboard } from '../utils/clipboard';
 import { captionLength } from '../utils/bulkMedia';
@@ -370,7 +370,9 @@ export function ApiKeys() {
   const toast = useToast();
   useDocumentTitle(t('apiKeys.title'));
   const { data: apiKeys = [], isLoading: loading, error: apiKeysError } = useApiKeysQuery();
-  const { data: sessions = [] } = useSessionsQuery();
+  // The session list names the scoped sessions and feeds the picker; a key blocked from sessions:read is not sent it.
+  const sessionsReadable = !useDeniedPermissions().includes('sessions:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, sessionsReadable);
   const createMutation = useCreateApiKeyMutation();
   const updateMutation = useUpdateApiKeyMutation();
   const deleteMutation = useDeleteApiKeyMutation();

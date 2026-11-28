@@ -32,6 +32,8 @@ const chat = (id: string, name: string, ts: number): Chat => ({
 });
 const ALICE = chat('15550001111@c.us', 'Alice', 1_700_000_100);
 const CAROL = chat('15550003333@c.us', 'Carol', 1_700_000_050);
+// A contact under a privacy id: its header asks the engine for the phone behind it.
+const DAVE = chat('98765432109876@lid', 'Dave', 1_700_000_020);
 const stored = (chatId: string, id: string, body: string, ts: number): ChatMessage => ({
   id,
   waMessageId: id,
@@ -67,7 +69,7 @@ function installFetchStub(): void {
     if (method === 'GET' && path === '/api/sessions') {
       return denied.includes('sessions:read') ? blocked('sessions:read') : json([SESSION]);
     }
-    if (method === 'GET' && /^\/api\/sessions\/[^/]+\/chats\?/.test(path)) return json([ALICE, CAROL]);
+    if (method === 'GET' && /^\/api\/sessions\/[^/]+\/chats\?/.test(path)) return json([ALICE, CAROL, DAVE]);
     if (method === 'POST' && path === `/api/sessions/${SESSION.id}/chats/read`) {
       return denied.includes('chats:manage') ? blocked('chats:manage') : json({ success: true });
     }
@@ -76,11 +78,16 @@ function installFetchStub(): void {
       const list = rows.get(chatId) ?? [];
       return json({ messages: list, total: list.length });
     }
-    if (method === 'GET' && path.includes('/contacts/')) {
+    if (method === 'GET' && /\/contacts(\/|\?|$)/.test(path)) {
       if (denied.includes('contacts:read')) return blocked('contacts:read');
       if (path.includes('/contacts/profile-pictures')) return json({ pictures: {} });
       if (/\/contacts\/[^/]+\/profile-picture$/.test(path)) return json({ url: null });
+      if (/\/contacts\/[^/]+\/phone$/.test(path)) return json({ contactId: DAVE.id, phone: '15550004444' });
       if (path.endsWith('/contacts/blocked')) return json([]);
+      if (path.includes('/contacts?')) return json([]);
+    }
+    if (method === 'GET' && path === `/api/sessions/${SESSION.id}/templates`) {
+      return denied.includes('templates:read') ? blocked('templates:read') : json([]);
     }
     return json({ message: `unstubbed ${method} ${path}` }, 404);
   };
@@ -138,6 +145,7 @@ function renderAs(deniedPermissions: string[]): HTMLElement {
   if (deniedPermissions.length) sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(deniedPermissions));
   rows.set(ALICE.id, [stored(ALICE.id, 'wamid.a1', 'hello from Alice', 1_700_000_100)]);
   rows.set(CAROL.id, [stored(CAROL.id, 'wamid.c1', 'hello from Carol', 1_700_000_050)]);
+  rows.set(DAVE.id, [stored(DAVE.id, 'wamid.d1', 'hello from Dave', 1_700_000_020)]);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
   return rtl.render(
     createElement(
@@ -183,4 +191,75 @@ test('a key blocked from events:read is told the page is not live, and Refresh r
   await rtl.within(room).findByText('a newer message');
   assert.ok(threadReads(ALICE.id) > readsBefore, 'the open thread was not read again');
   assert.equal(lastSocket(), null, 'Refresh dialled a socket for a key that blocks events:read');
+});
+
+const contactReads = (): string[] => calls.filter(c => /^GET \/api\/sessions\/[^/]+\/contacts(\/|\?|$)/.test(c));
+const tabNames = (container: HTMLElement): string[] =>
+  [...container.querySelectorAll('.chats-tabs [role="tab"]')].map(tab => tab.textContent ?? '');
+const filterPill = (container: HTMLElement, name: string): HTMLElement | null =>
+  rtl.within(container.querySelector('.chat-filters') as HTMLElement).queryByRole('button', { name });
+
+// What an operator key that blocks nothing reads and is offered, against which the cases below are told apart.
+test('an operator key that blocks nothing reads contacts and templates, and is offered every tab and search', async () => {
+  const container = renderAs([]);
+  const room = await open(container, 'Dave');
+  await rtl.within(room).findByText('hello from Dave');
+  await rtl.waitFor(() => {
+    assert.ok(
+      calls.some(c => c.includes('/contacts/profile-pictures')),
+      'no picture batch was read',
+    );
+    assert.ok(
+      calls.some(c => c.endsWith(`/contacts/${encodeURIComponent(DAVE.id)}/phone`)),
+      'the phone behind the privacy id was not read',
+    );
+    assert.ok(
+      calls.some(c => c.endsWith('/contacts/blocked')),
+      'the blocklist was not read',
+    );
+    assert.ok(calls.includes(`GET /api/sessions/${SESSION.id}/templates`), 'the templates were not read');
+  });
+  assert.deepEqual(tabNames(container), ['Chats', 'Channels', 'Status']);
+  assert.ok(rtl.screen.getByRole('button', { name: 'Search messages' }));
+  assert.ok(rtl.screen.getByRole('button', { name: 'Search in chat' }));
+  assert.ok(filterPill(container, 'Unknown'));
+});
+
+test('a key blocked from contacts:read asks for no picture, phone, address book or blocklist', async () => {
+  const container = renderAs(['contacts:read']);
+  const room = await open(container, 'Dave');
+  // The thread answers after the room's own reads (its picture and the phone behind the id) have started, and after the
+  // list's picture batch and the blocklist.
+  await rtl.within(room).findByText('hello from Dave');
+  // A chat's menu reads the address book for its Save or Rename entry, in the commit that draws it.
+  rtl.fireEvent.click(rtl.within(room).getByRole('button', { name: 'More actions' }));
+  await rtl.within(room).findByText('Copy chat ID');
+  assert.deepEqual(contactReads(), []);
+  // The Unknown filter is decided by the address book, which this key cannot read. Compared as a boolean: a failing
+  // assert.equal on a DOM node formats the whole jsdom tree and stalls the runner.
+  assert.equal(filterPill(container, 'Unknown') === null, true, 'the Unknown filter was offered');
+});
+
+test('a key blocked from channels:read and status:read is offered only the Chats tab', async () => {
+  const container = renderAs(['channels:read', 'status:read']);
+  await open(container, 'Alice');
+  assert.deepEqual(tabNames(container), ['Chats']);
+});
+
+test('a key blocked from search:read is offered neither message search', async () => {
+  const container = renderAs(['search:read']);
+  await open(container, 'Alice');
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Search messages' }) === null, true, 'the message search');
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Search in chat' }) === null, true, 'the in-chat search');
+});
+
+test('a key blocked from templates:read is not sent the template read when a chat opens', async () => {
+  const container = renderAs(['templates:read']);
+  const room = await open(container, 'Alice');
+  // The composer, and its template read, mount with the room, before the thread answers.
+  await rtl.within(room).findByText('hello from Alice');
+  assert.deepEqual(
+    calls.filter(c => c.includes('/templates')),
+    [],
+  );
 });

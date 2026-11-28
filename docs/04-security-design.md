@@ -182,9 +182,12 @@ instead follows the rules above.
 
 The dashboard receives the active key's blocklist in the browser-session metadata. A page whose
 primary read capability is blocked is absent from the sidebar and its route is not mounted, so a
-direct URL is redirected to the first page the key may use. This is only navigation hardening; the
-API guard remains the authorization boundary for every request and for write actions inside a
-readable page. When `events:read` is blocked, the dashboard does not open its Socket.IO connection:
+direct URL is redirected to the first page the key may use. Inside a page, a read or write the page
+would send on its own for a blocked capability (a picker's session list, a contact picture, marking an
+opened chat read) is not sent, and a tab or search box the key cannot read is not offered, since
+every refusal is audited as a failed authentication. This is only navigation hardening; the API guard
+remains the authorization boundary for every request and for write actions inside a readable page.
+When `events:read` is blocked, the dashboard does not open its Socket.IO connection:
 the Sessions and Chats pages show their live-updates banner, whose Refresh reads the page's data
 again, and the QR modal reads the session itself until a code exists.
 

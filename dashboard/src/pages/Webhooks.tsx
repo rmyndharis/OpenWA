@@ -233,11 +233,15 @@ const emptyEditAuth = { secret: '', removeSecret: false, replaceHeaders: false, 
 export function Webhooks() {
   const { t } = useTranslation();
   useDocumentTitle(t('webhooks.title'));
-  const { canWrite } = useRole();
+  const { canWrite, deniedPermissions = [] } = useRole();
   // GET /webhooks is OPERATOR-only and the gateway records every refusal as a failed authentication, so a key
-  // that cannot write is not sent it.
+  // that cannot write is not sent it. For the same reason a key blocked from sessions:read is not sent the session
+  // list (it only names the cards' sessions and feeds Add webhook's picker, so Add webhook is not offered either),
+  // nor one blocked from the chat list's capabilities the chats behind the filter suggestions.
   const { data: webhooks = [], isLoading: loadingWebhooks, error: webhooksError } = useWebhooksQuery(canWrite);
-  const { data: sessions = [] } = useSessionsQuery();
+  const canReadSessions = !deniedPermissions.includes('sessions:read');
+  const canReadChats = !deniedPermissions.includes('chats:read') && !deniedPermissions.includes('messages:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, canReadSessions);
   const loading = loadingWebhooks;
   const createMutation = useCreateWebhookMutation();
   const updateMutation = useUpdateWebhookMutation();
@@ -262,7 +266,10 @@ export function Webhooks() {
 
   // Single source for the contact/group autocomplete in whichever modal is open.
   const activeSessionId = showEditModal ? (editWebhook?.sessionId ?? '') : newWebhook.sessionId;
-  const { data: chats = [] } = useSessionChatsQuery(activeSessionId, showCreateModal || showEditModal);
+  const { data: chats = [] } = useSessionChatsQuery(
+    activeSessionId,
+    canReadChats && (showCreateModal || showEditModal),
+  );
 
   const eventDescription = (name: string) => {
     if (name === '*') return t('webhooks.eventDescriptions.all');
@@ -454,7 +461,8 @@ export function Webhooks() {
         title={t('webhooks.title')}
         subtitle={t('webhooks.subtitle')}
         actions={
-          canWrite && (
+          canWrite &&
+          canReadSessions && (
             <button className="btn-primary" onClick={() => setShowCreateModal(true)}>
               <Plus size={18} />
               {t('webhooks.addWebhook')}

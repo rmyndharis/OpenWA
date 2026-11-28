@@ -22,7 +22,7 @@ import { chatTitle } from '../../utils/formatPhone';
 import { buildMediaSendPayload, buildOptimisticMetadata, quotedIdOf } from '../../utils/composerSend';
 import { messagesQueryKey, useChatMessagesActions, upsertCachedMessage } from '../../hooks/useChatMessages';
 import { useTemplatesQuery } from '../../hooks/queries';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import type { ScrollDirection } from '../../utils/scrollDecision';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
@@ -252,14 +252,17 @@ function ChatComposer({
   const attachmentReadSeq = useRef(0);
   const tempSeqRef = useRef(0);
 
-  // Session templates power `/hola`-style shortcuts in the composer (Templates page is the editor).
-  const templatesQuery = useTemplatesQuery(selectedSessionId, canWrite && !!selectedSessionId);
+  // Session templates power `/hola`-style shortcuts in the composer (Templates page is the editor). A key blocked from
+  // templates:read has none to offer: it is sent no read and gets no picker, so a `/word` goes out as typed.
+  const templatesDenied = useDeniedPermissions().includes('templates:read');
+  const canUseTemplates = canWrite && !templatesDenied;
+  const templatesQuery = useTemplatesQuery(selectedSessionId, canUseTemplates && !!selectedSessionId);
   const templates = useMemo(() => templatesQuery.data ?? [], [templatesQuery.data]);
   const templatesLoading = templatesQuery.isLoading && templates.length === 0;
   const templatesFailed = templatesQuery.isError && templates.length === 0;
   // A slash draft the picker was not closed for. Send acts on it wherever focus is, as a press on the Send button
   // takes focus from the field first; the picker itself is drawn only while the field has focus.
-  const slashActive = canWrite && !attachment && isSlashDraft(messageInput) && messageInput !== slashClosedFor;
+  const slashActive = canUseTemplates && !attachment && isSlashDraft(messageInput) && messageInput !== slashClosedFor;
   const slashOpen = slashActive && fieldFocused;
   const slashFound = useMemo(
     () =>

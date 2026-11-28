@@ -33,11 +33,14 @@ let updateBodies: Record<string, unknown>[] = [];
 let updateStatus = 200;
 let updateGate: Promise<void> | undefined;
 const updatePaths: string[] = [];
+// Every path the page asked for, in order.
+const requested: string[] = [];
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
+    requested.push(path);
     if (path === '/api/sessions') return Promise.resolve(jsonResponse([]));
     if (init?.method === 'POST' && path === '/api/auth/api-keys') {
       createBody = JSON.parse(String(init.body));
@@ -93,6 +96,7 @@ afterEach(() => {
   updateStatus = 200;
   updateGate = undefined;
   updatePaths.length = 0;
+  requested.length = 0;
   window.sessionStorage.removeItem('openwa_api_key_id');
 });
 
@@ -985,4 +989,19 @@ test('a refused delayed key update keeps the draft available for retry and cance
   assert.deepEqual(updateBodies, [{ role: 'viewer' }]);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   assert.equal(screen.queryByRole('dialog') === null, true);
+});
+
+// The session picker of the key forms reads GET /sessions, which a key blocking sessions:read is refused.
+test('an admin blocked from sessions:read is not sent the session list', async () => {
+  // The same admin blocking something else reads it.
+  renderApiKeys(['messages:send']);
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(requested.includes('/api/sessions'), 'the session list was not requested');
+  rtl.cleanup();
+  requested.length = 0;
+
+  renderApiKeys(['sessions:read']);
+  // The session read starts in the same commit as the key list's, which the row has waited for.
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });

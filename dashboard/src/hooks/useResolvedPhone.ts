@@ -1,5 +1,6 @@
 import { useQuery, type Query, type QueryClient } from '@tanstack/react-query';
 import { contactApi } from '../services/api';
+import { useDeniedPermissions } from './useRole';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // The route answers null both when the account knows no phone for the id and when the lookup failed in the engine,
@@ -14,11 +15,13 @@ const NULL_STALE_MS = 60 * 1000;
  *
  * Call it with `enabled` inputs only when the cheap local formatting already failed
  * (formatPhoneForDisplay returned null) — normal @c.us chats never need the engine round-trip.
+ * Nothing is asked for a key blocking contacts:read, which the route would refuse.
  */
 export function useResolvedPhone(sessionId: string | undefined, contactId: string | undefined) {
+  const blocked = useDeniedPermissions().includes('contacts:read');
   return useQuery<string | null, Error>({
     ...resolvedPhoneQuery(sessionId!, contactId!),
-    enabled: Boolean(sessionId && contactId),
+    enabled: !blocked && Boolean(sessionId && contactId),
     retry: false,
   });
 }

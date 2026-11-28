@@ -52,12 +52,15 @@ let pluginListFails = false;
 const UNINSTALLED = `Plugin ${PLUGIN.id} uninstalled successfully`;
 let deleteReply: { success: boolean; message: string } = { success: true, message: UNINSTALLED };
 let configUiHtml: string | null = null;
+// Every path the page asked for, in order.
+const requested: string[] = [];
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
+    requested.push(path);
     if (method === 'GET' && path === `/api/plugins/${PLUGIN.id}/config-ui` && configUiHtml !== null) {
       return Promise.resolve(new Response(configUiHtml, { status: 200, headers: { 'Content-Type': 'text/html' } }));
     }
@@ -103,6 +106,7 @@ function installFetchStub(): void {
 let rtl: typeof import('@testing-library/react');
 let Plugins: (typeof import('./Plugins.tsx'))['default'];
 let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
+let RoleContext: (typeof import('../hooks/useRole.tsx'))['RoleContext'];
 let queryClient: QueryClient | undefined;
 
 before(async () => {
@@ -124,6 +128,7 @@ before(async () => {
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ ToastProvider } = await import('../components/Toast.tsx'));
+  ({ RoleContext } = await import('../hooks/useRole.tsx'));
   ({ default: Plugins } = await import('./Plugins.tsx'));
 });
 
@@ -140,6 +145,7 @@ afterEach(() => {
   pluginListFails = false;
   deleteReply = { success: true, message: UNINSTALLED };
   configUiHtml = null;
+  requested.length = 0;
   document.head.querySelectorAll('meta[name="openwa-csp-nonce"]').forEach(el => el.remove());
   rtl.cleanup();
   queryClient?.clear();
@@ -586,4 +592,50 @@ test('config-UI hardening runs DOMParser once per html load and does not re-pars
   } finally {
     DOMParser.prototype.parseFromString = origParse;
   }
+});
+
+// The Sessions tab picks from GET /sessions, which a key blocking sessions:read is refused.
+test('a key blocked from sessions:read opening the Sessions tab is not sent the session list', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const openSessionsTab = async (deniedPermissions: string[]) => {
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+    const role = {
+      role: 'admin' as const,
+      setRole: () => undefined,
+      isAdmin: true,
+      isOperator: false,
+      isViewer: false,
+      canWrite: true,
+      deniedPermissions,
+      engineType: 'baileys',
+      setEngineType: () => undefined,
+      scoped: false,
+      setScoped: () => undefined,
+    };
+    rtl.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          RoleContext.Provider,
+          { value: role },
+          createElement(ToastProvider, null, createElement(Plugins)),
+        ),
+      ),
+    );
+    fireEvent.click(await screen.findByTitle('Configure'));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Sessions' }));
+    // The tab reads the sessions in the commit that draws it.
+    await screen.findByText('All sessions');
+  };
+
+  // The same admin blocking something else reads them.
+  await openSessionsTab(['messages:send']);
+  await waitFor(() => assert.ok(requested.includes('/api/sessions'), 'the session list was not requested'));
+  rtl.cleanup();
+  queryClient?.clear();
+  requested.length = 0;
+
+  await openSessionsTab(['sessions:read']);
+  assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });
