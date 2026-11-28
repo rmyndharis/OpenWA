@@ -132,22 +132,27 @@ export class RedriveService implements OnModuleDestroy {
       if (!row) continue;
       if (this.stop.signal.aborted) break;
       const stored = (row.payload ?? {}) as StoredDlqPayload;
-      // The delivery is taken before it goes out. Its event first, so the reconciler does not replay it: a live-path
-      // inline failure leaves it 'pending' beside this row, with the payload the reconciler replays, which stays until
-      // the dispatch went out. Then the row, taken only while no other redrive holds it, so a redrive running on another
-      // node leaves it alone. A take never settled (the node stopped, or the database refused the write that retires or
-      // puts back the row) is taken again once it is five minutes old: the handler may then receive the delivery twice,
-      // under the delivery id it keys its side effects on, rather than never. A legacy row (deliveryId null) predates
-      // persist-before-ack and has no event.
-      const heldEvent = row.deliveryId ? await this.holdEvent(pluginId, instanceId, row.deliveryId) : false;
-      const { affected } = await this.repo
-        .update({ id: row.id, redriven: false, claimedAt: this.unclaimed() }, { claimedAt: new Date() })
-        .catch(async (error: unknown) => {
-          // Nothing went out: the event goes back to the reconciler. A row another redrive took keeps it held.
-          if (heldEvent) await this.restoreEvent(row);
-          throw error;
-        });
+      // The delivery is taken before it goes out. The row first, taken only while no other redrive holds it, so a
+      // redrive running on another node leaves it alone. A take never settled (the node stopped, or the database refused
+      // the write that retires or puts back the row) is taken again once it is five minutes old: the handler may then
+      // receive the delivery twice, under the delivery id it keys its side effects on, rather than never. A take that
+      // loses, to another redrive or to the reconciler retiring the row as it replays the delivery itself, touches
+      // nothing else, so the event stays with whoever replays it.
+      const { affected } = await this.repo.update(
+        { id: row.id, redriven: false, claimedAt: this.unclaimed() },
+        { claimedAt: new Date() },
+      );
       if (!affected) continue;
+      // Then its event, so the reconciler does not replay it: a live-path inline failure leaves it 'pending' beside this
+      // row, with the payload the reconciler replays, which stays until the dispatch went out. Refused, nothing went out:
+      // the row is put back (a put back refused too leaves the take to expire). A legacy row (deliveryId null) predates
+      // persist-before-ack and has no event.
+      const heldEvent = row.deliveryId
+        ? await this.holdEvent(pluginId, instanceId, row.deliveryId).catch(async (error: unknown) => {
+            await this.putBack(row, false).catch(() => undefined);
+            throw error;
+          })
+        : false;
       if (row.claimedAt) {
         this.logger.warn(
           'A delivery an earlier redrive took and never settled is taken again; its handler may get it twice',

@@ -160,8 +160,9 @@ describe('RedriveService', () => {
     const [holdOrder] = (events.update as jest.Mock).mock.invocationCallOrder;
     const [claimOrder, retireOrder] = (repo.update as jest.Mock).mock.invocationCallOrder;
     const [dispatchOrder] = (ingressEnqueue.enqueue as jest.Mock).mock.invocationCallOrder;
-    expect(holdOrder).toBeLessThan(claimOrder);
-    expect(claimOrder).toBeLessThan(dispatchOrder);
+    // The row first: only the redrive that took it holds the event, so a take that loses holds nothing.
+    expect(claimOrder).toBeLessThan(holdOrder);
+    expect(holdOrder).toBeLessThan(dispatchOrder);
     expect(dispatchOrder).toBeLessThan(retireOrder);
   });
 
@@ -256,8 +257,8 @@ describe('RedriveService', () => {
 
     expect(res.redriven).toBe(0);
     expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
-    // The other redrive dispatches the delivery: its event stays retired.
-    expect(events.update).toHaveBeenCalledTimes(1);
+    // A take that loses touches nothing else: the event stays with whoever replays it.
+    expect(events.update).not.toHaveBeenCalled();
   });
 
   it('queries only non-redriven inbound rows of the current binding and returns 0 when none are found', async () => {
@@ -354,7 +355,7 @@ describe('RedriveService', () => {
     expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
   });
 
-  it('hands the held event back to the reconciler when the claim of its row fails', async () => {
+  it('leaves the event to the reconciler when the claim of its row fails', async () => {
     const refused = new Error('Connection terminated unexpectedly');
     setRows([
       {
@@ -370,10 +371,29 @@ describe('RedriveService', () => {
     await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(refused);
 
     expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
-    expect(events.update).toHaveBeenLastCalledWith(
-      { pluginId: 'p', instanceId: 'i', providerDeliveryId: 'd3', dispatchState: 'dispatched' },
-      { dispatchState: 'pending' },
-    );
+    expect(events.update).not.toHaveBeenCalled();
+  });
+
+  it('puts the row back, and dispatches nothing, when the hold of its event fails after the claim', async () => {
+    const refused = new Error('Connection terminated unexpectedly');
+    setRows([
+      {
+        id: 'f3',
+        pluginId: 'p',
+        instanceId: 'i',
+        deliveryId: 'd3',
+        attempts: 1,
+        payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+      } as { id: string },
+    ]);
+    (events.update as jest.Mock).mockRejectedValueOnce(refused);
+
+    await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(refused);
+
+    expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+    // Nothing went out, so no attempt is spent; the event, never held, is not written again.
+    expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f3'), [{ id: 'f3' }, { claimedAt: null }]]);
+    expect(events.update).toHaveBeenCalledTimes(1);
   });
 
   it('keeps a row it put back redrivable though its event could not be handed back, and says so', async () => {
