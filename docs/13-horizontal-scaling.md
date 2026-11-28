@@ -234,7 +234,9 @@
 > restricted nodes exist cluster-wide, emitting nodes skip `lid_mappings` lookups and chat-room
 > fan-out completely. If the Redis presence client is absent, disconnected, or errors, or Redis
 > refuses writes (over `maxmemory`, or a read-only replica), the emitting node fails open and
-> expands the chat so restricted subscribers on peers never miss events. When
+> expands the chat so restricted subscribers on peers never miss events. It also keeps expanding for
+> one heartbeat (10 seconds) after it prunes a node whose lease ran out, which a refused renewal can
+> cause unseen: that is the time the node takes to register again. When
 > chat-restricted expansion runs (because this node or a peer holds a restricted socket, or during a
 > fail-open fallback), an event of a one-to-one chat costs the emitting node one or two `lid_mappings`
 > lookups (one for a `@lid` chat, none for a group). Events about one chat of one session that are

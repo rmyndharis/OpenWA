@@ -3,6 +3,7 @@ import type { Server, Socket } from 'socket.io';
 import { CHAT_IDS_MEMO_TTL_MS, EventsGateway } from './events.gateway';
 import {
   WS_RESTRICTED_CACHE_TTL_MS,
+  WS_RESTRICTED_HEARTBEAT_MS,
   WS_RESTRICTED_NODES_KEY,
   WS_RESTRICTED_NODE_KEY_PREFIX,
   WsRestrictedPresenceTracker,
@@ -554,13 +555,20 @@ describe('chat-scoped WebSocket rooms', () => {
         expect(events(remote)).toHaveLength(1);
         expect(events(unrestricted)).toHaveLength(2);
 
-        // Remote node crashes and its lease expires -> dead member pruned and lookups skipped again.
+        // Remote node crashes and its lease expires -> dead member pruned. A lease can also run out while Redis refuses
+        // its renewal, which this node may not have seen: the chat fans out until one heartbeat has passed.
         redis.strings.delete(`${WS_RESTRICTED_NODE_KEY_PREFIX}node-b:1111`);
         now += WS_RESTRICTED_CACHE_TTL_MS + 1;
         gateway.emitMessage('s1', { chatId: PHONE, id: 'after-expiry' });
         await flush();
+        // The chat's ids were expanded a moment ago: the memo answers.
         expect(resolveIds).toHaveBeenCalledTimes(1);
-        expect(events(remote)).toHaveLength(1);
+        expect(events(remote)).toHaveLength(2);
+        // The node did not register again within that heartbeat -> fan-out skipped again.
+        now += WS_RESTRICTED_HEARTBEAT_MS;
+        gateway.emitMessage('s1', { chatId: PHONE, id: 'after-heartbeat' });
+        await flush();
+        expect(events(remote)).toHaveLength(2);
 
         // Redis errors -> fails open and runs chat-room fan-out cleanly.
         now += WS_RESTRICTED_CACHE_TTL_MS + 1;

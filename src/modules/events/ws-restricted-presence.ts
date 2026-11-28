@@ -380,6 +380,7 @@ export class WsRestrictedPresenceTracker {
       }
       if (dead.length > 0) {
         await this.assertAcceptsWrites();
+        let pruned = false;
         for (let offset = 0; offset < dead.length; offset += PRUNE_CHUNK_SIZE) {
           const batch = dead.slice(offset, offset + PRUNE_CHUNK_SIZE);
           const leaseKeys = batch.map(member => this.leaseKey(member));
@@ -393,6 +394,13 @@ export class WsRestrictedPresenceTracker {
             ),
           );
           if (stillAlive === null || stillAlive > 0) alive = true;
+          if (stillAlive === null || stillAlive < batch.length) pruned = true;
+        }
+        // A lease may have run out while Redis refused its renewal, a refusal this node never saw: the node registers
+        // again on its next heartbeat, and until then a negative answer is not trusted.
+        if (pruned) {
+          this.distrustUntil = Date.now() + this.heartbeatMs;
+          alive = true;
         }
       }
       if (this.cacheTtlMs > 0 && epoch === this.checkEpoch && !this.destroyed) {
