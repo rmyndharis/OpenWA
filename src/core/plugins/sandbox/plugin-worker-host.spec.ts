@@ -799,6 +799,50 @@ describe('PluginWorkerHost', () => {
       expect(structuredClone(sent.posted[1].data)).toEqual(asFired);
     });
 
+    // A session-scoped plugin with a config of its own for the session gets one built afresh for each dispatch.
+    const withConfig = (host: PluginWorkerHost, event: string, data: unknown, config: Record<string, unknown>) =>
+      host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', config, timeoutMs: 60_000 });
+
+    it('posts the config a paced event was fired with, though its object changes while it waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const before = paced(host, 'message:persisted', row('row-1'));
+      const config = { endpoint: 'https://index.example', token: 'first' };
+      const waiting = withConfig(host, 'message:deleted', row('row-1'), config);
+      config.token = 'second';
+      await sent.posts(1);
+      sent.answer(sent.posted[0]);
+      await sent.posts(2);
+      sent.answer(sent.posted[1]);
+      await Promise.all([before, waiting]);
+
+      expect(sent.posted[1].config).toEqual({ endpoint: 'https://index.example', token: 'first' });
+    });
+
+    it('counts the config of a waiting paced event against the byte budget with its payload', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // Small rows, each with a config of 20 MiB: three fit in the 64 MiB, the fourth does not.
+      const config = { note: 'A'.repeat(20 * MIB) };
+      const removed = [1, 2, 3, 4].map(n => withConfig(host, 'message:deleted', row(`twin-${n}`), config));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...removed]);
+
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        {
+          continue: true,
+          error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+        },
+      ]);
+    });
+
     it('refuses a message:persisted that would take the waiting bytes past the budget, while the earlier ones wait', async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
