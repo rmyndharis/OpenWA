@@ -793,7 +793,7 @@ export class MessageController {
     status: 403,
     description:
       'The message was received, not sent by this account (only its own messages carry receipts), or the ' +
-      "API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+      "API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({
