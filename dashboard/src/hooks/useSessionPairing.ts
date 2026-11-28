@@ -82,6 +82,26 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
       if (visit.sessionId !== sessionId) return;
       const request = ++visit.requested;
       const isCurrent = () => qrVisit.current === visit && request >= visit.applied;
+      const close = () => {
+        qrVisit.current = { sessionId: null, requested: 0, applied: 0 };
+        setQrData(cur => (cur?.sessionId === sessionId ? null : cur));
+        reloadSessions();
+      };
+      // A status read that got no answer (the network, a proxy dropping it, a gateway restart) or a refusal for rate
+      // or a server fault says nothing about the session: undefined keeps the modal, and a half-typed phone number
+      // with it, for the next poll. A refusal that names the session (404, 403) is null, which closes it.
+      const readSession = async (): Promise<Session | null | undefined> => {
+        try {
+          return await sessionApi.get(sessionId);
+        } catch (error) {
+          const status = (error as { status?: number }).status;
+          return status === undefined || status === 429 || status >= 500 ? undefined : null;
+        }
+      };
+      // 'authenticating' is included so the modal (and the pairing-code panel mounted in it) survives the brief
+      // post-link handshake instead of being torn down mid-pairing; it closes on the real 'ready'/'failed' transition.
+      const stillStarting = (session: Session | null): session is Session =>
+        session !== null && ['initializing', 'qr_ready', 'authenticating'].includes(session.status);
       // Guard: if session is already connected, stop polling immediately. Read the ref (not `sessions`)
       // so fetchQR keeps a stable identity — otherwise the polling interval is torn down and restarted on
       // every sessions update.
@@ -91,44 +111,35 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
         setQrData(cur => (cur?.sessionId === sessionId ? null : cur));
         return;
       }
-      // Poll only while a QR actually exists to refresh (qr_ready): before that the endpoint 400s
-      // by design (the engine hasn't produced one), and the WS session.qr push covers first display.
-      if (currentSession?.status !== 'qr_ready') return;
+      // The QR route answers only once the engine has produced a code (qr_ready); before that it 400s by design. The
+      // status held here moves with a push or a list read, and a key that blocks events:read is pushed nothing, so
+      // short of qr_ready the session is read itself, and its code fetched in the same poll once it has one. A status
+      // that moved reloads the list, which the card's own Show QR follows.
+      if (currentSession?.status !== 'qr_ready') {
+        const updated = await readSession();
+        if (updated === undefined || !isCurrent()) return;
+        visit.applied = request;
+        if (!stillStarting(updated)) {
+          close();
+          return;
+        }
+        if (updated.status !== currentSession?.status) reloadSessions();
+        if (updated.status !== 'qr_ready') return;
+      }
       try {
         const qr = await sessionApi.getQR(sessionId);
         if (!isCurrent()) return;
         visit.applied = request;
         setQrData(cur => (cur?.sessionId === sessionId ? { ...cur, qrCode: qr.qrCode } : cur));
-        if (qr.status === 'ready') {
-          qrVisit.current = { sessionId: null, requested: 0, applied: 0 };
-          setQrData(cur => (cur?.sessionId === sessionId ? null : cur));
-          reloadSessions();
-        }
+        if (qr.status === 'ready') close();
       } catch {
         if (!isCurrent()) return;
-        // Keep qrData alive so the polling interval keeps retrying until the QR
-        // is ready. Only stop polling if the session itself has failed. 'authenticating' is included so
-        // the modal (and the pairing-code panel mounted in it) survives the brief post-link handshake
-        // instead of being torn down mid-pairing — it closes on the real 'ready'/'failed' transition.
-        let updated: Session | null = null;
-        try {
-          updated = await sessionApi.get(sessionId);
-        } catch (error) {
-          // A status read that got no answer (the network, a proxy dropping it, a gateway restart) or a
-          // refusal for rate or a server fault says nothing about the session: keep the modal, and a
-          // half-typed phone number with it, for the next poll. Only a refusal that names the session
-          // (404, 403) lets it close.
-          const status = (error as { status?: number }).status;
-          if (status === undefined || status === 429 || status >= 500) return;
-        }
-        if (!isCurrent()) return;
+        // Keep qrData alive so the polling interval keeps retrying until the QR is ready. Only stop polling if the
+        // session itself has failed.
+        const updated = await readSession();
+        if (updated === undefined || !isCurrent()) return;
         visit.applied = request;
-        const stillInitializing = updated && ['initializing', 'qr_ready', 'authenticating'].includes(updated.status);
-        if (!stillInitializing) {
-          qrVisit.current = { sessionId: null, requested: 0, applied: 0 };
-          setQrData(cur => (cur?.sessionId === sessionId ? null : cur));
-          reloadSessions();
-        }
+        if (!stillStarting(updated)) close();
       }
     },
     [reloadSessions, sessionsRef],
@@ -208,8 +219,8 @@ export function useSessionPairing({ sessions, sessionsRef, reloadSessions }: Use
     // even before Chromium has finished initializing.
     setQrData({ sessionId: id, sessionName, qrCode: '' });
     // Eager-fetch only when a QR already exists (qr_ready): before that the endpoint 400s BY DESIGN
-    // (the engine hasn't produced one), and the WS session.qr push + gated 5s poll deliver it
-    // without spamming the console with expected failures.
+    // (the engine hasn't produced one), and the WS session.qr push or the 5s poll (which reads the
+    // session itself until it has one) deliver it without spamming the console with expected failures.
     if (session?.status === 'qr_ready') {
       const request = ++visit.requested;
       try {

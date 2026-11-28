@@ -175,7 +175,8 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   // reconnection attempts, or the server itself closed the socket (rate limit, auth rejection,
   // key eviction — a server-initiated close sets skipReconnect, so no auto-reconnect runs and
   // `reconnect_failed` never fires). Lets the UI show a "connection lost" indicator + a manual
-  // retry instead of silently going stale.
+  // retry instead of silently going stale. A key that blocks events:read is reported the same way
+  // (see the return): it is never given a socket, so nothing it holds is kept current.
   const [connectionFailed, setConnectionFailed] = useState(false);
   // Bumped every time connect() creates a NEW socket instance. The envelope-handler effect below
   // captures socketRef.current when it runs; without this epoch in its deps, a manual reconnect()
@@ -200,7 +201,8 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   const lastRequestId = useRef(0);
   // Bumped when a subscribe that ends a retry's gap is joined, sent by the retry or again by the page, once for the
   // subscribes sent since the last bump: what its room pushed meanwhile is gone, so the page reads again what it holds,
-  // as after a reconnect.
+  // as after a reconnect. Also bumped by a retry while the feed is withheld (events:read blocked), which has no socket
+  // to dial: nothing was pushed since the page last read, so reading again is what a retry can do.
   const [rejoins, setRejoins] = useState(0);
   const rejoinNoted = useRef(false);
   // Retries dropped by leaving their session before they joined, until the page subscribes them again.
@@ -389,13 +391,17 @@ export function useWebSocket(events: WebSocketEvents = {}) {
 
   // Manual retry after the socket permanently gave up: tear down the dead socket and reconnect.
   const reconnect = useCallback(() => {
+    if (eventsDenied) {
+      setRejoins(count => count + 1);
+      return;
+    }
     setConnectionFailed(false);
     if (socketRef.current) {
       socketRef.current.disconnect();
       socketRef.current = null;
     }
     connect();
-  }, [connect]);
+  }, [connect, eventsDenied]);
 
   useEffect(() => {
     connect();
@@ -529,5 +535,12 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     // above detaches the handler from the dead instance first.
   }, [events, socketEpoch]);
 
-  return { isConnected, connectionFailed, reconnect, subscribe, unsubscribe, rejoins };
+  return {
+    isConnected,
+    connectionFailed: connectionFailed || eventsDenied,
+    reconnect,
+    subscribe,
+    unsubscribe,
+    rejoins,
+  };
 }

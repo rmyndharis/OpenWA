@@ -79,13 +79,21 @@ test('the modal stays open while the session is still initializing', async () =>
   assert.equal(await pollOnce(() => Promise.resolve({ ...session, status: 'authenticating' } as Session)), true);
 });
 
-/** Opens the modal for a session in `status`, runs one poll, and reports the modal and what the poll did. */
-async function pollWithQr(status: string, getQR: () => Promise<unknown>, statusAtPoll = status) {
+/**
+ * Opens the modal for a session in `status`, runs one poll, and reports the modal and what the poll did. The session
+ * read answers `statusRead`; by default it fails without an answer, which keeps the modal as it is.
+ */
+async function pollWithQr(
+  status: string,
+  getQR: () => Promise<unknown>,
+  statusAtPoll = status,
+  statusRead: () => Promise<Session> = () => Promise.reject(new Error('no answer')),
+) {
   const api = sessionApi as unknown as { getQR: () => Promise<unknown>; get: () => Promise<Session> };
   mock.restoreAll();
   mock.timers.reset();
   const getQrCalls = mock.method(api, 'getQR', getQR);
-  mock.method(api, 'get', () => Promise.reject(new Error('the status is not read on this path')));
+  const getCalls = mock.method(api, 'get', statusRead);
   mock.timers.enable({ apis: ['setInterval'] });
   const sessions = [{ ...session, status } as Session];
   const ref = { current: sessions };
@@ -113,6 +121,7 @@ async function pollWithQr(status: string, getQR: () => Promise<unknown>, statusA
   return {
     qrData: result.current.qrData,
     pollCalls: getQrCalls.mock.callCount() - callsBefore,
+    statusReads: getCalls.mock.callCount(),
     reloads,
   };
 }
@@ -130,9 +139,62 @@ test('a poll that learns the session is ready closes the modal and reloads the l
 });
 
 test('no QR is requested before the engine has produced one', async () => {
-  const outcome = await pollWithQr('initializing', () => Promise.reject(new Error('400')));
+  const outcome = await pollWithQr(
+    'initializing',
+    () => Promise.reject(new Error('400')),
+    'initializing',
+    () => Promise.resolve({ ...session, status: 'initializing' } as Session),
+  );
+  assert.equal(outcome.statusReads, 1);
   assert.equal(outcome.pollCalls, 0);
-  assert.ok(outcome.qrData, 'the modal stays open for the push that carries the code');
+  assert.equal(outcome.reloads, 0);
+  assert.ok(outcome.qrData, 'the modal stays open while the engine prepares a code');
+});
+
+// The status the page holds moves only with a push or a list read, and a key that blocks events:read gets no push at
+// all. The poll reads the session itself, so the modal still learns that a code exists.
+test('a poll whose held status is short of qr_ready reads the session and fetches the code it has', async () => {
+  const outcome = await pollWithQr(
+    'initializing',
+    () => Promise.resolve({ qrCode: 'FRESH-CODE', status: 'qr_ready' }),
+    'initializing',
+    () => Promise.resolve({ ...session, status: 'qr_ready' } as Session),
+  );
+  assert.equal(outcome.statusReads, 1);
+  assert.equal(outcome.pollCalls, 1);
+  assert.equal(outcome.qrData?.qrCode, 'FRESH-CODE');
+  // The card's Show QR follows the list, which is read again for the status that moved.
+  assert.equal(outcome.reloads, 1);
+});
+
+test('a poll whose session read finds the session linked or failed closes the modal and reloads the list', async () => {
+  for (const status of ['ready', 'failed']) {
+    rtl.cleanup();
+    const outcome = await pollWithQr(
+      'initializing',
+      () => Promise.reject(new Error('the code is not asked for')),
+      'initializing',
+      () => Promise.resolve({ ...session, status } as Session),
+    );
+    assert.equal(outcome.pollCalls, 0, status);
+    assert.equal(outcome.qrData, null, `a ${status} session kept the modal open`);
+    assert.equal(outcome.reloads, 1, status);
+  }
+});
+
+test('a poll whose session read gets no answer, or a refusal for rate, keeps the modal and asks nothing more', async () => {
+  for (const failure of [new TypeError('Failed to fetch'), Object.assign(new Error('refused'), { status: 429 })]) {
+    rtl.cleanup();
+    const outcome = await pollWithQr(
+      'initializing',
+      () => Promise.reject(new Error('the code is not asked for')),
+      'initializing',
+      () => Promise.reject(failure),
+    );
+    assert.equal(outcome.pollCalls, 0);
+    assert.ok(outcome.qrData, `${failure.message} closed the modal`);
+    assert.equal(outcome.reloads, 0);
+  }
 });
 
 test('a session that became ready closes the modal without a request', async () => {

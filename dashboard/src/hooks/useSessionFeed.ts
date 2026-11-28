@@ -7,9 +7,15 @@ import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } fr
 
 export interface SessionFeed {
   isConnected: boolean;
-  /** The socket is dead until the user retries: attempts exhausted, or the server closed it. */
+  /**
+   * The socket is dead until the user retries: attempts exhausted, or the server closed it. Also true for a key that
+   * blocks events:read, which is never given one.
+   */
   connectionFailed: boolean;
-  /** Drop the dead socket and dial a fresh one. What the page's retry button calls. */
+  /**
+   * Drop the dead socket and dial a fresh one. What the page's retry button calls. With no socket to dial (events:read
+   * blocked) it fires `onReconnect` instead, so the retry still reads the list again.
+   */
   reconnect: () => void;
 }
 
@@ -23,7 +29,8 @@ export interface UseSessionFeedArgs {
    * Fired once per RECONNECT, never on the first connect unless the feed failed before it: every push
    * that happened while the socket was down is gone, so the caller must re-read the list it holds in
    * local state. Also fired when a feed subscribe is joined only on a retry, which missed its pushes
-   * the same way.
+   * the same way, and on the retry of a feed withheld from the key (events:read blocked), which is
+   * pushed nothing at all.
    */
   onReconnect?: () => void;
 }

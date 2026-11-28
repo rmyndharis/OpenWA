@@ -65,7 +65,7 @@ test('no socket is opened without an active session actor id', () => {
   }
 });
 
-test('no socket is opened when the active key blocks events:read', async () => {
+test('no socket is opened when the active key blocks events:read, and the feed reads as unavailable', async () => {
   const { createElement } = await import('react');
   const { RoleContext } = await import('./useRole.tsx');
   const value = {
@@ -84,14 +84,25 @@ test('no socket is opened when the active key blocks events:read', async () => {
     apiKeyId: 'key-ws-1',
     setApiKeyId: () => undefined,
   };
+  let hookResult!: ReturnType<typeof useWebSocket>;
 
   function Probe() {
-    useWebSocket();
+    hookResult = useWebSocket();
     return null;
   }
 
   rtl.render(createElement(RoleContext.Provider, { value }, createElement(Probe)));
   assert.equal(lastIoCall(), null);
+  // Nothing is pushed to this key, so the page must say it is not live rather than wait for a feed that never comes.
+  assert.equal(hookResult.isConnected, false);
+  assert.equal(hookResult.connectionFailed, true);
+
+  // The page's retry has nothing to dial: it is told to read again what it holds, as after a rejoin.
+  const rejoinsBefore = hookResult.rejoins;
+  rtl.act(() => hookResult.reconnect());
+  assert.equal(lastIoCall(), null, 'the retry dialled a socket for a key that blocks events:read');
+  assert.equal(hookResult.rejoins, rejoinsBefore + 1);
+  assert.equal(hookResult.connectionFailed, true);
 });
 
 test('a RoleContext sessionEpoch bump reconnects a server-disconnected socket even when apiKeyId is unchanged', async () => {

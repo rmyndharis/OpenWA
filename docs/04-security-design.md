@@ -184,7 +184,9 @@ The dashboard receives the active key's blocklist in the browser-session metadat
 primary read capability is blocked is absent from the sidebar and its route is not mounted, so a
 direct URL is redirected to the first page the key may use. This is only navigation hardening; the
 API guard remains the authorization boundary for every request and for write actions inside a
-readable page. When `events:read` is blocked, the dashboard does not open its Socket.IO connection.
+readable page. When `events:read` is blocked, the dashboard does not open its Socket.IO connection:
+the Sessions and Chats pages show their live-updates banner, whose Refresh reads the page's data
+again, and the QR modal reads the session itself until a code exists.
 
 A session's egress proxy (`proxyUrl` on `POST /api/sessions`, `PATCH /api/sessions/:sessionId/proxy`)
 is set only by an unscoped `admin` key; any other key gets `403`. The proxy is trusted egress chosen by

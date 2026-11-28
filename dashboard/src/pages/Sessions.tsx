@@ -334,7 +334,8 @@ export function Sessions() {
     onQRCode: applyQrPush,
     onSessionRestriction: refetchSessions,
     // Everything pushed during a socket gap is lost, and nothing else on this page re-reads the list
-    // after mount, so a card would sit on its pre-gap status until the operator reloaded.
+    // after mount, so a card would sit on its pre-gap status until the operator reloaded. A key that
+    // blocks events:read gets no feed at all, and its banner's Refresh comes here too.
     onReconnect: refetchSessions,
     onSessionStatus: useCallback(
       (event: { sessionId: string; status: string }) => {
@@ -773,8 +774,9 @@ export function Sessions() {
       />
 
       {/* The live feed is dead until the operator retries: the socket exhausted its attempts, or the
-          server closed it. Without this the cards freeze on their last pushed status and a session
-          that has since dropped is indistinguishable from a healthy idle page. */}
+          server closed it, or the key blocks events:read and gets no feed (its Refresh reads the list
+          again). Without this the cards freeze on their last pushed status and a session that has
+          since dropped is indistinguishable from a healthy idle page. */}
       {connectionFailed && (
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />

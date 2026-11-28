@@ -2371,7 +2371,8 @@ export function Chats() {
       {/* The page header gave way to the full-height layout; its title stays for screen readers. */}
       <h1 className="visually-hidden">{t('nav.chats')}</h1>
       {/* Real-time connection permanently dropped — let the user re-establish it instead of
-          silently showing stale chats. */}
+          silently showing stale chats. A key that blocks events:read gets no connection at all, and
+          its Refresh reads again what the page holds. */}
       {connectionFailed && (
         <div className="chats-reconnect-banner" role="alert">
           <AlertCircle size={16} />
