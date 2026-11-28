@@ -107,6 +107,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
   });
 
   afterEach(async () => {
+    jest.useRealTimers();
     await ds.destroy();
   });
 
@@ -212,14 +213,26 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     await seedSession('s2');
     const dump = await controller.exportData().then(readExport);
 
+    // Only the clock is faked, and it moves only where this test moves it: the import still takes real
+    // turns of the event loop, and the margins below are exact whatever the runner's speed.
+    const readAt = Date.parse('2026-01-01T00:00:00.000Z');
+    jest.useFakeTimers({
+      now: readAt,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
     // Seeded AFTER the export on purpose: the sessions importer writes 13 columns and none of them is
-    // ownership, so the dump cannot carry these values — and stamping them here keeps the assertion
-    // margin free of the export's cost. That margin is consumed by the import preamble and the
-    // commit, NOT by the stall below: a late timer moves the committed lease and `Date.now()` by the
-    // same amount, so lengthening the sleep buys nothing.
-    const readAt = Date.now();
-    // Scaled down from the real 60s TTL so the test costs a second, not a minute — the transaction
-    // outliving the remaining time is the property under test, not the size of either number.
+    // ownership, so the dump cannot carry these values.
     const remainingMs = 1_000;
     await ds.getRepository(Session).update(
       { id: 's1' },
@@ -256,14 +269,8 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
       runner.query = (async (...args: unknown[]): Promise<unknown> => {
         if (!stalled && typeof args[0] === 'string' && args[0].startsWith('DELETE FROM sessions')) {
           stalled = true;
-          // Wait until the original lease has genuinely expired, polling the clock instead of
-          // sleeping a fixed multiple of the TTL: the property under test is "the transaction
-          // outlived the remaining time", so wait for exactly that — no shorter (the lease would
-          // still be live) and no longer (extra sleep only eats the assertion margin below).
-          const expiredAt = readAt + remainingMs;
-          while (Date.now() < expiredAt) {
-            await new Promise(resolve => setTimeout(resolve, 25));
-          }
+          // The transaction outlives the remaining time: the clock passes the original expiry here.
+          jest.setSystemTime(readAt + remainingMs + 500);
         }
         return realQuery(...args);
       }) as typeof runner.query;
@@ -273,6 +280,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     const res = await controller.importData({ tables: dump.tables });
     jest.restoreAllMocks();
     expect(res.imported).toBe(true);
+    expect(stalled).toBe(true);
 
     const own = await ds.getRepository(Session).findOneByOrFail({ id: 's1' });
     const peer = await ds.getRepository(Session).findOneByOrFail({ id: 's2' });

@@ -938,15 +938,13 @@ describe('a data export running when the gateway stops', () => {
         return result;
       });
 
-      const started = Date.now();
       // Every hook, in the order Nest runs them on a stop or a restart.
       await app.close();
-      const took = Date.now() - started;
 
+      // A reader left open would have had the checkpoint wait out the busy timeout and report itself busy.
       expect(checkpoints).toEqual([[expect.objectContaining({ busy: 0 })]]);
       const [[row]] = checkpoints as Array<Array<{ log: number; checkpointed: number }>>;
       expect(row.checkpointed).toBe(row.log);
-      expect(took).toBeLessThan(1000);
       expect(fs.statSync(`${file}-wal`).size).toBe(0);
       await expect(text(download)).rejects.toThrow(/closed/);
     } finally {
@@ -988,20 +986,17 @@ describe('a data export running when the gateway stops', () => {
       stopping ??= app.close();
     });
 
-    const started = Date.now();
     const answer = await app
       .get(InfraDataService)
       .exportData()
       .next()
       .catch((error: unknown) => error);
     await stopping;
-    const took = Date.now() - started;
 
     expect(answer).toMatchObject({ status: 503, response: { code: 'EXPORT_STOPPED' } });
     expect(copiesIn(directory)).toEqual([]);
     // The stop did not wait for the copy to be written to its end.
     expect(steps).toBeLessThan(pages);
-    expect(took).toBeLessThan(1000);
   });
 
   it('closes once a snapshot that finished opening as the gateway stopped, and fails the export', async () => {

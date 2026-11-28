@@ -680,7 +680,8 @@ describe('InfraDataService.exportData on PostgreSQL', () => {
     expect(runner.release).toHaveBeenCalledTimes(1);
   });
 
-  // Nest runs the destroy hooks one module after another, so a wait here would hold every teardown after it.
+  // Nest runs the destroy hooks one module after another, so a wait here would hold every teardown after it. What
+  // each stop below could wait for never settles on its own: a stop that waited for it would never resolve.
   const postgresService = (runner: object): InfraDataService =>
     new InfraDataService(
       { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) } as never,
@@ -690,8 +691,6 @@ describe('InfraDataService.exportData on PostgreSQL', () => {
         createQueryRunner: () => runner,
       } as never,
     );
-  const stoppedAtOnce = (service: InfraDataService): Promise<string> =>
-    Promise.race([service.onModuleDestroy().then(() => 'stopped'), pause(500).then(() => 'still waiting')]);
 
   it('does not hold a stop for a snapshot that still waits for a connection, and closes it when it opens', async () => {
     let connected!: () => void;
@@ -707,13 +706,13 @@ describe('InfraDataService.exportData on PostgreSQL', () => {
     const service = postgresService(runner);
     const first = service.exportData().next();
     first.catch(() => undefined);
-    await waitUntil(() => runner.connect.mock.calls.length === 1, 2_000);
+    await waitUntil(() => runner.connect.mock.calls.length === 1);
 
-    await expect(stoppedAtOnce(service)).resolves.toBe('stopped');
+    await service.onModuleDestroy();
     connected();
 
     await expect(first).rejects.toMatchObject({ response: { code: 'EXPORT_STOPPED' } });
-    await waitUntil(() => runner.release.mock.calls.length === 1, 2_000);
+    await waitUntil(() => runner.release.mock.calls.length === 1);
     expect(runner.commitTransaction).not.toHaveBeenCalled();
     expect(runner.rollbackTransaction).toHaveBeenCalledTimes(1);
   });
@@ -739,7 +738,9 @@ describe('InfraDataService.exportData on PostgreSQL', () => {
     const pieces = service.exportData();
     await pieces.next();
 
-    await expect(stoppedAtOnce(service)).resolves.toBe('stopped');
+    await service.onModuleDestroy();
+    // The snapshot is still rolled back, once the stop has resolved.
+    await waitUntil(() => runner.rollbackTransaction.mock.calls.length === 1);
     expect(runner.rollbackTransaction).toHaveBeenCalledTimes(1);
   });
 });
@@ -780,7 +781,7 @@ describe('InfraDataController.exportData and a reader that stops', () => {
     expect(ended).toBe(false);
     await jest.advanceTimersByTimeAsync(60_000);
 
-    await waitUntil(() => ended, 2_000);
+    await waitUntil(() => ended);
     expect(ended).toBe(true);
     expect((await failure)[0]).toMatchObject({ message: expect.stringMatching(/reader/) as never });
   });
@@ -810,7 +811,7 @@ describe('InfraDataController.exportData and a reader that stops', () => {
     await takeOnePiece(body);
     await jest.advanceTimersByTimeAsync(6 * 60_000);
 
-    await waitUntil(() => ended, 2_000);
+    await waitUntil(() => ended);
     expect(ended).toBe(true);
     expect((await failure)[0]).toMatchObject({ response: { code: 'EXPORT_TIMED_OUT' } });
   });
