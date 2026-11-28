@@ -1303,7 +1303,12 @@ export interface SessionLifecycleCapability {
 
   disconnect(): Promise<void>; // Closes browser but keeps session (can reconnect without QR)
 
-  logout(): Promise<void>; // Logs out and clears session data (requires QR scan again)
+  /**
+   * Logs out and clears session data (requires QR scan again). With `refusedLink`, the account linked is one the
+   * session's binding refused: only that account is let go of (its device unlinked, its credentials removed), and what
+   * the session stores, which is the bound account's, stays. An engine that stores nothing for the session ignores it.
+   */
+  logout(options?: { refusedLink?: boolean }): Promise<void>;
 
   destroy(): Promise<void>;
 

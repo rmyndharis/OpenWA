@@ -156,6 +156,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
       ownership,
       projector,
       lifecycle,
+      factory,
       engines,
       callbacksOf,
       statusIs,
@@ -284,6 +285,52 @@ describe('a store write a Baileys engine hands on once the session retired it', 
     await f.landed();
 
     expect(next.redeliverInbound.mock.calls).toEqual([['vote on POLL1']]);
+    expect(f.kept()).toEqual([]);
+  });
+
+  // As the Baileys adapter does, an engine's unlink clears its account's stores and fires onStoredAccountCleared, the
+  // session then dropping what it kept for that account; a link the session refused is let go of without it. The
+  // engines keep nothing handed back meanwhile (no redeliverInbound), so no pass of the queue lands it first.
+  const unlinkingEngine = (f: Fixture): FakeEngine => {
+    const engine = fakeEngine();
+    delete (engine as Partial<FakeEngine>).redeliverInbound;
+    engine.logout.mockImplementation((options?: { refusedLink?: boolean }) => {
+      if (!options?.refusedLink) f.callbacksOf(engine).onStoredAccountCleared?.();
+      return Promise.resolve();
+    });
+    f.factory.create.mockImplementationOnce(() => {
+      f.engines.push(engine);
+      return engine;
+    });
+    return engine;
+  };
+
+  it("keeps what the session kept for its bound account when it refuses another number's link", async () => {
+    const f = await fixture();
+    unlinkingEngine(f);
+    const first = await f.start();
+    f.callbacksOf(first).onStoredCopyRefused?.({ messageId: 'M1', raw: 'copy of M1' });
+    await f.lifecycle.stop(ID);
+    await f.ownership.release(ID);
+    unlinkingEngine(f);
+    const second = await f.start();
+
+    f.callbacksOf(second).onReady?.(STRANGER, 'Someone else');
+    await f.statusIs(SessionStatus.FAILED);
+
+    expect(f.kept()).toEqual(['copy M1']);
+    expect(second.logout.mock.calls).toEqual([[{ refusedLink: true }]]);
+  });
+
+  it('drops what the session kept for the account its logout unlinks', async () => {
+    const f = await fixture();
+    unlinkingEngine(f);
+    const first = await f.start();
+    f.callbacksOf(first).onStoredCopyRefused?.({ messageId: 'M1', raw: 'copy of M1' });
+
+    await f.lifecycle.logout(ID);
+
+    expect(first.logout.mock.calls).toEqual([[]]);
     expect(f.kept()).toEqual([]);
   });
 

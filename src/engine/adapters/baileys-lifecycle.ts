@@ -416,8 +416,9 @@ export class BaileysLifecycle {
     void dispatcher?.close().catch(() => undefined);
   }
 
-  private detachSocketListeners(sock: WASocket | null | undefined): void {
+  private detachSocketListeners(sock: WASocket | null | undefined, keep: readonly string[] = []): void {
     for (const event of SOCKET_EVENTS) {
+      if (keep.includes(event)) continue;
       try {
         sock?.ev?.removeAllListeners?.(event);
       } catch {
@@ -1452,7 +1453,7 @@ export class BaileysLifecycle {
     return Promise.resolve();
   }
 
-  async logout(): Promise<void> {
+  async logout(options: { refusedLink?: boolean } = {}): Promise<void> {
     this.teardown.abort();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -1467,6 +1468,15 @@ export class BaileysLifecycle {
     if (!sourceSock) {
       this.closeFetchDispatcher();
       throw new Error('No live WhatsApp socket — the unlink was not sent');
+    }
+
+    // A link the session's binding refused: none of that account's messages, chats or contacts is processed from here on,
+    // so nothing of it reaches the session's stores, which are the bound account's. The close its unlink brings is an
+    // intentional one by now (aborted above), and its credentials still follow their updates until they are removed.
+    if (options.refusedLink) {
+      this.detachSocketListeners(sourceSock, ['connection.update', 'creds.update']);
+      this.host.fenceStoredWrites();
+      this.setStatus(EngineStatus.DISCONNECTED);
     }
 
     try {
@@ -1511,7 +1521,9 @@ export class BaileysLifecycle {
       // DISCONNECTED before the awaited cleanup so no send/path observes a half-torn-down socket.
       this.localSocketShutdown(sourceSock);
       this.host.fenceStoredWrites();
-      await this.clearStoredAccountState();
+      // A refused link's account wrote nothing to the session's stores (see above): they stay, as what the session
+      // kept for its bound account does.
+      if (!options.refusedLink) await this.clearStoredAccountState();
       // Wipe the multi-file auth dir so a fresh link starts clean — stale creds would otherwise be
       // reloaded on the next connect() and block re-linking (Baileys retries them, no QR emitted).
       // A removal failure propagates: completion requires cleanup, so the operation is incomplete.

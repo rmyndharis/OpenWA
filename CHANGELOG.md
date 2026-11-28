@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: `GET /api/sessions/{sessionId}/messages/{chatId}/history` answers `503` when the page dies mid-read, media downloads included, and `409` when WhatsApp Web reloads its page mid-read, where it returned what it had read as a complete list.
 - Infrastructure: keep a storage or session data path already in effect outside `./data` (such as the `./uploads` v0.2.0 to v0.7.3 saved) instead of answering `400` to every configuration save; only a changed path must be inside `./data`.
 - Baileys: inbound media whose download address has expired (404 or 410 from the media host) is requested again from the sender and downloaded, instead of always arriving as the omitted marker.
+- Baileys: refusing a QR scan by another number no longer wipes the bound account's stored message copies and chat states.
 - Dashboard: say so on the login form when the browser does not keep the session cookie (API on another site, blocked cookies), instead of returning to the form with no message.
 - Dashboard: the Logs page moves to its last page when old entries were pruned under it, instead of staying on an empty page past the end.
 - Plugins: reject a `ctx` call still in flight when its webhook dispatch times out instead of leaving it unanswered, which held every later capability call of the plugin after 64 such timeouts.

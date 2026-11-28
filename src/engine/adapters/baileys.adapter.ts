@@ -346,8 +346,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.lifecycle.disconnect();
   }
 
-  async logout(): Promise<void> {
-    return this.lifecycle.logout();
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
   }
 
   destroy(): Promise<void> {

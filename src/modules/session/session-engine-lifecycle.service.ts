@@ -1125,8 +1125,9 @@ export class SessionEngineLifecycle {
     // the link opens, are dropped instead of stored and dispatched under this session. A start() racing
     // the logout still waits for it: the logout registers its credential fence in this same tick.
     this.engines.deleteIfLive(id, engine);
-    // logout() wipes the wrong account's credentials and removes this device from that account.
-    await this.teardownEngineSafely(id, engine, e => e.logout(), 'logout', sessionName);
+    // logout() wipes the wrong account's credentials and removes this device from that account. As a refused link: the
+    // session's stores and what it keeps are the bound account's, and stay.
+    await this.teardownEngineSafely(id, engine, e => e.logout({ refusedLink: true }), 'logout', sessionName);
     // Re-fence after the await, as handleEngineDisconnected does: a concurrent start() may have
     // registered an engine while logout ran. If so it must not get FAILED written over it.
     if (this.engines.has(id)) return;

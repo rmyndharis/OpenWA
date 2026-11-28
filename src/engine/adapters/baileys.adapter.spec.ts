@@ -887,6 +887,122 @@ describe('BaileysAdapter lifecycle & status', () => {
     }
   });
 
+  // Another number scanned the QR of a session bound to one: what the session stores is the bound account's.
+  describe('logout() of a link the session refused', () => {
+    it("unlinks the device and removes its credentials, keeping the session's stores and what it kept", async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onStoredAccountCleared = jest.fn();
+        const onStoredAccountWipeRefused = jest.fn();
+        const adapter = newAdapter();
+        await adapter.initialize(noopCallbacks({ onStoredAccountCleared, onStoredAccountWipeRefused }));
+        fakeSock.user = { id: '628777:3@s.whatsapp.net', name: 'Another number' };
+
+        await adapter.logout({ refusedLink: true });
+
+        expect(fakeSock.query).toHaveBeenCalledTimes(1);
+        expect(rmSpy).toHaveBeenCalledWith(
+          path.join('./data/baileys', 'sess-1'),
+          expect.objectContaining({ recursive: true, force: true }),
+        );
+        expect(fakeStore.clearSession).not.toHaveBeenCalled();
+        expect(onStoredAccountCleared).not.toHaveBeenCalled();
+        expect(onStoredAccountWipeRefused).not.toHaveBeenCalled();
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+
+    /** A linked socket of the refused account, its unlink sent and its result held until `acknowledge`. */
+    const unlinking = async (callbacks: EngineEventCallbacks) => {
+      const adapter = newAdapter();
+      await adapter.initialize(noopCallbacks(callbacks));
+      fakeSock.user = { id: '628777:3@s.whatsapp.net', name: 'Another number' };
+      fakeSock.fire('connection.update', { connection: 'open' });
+      let acknowledge!: () => void;
+      fakeSock.query.mockImplementationOnce(
+        () => new Promise(resolve => (acknowledge = () => resolve({ tag: 'iq', attrs: { type: 'result' } }))),
+      );
+      const loggingOut = adapter.logout({ refusedLink: true });
+      return {
+        loggingOut,
+        acknowledge: async (): Promise<void> => {
+          await waitUntil(() => fakeSock.query.mock.calls.length > 0);
+          acknowledge();
+          await loggingOut;
+          // What a message or a close would set off is microtasks alone.
+          await new Promise(resolve => setImmediate(resolve));
+        },
+      };
+    };
+
+    it("processes none of that account's messages while the unlink is out", async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onMessage = jest.fn();
+        const run = await unlinking({ onMessage });
+
+        // Stopped as the unlink begins: its offline messages, coming in now, reach nothing.
+        expect(fakeSock.emitter.listenerCount('messages.upsert')).toBe(0);
+        // Its credentials still follow their updates, should the unlink fail and be tried again.
+        expect(fakeSock.emitter.listenerCount('creds.update')).toBe(1);
+        fakeSock.fire('messages.upsert', {
+          type: 'notify',
+          messages: [
+            {
+              key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'B-1' },
+              message: { conversation: 'to the refused account' },
+              messageTimestamp: 1700000000,
+            },
+          ],
+        });
+        await run.acknowledge();
+
+        expect(fakeStore.put).not.toHaveBeenCalled();
+        expect(onMessage).not.toHaveBeenCalled();
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+
+    it("runs no unlink of the session's stores for the close its unlink brings", async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onStoredAccountCleared = jest.fn();
+        const run = await unlinking({ onStoredAccountCleared });
+
+        // WhatsApp closes the socket for the unlink before the IQ result reaches it: a close the logout made intentional.
+        fakeSock.fire('connection.update', {
+          connection: 'close',
+          lastDisconnect: { error: { output: { statusCode: 401 } } },
+        });
+        await run.acknowledge();
+
+        expect(fakeStore.clearSession).not.toHaveBeenCalled();
+        expect(onStoredAccountCleared).not.toHaveBeenCalled();
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+
+    it('leaves an API logout wiping the account it unlinks', async () => {
+      const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+      try {
+        const onStoredAccountCleared = jest.fn();
+        const adapter = newAdapter();
+        await adapter.initialize(noopCallbacks({ onStoredAccountCleared }));
+        fakeSock.user = { id: '628999:12@s.whatsapp.net', name: 'Me' };
+
+        await adapter.logout();
+
+        expect(fakeStore.clearSession).toHaveBeenCalledWith('db-uuid-1');
+        expect(onStoredAccountCleared).toHaveBeenCalledTimes(1);
+      } finally {
+        rmSpy.mockRestore();
+      }
+    });
+  });
+
   it('logout() with missing companion identity rejects, sends nothing, preserves auth, and stops locally', async () => {
     // No creds.me.id → the unlink cannot be addressed. The promise must reject, query()/rm() must NOT
     // run, and the live socket must be torn down locally so no engine orphan remains. With no
