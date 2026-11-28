@@ -728,21 +728,35 @@ export class DockerService implements OnModuleInit {
    * A retained container is only ever restarted, never recreated (see stopManagedService), so it
    * keeps the image and the command it was created with after this release changes them. Warn with
    * the way out; start and stop behaviour stay as they are.
+   *
+   * A container Docker Compose created (its project label says so) belongs to the compose file, as
+   * getRunningBuiltinServices tells the two creators apart: recreated by OpenWA it would leave
+   * Compose, under the container_name the next `docker compose up` needs, so its way out is
+   * Compose's, and its command, which the compose file sets, is not compared.
    */
   private warnOnImageDrift(profile: string, name: string, info: Docker.ContainerInspectInfo): void {
     const spec = this.getContainerSpec(profile);
     const running = info.Config?.Image;
     if (!spec || !running) return;
+    const labels = info.Config?.Labels ?? {};
+    const composeService = labels['com.docker.compose.project']
+      ? (labels['com.docker.compose.service'] ?? profile)
+      : null;
     const recreate =
       `Remove it with \`docker rm -f ${name}\` (its named data volume is kept) and restart OpenWA or ` +
       're-enable the service so it is recreated';
     if (running !== spec.image) {
+      const wayOut = composeService
+        ? `Docker Compose created it: set that image for its ${composeService} service in docker-compose.yml, then ` +
+          `run \`docker compose up -d --force-recreate ${composeService}\` (its named data volume is kept).`
+        : `${recreate} from the pin.`;
       this.logger.warn(
-        `Container ${name} runs image ${running}, but this release pins ${spec.image}. ${recreate} from the pin.` +
+        `Container ${name} runs image ${running}, but this release pins ${spec.image}. ${wayOut}` +
           (profile === 'postgres' ? ' A PostgreSQL major version change needs a data migration first.' : ''),
       );
       return;
     }
+    if (composeService) return;
     // Compared, never printed: a command can carry settings an operator would not want in the log.
     const command = info.Config?.Cmd;
     if (spec.cmd && command && JSON.stringify(command) !== JSON.stringify(spec.cmd)) {

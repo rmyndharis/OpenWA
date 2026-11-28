@@ -891,6 +891,56 @@ describe('DockerService image drift warning', () => {
     expect(bare.warn).not.toHaveBeenCalled();
   });
 
+  // A container Docker Compose created belongs to the compose file: `docker rm -f` plus an OpenWA restart would recreate
+  // it outside Compose, under the container_name the next `docker compose up` needs, and its command is the file's.
+  describe('for a container Docker Compose created', () => {
+    const composed = (name: string, config: Record<string, unknown>, service: string) => ({
+      inspect: jest.fn().mockResolvedValue({
+        Name: `/${name}`,
+        State: { Running: true },
+        Config: {
+          ...config,
+          Labels: {
+            'com.docker.compose.project': 'openwa',
+            'com.docker.compose.service': service,
+            'com.openwa.builtin': 'true',
+          },
+        },
+      }),
+      start: jest.fn().mockResolvedValue(undefined),
+    });
+
+    it('compares no command, which the compose file sets', async () => {
+      const probe = setup(null);
+      // The memory ceiling raised next to a raised mem_limit, as the compose file invites.
+      const raised = [
+        'sh',
+        '-c',
+        'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 768mb --maxmemory-policy noeviction',
+      ];
+      const { service, warn } = setup(
+        composed('openwa-redis', { Image: pinOf(probe.service, 'redis'), Cmd: raised }, 'redis'),
+      );
+
+      await expect(service.startService('cache')).resolves.toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("gives Compose's way out for an image that differs from the pin", async () => {
+      const { service, warn } = setup(composed('openwa-minio', { Image: OLD_IMAGE }, 'minio'));
+
+      await expect(service.startService('storage')).resolves.toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String((warn.mock.calls[0] as unknown[])[0]);
+      expect(message).toContain(OLD_IMAGE);
+      expect(message).toContain(pinOf(service, 'minio'));
+      expect(message).toContain('docker-compose.yml');
+      expect(message).toContain('docker compose up -d --force-recreate minio');
+      expect(message).not.toContain('docker rm -f');
+      expect(message).not.toContain('restart OpenWA');
+    });
+  });
+
   it('warns on the createService name-fallback branch too', async () => {
     const { service, warn } = setup(retained(false, OLD_IMAGE));
 
