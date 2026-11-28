@@ -326,7 +326,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   /**
    * A change that withdraws or rewrites the message's copies is kept on this node until the database answers (`held`),
    * or no longer is. Until it is written, none of the message's deliveries goes out from this node with the copy its
-   * outbox row holds: the sweep replays none, a direct retry waits, and so does a queued job, spending no attempt.
+   * outbox row holds: the sweep replays none, a first attempt or a direct retry waits, and so does a queued job, spending
+   * no attempt.
    */
   holdMessage(sessionId: string, waMessageId: string, held: MessageHold | false): void {
     const key = messageDeliveryKeys(sessionId, waMessageId).keyFor('');

@@ -1932,7 +1932,8 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             });
             try {
               let occurrence = ctx;
-              if (waited) {
+              // A first attempt too, when a change of its message is kept on this node: it may withdraw or rewrite it.
+              if (waited || this.isMessageHeld(idempotencyKey, webhook.id, { ...ctx, data: ctx.baseData })) {
                 let changed = await this.messageChange(webhook.id, idempotencyKey, ctx);
                 // A change of the message kept on this node may withdraw or rewrite it: wait for it, without the slot.
                 while (

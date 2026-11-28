@@ -45,7 +45,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from './session-lid-resolver.service';
 import { LoggerService } from '../../common/services/logger.service';
-import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 
 const CHAT = '628111@c.us';
 const OTHER_CHAT = '628999@c.us';
@@ -827,6 +827,120 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
       expect(await delivered('M-6')).toMatchObject(expected);
       await sweep();
       expect(postedBodies()).not.toContainEqual(expect.objectContaining({ body: 'first text' }));
+    });
+  });
+
+  // A change kept while the database refuses its write holds the message's deliveries on this node: one made meanwhile
+  // waits from its first attempt, and is withdrawn once the change lands.
+  describe('a delivery made while a change of its message is kept', () => {
+    let refuse: { insert: boolean; update: boolean; outbox: boolean };
+    // Every delivery started, each settling once its last attempt is over, and what waits for one of an event to start.
+    let deliveries: Array<Promise<unknown>>;
+    let waiting: Array<{ event: string; started: (delivery: { settled: Promise<unknown> }) => void }>;
+    beforeEach(() => {
+      refuse = { insert: false, update: false, outbox: false };
+      deliveries = [];
+      waiting = [];
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- applied below with the runner as `this`
+      const realQuery = BetterSqlite3QueryRunner.prototype.query;
+      jest.spyOn(BetterSqlite3QueryRunner.prototype, 'query').mockImplementation(function (
+        this: BetterSqlite3QueryRunner,
+        ...args: Parameters<BetterSqlite3QueryRunner['query']>
+      ) {
+        const sql = String(args[0]);
+        if (
+          (refuse.insert && /^\s*INSERT INTO "messages"/i.test(sql)) ||
+          (refuse.update && /^\s*UPDATE "messages"/i.test(sql)) ||
+          (refuse.outbox && /^\s*INSERT INTO "webhook_outbox_events"/i.test(sql))
+        ) {
+          return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
+        }
+        return realQuery.apply(this, args);
+      } as never);
+      for (const name of ['dispatch', 'dispatchPreparedDeliveries'] as const) {
+        const real = webhookService[name].bind(webhookService) as (...args: unknown[]) => Promise<unknown>;
+        jest.spyOn(webhookService, name).mockImplementation(((...args: unknown[]) => {
+          const settled = real(...args);
+          deliveries.push(settled);
+          const event = name === 'dispatch' ? args[1] : (args[0] as Array<{ event: string }>)[0]?.event;
+          for (const waiter of waiting.filter(w => w.event === event)) waiter.started({ settled });
+          waiting = waiting.filter(w => w.event !== event);
+          return settled;
+        }) as never);
+      }
+    });
+    /** The next delivery of `event` to start. */
+    const nextDelivery = (event: string): Promise<{ settled: Promise<unknown> }> =>
+      new Promise(started => waiting.push({ event, started }));
+    /** The next wait of a held delivery (a signalled one) lasts until `release`; `reached` once it begins. */
+    const holdNextWait = (): { reached: Promise<void>; release: () => void } => {
+      let begun!: () => void;
+      const reached = new Promise<void>(r => (begun = r));
+      let release: (() => void) | undefined;
+      (sleep as unknown as jest.Mock).mockImplementationOnce(() => {
+        begun();
+        return new Promise<void>(r => (release = r));
+      });
+      return { reached, release: () => release?.() };
+    };
+    const bodies = (): unknown[] => postedBodies().map(data => (data as { body?: unknown }).body);
+
+    it('withdraws an edit event made while a delete through the API is kept, sending none of it', async () => {
+      await ds.getRepository(Webhook).update(webhook.id, { events: ['message.received', 'message.edited'] });
+      await storeRow('E-1');
+      refuse.update = true;
+      await apiDelete('E-1');
+      refuse.update = false;
+      const hold = holdNextWait();
+      const edit = nextDelivery('message.edited');
+
+      // The sender edits the message, which was deleted for this account only: its row still holds the text.
+      projector.applyMessageEditQueued(sessionId, {
+        messageId: 'E-1',
+        chatId: CHAT,
+        body: 'edited secret',
+        fromMe: false,
+      } as never);
+      // Held, it waits before its first attempt; else it goes out and settles.
+      await Promise.race([hold.reached, (await edit).settled]);
+      expect(bodies()).toEqual([]);
+      await projector.retryParkedChanges();
+      hold.release();
+      await Promise.all(deliveries);
+
+      expect(await ds.getRepository(Message).findOneByOrFail({ waMessageId: 'E-1' })).toMatchObject({
+        type: 'revoked',
+      });
+      expect(bodies()).not.toContain('edited secret');
+    });
+
+    it('withdraws the delivery of a message fired again while its revoke is kept, sending it no more', async () => {
+      // The message arrives while neither its row nor its outbox row can be written; its one attempt fails at the
+      // receiver, and leaves no outbox row under its key.
+      mockFetch.mockResolvedValueOnce(new Response('down', { status: 500 }));
+      refuse.insert = true;
+      refuse.outbox = true;
+      await projector.handleInboundMessage(sessionId, engine, payloadOf('M-1') as unknown as IncomingMessage)?.settled;
+      await Promise.all(deliveries);
+      refuse.outbox = false;
+      // The sender deletes it for everyone: its row is kept, so the revoke is kept too.
+      await engineRevoke('M-1');
+      refuse.insert = false;
+      const hold = holdNextWait();
+      const refired = nextDelivery('message.received');
+
+      // The engine delivers the message again, and the database takes its row this time.
+      void projector.handleInboundMessage(sessionId, engine, payloadOf('M-1') as unknown as IncomingMessage);
+      await Promise.race([hold.reached, (await refired).settled]);
+      expect(bodies()).toEqual(['first text']);
+      await projector.retryParkedChanges();
+      hold.release();
+      await Promise.all(deliveries);
+
+      expect(await ds.getRepository(Message).findOneByOrFail({ waMessageId: 'M-1' })).toMatchObject({
+        type: 'revoked',
+      });
+      expect(bodies()).toEqual(['first text']);
     });
   });
 

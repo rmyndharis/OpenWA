@@ -2835,9 +2835,11 @@ export class MessageProjector {
    * The delivery copies go first (engine revokes close them, REST deletes redact them), each judged by its own
    * payload, so a database that stops answering between the two never leaves a cleared row whose deliveries still
    * carry the content, and a spoofed cross-chat revoke cannot withdraw another chat's delivery; a payload that names no
-   * chat goes only when the stored row was read as the message's. A row that cannot be read is never cleared: the
-   * copies go, judged by their payloads, and the read's error is thrown, as is any database failure, for the caller
-   * to keep the revoke and try again. `announce` says the engine is still live. Must run on the message's chain.
+   * chat goes only when the stored row was read as the message's. A revoke kept since its copies went runs that step
+   * again once the row is cleared, for the deliveries made while it was kept. A row that cannot be read is never
+   * cleared: the copies go, judged by their payloads, and the read's error is thrown, as is any database failure, for
+   * the caller to keep the revoke and try again. `announce` says the engine is still live. Must run on the message's
+   * chain.
    */
   private async applyRevoke(
     sessionId: string,
@@ -2846,6 +2848,9 @@ export class MessageProjector {
     announce: boolean,
   ): Promise<void> {
     const judgeBy = slot.judge ?? slot.source;
+    // Its copies went in an earlier attempt, and it was kept since: a delivery or edit event of the message made
+    // meanwhile still holds the content, and goes too once the row is cleared.
+    const keptSinceCopies = slot.outboxSettled === true;
     const judge = async (): Promise<StoredRowVerdict | undefined> => {
       const judged = judgeBy && (await this.mutationProjector.storedRowVerdict(sessionId, waMessageId, judgeBy));
       if (judged?.reason) {
@@ -2904,6 +2909,7 @@ export class MessageProjector {
         result = await clear(target);
       }
     }
+    if (keptSinceCopies) await this.revokeCopies(sessionId, waMessageId, slot, verdict);
     this.markedEdited.get(sessionId)?.delete(waMessageId);
     if (!result?.affected || !slot.notify || !announce) return;
     const row = await this.messageRepository.findOne({ where: target }).catch(() => null);
