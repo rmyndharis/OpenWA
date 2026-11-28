@@ -84,7 +84,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
     await dataSource.destroy();
   });
 
-  async function fixture() {
+  async function fixture(config: Session['config'] = {}) {
     const sessions = dataSource.getRepository(Session);
     await sessions.save(
       sessions.create({
@@ -92,12 +92,12 @@ describe('a store write a Baileys engine hands on once the session retired it', 
         name: 'retired-engine-keeps',
         phone: BOUND,
         status: SessionStatus.DISCONNECTED,
-        config: {},
+        config,
       }),
     );
     const registry = new EngineRegistry();
-    const config = { get: (key: string) => ({ 'session.nodeId': 'node-a', 'session.leaseTtlMs': 60_000 })[key] };
-    const ownership = new SessionOwnershipService(sessions, config as never);
+    const settings = { get: (key: string) => ({ 'session.nodeId': 'node-a', 'session.leaseTtlMs': 60_000 })[key] };
+    const ownership = new SessionOwnershipService(sessions, settings as never);
     const projector = new MessageProjector(
       dataSource.getRepository(Message),
       sessions,
@@ -210,7 +210,8 @@ describe('a store write a Baileys engine hands on once the session retired it', 
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-  const keeping: Array<[string, (f: Fixture, engine: FakeEngine) => Promise<void>]> = [
+  // Each with the session's config at start.
+  const keeping: Array<[string, (f: Fixture, engine: FakeEngine) => Promise<void>, Session['config']]> = [
     // SessionService.stop hands the claim back once the lifecycle took the engine down.
     [
       'a stop, whose claim is handed back',
@@ -218,6 +219,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
         await f.lifecycle.stop(ID);
         await f.ownership.release(ID);
       },
+      {},
     ],
     [
       'a force-kill, whose claim is handed back',
@@ -225,6 +227,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
         await f.lifecycle.forceKill(ID);
         await f.ownership.release(ID);
       },
+      {},
     ],
     // WhatsApp gave the connection to another instance; the claim stays this node's.
     [
@@ -233,12 +236,22 @@ describe('a store write a Baileys engine hands on once the session retired it', 
         f.callbacksOf(engine).onError?.('Connection replaced: another instance took over');
         await f.statusIs(SessionStatus.FAILED);
       },
+      {},
     ],
-    ['a reconnect that replaced it', f => f.reconnect()],
+    ['a reconnect that replaced it', f => f.reconnect(), {}],
+    // The watchdog found it dead and the session reconnects no more: it fails, its account still linked.
+    [
+      'a reconnect that has no attempt left',
+      async (f, engine) => {
+        await f.lifecycle.handleEngineDisconnected(ID, engine as never, 'The engine stopped answering');
+        await f.statusIs(SessionStatus.FAILED);
+      },
+      { maxReconnectAttempts: 0 },
+    ],
   ];
 
-  it.each(keeping)('keeps it after %s, for the next engine of the session only', async (_l, retire) => {
-    const f = await fixture();
+  it.each(keeping)('keeps it after %s, for the next engine of the session only', async (_l, retire, config) => {
+    const f = await fixture(config);
     const first = await f.start();
     await retire(f, first);
     expect(f.registry.isLive(ID, first as never)).toBe(false);

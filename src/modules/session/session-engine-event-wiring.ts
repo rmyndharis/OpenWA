@@ -69,10 +69,10 @@ export interface SessionEngineWiringHost {
    */
   ownsSession(id: string): boolean;
   /**
-   * True for an engine this node retired by a stop, a force-kill, a shutdown, a terminal close or a reconnect that
-   * replaced it, while it owned the session, as long as no delete, unlink or claim lost to a peer came since: those
-   * leave the account linked, so a store write it hands on once refused is still the session's, though the stop may
-   * have handed the claim back. False without it.
+   * True for an engine this node retired by a stop, a force-kill, a shutdown, a terminal failure (an engine error, a
+   * reconnect with no attempt left) or a reconnect that replaced it, while it owned the session, as long as no delete,
+   * unlink or claim lost to a peer came since: those leave the account linked, so a store write it hands on once refused
+   * is still the session's, though the stop may have handed the claim back. False without it.
    */
   keepsRetired?(id: string, engine: IWhatsAppEngine): boolean;
   /** An engine of the session cleared its unlinked account's stores: no engine retired before keeps for it any more. */

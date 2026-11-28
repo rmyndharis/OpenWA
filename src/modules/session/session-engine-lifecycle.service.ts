@@ -320,10 +320,11 @@ export class SessionEngineLifecycle {
   // a row that is still this node's or has no owner.
   private readonly operatorTeardowns = new Map<string, IWhatsAppEngine>();
 
-  // The engines this node retired, while it owned their session, by a stop, a force-kill, a shutdown, a terminal close
-  // or a reconnect that replaced them, by session and held weakly. Their account stays linked, so a store write one of
-  // them hands on once the database refused it is still the session's (see SessionEngineWiringHost.keepsRetired).
-  // Dropped when the session is deleted, when its claim is lost to a peer, and when an engine of it clears an unlink.
+  // The engines this node retired, while it owned their session, by a stop, a force-kill, a shutdown, a terminal failure
+  // (an engine error, a reconnect with no attempt left) or a reconnect that replaced them, by session and held weakly.
+  // Their account stays linked, so a store write one of them hands on once the database refused it is still the
+  // session's (see SessionEngineWiringHost.keepsRetired). Dropped when the session is deleted, when its claim is lost to
+  // a peer, and when an engine of it clears an unlink.
   private readonly keepingRetired = new Map<string, WeakSet<IWhatsAppEngine>>();
 
   // The ONE-SHOT budget for an automatic stuck-auth credential reset, hoisted out of the adapter
@@ -1840,6 +1841,8 @@ export class SessionEngineLifecycle {
       // scheduling a reconnect), so guard on its presence: evictAndForceDestroy takes a non-null engine.
       const deadEngine = this.engines.get(id);
       if (deadEngine) {
+        // Its account stays linked, as after onError's terminal eviction.
+        this.retireKeeping(id, deadEngine);
         this.evictAndForceDestroy(id, deadEngine);
       }
       // Terminal: drop the reconnect state too. Nothing fires again for this episode, and a stale
