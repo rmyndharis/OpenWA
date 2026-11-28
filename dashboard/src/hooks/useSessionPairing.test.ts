@@ -182,6 +182,37 @@ test('a poll whose session read finds the session linked or failed closes the mo
   }
 });
 
+// The page keeps the modal through a reconnect the engine runs itself (its disconnect handler blanks the code and
+// closes the modal only for a session with no engine), so the poll's own read must not close it there either.
+test('a poll whose session read finds the engine still loaded through a drop keeps the modal', async () => {
+  for (const status of ['disconnected', 'action_required']) {
+    rtl.cleanup();
+    const outcome = await pollWithQr(
+      status,
+      () => Promise.reject(new Error('the code is not asked for')),
+      status,
+      () => Promise.resolve({ ...session, status, engineLoaded: true } as Session),
+    );
+    assert.ok(outcome.qrData, `a ${status} session with its engine closed the modal`);
+    assert.equal(outcome.pollCalls, 0, status);
+    assert.equal(outcome.reloads, 0, status);
+  }
+});
+
+test('a poll whose session read finds no engine behind the session closes the modal', async () => {
+  for (const status of ['disconnected', 'action_required', 'created']) {
+    rtl.cleanup();
+    const outcome = await pollWithQr(
+      'initializing',
+      () => Promise.reject(new Error('the code is not asked for')),
+      'initializing',
+      () => Promise.resolve({ ...session, status, engineLoaded: false } as Session),
+    );
+    assert.equal(outcome.qrData, null, `a ${status} session with no engine kept the modal open`);
+    assert.equal(outcome.reloads, 1, status);
+  }
+});
+
 test('a poll whose session read gets no answer, or a refusal for rate, keeps the modal and asks nothing more', async () => {
   for (const failure of [new TypeError('Failed to fetch'), Object.assign(new Error('refused'), { status: 429 })]) {
     rtl.cleanup();

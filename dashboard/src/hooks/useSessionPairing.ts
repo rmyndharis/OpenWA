@@ -135,12 +135,20 @@ export function useSessionPairing({
       // The QR route answers only once the engine has produced a code (qr_ready); before that it 400s by design. The
       // status held here moves with a push or a list read, and a key that blocks events:read is pushed nothing, so
       // short of qr_ready the session is read itself, and its code fetched in the same poll once it has one. A status
-      // that moved reloads the list, which the card's own Show QR follows.
+      // that moved reloads the list, which the card's own Show QR follows. The modal closes only on what the page
+      // itself treats as final for it: a linked or failed session, or one with no engine to produce a code. One whose
+      // engine is still loaded through a drop (disconnected or action_required) keeps it, as the page's disconnect
+      // handler does, until the session waits for a scan again.
       if (currentSession?.status !== 'qr_ready') {
         const updated = await readSession();
         if (updated === undefined || !isCurrent()) return;
         visit.applied = request;
-        if (!stillStarting(updated)) {
+        if (
+          updated === null ||
+          updated.status === 'ready' ||
+          updated.status === 'failed' ||
+          updated.engineLoaded === false
+        ) {
           close();
           return;
         }
