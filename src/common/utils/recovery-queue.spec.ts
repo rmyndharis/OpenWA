@@ -154,6 +154,85 @@ describe('RecoveryQueue', () => {
     expect(queue.size).toBe(0);
   });
 
+  it('lands a change kept in a later lane past the copy that waits for it while failing, then the copy, in one pass', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    const answer = (): Promise<boolean> => (available ? Promise.resolve(true) : Promise.reject(down()));
+    // The copy of a message waits while a change of the message is kept, as the projector's copy step does.
+    const copy = () => (log.push('retry copy'), queue.get('change', 'm1') ? Promise.resolve(false) : answer());
+    queue.park('copy', record('copy', 'receive', { retry: copy }));
+    queue.park('m1', record('m1', 'change', { retry: () => (log.push('retry m1'), answer()) }));
+
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(log).toEqual(['retry copy', 'retry m1']);
+    available = true;
+    log.length = 0;
+    await jest.advanceTimersByTimeAsync(2000);
+
+    expect(log).toEqual(['retry copy', 'retry m1', 'retry copy']);
+    expect(queue.size).toBe(0);
+  });
+
+  it('ends a pass while failing at the first database failure, though a record behind it would settle', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    queue.park(
+      'down',
+      record('down', 'receive', {
+        retry: () => (log.push('retry down'), available ? Promise.resolve(true) : Promise.reject(down())),
+      }),
+    );
+    queue.park('ready', record('ready', 'change'));
+
+    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(2000);
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(log).toEqual(['retry down', 'retry down', 'retry down']);
+    available = true;
+    await jest.advanceTimersByTimeAsync(8000);
+
+    expect(log).toEqual(['retry down', 'retry down', 'retry down', 'retry down', 'retry ready']);
+  });
+
+  it.each([
+    ['the database answering', true, ['retry copy', 'retry row'], ['retry copy']],
+    [
+      'after a pass the database refused',
+      false,
+      ['retry copy', 'retry row'],
+      ['retry copy', 'retry row', 'retry copy'],
+    ],
+  ])(
+    'writes a record that waits for one kept behind it in its lane once that one lands, %s',
+    async (_label, answering, first, next) => {
+      const queue = new RecoveryQueue(options());
+      let available = answering;
+      // A copy kept before its row waits for the row, which sits behind it in the same lane.
+      queue.park(
+        'copy',
+        record('copy', 'receive', {
+          retry: () => (log.push('retry copy'), Promise.resolve(!queue.get('receive', 'row'))),
+        }),
+      );
+      queue.park(
+        'row',
+        record('row', 'receive', {
+          retry: () => (log.push('retry row'), available ? Promise.resolve(true) : Promise.reject(down())),
+        }),
+      );
+
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(log).toEqual(first);
+      available = true;
+      log.length = 0;
+      // The next pass comes after the first delay, or twice it after a refused one.
+      await jest.advanceTimersByTimeAsync(answering ? 1000 : 2000);
+
+      expect(log).toEqual(next);
+      expect(queue.size).toBe(0);
+    },
+  );
+
   it('counts an error of its own against one record, which is given up on after three, and settles the others', async () => {
     const queue = new RecoveryQueue(options());
     const refused = record('refused', 'change', { retry: () => Promise.reject(new Error('invalid byte sequence')) });
