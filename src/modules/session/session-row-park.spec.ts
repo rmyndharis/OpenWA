@@ -964,6 +964,18 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       return node;
     }
 
+    it('is written by that pass when the database answers by then, and nothing is left for the next start', async () => {
+      const node = boot();
+      const moves: SessionRowWrite['moves'] = [[SessionStatus.DISCONNECTED, SessionStatus.FAILED]];
+      node.lifecycle.rows.keep(id, { field: 'status', moves }, unavailable());
+
+      await node.queue.drain(5_000, ['session']);
+
+      expect((await rowOf()).status).toBe(SessionStatus.FAILED);
+      expect([...node.queue.records('session')]).toHaveLength(0);
+      expect(node.journal.has('session', `${id}:status`)).toBe(false);
+    });
+
     it('composes with a write of its column refused after that pass, as a kept write does', async () => {
       const node = await leftForNextStart(SessionStatus.INITIALIZING);
       const moves: SessionRowWrite['moves'] = [[SessionStatus.INITIALIZING, SessionStatus.FAILED]];

@@ -811,7 +811,8 @@ describe('RecoveryQueue with a journal', () => {
     const queue = new RecoveryQueue(options({ maxBytes: 3 }));
     queue.register('change', codec('change'));
     queue.register('dispatch', codec('dispatch'));
-    queue.park('a', kept('a', 'change', { retry: () => (log.push('retry a'), Promise.reject(down())) }));
+    const a = kept('a', 'change', { retry: () => (log.push('retry a'), Promise.reject(down())) });
+    queue.park('a', a);
     await queue.drain(1000, ['change']);
     // More of the lane is kept after its pass than its count cap allows.
     for (const name of ['b', 'c', 'd']) queue.park(name, kept(name));
@@ -820,6 +821,11 @@ describe('RecoveryQueue with a journal', () => {
       queue.park(name, kept(name, 'dispatch', { retry: () => Promise.resolve(false) }));
     }
     await queue.flush();
+    // What the pass left changes, and is measured again, with its lane over the count cap and the budget spent.
+    a.held = 'a changed';
+    queue.remeasure('change', 'a');
+    // A second shutdown pass of the lane tries nothing again.
+    await queue.drain(1000, ['change']);
     expect(log).toEqual(['retry a']);
     // Long past the age cap, a pass gives up the events, and keeps what the shutdown pass left.
     now += 120_000;
@@ -827,6 +833,7 @@ describe('RecoveryQueue with a journal', () => {
 
     expect(log).toEqual(['retry a', 'lost e1 age', 'lost e2 age', 'lost e3 age']);
     expect(['a', 'b', 'c', 'd'].map(key => journal.has('change', key))).toEqual([true, true, true, true]);
+    expect(new Map(restart().take('change')).get('a')).toEqual({ name: 'a', held: 'a changed', since: a.since });
   });
 
   it('loses what is kept after the shutdown pass when the journal cannot take it', async () => {

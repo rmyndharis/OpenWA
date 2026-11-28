@@ -180,6 +180,8 @@ export class RecoveryQueue {
   // Lanes whose shutdown pass ran: nothing in them is tried again in this process. What the journal holds of them stays
   // in them for the next start, read as kept and written again by a compaction, but counted against no bound.
   private readonly stopped = new Set<RecoveryLane>();
+  // Of those, the lanes whose shutdown pass is over (it ended, or its budget did): see isDrained.
+  private readonly drained = new Set<RecoveryLane>();
   private readonly codecs: Partial<Record<RecoveryLane, RecoveryCodec>> = {};
   // Lanes the journal restores records to whose owner has not registered yet: no pass runs until none is left, so the
   // outbox steps of restored changes come before any restored dispatch goes out.
@@ -324,6 +326,7 @@ export class RecoveryQueue {
       ]);
       clearTimeout(timer);
     }
+    for (const lane of fresh) this.drained.add(lane);
     let kept = 0;
     for (const [key, record] of this.entries(fresh)) {
       if (this.options.journal?.has(record.lane, key) === true) {
@@ -338,9 +341,12 @@ export class RecoveryQueue {
     this.schedule();
   }
 
-  /** Whether the lane's shutdown pass ran: nothing in it is tried again in this process. */
-  isStopped(lane: RecoveryLane): boolean {
-    return this.stopped.has(lane);
+  /**
+   * Whether the lane's shutdown pass is over: what it left is the next start's, and an owner that lands its records
+   * itself (SessionRows.landKept) tries none of them again in this process. False while that pass runs.
+   */
+  isDrained(lane: RecoveryLane): boolean {
+    return this.drained.has(lane);
   }
 
   /** Run a pass now (tests, and the recovery of a database that answers again). */
