@@ -178,6 +178,8 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
   });
 
   afterEach(async () => {
+    // What a test leaves kept would be retried on its timer during a later test, against that test's clock and spies.
+    projector.forgetSession(sessionId);
     outage = 'off';
     await delivery.onModuleDestroy();
     await reconciler.onModuleDestroy();
