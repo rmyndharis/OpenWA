@@ -148,6 +148,8 @@ interface HookDispatchOptions {
   // their bounds. onQueued is called once it has joined them, whether it waited or not.
   waitForRoom?: boolean;
   onQueued?: () => void;
+  // The first of a burst that waits for room (a chat clear's first deletion): the plugin's budget to move starts anew.
+  startsBurst?: boolean;
 }
 
 interface ActiveCapEntry {
@@ -387,7 +389,10 @@ export class PluginWorkerHost {
     const waiting = this.pacedWaiting.get(pacedTally(options.event, options.waitForRoom));
     if (!waiting) return this.dispatchHookNow(options);
     // The waiting closures keep `queued` and the serialized copy, never the emitter's object or a config built for it.
-    const { data: fired, config, waitForRoom, onQueued, ...queued } = options;
+    const { data: fired, config, waitForRoom, onQueued, startsBurst, ...queued } = options;
+    // A clear's first deletion begins a stretch of paced work: each clear gets a budget to see a result, whatever waits
+    // before it.
+    if (startsBurst) this.pacedBusySince = Date.now();
     if (!waitForRoom && waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
       return Promise.resolve({ continue: true, error: `hook dispatch refused: ${pacedFull(waiting, 0)}` });
     }
@@ -402,12 +407,8 @@ export class PluginWorkerHost {
     }
     const bytes = payload.length;
     const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
-      // A stretch of paced work begins with one handed over while no paced dispatch runs or waits, and with a clear's
-      // deletion joining its tally while none waits there, so a clear always gets a budget to see a result.
-      if (
-        (waitForRoom && waiting.count === 0) ||
-        (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(other => other.count === 0))
-      ) {
+      // Handed over while no paced dispatch runs or waits: a stretch of paced work begins with this one.
+      if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(other => other.count === 0)) {
         this.pacedBusySince = Date.now();
       }
       waiting.count++;
@@ -468,8 +469,8 @@ export class PluginWorkerHost {
   /**
    * When the plugin last moved: the later of a paced dispatch's result coming back from the worker, on time or late,
    * and the start of the host's current stretch of paced work, so a plugin idle before it gets its first budget, as
-   * does a clear whose deletions find none of an earlier one waiting. A turn that starts because a late claim was given
-   * back, or at the ceiling, moves nothing: no result came back.
+   * does each clear from its first deletion (startsBurst). A turn that starts because a late claim was given back, or
+   * at the ceiling, moves nothing: no result came back.
    */
   private pacedMovedAt(): number {
     return Math.max(this.pacedResultAt, this.pacedBusySince);

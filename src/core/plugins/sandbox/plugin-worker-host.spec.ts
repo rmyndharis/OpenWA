@@ -636,8 +636,11 @@ describe('PluginWorkerHost', () => {
     const mediaRow = (id: string, data: string) => row(id, { metadata: { media: { mimetype: 'image/jpeg', data } } });
     const paced = (host: PluginWorkerHost, event: string, data: unknown, timeoutMs = 60_000) =>
       host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', timeoutMs });
-    /** A deletion whose emitter waits for room (the chat purge), and the call reporting it joined the waiting ones. */
-    const purge = (host: PluginWorkerHost, data: unknown, timeoutMs = 60_000) => {
+    /**
+     * A deletion whose emitter waits for room (the chat purge), marked as a clear's first when `startsBurst`, and the
+     * call reporting it joined the waiting ones.
+     */
+    const purge = (host: PluginWorkerHost, data: unknown, timeoutMs = 60_000, startsBurst = false) => {
       let joined!: () => void;
       const queued = new Promise<void>(resolve => (joined = resolve));
       const onQueued = jest.fn(() => joined());
@@ -649,6 +652,7 @@ describe('PluginWorkerHost', () => {
         timeoutMs,
         waitForRoom: true,
         onQueued,
+        ...(startsBurst ? { startsBurst } : {}),
       });
       return { result, onQueued, queued };
     };
@@ -1461,6 +1465,39 @@ describe('PluginWorkerHost', () => {
         await host.terminate();
         sent.answerAll();
         await Promise.all([...stored, ...purged, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("gives a clear's first deletion its own budget, though the plugin returned nothing for longer", async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Ten seconds with nothing returned: a deletion of the same clear is refused at once.
+        jest.advanceTimersByTime(10_000);
+        const later = purge(host, row('later'), 5000);
+        await expect(stillWaiting(later.result)).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+
+        // The first deletion of a new clear waits its 5 s for a result, whatever already waits, and only then goes.
+        const opening = purge(host, row('opening'), 5000, true);
+        await expect(stillWaiting(opening.result)).resolves.toBe('waiting');
+        jest.advanceTimersByTime(5000);
+        await expect(opening.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(removed);
       } finally {
         jest.useRealTimers();
       }

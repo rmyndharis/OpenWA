@@ -9910,6 +9910,9 @@ describe('SessionService', () => {
       expect(messageRepository.delete).toHaveBeenCalledTimes(2);
       await emitted();
       expect(deletedHooks()).toHaveLength(503);
+      // One clear, whatever its batches: only its first deletion opens a burst.
+      const opening = deletedHooks().filter(([, , options]) => (options as { startsBurst?: boolean }).startsBurst);
+      expect(opening.map(([, data]) => (data as { message: { id: string } }).message.id)).toEqual(['row-0']);
     });
 
     it('answers before the message:deleted of the removed rows settle, and fires them one at a time in order', async () => {
@@ -9929,11 +9932,17 @@ describe('SessionService', () => {
       deleted.release(2);
       await chain;
 
+      // The first deletion of the clear is marked as such, so each plugin gets its budget anew from it.
       expect(deletedHooks()).toEqual(
-        rows(3).map(message => [
+        rows(3).map((message, i) => [
           'message:deleted',
           { sessionId: 'sess-uuid-1', message },
-          { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true },
+          {
+            sessionId: 'sess-uuid-1',
+            source: 'SessionService',
+            waitForRoom: true,
+            ...(i === 0 ? { startsBurst: true } : {}),
+          },
         ]),
       );
       // Drained, the chain is gone.

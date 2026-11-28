@@ -440,6 +440,31 @@ describe('PluginLoaderService — sandbox hook error surfacing', () => {
     },
   );
 
+  it("hands the worker host a clear's first deletion marked as such, and the others not", async () => {
+    const loader = makeLoader();
+    await setupShim(loader, 'message:deleted');
+    const hookManager = (loader as unknown as { hookManager: HookManager }).hookManager;
+    const deleted = (id: string) => ({ sessionId: 's1', message: { id } });
+
+    await hookManager.execute('message:deleted', deleted('first'), {
+      sessionId: 's1',
+      source: 'SessionService',
+      waitForRoom: true,
+      startsBurst: true,
+    });
+    await hookManager.execute('message:deleted', deleted('next'), {
+      sessionId: 's1',
+      source: 'SessionService',
+      waitForRoom: true,
+    });
+
+    const calls = loader.hosts[0].dispatchHook.mock.calls as Array<[{ waitForRoom?: boolean; startsBurst?: boolean }]>;
+    expect(calls.map(([options]) => [options.waitForRoom, options.startsBurst])).toEqual([
+      [true, true],
+      [true, undefined],
+    ]);
+  });
+
   it('does not log or record anything when the worker reports no error', async () => {
     const loader = makeLoader();
     const handler = await setupShim(loader, 'message:sent');

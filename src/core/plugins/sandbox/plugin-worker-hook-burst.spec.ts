@@ -1,6 +1,6 @@
 import * as path from 'path';
 import { DataSource, Repository } from 'typeorm';
-import { HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
+import { HOOK_STARTS_BURST_SYMBOL, HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
 import type { HookContext, HookEvent } from '../../hooks/hook.interfaces';
 import { PluginWorkerHost, SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_PACED_HOOK_LANES } from './plugin-worker-host';
 import { SANDBOX_MAX_INFLIGHT_CAPS } from './protocol';
@@ -115,8 +115,10 @@ describe('a sandboxed plugin mirroring every stored and removed message through 
     // host has queued the event or refused it, never waiting for the handler; only a purge's deletion waits for room.
     for (const event of ['message:persisted', 'message:deleted'] as HookEvent[]) {
       hooks.register('index', event, async hookCtx => {
-        const waitForRoom =
-          (hookCtx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean })[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+        const marks = hookCtx as HookContext & {
+          [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean;
+          [HOOK_STARTS_BURST_SYMBOL]?: boolean;
+        };
         let onQueued!: () => void;
         const queued = new Promise<void>(resolve => (onQueued = resolve));
         const dispatch = host.dispatchHook({
@@ -127,7 +129,8 @@ describe('a sandboxed plugin mirroring every stored and removed message through 
           inFlight: hooks.currentInFlight(),
           // Generous, so a stalled machine cannot turn a wait into a refusal (plugin-worker-host.spec.ts pins the cap).
           timeoutMs: 600_000,
-          waitForRoom,
+          waitForRoom: marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true,
+          startsBurst: marks[HOOK_STARTS_BURST_SYMBOL] === true,
           onQueued,
         });
         dispatches.push(dispatch);

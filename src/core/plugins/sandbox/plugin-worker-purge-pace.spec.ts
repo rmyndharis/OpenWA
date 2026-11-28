@@ -1,4 +1,4 @@
-import { HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
+import { HOOK_STARTS_BURST_SYMBOL, HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
 import type { HookContext } from '../../hooks/hook.interfaces';
 import {
   PluginWorkerHost,
@@ -69,8 +69,9 @@ function subscribe(hooks: HookManager, pluginId: string, channel: IndexChannel, 
   const dispatches: Array<Promise<DispatchResult>> = [];
   const refusals: string[] = [];
   hooks.register(pluginId, 'message:deleted', async ctx => {
-    const waitForRoom =
-      (ctx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean })[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+    const marks = ctx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean; [HOOK_STARTS_BURST_SYMBOL]?: boolean };
+    const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+    const startsBurst = marks[HOOK_STARTS_BURST_SYMBOL] === true;
     let onQueued: (() => void) | undefined;
     const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
     const dispatched = host.dispatchHook({
@@ -79,6 +80,7 @@ function subscribe(hooks: HookManager, pluginId: string, channel: IndexChannel, 
       sessionId: ctx.sessionId,
       source: ctx.source,
       ...(waitForRoom ? { waitForRoom, onQueued } : {}),
+      ...(startsBurst ? { startsBurst } : {}),
       timeoutMs: 5_000, // SANDBOX_HOOK_TIMEOUT_MS
     });
     dispatches.push(dispatched);
@@ -96,19 +98,25 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 const FULL = SANDBOX_PACED_HOOK_LANES + SANDBOX_MAX_QUEUED_HOOKS;
 const ROWS = FULL + 200;
 
-/** The removal of a cleared chat of `count` rows, through SessionService's own chain; settles once it is drained. */
+/**
+ * The removal of a cleared chat of `count` rows, through SessionService's own chain, as one clear (its first deletion
+ * marked); settles once it is drained.
+ */
 function purge(hooks: HookManager, count = ROWS): Promise<void> {
   const service = Object.assign(Object.create(SessionService.prototype) as SessionService, {
     hookManager: hooks,
     purgeEmissions: new Map(),
-  }) as unknown as { emitPurged(sessionId: string, rows: unknown[]): void; purgeEmissions: Map<string, Promise<void>> };
+  }) as unknown as {
+    emitPurged(sessionId: string, rows: unknown[], startsClear: boolean): void;
+    purgeEmissions: Map<string, Promise<void>>;
+  };
   const rows = Array.from({ length: count }, (_, i) => ({
     id: `row-${i}`,
     waMessageId: `wa-${i}`,
     chatId: '628111@c.us',
     sessionId: 's1',
   }));
-  service.emitPurged('s1', rows);
+  service.emitPurged('s1', rows, true);
   return service.purgeEmissions.get('s1')!;
 }
 
@@ -256,7 +264,7 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     await index.host.terminate();
   });
 
-  it('beside a wedged plugin kept turning by hooks it never answers, a later clear reaches a healthy index at once', async () => {
+  it('beside a wedged plugin kept turning by hooks it never answers, a later clear waits once, then reaches a healthy index', async () => {
     const hooks = new HookManager();
     const a = new IndexChannel(0);
     const b = new IndexChannel('never');
@@ -289,13 +297,17 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
       await jest.advanceTimersByTimeAsync(1_000);
     }
 
-    // A later clear: the wedged plugin has returned nothing all along, so each of its rows is refused at once.
+    // A later clear gives the wedged plugin its 5 s to return something, which it does not: one wait, then each of its
+    // rows is refused at once.
     const before = a.hooks;
     const second = purge(hooks, 300);
+    await flush();
+    expect(a.hooks - before).toBeLessThan(300);
     for (let s = 0; s < 5; s++) {
       inbound();
       await jest.advanceTimersByTimeAsync(1_000);
     }
+    await flush();
     expect(a.hooks - before).toBe(300);
     await second;
     await wedged.host.terminate();
@@ -342,17 +354,17 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     await mostly.host.terminate();
   });
 
-  it('a later clear into a wedged plugin whose waiting deletions all went out waits once, then skips it', async () => {
+  it('a later clear into a wedged plugin waits once for it, then skips it', async () => {
     const hooks = new HookManager();
     const a = new IndexChannel(0);
     const b = new IndexChannel('never');
     subscribe(hooks, 'index-a', a);
     const wedged = subscribe(hooks, 'wedged-b', b, 30_000);
-    // A first clear of one row: its deletion takes a place at once, nothing waits behind it, and it never returns.
+    // A first clear of one row: its deletion takes a place at once and never returns.
     await purge(hooks, 1);
     await jest.advanceTimersByTimeAsync(10_000);
 
-    // A later clear: its first deletion joins the empty waiting ones, which gives the clear its 5 s to see a result.
+    // A later clear: its first deletion gives the clear its 5 s to see a result.
     const chain = purge(hooks);
     await a.received(FULL + 1);
     await flush();
@@ -365,5 +377,29 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(refusals[0]).toMatch(/after waiting 5000ms$/);
     expect(refusals.slice(1).every(error => error.endsWith('and the plugin returned nothing in 5000ms'))).toBe(true);
     await wedged.host.terminate();
+  });
+
+  it('a clear while an earlier one still waits behind a handler left open gets its own 5 s, refusing none', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200, 'stuck');
+    subscribe(hooks, 'index-a', a);
+    const mostly = subscribe(hooks, 'mostly-b', b, 30_000);
+    // One stored row whose handler never returns holds its place; an earlier clear's deletions in that place wait
+    // behind it while the other places finish theirs, and then nothing comes back for well over 5 s.
+    store(mostly.host, 'stuck');
+    await flush();
+    await purge(hooks, 1_000);
+    await jest.advanceTimersByTimeAsync(20_000);
+    let drained = false;
+    const chain = purge(hooks).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(1_000 + ROWS);
+    expect(mostly.refusals).toEqual([]);
+    await mostly.host.terminate();
   });
 });

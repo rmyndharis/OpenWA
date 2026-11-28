@@ -138,11 +138,11 @@ Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messa
 (`POST /api/sessions/:sessionId/chats/delete`) also emits `message:deleted` for every stored row it removes, so
 the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
 follow one at a time, each waiting for room among a sandboxed plugin's waiting deletions, so they reach every
-sandboxed subscriber at the pace of the slowest one that keeps up. A plugin whose `message:persisted` and
-`message:deleted` handlers return nothing for 5 s (the hook budget) is skipped: the deletions that come meanwhile are
-refused for it at once, and the others go on at their own pace until one of its handlers returns again. A clear gives
-each plugin those 5 s from its start, unless deletions of an earlier clear still wait for that plugin, so a plugin
-whose every handler runs past that budget is skipped at the start of a clear.
+sandboxed subscriber at the pace of the slowest one that keeps up. Each clear gives a plugin 5 s (the hook budget)
+from its first deletion to return something; one whose `message:persisted` and `message:deleted` handlers return
+nothing for 5 s is skipped for the rest of that clear, the deletions that come meanwhile refused for it at once while
+the others go on at their own pace, until one of its handlers returns again. So a plugin whose every handler runs past
+that budget is skipped at the start of a clear.
 Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. So does a restart while a cleared chat's deletions are still being delivered, for those not yet delivered.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on

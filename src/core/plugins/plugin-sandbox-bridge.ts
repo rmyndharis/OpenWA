@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import {
   HOOK_FAIL_CLOSED_SYMBOL,
+  HOOK_STARTS_BURST_SYMBOL,
   HOOK_WAIT_FOR_ROOM_SYMBOL,
   HookContext,
   HookEvent,
@@ -581,8 +582,11 @@ export class PluginSandboxBridge {
             }
           }
           let timedOut = false;
-          const waitForRoom =
-            (hookCtx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean })[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+          const marks = hookCtx as HookContext & {
+            [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean;
+            [HOOK_STARTS_BURST_SYMBOL]?: boolean;
+          };
+          const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
           let onQueued: (() => void) | undefined;
           const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
           const dispatched = liveHost
@@ -592,6 +596,7 @@ export class PluginSandboxBridge {
               sessionId: hookCtx.sessionId,
               source: hookCtx.source,
               ...(waitForRoom ? { waitForRoom, onQueued } : {}),
+              ...(marks[HOOK_STARTS_BURST_SYMBOL] === true ? { startsBurst: true } : {}),
               // The host resolves the per-session slice (real secrets; the worker is the plugin's
               // trusted execution context) and ships it; the worker exposes it as ctx.config.
               config: resolvePluginConfig(

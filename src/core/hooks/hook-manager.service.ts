@@ -26,6 +26,9 @@ export const HOOK_FAIL_CLOSED_SYMBOL: unique symbol = Symbol('openwa.hookFailClo
  */
 export const HOOK_WAIT_FOR_ROOM_SYMBOL: unique symbol = Symbol('openwa.hookWaitForRoom');
 
+/** Attached the same way, carrying {@link HookExecuteOptions.startsBurst} to the sandbox bridge. */
+export const HOOK_STARTS_BURST_SYMBOL: unique symbol = Symbol('openwa.hookStartsBurst');
+
 /**
  * Thrown when fail-closed hook execution is active and a plugin handler throws, reports an error,
  * or returns a payload rejected by `options.accept`.
@@ -185,6 +188,11 @@ export interface HookExecuteOptions<T> {
    * Only for an emitter that awaits each call before the next (the chat purge): the wait holds the chain.
    */
   waitForRoom?: boolean;
+  /**
+   * With `waitForRoom`: this call is the first of a new burst (a chat clear's first deletion), so each sandboxed plugin
+   * gets its hook budget anew from it to return something before it is skipped for the rest of the burst.
+   */
+  startsBurst?: boolean;
 }
 
 @Injectable()
@@ -573,6 +581,7 @@ export class HookManager {
       writable: false,
     });
     Object.defineProperty(ctx, HOOK_WAIT_FOR_ROOM_SYMBOL, { value: options.waitForRoom === true });
+    Object.defineProperty(ctx, HOOK_STARTS_BURST_SYMBOL, { value: options.startsBurst === true });
 
     for (const registration of registrations) {
       let shouldContinue: boolean;
