@@ -1391,8 +1391,10 @@ export class MessageSendService {
   /**
    * One more try of a kept SENT write: true once nothing is left of it, and throws while the database refuses it. The
    * update of a single send runs as it did, the echo row's id met included; a row another node's reaper failed
-   * meanwhile is marked SENT without the payload it dropped. A bulk item is inserted again, unless its session is gone,
-   * stamped with the time it was kept (`since`), as its first try would have been, not the time the database answered.
+   * meanwhile is marked SENT without the payload it dropped. A row in any other state took the write already (its
+   * commit came before its error), and a receipt may have taken it past SENT since: it is left as it is, and announced.
+   * A bulk item is inserted again, unless its session is gone, stamped with the time it was kept (`since`), as its first
+   * try would have been, not the time the database answered.
    */
   async rerunSentWrite(write: SentWrite, since: number): Promise<boolean> {
     if (write.kind === 'insert') {
@@ -1406,9 +1408,12 @@ export class MessageSendService {
     const sent = sentPatch(changed, result, engineRef);
     try {
       let updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.PENDING }, sent);
-      if (!updated.affected) updated = await this.messageRepository.update({ id: rowId, sessionId }, sent);
-      const row = updated.affected ? await this.messageRepository.findOne({ where: { id: rowId } }) : null;
-      if (row) this.emitPersisted(sessionId, row);
+      if (!updated.affected) {
+        updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.FAILED }, sent);
+      }
+      const row = await this.messageRepository.findOne({ where: { id: rowId } });
+      // The try that landed the write announced nothing; an echo's twin was announced when it was kept (keepAsEchoTwin).
+      if (row && (updated.affected || !row.echoOf)) this.emitPersisted(sessionId, row);
       return true;
     } catch (error) {
       if (!result.id || !isUniqueViolation(error)) throw error;
