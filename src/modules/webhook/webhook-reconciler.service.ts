@@ -204,7 +204,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           // The subscription is gone, switched off or no longer lists this event; replaying it would
           // deliver an event the operator has already unsubscribed from. Same test as the queue
           // processor applies before every attempt.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed');
+          await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
           stats.skipped++;
           continue;
         }
@@ -216,7 +216,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           // A worker settled this job and its outbox row was left behind (a worker that never closes the
           // outbox, or a close that failed). It is not stranded: a replay would POST an event the receiver
           // already has, up to the budget, and then record a failure for a delivery that succeeded.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched');
+          await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
           stats.skipped++;
           continue;
         }
@@ -226,7 +226,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
             where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: MoreThan(0) },
           });
           if (terminalFailure) {
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed');
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
             stats.skipped++;
             continue;
           }
@@ -235,7 +235,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           // A database fault may have prevented every terminal failure write. Keep the outbox
           // payload until this handoff succeeds, without sending beyond the replay budget.
           if (await this.delivery.recordReplayExhaustion(row, webhook.url)) {
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed');
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
           }
           stats.failed++;
           continue;
@@ -270,7 +270,8 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           }
           // Enqueued rows retain their copy until the worker settles them, and redeliver has already
           // retired a delivered one. A deliberate cancellation retires here.
-          if (outcome === 'cancelled') await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched');
+          if (outcome === 'cancelled')
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
           stats.replayed++;
         } catch (error) {
           // A replay cut short in its retry backoff by shutdown was interrupted, not failed. Any other

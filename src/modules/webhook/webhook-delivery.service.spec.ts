@@ -351,7 +351,12 @@ describe('WebhookDeliveryService', () => {
       expect(outboxService.open.mock.invocationCallOrder[0]).toBeLessThan(mockFetch.mock.invocationCallOrder[0]);
 
       // Retired once a durable owner has it, so the reconciler never replays a delivered event.
-      expect(outboxService.close).toHaveBeenCalledWith(webhook.id, opened.idempotencyKey, 'dispatched');
+      expect(outboxService.close).toHaveBeenCalledWith(
+        webhook.id,
+        opened.idempotencyKey,
+        'dispatched',
+        'message.received',
+      );
     });
 
     it('should dispatch to webhooks matching the event', async () => {
@@ -489,7 +494,12 @@ describe('WebhookDeliveryService', () => {
       expect(mockFetch).toHaveBeenCalledTimes(1);
       // The shed delivery was rejected before its POST, so only the delivered one is retired: wh-b's
       // row stays pending and the reconciler is what still gets that event to the receiver.
-      expect(outboxService.close).toHaveBeenCalledWith('wh-a', expect.stringMatching(/_wh-a$/), 'dispatched');
+      expect(outboxService.close).toHaveBeenCalledWith(
+        'wh-a',
+        expect.stringMatching(/_wh-a$/),
+        'dispatched',
+        'message.received',
+      );
       expect((outboxService.close.mock.calls as string[][]).map(c => c[0])).toEqual(['wh-a']);
       // Both keys, the shed one included, are released: the reconciler only replays a pending row
       // once no dispatch on this node still owns it, so a leaked key would strand wh-b for good.
@@ -1115,7 +1125,7 @@ describe('WebhookDeliveryService', () => {
         service.redeliver(webhook, 'sess-1', 'message.received', 'stored-key-2', { from: 'x@c.us' }),
       ).resolves.toBe('delivered');
       // The reconciler leaves a delivered replay's outbox row to this close.
-      expect(outboxService.close).toHaveBeenCalledWith(webhook.id, 'stored-key-2', 'dispatched');
+      expect(outboxService.close).toHaveBeenCalledWith(webhook.id, 'stored-key-2', 'dispatched', 'message.received');
     });
 
     it('reports a plugin-cancelled dispatch as cancelled, recording no failure and sending nothing', async () => {
@@ -2377,11 +2387,13 @@ describe('WebhookDeliveryService', () => {
         queueService.onApplicationBootstrap();
         await jest.advanceTimersByTimeAsync(0);
         expect(forget).not.toHaveBeenCalled();
-        queued.mockReturnValue([{ webhookId: 'wh-1', idempotencyKey: 'k', deliveryId: 'd' }]);
+        queued.mockReturnValue([
+          { webhookId: 'wh-1', idempotencyKey: 'k', event: 'message.received', deliveryId: 'd' },
+        ]);
 
         await jest.advanceTimersByTimeAsync(10 * 60 * 1000);
 
-        expect(forget).toHaveBeenCalledWith('wh-1', 'k');
+        expect(forget).toHaveBeenCalledWith('wh-1', 'k', 'message.received');
         await queueService.onModuleDestroy();
         expect(jest.getTimerCount()).toBe(0);
       } finally {

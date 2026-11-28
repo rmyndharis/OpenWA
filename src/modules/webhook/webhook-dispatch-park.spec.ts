@@ -810,7 +810,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
       expect(received()).toEqual([]);
       // The delivery ended with its withdrawal: no copy is left behind for it.
-      expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+      expect(
+        outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+      ).toBeUndefined();
     });
 
     it('sends nothing more once an engine revoke took the message back', async () => {
@@ -862,7 +864,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         });
 
         expect(received().map(data => data.body)).toEqual(['first text']);
-        expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+        expect(
+          outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+        ).toBeUndefined();
       });
 
       it('sends the placeholder once a delete through the API took it back', async () => {
@@ -976,7 +980,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         expect(more).toEqual([]);
         expect(row).toMatchObject({ attempts: 2 });
         expect(row.payload).toBeFalsy();
-        expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+        expect(
+          outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+        ).toBeUndefined();
       });
 
       it('stops it and records it as failed with its data for a redrive when no change came', async () => {
@@ -1022,7 +1028,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
           expect(row).toMatchObject({ attempts: 1 });
           if (hours) expect(row.payload).toMatchObject({ id: 'U-1', body: 'first text' });
           else expect(row.payload).toBeFalsy();
-          expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+          expect(
+            outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+          ).toBeUndefined();
         },
       );
 

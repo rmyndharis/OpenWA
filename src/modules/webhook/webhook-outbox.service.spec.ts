@@ -53,13 +53,13 @@ describe('WebhookOutboxService', () => {
     await expect(service.open(base)).resolves.toBeUndefined();
 
     repo.update.mockRejectedValue(new Error('disk full'));
-    await expect(service.close('wh-1', 'key_wh-1', 'dispatched')).resolves.toBeUndefined();
+    await expect(service.close('wh-1', 'key_wh-1', 'dispatched', 'message.received')).resolves.toBeUndefined();
     // A failed count must not block the replay: the write is best-effort like the rest.
     await expect(service.countAttempt('row-1', 0)).resolves.toBe(true);
   });
 
   it('retires the payload when recording an outcome, so a settled row stops carrying a message body', async () => {
-    await service.close('wh-1', 'key_wh-1', 'dispatched');
+    await service.close('wh-1', 'key_wh-1', 'dispatched', 'message.received');
 
     expect(repo.update).toHaveBeenCalledWith(
       { webhookId: 'wh-1', idempotencyKey: 'key_wh-1' },
@@ -472,8 +472,11 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
     const rows = Array.from({ length: 200 }, (_, i) => row(i, { media: { data: 'x'.repeat(MiB) + i } }));
     service.holdUnwritten(rows);
 
-    const held = rows.filter(r => service.unwrittenCopy(r.webhookId, r.idempotencyKey));
-    const bytes = held.reduce((sum, r) => sum + JSON.stringify(service.unwrittenCopy('w', r.idempotencyKey)).length, 0);
+    const held = rows.filter(r => service.unwrittenCopy(r.webhookId, r.idempotencyKey, r.event));
+    const bytes = held.reduce(
+      (sum, r) => sum + JSON.stringify(service.unwrittenCopy('w', r.idempotencyKey, r.event)).length,
+      0,
+    );
     expect(bytes).toBeLessThanOrEqual(64 * MiB);
     expect(held.at(-1)).toBe(rows.at(-1));
     expect(held[0]).not.toBe(rows[0]);
@@ -485,8 +488,8 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
   it('let the content of the oldest go past 10,000, keeping what names its message, each a logged loss', async () => {
     service.holdUnwritten(Array.from({ length: 10_001 }, (_, i) => row(i)));
 
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
-    expect(service.unwrittenCopy('w', 'msg_s_1_w')).toMatchObject({ body: 'hi' });
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
+    expect(service.unwrittenCopy('w', 'msg_s_1_w', 'message.received')).toMatchObject({ body: 'hi' });
     expect(losses(warn)).toEqual([expect.objectContaining({ reason: 'count', idempotencyKey: 'msg_s_0_w' })]);
     // A revoke still reaches it.
     await service.changeUnwrittenForMessage('s', '0', { kind: 'close' });
@@ -506,10 +509,10 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
     // A dropped copy keeps only a mark of its message: its delivery is stopped with its own data for the failure row,
     // and with none once a revoke came after.
     await expect(service.currentMessagePayload('w', 'msg_s_0_w', 'message.received')).resolves.toBe('lost');
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
     await service.changeUnwrittenForMessage('s', '0', { kind: 'close' });
     await expect(service.currentMessagePayload('w', 'msg_s_0_w', 'message.received')).resolves.toBe('lost');
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
     // The mark holds no bytes of the bound: the copies that let their content go still fill it.
     service.holdUnwritten([row(200, { chatId: `${'x'.repeat(MiB)}200` })]);
     const after = losses(warn).map(({ reason, idempotencyKey }) => [reason, idempotencyKey]);
@@ -563,7 +566,7 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
       pressure();
       service.holdUnwritten(Array.from({ length: 10_001 }, (_, i) => row(i + 100)));
 
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
       await expect(service.currentMessagePayload('w', 'msg_s_0_w', 'message.received')).resolves.toBeNull();
     });
 
@@ -575,7 +578,7 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
       pressure();
       service.holdUnwritten(Array.from({ length: 10_001 }, (_, i) => row(i + 100)));
 
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toMatchObject(kept);
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toMatchObject(kept);
       expect(losses(warn).filter(({ idempotencyKey }) => idempotencyKey === 'msg_s_0_w')).toEqual([]);
     });
 
@@ -591,7 +594,7 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
       await changed({ kind: 'redact' });
       await rewrittenPast64MiB();
 
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
       await expect(service.currentMessagePayload('w', 'msg_s_0_w', 'message.received')).resolves.toBeNull();
       expect(losses(warn).filter(({ idempotencyKey }) => idempotencyKey === 'msg_s_0_w')).toEqual([
         expect.objectContaining({ reason: 'bytes' }),
@@ -602,13 +605,13 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
       await changed({ kind: 'rewrite', body: 'edited text' });
       await rewrittenPast64MiB();
 
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
       expect(losses(warn).filter(({ idempotencyKey }) => idempotencyKey === 'msg_s_0_w')).toEqual([
         expect.objectContaining({ reason: 'rewrite' }),
       ]);
       // What names the message is kept: a revoke still reaches it.
       await service.changeUnwrittenForMessage('s', '0', { kind: 'close' });
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
     });
   });
 
@@ -616,7 +619,7 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
     const shed = () => {
       service.holdUnwritten([row(0, { body: 'secret' })]);
       service.holdUnwritten(Array.from({ length: 65 }, (_, i) => row(i + 1, { media: { data: 'x'.repeat(MiB) } })));
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
     };
 
     it('send what the delivery holds when no change reaches it', async () => {
@@ -639,7 +642,7 @@ describe('WebhookOutboxService copies of deliveries with no outbox row written',
 
       expect(judged).toEqual([{ id: '0', chatId: '628111@c.us', fromMe: false, author: '628222@c.us' }]);
       await expect(service.currentMessagePayload('w', 'msg_s_0_w', 'message.received')).resolves.toBeNull();
-      expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+      expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
     });
 
     it('log the lost rewrite of an edit that reaches it, and leave the delivery as it is', async () => {
@@ -669,7 +672,7 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
   });
   const queued = (...rows: Array<ReturnType<typeof row>>): void => {
     service.holdUnwritten(rows);
-    for (const r of rows) service.queuedUnwritten(r.webhookId, r.idempotencyKey, r.deliveryId);
+    for (const r of rows) service.queuedUnwritten(r.webhookId, r.idempotencyKey, r.deliveryId, r.event);
   };
   const restart = (): void => {
     journal.close();
@@ -694,17 +697,18 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
   it('journals a copy only once its delivery is queued, with what a change left of it by then', async () => {
     service.holdUnwritten([row(0), row(1)]);
     await service.changeUnwrittenForMessage('s', '0', { kind: 'redact' });
-    service.queuedUnwritten('w', 'msg_s_0_w', 'd0');
-    service.queuedUnwritten('w', 'never held', 'd9');
+    service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received');
+    service.queuedUnwritten('w', 'never held', 'd9', 'message.received');
 
     restart();
 
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toMatchObject({ type: 'revoked', body: '' });
-    expect(service.unwrittenCopy('w', 'msg_s_1_w')).toBeUndefined();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toMatchObject({ type: 'revoked', body: '' });
+    expect(service.unwrittenCopy('w', 'msg_s_1_w', 'message.received')).toBeUndefined();
     expect(service.queuedCopies()).toEqual([
       {
         webhookId: 'w',
         idempotencyKey: 'msg_s_0_w',
+        event: 'message.received',
         deliveryId: 'd0',
         change: expect.objectContaining({ type: 'revoked', body: '' }) as unknown,
       },
@@ -724,19 +728,19 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
 
     restart();
 
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toEqual(kept);
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toEqual(kept);
   });
 
   it('restores a copy whose content was let go as such, which a revoke still withdraws', async () => {
     queued(row(0));
     queued(...Array.from({ length: 65 }, (_, i) => row(i + 1, { media: { data: 'x'.repeat(MiB) } })));
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
 
     restart();
 
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeUndefined();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeUndefined();
     await service.changeUnwrittenForMessage('s', '0', { kind: 'close' });
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
   });
 
   it('restores a copy a bound dropped as a mark, which a revoke after it keeps off the failure row', async () => {
@@ -751,6 +755,7 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
     expect(service.queuedCopies()[0]).toEqual({
       webhookId: 'w',
       idempotencyKey: 'msg_s_0_w',
+      event: 'message.received',
       deliveryId: 'd0',
       lost: 'kept',
     });
@@ -758,7 +763,7 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
 
     restart();
 
-    expect(service.unwrittenCopy('w', 'msg_s_0_w')).toBeNull();
+    expect(service.unwrittenCopy('w', 'msg_s_0_w', 'message.received')).toBeNull();
     expect(service.queuedCopies()[0]).toMatchObject({ deliveryId: 'd0', lost: 'taken' });
   });
 
@@ -774,14 +779,14 @@ describe('WebhookOutboxService copies of queued deliveries, across a restart', (
 
   it('forgets a copy with its delivery, and lets go of one it cannot read back', () => {
     queued(row(0), row(1));
-    service.forgetUnwritten('w', 'msg_s_1_w');
+    service.forgetUnwritten('w', 'msg_s_1_w', 'message.received');
     journal.close();
     appendFileSync(journal.path, `${JSON.stringify({ l: 'copy', k: 'w\u0000bad', v: { s: 's' } })}\n`);
 
     restart();
 
     expect(service.queuedCopies().map(copy => copy.idempotencyKey)).toEqual(['msg_s_0_w']);
-    service.forgetUnwritten('w', 'msg_s_0_w');
+    service.forgetUnwritten('w', 'msg_s_0_w', 'message.received');
     expect(readFileSync(journal.path, 'utf8')).toBe('');
   });
 });
@@ -812,15 +817,15 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
 
   it('finds the jobs of a message, an edit event apart, a withdrawn copy included, and forgets one let go', async () => {
     service.holdUnwritten([row(0), row(1, 'message.edited'), row(2)]);
-    service.queuedUnwritten('w', 'msg_s_0_w', 'd0');
-    service.queuedUnwritten('w', 'edit_s_1_w', 'd1');
+    service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received');
+    service.queuedUnwritten('w', 'edit_s_1_w', 'd1', 'message.edited');
     await service.changeUnwrittenForMessage('s', 'M', { kind: 'close' });
 
     expect(service.queuedCopiesOf('s', 'M')).toEqual([
       ['d0', false],
       ['d1', true],
     ]);
-    service.forgetUnwritten('w', 'msg_s_0_w');
+    service.forgetUnwritten('w', 'msg_s_0_w', 'message.received');
     expect(service.queuedCopiesOf('s', 'M')).toEqual([['d1', true]]);
     expect(service.queuedCopiesOf('s', 'other')).toEqual([]);
   });
@@ -830,8 +835,11 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
     await service.changeUnwrittenForMessage('s', 'M', { kind: 'redact' });
     expect(changed).not.toHaveBeenCalled();
 
-    expect(service.queuedUnwritten('w', 'msg_s_0_w', 'd0')).toEqual({ sessionId: 's', messageId: 'M' });
-    expect(service.queuedUnwritten('w', 'nothing kept', 'd9')).toBeUndefined();
+    expect(service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received')).toEqual({
+      sessionId: 's',
+      messageId: 'M',
+    });
+    expect(service.queuedUnwritten('w', 'nothing kept', 'd9', 'message.received')).toBeUndefined();
 
     expect(changed).toHaveBeenCalledWith('d0', expect.objectContaining({ type: 'revoked', body: '' }));
     expect(service.queuedCopies()).toEqual([
@@ -852,8 +860,8 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
 
     it('tells the job it was dropped, then that a change of its message came after; an edit event takes no edit', async () => {
       service.holdUnwritten([row(0), row(1, 'message.edited')]);
-      service.queuedUnwritten('w', 'msg_s_0_w', 'd0');
-      service.queuedUnwritten('w', 'edit_s_1_w', 'd1');
+      service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received');
+      service.queuedUnwritten('w', 'edit_s_1_w', 'd1', 'message.edited');
       pressure();
 
       expect(changed.mock.calls).toEqual([
@@ -871,27 +879,27 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
       service.holdUnwritten([row(0)]);
       pressure();
 
-      service.queuedUnwritten('w', 'msg_s_0_w', 'd0');
+      service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received');
 
       expect(changed).toHaveBeenCalledWith('d0', null, 'kept');
     });
 
     it('lets the mark go with its delivery, unless a queued job still reads it', () => {
       service.holdUnwritten([row(0), row(2)]);
-      service.queuedUnwritten('w', 'msg_s_2_w', 'd2');
+      service.queuedUnwritten('w', 'msg_s_2_w', 'd2', 'message.received');
       pressure();
 
-      service.forgetUnqueued('w', 'msg_s_0_w');
-      service.forgetUnqueued('w', 'msg_s_2_w');
+      service.forgetUnqueued('w', 'msg_s_0_w', 'message.received');
+      service.forgetUnqueued('w', 'msg_s_2_w', 'message.received');
 
-      expect(service.hasUnwritten('w', 'msg_s_0_w')).toBe(false);
-      expect(service.hasUnwritten('w', 'msg_s_2_w')).toBe(true);
+      expect(service.hasUnwritten('w', 'msg_s_0_w', 'message.received')).toBe(false);
+      expect(service.hasUnwritten('w', 'msg_s_2_w', 'message.received')).toBe(true);
     });
   });
 
   it('tells the change a later change makes, and what a held message holds', async () => {
     service.holdUnwritten([row(0)]);
-    service.queuedUnwritten('w', 'msg_s_0_w', 'd0');
+    service.queuedUnwritten('w', 'msg_s_0_w', 'd0', 'message.received');
     expect(service.queuedCopies()).toEqual([expect.not.objectContaining({ change: expect.anything() as unknown })]);
 
     await service.changeUnwrittenForMessage('s', 'M', { kind: 'close' });

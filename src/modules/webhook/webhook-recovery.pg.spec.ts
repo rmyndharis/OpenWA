@@ -335,7 +335,7 @@ describePostgres('webhook and media recovery on PostgreSQL', () => {
     expect(await outbox.findStale(new Date(), 1)).toEqual([
       expect.objectContaining({ state: 'queued', payload: { body: 'retained' } }),
     ]);
-    await outbox.close(input.webhookId, 'key', 'dispatched');
+    await outbox.close(input.webhookId, 'key', 'dispatched', input.event);
     await outbox.markQueued(input.webhookId, 'key', 'late');
     expect(await repository.findOneByOrFail({ idempotencyKey: 'key' })).toMatchObject({
       state: 'dispatched',

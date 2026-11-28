@@ -227,7 +227,7 @@ export class WebhookProcessor extends WorkerHost {
           action: 'webhook_skipped_stale',
         });
         this.failingWebhooks.delete(webhookId);
-        await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+        await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
         return { statusCode: 0, success: false, error: 'webhook removed, disabled or unsubscribed', responseTime: 0 };
       }
       if (heldElsewhere) return await this.delayWithoutAttempt(job, token);
@@ -243,7 +243,7 @@ export class WebhookProcessor extends WorkerHost {
           },
         );
         // The job ends here: a copy kept for it in memory has nothing left to answer.
-        this.outbox.forgetUnwritten(webhookId, payload.idempotencyKey);
+        this.outbox.forgetUnwritten(webhookId, payload.idempotencyKey, payload.event);
         return { statusCode: 0, success: false, error: 'outbox row closed', responseTime: 0 };
       }
       // A change of the message kept on this node may still withdraw or rewrite this copy: the job waits for it. The
@@ -269,7 +269,7 @@ export class WebhookProcessor extends WorkerHost {
         if (rebuilt === 'unrecorded') return await this.delayWithoutAttempt(job, token);
         if (!rebuilt || rebuilt === 'cancelled') {
           // Cancelled by a plugin, or refused and recorded as undelivered: nothing more to send, as on dispatch.
-          await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+          await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
           return { statusCode: 0, success: false, error: 'not dispatched', responseTime: 0 };
         }
         ctx.payload = rebuilt.finalPayload;
@@ -286,7 +286,7 @@ export class WebhookProcessor extends WorkerHost {
 
       const { status, responseTime } = await this.postToReceiver(ctx, body, requestHeaders);
       this.failingWebhooks.delete(webhookId);
-      await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+      await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
       await this.recordSuccessfulDelivery(ctx, status, responseTime);
       return {
         statusCode: status,
@@ -453,7 +453,7 @@ export class WebhookProcessor extends WorkerHost {
         ...this.failurePayload(await this.replayCopy(job)),
       });
       if (recorded !== false) incrementWebhookDeliveryFailures();
-      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+      if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
     }
   }
 
@@ -501,14 +501,16 @@ export class WebhookProcessor extends WorkerHost {
       },
       { sessionId, source: 'WebhookProcessor' },
     );
-    await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+    await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
     return { statusCode: 0, success: false, error: LOST_COPY_ERROR, responseTime: 0 };
   }
 
   /** A change of the message came after the bound dropped the job's copy: its failure row keeps none of its data. */
   private lostCopyTaken(job: Job<WebhookJobData>): boolean {
     const { webhookId, payload, unwrittenLost } = job.data;
-    return unwrittenLost === 'taken' || this.outbox.unwrittenCopy(webhookId, payload.idempotencyKey) === null;
+    return (
+      unwrittenLost === 'taken' || this.outbox.unwrittenCopy(webhookId, payload.idempotencyKey, payload.event) === null
+    );
   }
 
   /**
@@ -620,7 +622,7 @@ export class WebhookProcessor extends WorkerHost {
       const current = await this.loadDeliverableWebhook(webhookId, event, sessionId);
       if (!current) {
         this.failingWebhooks.delete(webhookId);
-        await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+        await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
         return;
       }
       url = current.url;
@@ -666,6 +668,6 @@ export class WebhookProcessor extends WorkerHost {
       ...this.failurePayload(await this.replayCopy(job)),
     });
     if (recorded !== false) incrementWebhookDeliveryFailures();
-    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched');
+    if (recorded !== null) await this.outbox.close(webhookId, payload.idempotencyKey, 'dispatched', payload.event);
   }
 }

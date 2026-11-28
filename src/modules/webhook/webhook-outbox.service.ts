@@ -174,9 +174,13 @@ export type QueuedCopyListener = (
   lost?: 'kept' | 'taken',
 ) => void;
 
-const splitUnwrittenKey = (key: string): [string, string] => {
-  const at = key.indexOf('\u0000');
-  return [key.slice(0, at), key.slice(at + 1)];
+/** The key of a copy: its webhook, its delivery key and its event (Note-to-Self announces two events under one key). */
+const unwrittenKey = (webhookId: string, idempotencyKey: string, event: string): string =>
+  `${webhookId}\u0000${idempotencyKey}\u0000${event}`;
+
+const splitUnwrittenKey = (key: string): [string, string, string] => {
+  const [webhookId, idempotencyKey, event] = key.split('\u0000');
+  return [webhookId, idempotencyKey, event];
 };
 
 const copyBytes = (key: string, copy: UnwrittenCopy): number =>
@@ -246,7 +250,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   // The delivery key, less its webhook, of each message with a change kept on this node that touches its copies, and
   // whether a revoke is among them.
   private readonly heldMessages = new Map<string, MessageHold>();
-  // By webhook and key, the deliveries whose outbox rows could not be written: their copy, which a change of the
+  // By webhook, key and event, the deliveries whose outbox rows could not be written: their copy, which a change of the
   // message reaches as it reaches a row, read by their later attempts (direct or queued) and their failure record.
   private readonly unwritten = new Map<string, UnwrittenCopy>();
   // The keys of those copies, each in the order it came to its state: with content no change landed on, with content a
@@ -273,11 +277,14 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     this.boundUnwritten();
   }
 
-  private restoreCopy(key: string, value: unknown): boolean {
+  private restoreCopy(journaled: string, value: unknown): boolean {
     const v = value as Partial<JournaledCopy> | null;
     if (typeof v?.s !== 'string' || typeof v.e !== 'string' || typeof v.q !== 'string' || typeof v.d !== 'object') {
       return false;
     }
+    // Keyed by its event too: one an earlier build journaled under its webhook and key alone is journaled again.
+    const [webhookId, idempotencyKey] = splitUnwrittenKey(journaled);
+    const key = unwrittenKey(webhookId, idempotencyKey, v.e);
     const copy: UnwrittenCopy = {
       sessionId: v.s,
       event: v.e,
@@ -295,6 +302,10 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     this.unwrittenSet(copy)?.add(key);
     this.countUnwritten(copy, copy.bytes);
     this.indexQueued(copy, true);
+    if (key !== journaled) {
+      this.journal?.del('copy', journaled);
+      this.journalCopy(key, copy);
+    }
     return true;
   }
 
@@ -804,8 +815,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   /** Keep a copy of deliveries whose outbox rows could not be written, until they settle (see `unwritten`). */
   holdUnwritten(rows: readonly OutboxOpenRow[]): void {
     for (const row of rows) {
-      this.forgetUnwritten(row.webhookId, row.idempotencyKey);
-      const key = `${row.webhookId}\u0000${row.idempotencyKey}`;
+      this.forgetUnwritten(row.webhookId, row.idempotencyKey, row.event);
+      const key = unwrittenKey(row.webhookId, row.idempotencyKey, row.event);
       const copy: UnwrittenCopy = {
         sessionId: row.sessionId,
         event: row.event,
@@ -827,21 +838,21 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
    * kept for it or its content was let go (the delivery sends what it holds). A copy a bound dropped answers as one
    * whose content was let go, and null once a change of its message came after.
    */
-  unwrittenCopy(webhookId: string, idempotencyKey: string): Record<string, unknown> | null | undefined {
-    const copy = this.unwritten.get(`${webhookId}\u0000${idempotencyKey}`);
+  unwrittenCopy(webhookId: string, idempotencyKey: string, event: string): Record<string, unknown> | null | undefined {
+    const copy = this.unwritten.get(unwrittenKey(webhookId, idempotencyKey, event));
     if (copy?.lost) return copy.lost === 'taken' ? null : undefined;
     return copy?.shed && copy.data ? undefined : copy?.data;
   }
 
   /** Let a copy go once its delivery ended on this node, unless a queued job still reads it. */
-  forgetUnqueued(webhookId: string, idempotencyKey: string): void {
-    if (this.unwritten.get(`${webhookId}\u0000${idempotencyKey}`)?.queued === undefined) {
-      this.forgetUnwritten(webhookId, idempotencyKey);
+  forgetUnqueued(webhookId: string, idempotencyKey: string, event: string): void {
+    if (this.unwritten.get(unwrittenKey(webhookId, idempotencyKey, event))?.queued === undefined) {
+      this.forgetUnwritten(webhookId, idempotencyKey, event);
     }
   }
 
-  forgetUnwritten(webhookId: string, idempotencyKey: string): void {
-    const key = `${webhookId}\u0000${idempotencyKey}`;
+  forgetUnwritten(webhookId: string, idempotencyKey: string, event: string): void {
+    const key = unwrittenKey(webhookId, idempotencyKey, event);
     const copy = this.unwritten.get(key);
     if (!copy) return;
     this.unwrittenSet(copy)?.delete(key);
@@ -873,8 +884,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Whether this node keeps a copy for a delivery whose outbox row could not be written. */
-  hasUnwritten(webhookId: string, idempotencyKey: string): boolean {
-    return this.unwritten.has(`${webhookId}\u0000${idempotencyKey}`);
+  hasUnwritten(webhookId: string, idempotencyKey: string, event: string): boolean {
+    return this.unwritten.has(unwrittenKey(webhookId, idempotencyKey, event));
   }
 
   /**
@@ -885,8 +896,9 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     webhookId: string,
     idempotencyKey: string,
     deliveryId: string,
+    event: string,
   ): { sessionId: string; messageId?: string } | undefined {
-    const key = `${webhookId}\u0000${idempotencyKey}`;
+    const key = unwrittenKey(webhookId, idempotencyKey, event);
     const copy = this.unwritten.get(key);
     if (!copy) return undefined;
     copy.queued = deliveryId;
@@ -904,6 +916,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   queuedCopies(): Array<{
     webhookId: string;
     idempotencyKey: string;
+    event: string;
     deliveryId: string;
     change?: Record<string, unknown> | null;
     lost?: 'kept' | 'taken';
@@ -911,11 +924,11 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     return [...this.unwritten]
       .filter(([, copy]) => copy.queued !== undefined)
       .map(([key, copy]) => {
-        const [webhookId, idempotencyKey] = splitUnwrittenKey(key);
+        const [webhookId, idempotencyKey, event] = splitUnwrittenKey(key);
         const deliveryId = copy.queued!;
-        if (copy.lost) return { webhookId, idempotencyKey, deliveryId, lost: copy.lost };
+        if (copy.lost) return { webhookId, idempotencyKey, event, deliveryId, lost: copy.lost };
         const changed = copy.data === null || copy.changed !== undefined;
-        return { webhookId, idempotencyKey, deliveryId, ...(changed ? { change: copy.data } : {}) };
+        return { webhookId, idempotencyKey, event, deliveryId, ...(changed ? { change: copy.data } : {}) };
       });
   }
 
@@ -1092,8 +1105,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     event: string,
   ): Promise<Record<string, unknown> | null | undefined | 'lost'> {
     // A delivery whose row could not be written: its copy, as the changes of the message left it.
-    const copy = this.unwritten.get(`${webhookId}\u0000${idempotencyKey}`);
-    if (copy && copy.event === event) {
+    const copy = this.unwritten.get(unwrittenKey(webhookId, idempotencyKey, event));
+    if (copy) {
       if (copy.lost) return 'lost';
       return copy.shed && copy.data ? undefined : copy.data;
     }
@@ -1114,13 +1127,17 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     return row.state && OPEN_STATES.includes(row.state) && row.payload ? row.payload : undefined;
   }
 
-  /** Retire replay data after successful delivery, cancellation or durable failure handoff. */
+  /**
+   * Retire replay data after successful delivery, cancellation or durable failure handoff: the row under the key, and
+   * the copy kept for the delivery of `event`.
+   */
   async close(
     webhookId: string,
     idempotencyKey: string,
     state: Exclude<WebhookOutboxState, 'pending' | 'queued'>,
+    event: string,
   ): Promise<void> {
-    this.forgetUnwritten(webhookId, idempotencyKey);
+    this.forgetUnwritten(webhookId, idempotencyKey, event);
     try {
       await this.outbox.update({ webhookId, idempotencyKey }, { state, payload: null, lastAttemptAt: new Date() });
     } catch (error) {

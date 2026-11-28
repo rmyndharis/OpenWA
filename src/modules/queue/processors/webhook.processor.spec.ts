@@ -183,7 +183,7 @@ describe('WebhookProcessor', () => {
     await processor.process(makeJob());
 
     expect(outbox.close).toHaveBeenCalledTimes(1);
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
   });
 
   it('keeps the outbox row when an attempt fails with retries left', async () => {
@@ -469,7 +469,7 @@ describe('WebhookProcessor', () => {
       await processor.process(makeJob());
 
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it('delays a job whose webhook row cannot be read, spending no attempt and filing no dead-letter row', async () => {
@@ -579,7 +579,7 @@ describe('WebhookProcessor', () => {
       expect(failureRepo.insert).not.toHaveBeenCalled();
       expect(hookManager.execute).not.toHaveBeenCalled();
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it('clears the failing-receiver gate when a stalled job finds its webhook gone', async () => {
@@ -591,7 +591,7 @@ describe('WebhookProcessor', () => {
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
       expect((processor as unknown as { failingWebhooks: Set<string> }).failingWebhooks.has('wh-1')).toBe(false);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it("replaces a replayed delivery's attempts-0 shed row with the stall row", async () => {
@@ -627,7 +627,7 @@ describe('WebhookProcessor', () => {
       await processor.onWorkerFailed(makeStalledJob(), new Error('job stalled more than allowable limit'));
 
       expect(outbox.close).toHaveBeenCalledTimes(1);
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it('keeps the outbox row when the stall row cannot be written', async () => {
@@ -1290,7 +1290,7 @@ describe('WebhookProcessor', () => {
       const result = await processor.process(queuedJob(2));
 
       expect(outbox.currentMessagePayload).toHaveBeenCalledWith('wh-1', 'k', 'message.received');
-      expect(outbox.forgetUnwritten).toHaveBeenCalledWith('wh-1', 'k');
+      expect(outbox.forgetUnwritten).toHaveBeenCalledWith('wh-1', 'k', 'message.received');
       expect(result.success).toBe(false);
       expect(mockFetch).not.toHaveBeenCalled();
       expect(failureRepo.insert).not.toHaveBeenCalled();
@@ -1403,7 +1403,7 @@ describe('WebhookProcessor', () => {
       await processor.process(queuedJob());
 
       expect(mockFetch).not.toHaveBeenCalled();
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it('records a rebuilt body over the size cap as undelivered and closes the row', async () => {
@@ -1416,7 +1416,7 @@ describe('WebhookProcessor', () => {
 
       expect(mockFetch).not.toHaveBeenCalled();
       expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 0 }));
-      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched');
+      expect(outbox.close).toHaveBeenCalledWith('wh-1', 'k', 'dispatched', 'message.received');
     });
 
     it('delays the job when the rebuilt body is refused and the refusal cannot be recorded', async () => {
@@ -1455,7 +1455,7 @@ describe('WebhookProcessor', () => {
             payload: { ...queuedData },
           },
         ]);
-        kept.queuedUnwritten('wh-1', 'k', 'd');
+        kept.queuedUnwritten('wh-1', 'k', 'd', 'message.received');
         kept.holdUnwritten(
           Array.from({ length: 90 }, (_, i) => ({
             webhookId: 'other',
@@ -1505,7 +1505,7 @@ describe('WebhookProcessor', () => {
         expect(recorded()).toMatchObject({ webhookId: 'wh-1', idempotencyKey: 'k', deliveryId: 'd', attempts: 1 });
         if (payload) expect(recorded()).toMatchObject({ payload });
         else expect(recorded()).not.toHaveProperty('payload');
-        expect(kept.hasUnwritten('wh-1', 'k')).toBe(false);
+        expect(kept.hasUnwritten('wh-1', 'k', 'message.received')).toBe(false);
       });
 
       it('keeps none of its data on the failure row while payload retention is off here', async () => {
@@ -1530,7 +1530,7 @@ describe('WebhookProcessor', () => {
         await expect(processor.process(job, 'tok')).rejects.toBeInstanceOf(DelayedError);
 
         expect(mockFetch).not.toHaveBeenCalled();
-        expect(kept.hasUnwritten('wh-1', 'k')).toBe(true);
+        expect(kept.hasUnwritten('wh-1', 'k', 'message.received')).toBe(true);
       });
 
       it.each([

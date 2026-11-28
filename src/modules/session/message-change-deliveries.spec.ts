@@ -262,6 +262,19 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
   const postedBodies = (): unknown[] =>
     mockFetch.mock.calls.map(([, init]) => (JSON.parse((init as { body: string }).body) as { data: unknown }).data);
 
+  const bodies = (): unknown[] => postedBodies().map(data => (data as { body?: unknown }).body);
+  /** The next signalled wait (a backoff, or a held delivery's) lasts until `release`; `reached` once it begins. */
+  const holdNextWait = (): { reached: Promise<void>; release: () => void } => {
+    let begun!: () => void;
+    const reached = new Promise<void>(r => (begun = r));
+    let release: (() => void) | undefined;
+    (sleep as unknown as jest.Mock).mockImplementationOnce(() => {
+      begun();
+      return new Promise<void>(r => (release = r));
+    });
+    return { reached, release: () => release?.() };
+  };
+
   const engineRevoke = (id: string): Promise<void> =>
     projector.recordRevoke(sessionId, id, { kind: 'revoke', chatId: CHAT, fromMe: false }, true);
   const apiDelete = (id: string): Promise<void> =>
@@ -413,7 +426,7 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
     it('stays on the row when a redrive of it fails again', async () => {
       await storeRow('M-18');
       await openDelivery('M-18', 'pending');
-      await outbox.close(webhook.id, keyOf('M-18'), 'dispatched');
+      await outbox.close(webhook.id, keyOf('M-18'), 'dispatched', 'message.received');
       await keepFailedCopy('M-18');
       mockFetch.mockResolvedValue(new Response('down', { status: 500 }));
 
@@ -872,18 +885,6 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
     /** The next delivery of `event` to start. */
     const nextDelivery = (event: string): Promise<{ settled: Promise<unknown> }> =>
       new Promise(started => waiting.push({ event, started }));
-    /** The next wait of a held delivery (a signalled one) lasts until `release`; `reached` once it begins. */
-    const holdNextWait = (): { reached: Promise<void>; release: () => void } => {
-      let begun!: () => void;
-      const reached = new Promise<void>(r => (begun = r));
-      let release: (() => void) | undefined;
-      (sleep as unknown as jest.Mock).mockImplementationOnce(() => {
-        begun();
-        return new Promise<void>(r => (release = r));
-      });
-      return { reached, release: () => release?.() };
-    };
-    const bodies = (): unknown[] => postedBodies().map(data => (data as { body?: unknown }).body);
 
     it('withdraws an edit event made while a delete through the API is kept, sending none of it', async () => {
       await ds.getRepository(Webhook).update(webhook.id, { events: ['message.received', 'message.edited'] });
@@ -941,6 +942,73 @@ describe('Changes to a stored message and the copies its deliveries hold (SQLite
         type: 'revoked',
       });
       expect(bodies()).toEqual(['first text']);
+    });
+  });
+
+  // Note-to-Self: a message the account sends itself is announced as message.received and message.sent, under one key.
+  describe('the two deliveries of a Note-to-Self message whose outbox rows could not be written', () => {
+    beforeEach(() => {
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- applied below with the runner as `this`
+      const realQuery = BetterSqlite3QueryRunner.prototype.query;
+      jest.spyOn(BetterSqlite3QueryRunner.prototype, 'query').mockImplementation(function (
+        this: BetterSqlite3QueryRunner,
+        ...args: Parameters<BetterSqlite3QueryRunner['query']>
+      ) {
+        if (/^\s*INSERT INTO "webhook_outbox_events"/i.test(String(args[0]))) {
+          return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
+        }
+        return realQuery.apply(this, args);
+      } as never);
+    });
+
+    it('each keep a copy of their own, which a revoke withdraws: neither retry sends the text', async () => {
+      await ds
+        .getRepository(Webhook)
+        .update(webhook.id, { events: ['message.received', 'message.sent'], retryCount: 2 });
+      // Both first attempts fail at the receiver, and each waits to retry.
+      mockFetch
+        .mockResolvedValueOnce(new Response('down', { status: 500 }))
+        .mockResolvedValueOnce(new Response('down', { status: 500 }));
+      const backoffs = [holdNextWait(), holdNextWait()];
+      const note = { id: 'N-1', chatId: CHAT, from: CHAT, to: CHAT, fromMe: true, type: 'text', body: 'note' };
+      const deliveries = [
+        webhookService.dispatch(sessionId, 'message.received', note),
+        webhookService.dispatch(sessionId, 'message.sent', note),
+      ];
+      await Promise.all(backoffs.map(backoff => backoff.reached));
+      expect(bodies()).toEqual(['note', 'note']);
+
+      // The account deletes it for everyone.
+      await projector.recordRevoke(sessionId, 'N-1', { kind: 'revoke', chatId: CHAT, fromMe: true }, true);
+      for (const backoff of backoffs) backoff.release();
+      await Promise.all(deliveries);
+
+      expect(bodies()).toEqual(['note', 'note']);
+    });
+
+    it('keep the copy of message.sent once message.received lands, so a revoke still withdraws it', async () => {
+      await ds
+        .getRepository(Webhook)
+        .update(webhook.id, { events: ['message.received', 'message.sent'], retryCount: 2 });
+      // message.received is answered at once; the first attempt of message.sent fails, and it waits to retry.
+      let sentRefused = false;
+      mockFetch.mockImplementation((_url: unknown, init: { body: string }) => {
+        const refuse = (JSON.parse(init.body) as { event: string }).event === 'message.sent' && !sentRefused;
+        sentRefused ||= refuse;
+        return Promise.resolve(new Response(refuse ? 'down' : 'ok', { status: refuse ? 500 : 200 }));
+      });
+      const backoff = holdNextWait();
+      const note = { id: 'N-2', chatId: CHAT, from: CHAT, to: CHAT, fromMe: true, type: 'text', body: 'note' };
+      const received = webhookService.dispatch(sessionId, 'message.received', note);
+      const sent = webhookService.dispatch(sessionId, 'message.sent', note);
+      await Promise.all([received, backoff.reached]);
+      expect(bodies()).toEqual(['note', 'note']);
+
+      await projector.recordRevoke(sessionId, 'N-2', { kind: 'revoke', chatId: CHAT, fromMe: true }, true);
+      backoff.release();
+      await sent;
+
+      expect(bodies()).toEqual(['note', 'note']);
     });
   });
 

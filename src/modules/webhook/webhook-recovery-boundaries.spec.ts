@@ -63,8 +63,8 @@ describe('webhook recovery across live ownership and configuration changes', () 
       isQueueJobPending: jest.fn((id: string) => Promise.resolve(id === 'job1' || id === 'job2')),
       hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
       // Like the real redeliver, a delivered replay retires its own outbox row.
-      redeliver: jest.fn(async (webhook: Webhook, _sessionId: string, _event: string, key: string) => {
-        await outbox.close(webhook.id, key, 'dispatched');
+      redeliver: jest.fn(async (webhook: Webhook, _sessionId: string, event: string, key: string) => {
+        await outbox.close(webhook.id, key, 'dispatched', event);
         return 'delivered';
       }),
       recordReplayExhaustion: jest.fn().mockResolvedValue(true),

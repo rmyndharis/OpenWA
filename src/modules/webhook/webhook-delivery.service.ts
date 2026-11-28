@@ -313,12 +313,12 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
   /** Late bookkeeping (dead-letter rows) written by tasks the limiter already released — awaited on shutdown. */
   private readonly pendingBookkeeping = new Set<Promise<unknown>>();
   /**
-   * Outbox rows this node still owns, by idempotency key and counted (the same key can be dispatched
-   * twice), from the moment the row is opened until its dispatch settles: parked in the limiter,
-   * holding a slot, or inside a direct retry loop. The reconciler skips these so a slow delivery is
-   * not replayed alongside itself.
+   * Outbox rows this node still owns, by idempotency key and counted by event (the same key can be
+   * dispatched twice, and a Note-to-Self message announces two events under one), from the moment the
+   * row is opened until its dispatch settles: parked in the limiter, holding a slot, or inside a direct
+   * retry loop. The reconciler skips these so a slow delivery is not replayed alongside itself.
    */
-  private readonly locallyPending = new Map<string, number>();
+  private readonly locallyPending = new Map<string, Map<string, number>>();
   /**
    * Per session, the opt-in events (WILDCARD_EXCLUDED_EVENTS) that active webhooks name, with the ids of the
    * webhooks that name each. The promise is cached, not its result, so a burst of receipts on a cold entry
@@ -628,9 +628,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async dropOrphanCopiesNow(): Promise<void> {
-    for (const { webhookId, idempotencyKey, deliveryId } of this.outbox.queuedCopies()) {
+    for (const { webhookId, idempotencyKey, event, deliveryId } of this.outbox.queuedCopies()) {
       if (!(await this.jobGone(deliveryId))) continue;
-      this.outbox.forgetUnwritten(webhookId, idempotencyKey);
+      this.outbox.forgetUnwritten(webhookId, idempotencyKey, event);
       this.logger.warn('Dropping a kept copy of a delivery whose queued job is gone', {
         webhookId,
         idempotencyKey,
@@ -1026,7 +1026,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (removed.length > 0) {
-      await Promise.all(removed.map(item => this.outbox.close(item.webhook.id, item.idempotencyKey, 'dispatched')));
+      await Promise.all(
+        removed.map(item => this.outbox.close(item.webhook.id, item.idempotencyKey, 'dispatched', item.event)),
+      );
     }
     if (updated.length > 0 && typeof this.outbox.updatePendingPayload === 'function') {
       await Promise.all(
@@ -1073,16 +1075,18 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       prepared.map(async item => {
         const { webhook, deliveryId, idempotencyKey, sessionId, event, baseData, storedHash, onUnrecorded } = item;
         const ctx: DispatchEventContext = { sessionId, event, baseData, storedHash, onUnrecorded };
-        this.locallyPending.set(idempotencyKey, (this.locallyPending.get(idempotencyKey) ?? 0) + 1);
+        const events = this.locallyPending.get(idempotencyKey) ?? new Map<string, number>();
+        this.locallyPending.set(idempotencyKey, events.set(event, (events.get(event) ?? 0) + 1));
         try {
           await this.runLimited(webhook, deliveryId, idempotencyKey, ctx);
         } finally {
-          const left = (this.locallyPending.get(idempotencyKey) ?? 1) - 1;
-          if (left > 0) this.locallyPending.set(idempotencyKey, left);
+          const left = (events.get(event) ?? 1) - 1;
+          if (left > 0) events.set(event, left);
           else {
-            this.locallyPending.delete(idempotencyKey);
+            events.delete(event);
+            if (events.size === 0) this.locallyPending.delete(idempotencyKey);
             // Every way a direct delivery ends lands here: nothing reads its copy after it, a queued job's aside.
-            this.outbox.forgetUnqueued(webhook.id, idempotencyKey);
+            this.outbox.forgetUnqueued(webhook.id, idempotencyKey, event);
           }
         }
       }),
@@ -1095,7 +1099,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
    */
   async cancelPrepared(prepared: readonly PreparedWebhookDelivery[]): Promise<void> {
     if (prepared.length === 0) return;
-    await Promise.all(prepared.map(item => this.outbox.close(item.webhook.id, item.idempotencyKey, 'dispatched')));
+    await Promise.all(
+      prepared.map(item => this.outbox.close(item.webhook.id, item.idempotencyKey, 'dispatched', item.event)),
+    );
   }
 
   /**
@@ -1272,8 +1278,8 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       for (const item of prepared) {
         item.onUnrecorded = () => {
           // As a change of the message left it; nothing once it was taken back.
-          const copy = this.outbox.unwrittenCopy(item.webhook.id, item.idempotencyKey);
-          this.outbox.forgetUnwritten(item.webhook.id, item.idempotencyKey);
+          const copy = this.outbox.unwrittenCopy(item.webhook.id, item.idempotencyKey, item.event);
+          this.outbox.forgetUnwritten(item.webhook.id, item.idempotencyKey, item.event);
           if (copy === null) return;
           this.keepDispatch(sessionId, event, copy ?? item.baseData, item.webhook.id, engineRef ?? null, occurrenceId);
         };
@@ -1333,7 +1339,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     // Written through the repository's manager so a failure throws, and the event stays kept.
     if ((await this.openPrepared(prepared, this.webhookRepository.manager)) === null) {
       // The event stays kept, and no delivery runs for the copies this attempt held.
-      for (const item of prepared) this.outbox.forgetUnwritten(item.webhook.id, item.idempotencyKey);
+      for (const item of prepared) this.outbox.forgetUnwritten(item.webhook.id, item.idempotencyKey, item.event);
       throw new Error('The outbox rows of a kept webhook event could not be written');
     }
     void this.dispatchPrepared(prepared);
@@ -1601,7 +1607,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
           ? { messageId: ctx.baseData.messageId }
           : {}),
         ...((MESSAGE_DELIVERY_EVENTS.includes(event) || MESSAGE_CHANGE_EVENTS.includes(event)) &&
-        this.outbox.hasUnwritten(webhook.id, idempotencyKey)
+        this.outbox.hasUnwritten(webhook.id, idempotencyKey, event)
           ? { unwritten: ctx.baseData }
           : {}),
       };
@@ -1626,7 +1632,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
 
       // The job outlives the process; a copy kept for it, with no outbox row, goes into the journal with it, and the job
       // is held at once when a change of its message is kept already.
-      const queued = this.outbox.queuedUnwritten(webhook.id, idempotencyKey, deliveryId);
+      const queued = this.outbox.queuedUnwritten(webhook.id, idempotencyKey, deliveryId, event);
       if (queued?.messageId) {
         this.holdJobs(queued.sessionId, queued.messageId, this.outbox.messageHold(queued.sessionId, queued.messageId));
       }
@@ -1918,7 +1924,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
                   action: 'webhook_skipped_stale',
                 });
                 this.failingWebhooks.delete(webhook.id);
-                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched');
+                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
                 return;
               }
               target = row;
@@ -1947,7 +1953,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
                 if (changed === null) {
                   this.logSkippedRetracted(webhook.id, event, deliveryId, idempotencyKey);
                   // The delivery ends here: a copy kept for it in memory has nothing left to answer.
-                  this.outbox.forgetUnwritten(webhook.id, idempotencyKey);
+                  this.outbox.forgetUnwritten(webhook.id, idempotencyKey, event);
                   return;
                 }
                 if (changed === 'lost') occurrence = { ...ctx, copyLost: true };
@@ -1958,7 +1964,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               const outcome = await this.deliverOne(target, deliveryId, idempotencyKey, { ...occurrence, yieldSlot });
               // Retire only after queue ownership, success, cancellation or a durable terminal row.
               if (outcome !== 'unrecorded' && outcome !== 'enqueued')
-                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched');
+                await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
               if (outcome === 'unrecorded') ctx.onUnrecorded?.();
             } finally {
               this.inFlightDeliveries.delete(deliveryId);
@@ -2035,7 +2041,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       });
       // The receiver has the event. An operator redrive of a failure row can find the same delivery
       // still pending in the outbox, which the next sweep would otherwise POST again.
-      if (outcome === 'delivered') await this.outbox.close(webhook.id, idempotencyKey, 'dispatched');
+      if (outcome === 'delivered') await this.outbox.close(webhook.id, idempotencyKey, 'dispatched', event);
       return outcome;
     } catch (error) {
       if (!options.signal?.aborted && isAbortedBackoff(error, this.shutdownAbort.signal)) {
@@ -2349,7 +2355,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             storedHash,
           });
           if (changed === 'lost') {
-            if (this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey) === null) replayData = undefined;
+            if (this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) === null) {
+              replayData = undefined;
+            }
           } else if (changed !== undefined && changed !== 'unread') replayData = changed ?? undefined;
         }
         const recorded = await recordTerminalFailure(this.failureRepository, this.logger, {
@@ -2383,7 +2391,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     replayData?: Record<string, unknown>,
   ): Promise<Error> {
     const error = new Error(LOST_COPY_ERROR);
-    const kept = replayData && this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey) !== null;
+    const kept = replayData && this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) !== null;
     const recorded = await recordTerminalFailure(this.failureRepository, this.logger, {
       webhookId: webhook.id,
       sessionId: payload.sessionId,

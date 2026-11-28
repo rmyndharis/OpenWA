@@ -725,7 +725,9 @@ describe('What the database refused, across a restart', () => {
     await recover();
 
     expect(posted()).toEqual([]);
-    expect(node.outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_J-1_${webhook.id}`)).toBeUndefined();
+    expect(
+      node.outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_J-1_${webhook.id}`, 'message.received'),
+    ).toBeUndefined();
     expect(actions()).toContain('recovery_journal_orphan');
     expect(readFileSync(join(dir, 'recovery-journal.jsonl'), 'utf8')).toBe('');
   });
