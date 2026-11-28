@@ -222,6 +222,49 @@ test('a float field that is not listed still fails, and only an integer contract
   assert.deepEqual(comparePair('S', hand, 'SDto', text, {}, true, false, ['n']), ['"n": hand float, contract string']);
 });
 
+// A client that deliberately types a field as a plain string for a vocabulary of strings (STRING_FOR_ENUM) keeps that
+// field's kind and list compared, and every other field of the pair: listing the whole pair as names-only let a field
+// added to it go unchecked.
+test('a listed string field lets go of its vocabulary only and leaves the rest of its pair compared', () => {
+  const schema = {
+    type: 'object',
+    required: ['valid'],
+    properties: {
+      valid: { type: 'boolean' },
+      role: { type: 'string', enum: ['admin', 'viewer'] },
+      denied: { type: 'array', items: { type: 'string', enum: ['a:read', 'b:read'] } },
+    },
+  };
+  const go = (...fields) => parseGoTypes([`type S struct {\n${fields.map(f => `\t${f}\n`).join('')}}\n`]).S;
+  const loose = go(
+    'Valid bool `json:"valid"`',
+    'Role string `json:"role,omitempty"`',
+    'Denied []string `json:"denied,omitempty"`',
+  );
+  assert.deepEqual(comparePair('S', loose, 'SDto', schema, {}, true, false, [], ['role', 'denied']), []);
+  assert.deepEqual(comparePair('S', loose, 'SDto', schema, {}, true, false, [], ['role']), [
+    '"denied": hand array<string>, contract array<enum(["a:read","b:read"])>',
+  ]);
+  const wrong = go(
+    'Valid string `json:"valid"`',
+    'Role int `json:"role,omitempty"`',
+    'Denied string `json:"denied,omitempty"`',
+  );
+  assert.deepEqual(comparePair('S', wrong, 'SDto', schema, {}, true, false, [], ['role', 'denied']), [
+    '"valid": hand string, contract boolean',
+    '"role": hand integer, contract string',
+    '"denied": hand string, contract array<string>',
+  ]);
+});
+
+test('a listed string field still compares a vocabulary of numbers', () => {
+  const schema = { type: 'object', required: ['n'], properties: { n: { type: 'integer', enum: [1, 2] } } };
+  const hand = parseGoTypes(['type S struct {\n\tN string `json:"n"`\n}\n']).S;
+  assert.deepEqual(comparePair('S', hand, 'SDto', schema, {}, true, false, [], ['n']), [
+    '"n": hand string, contract enum([1,2])',
+  ]);
+});
+
 test('the Java numeric enum rescue takes a scalar number and not a list of them', () => {
   const schema = { type: 'number', enum: [86400, 604800] };
   assert.deepEqual(diffsOf('java', 'Integer', schema), []);
@@ -898,13 +941,6 @@ test('an excluded pair with a looser field type is still compared by field name'
       'backgroundColour',
     ],
     [
-      'sdk/go/types_misc.go',
-      'AuthValidateResponse ↔ ValidateApiKeyResponseDto',
-      'json:"engineType,omitempty"',
-      'json:"engine,omitempty"',
-      'engine',
-    ],
-    [
       `${javaModel}/GroupSettings.java`,
       'GroupSettings ↔ GroupSettingsResponseDto',
       'String memberAddMode) {',
@@ -918,19 +954,32 @@ test('an excluded pair with a looser field type is still compared by field name'
       '    String backgroundColour,',
       'backgroundColour',
     ],
-    [
-      `${javaModel}/AuthValidateResponse.java`,
-      'AuthValidateResponse ↔ ValidateApiKeyResponseDto',
-      'String engineType,',
-      'String engine,',
-      'engine',
-    ],
   ];
   for (const [path, pair, from, to, renamed] of cases) {
     const run = runGateOnCopy({ sdk: { [path]: rename(from, to) } });
     assert.equal(run.status, 1, `${path}: ${run.output}`);
     assert.ok(run.output.includes(`${pair}:`), `${path} did not fail on ${pair}: ${run.output}`);
     assert.match(run.output, new RegExp(`hand has "${renamed}"`), path);
+  }
+});
+
+// The validate pair is compared in full in Go and Java but for the vocabulary of role and deniedPermissions
+// (STRING_FOR_ENUM), so a mistyped field of it fails the run, the list of blocked capabilities included.
+test('a mistyped field of the validate pair fails the gate in Go and Java', () => {
+  const misc = 'sdk/go/types_misc.go';
+  const record = `${javaModel}/AuthValidateResponse.java`;
+  const listed = '"deniedPermissions": hand string, contract array<string>';
+  const cases = [
+    [misc, 'DeniedPermissions []string', 'DeniedPermissions string', listed],
+    [misc, 'Scoped            bool ', 'Scoped            string ', '"scoped": hand string, contract boolean'],
+    [record, 'List<String> deniedPermissions', 'String deniedPermissions', listed],
+    [record, 'Boolean scoped,', 'String scoped,', '"scoped": hand string, contract boolean'],
+  ];
+  for (const [path, from, to, diff] of cases) {
+    const run = runGateOnCopy({ sdk: { [path]: text => editSource(text, from, to) } });
+    assert.equal(run.status, 1, `${path} with ${to}: ${run.output}`);
+    assert.ok(run.output.includes('AuthValidateResponse ↔ ValidateApiKeyResponseDto:'), `${path}: ${run.output}`);
+    assert.ok(run.output.includes(diff), `${path} did not fail on ${diff}: ${run.output}`);
   }
 });
 

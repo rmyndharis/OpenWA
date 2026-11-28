@@ -58,6 +58,9 @@
  * handling compiling, and a defined type, a changed pointer or a changed numeric kind would be a source
  * break for a published client. Only a pair whose every other field conforms belongs there; one that cannot be
  * read as wire fields at all (a hand-written MarshalJSON, a client-side flag) stays whole-excluded.
+ * Nothing holds a NAMES_ONLY pair to that rule: a field added to it later is compared by name alone.
+ * STRING_FOR_ENUM is the narrower allowance for a field whose vocabulary alone is looser: it lets go of
+ * that vocabulary and compares the rest of the pair in full.
  *
  * A mapping only gates the types somebody remembered to list, so a new DTO used to ship ungated by
  * default. The coverage check closes that: every schema an exposed operation sends or returns
@@ -268,8 +271,6 @@ const EXCLUDED = {
       'BY DESIGN: `participants` carries no omitempty so that a non-nil slice always sends the key, empty included, and naming nobody stays a 400 instead of collapsing into the absent key that means every pending request',
     StatusRecord:
       'Type is a plain string holding text, image, video or voice; a defined type would be a source break for callers that pass it on as a string. The other fields conform',
-    AuthValidateResponse:
-      'Role is a plain string holding admin, operator or viewer; a defined type would be a source break for callers that pass it on as a string. The other fields conform',
   },
   'sdk/java': {
     UpdateSessionConfigRequest:
@@ -278,8 +279,6 @@ const EXCLUDED = {
       'memberAddMode is a String because this record is also the PUT body; the MemberAddMode enum that GroupInfo uses would break callers that pass a string. The other components conform',
     StatusRecord:
       'type is a String holding text, image, video or voice; an enum would break callers that compare it as a string. The other components conform',
-    AuthValidateResponse:
-      'role is a String holding admin, operator or viewer; an enum would break callers that compare it as a string. The other components conform',
   },
   'dashboard/src/services/api.ts': {
     Webhook:
@@ -299,13 +298,12 @@ const NAMES_ONLY = {
     'GroupPictureResponse',
     'GroupSettings',
     'StatusRecord',
-    'AuthValidateResponse',
     'CreateWebhookRequest',
     'UpdateWebhookRequest',
     'WebhookResponse',
     'MembershipRequestActionRequest',
   ],
-  'sdk/java': ['GroupSettings', 'StatusRecord', 'AuthValidateResponse'],
+  'sdk/java': ['GroupSettings', 'StatusRecord'],
   'dashboard/src/services/api.ts': ['Webhook', 'Session'],
 };
 
@@ -317,6 +315,29 @@ const NAMES_ONLY = {
 const FLOAT_FOR_INTEGER = {
   'sdk/go': { CreateCallLinkRequest: ['startTime'] },
   'sdk/java': { CreateCallLinkRequest: ['startTime'] },
+};
+
+/**
+ * Fields a client types as a plain string, or a list of them, where the contract lists a vocabulary of strings, each
+ * with its reason. Only the vocabulary is let go: the field's kind, its list or null wrapper and its optionality stay
+ * compared, and so does every other field of the pair, which a NAMES_ONLY pair did not leave (a field added to it went
+ * unchecked). Keyed by client, then hand type name, then field.
+ */
+const STRING_FOR_ENUM = {
+  'sdk/go': {
+    AuthValidateResponse: {
+      role: 'holds admin, operator or viewer; a defined type would be a source break for callers that pass it on as a string',
+      deniedPermissions:
+        'a []string like role: the client declares no capability type, so one a newer gateway adds reads like the rest',
+    },
+  },
+  'sdk/java': {
+    AuthValidateResponse: {
+      role: 'holds admin, operator or viewer; an enum would break callers that compare it as a string',
+      deniedPermissions:
+        'a List<String>, so a capability a newer gateway adds keeps its name, which an enum would decode as null',
+    },
+  },
 };
 
 const ACK_SHAPE =
@@ -1075,6 +1096,7 @@ export function comparePair(
   compareOptionality = true,
   namesOnly = false,
   floatFields = [],
+  stringFields = [],
 ) {
   const diffs = [];
   const ctx = memberContext.get(handMembers);
@@ -1107,6 +1129,7 @@ export function comparePair(
           compareOptionality,
           namesOnly,
           floatFields,
+          stringFields,
         )) {
           diffs.push(`${field}.${subDiff}`);
         }
@@ -1142,6 +1165,12 @@ export function comparePair(
       // The one field a client deliberately types as a float for an integer contract (see FLOAT_FOR_INTEGER).
       if (floatFields.includes(field) && /^float(\|null)?$/.test(hand))
         contract = contract.replace(/^integer/, 'float');
+      // A field a client deliberately types as a plain string for a vocabulary of strings (see STRING_FOR_ENUM).
+      if (stringFields.includes(field)) {
+        contract = contract.replace(/enum\((\[[\s\S]*\])\)/, (token, members) =>
+          JSON.parse(members).every(value => typeof value === 'string') ? 'string' : token,
+        );
+      }
       const absorbs = handInfo.absorbsNull && tokensAgree(`${hand}|null`, contract);
       // Any other hand token is drift. One no parser could reduce (an alias that is not exported, an enum, a
       // type outside the known kinds) fails too: skipping it left the field uncompared while the run passed.
@@ -1732,6 +1761,7 @@ if (isDirectRun) {
       namesOnly: NAMES_ONLY['sdk/go'] ?? [],
       floor: MINIMUM_MAPPED['sdk/go'],
       floatFields: FLOAT_FOR_INTEGER['sdk/go'],
+      stringFields: STRING_FOR_ENUM['sdk/go'],
       compareOptionality: true,
       sdk: true,
     },
@@ -1743,6 +1773,7 @@ if (isDirectRun) {
       namesOnly: NAMES_ONLY['sdk/java'] ?? [],
       floor: MINIMUM_MAPPED['sdk/java'],
       floatFields: FLOAT_FOR_INTEGER['sdk/java'],
+      stringFields: STRING_FOR_ENUM['sdk/java'],
       compareOptionality: false,
       sdk: true,
     },
@@ -1792,6 +1823,7 @@ if (isDirectRun) {
           client.compareOptionality,
           namesOnly,
           client.floatFields?.[handName],
+          Object.keys(client.stringFields?.[handName] ?? {}),
         );
         if (diffs.length) {
           fileResults.push(`  ${handName} ↔ ${schemaName}:`, ...diffs.map(d => `    ${d}`));

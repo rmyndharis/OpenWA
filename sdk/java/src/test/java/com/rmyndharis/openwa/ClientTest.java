@@ -195,12 +195,14 @@ class ClientTest {
     @Test
     void authDecodesEveryField() {
         // A renamed component would read a valid key as invalid or drop its role without any other test noticing.
-        tx.respond(200, "{\"valid\":true,\"role\":\"operator\",\"engineType\":\"baileys\",\"scoped\":false}");
+        tx.respond(200, "{\"valid\":true,\"role\":\"operator\",\"engineType\":\"baileys\",\"scoped\":false,"
+            + "\"deniedPermissions\":[\"messages:read\"]}");
         AuthValidateResponse ok = client.auth();
         assertTrue(ok.valid());
         assertEquals("operator", ok.role());
         assertEquals("baileys", ok.engineType());
         assertEquals(Boolean.FALSE, ok.scoped());
+        assertEquals(List.of("messages:read"), ok.deniedPermissions());
 
         // A key the gateway refuses is answered with the one key.
         tx.respond(200, "{\"valid\":false}");
@@ -209,6 +211,7 @@ class ClientTest {
         assertNull(refused.role());
         assertNull(refused.engineType());
         assertNull(refused.scoped());
+        assertNull(refused.deniedPermissions());
     }
 
     @Test
