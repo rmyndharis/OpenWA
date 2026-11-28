@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(__dirname, '..', '..');
@@ -43,5 +43,22 @@ describe('SDK compatibility note', () => {
     'docs/18-sdk-design.md',
   ])('%s names the session linkPreview key and the gateway release it needs', path => {
     expect(requirementsParagraph(path)).toMatch(/`linkPreview` key of a session's config[^`]*OpenWA 0\.30\.3/);
+  });
+
+  // The PHP note names its methods as `resource->method`, and calling a name the client lacks is an Error.
+  it('sdk/php/README.md names only methods its resources define', () => {
+    const named = [...requirementsParagraph('sdk/php/README.md').matchAll(/`(\w+)->(\w+)(?:\(\))?`/g)];
+    expect(named.length).toBeGreaterThan(0);
+    const missing = named
+      .filter(([, resource, method]) => {
+        const file = join(
+          ROOT,
+          'sdk/php/src/Resources',
+          `${resource[0].toUpperCase()}${resource.slice(1)}Resource.php`,
+        );
+        return !existsSync(file) || !new RegExp(`public function ${method}\\(`).test(readFileSync(file, 'utf8'));
+      })
+      .map(([reference]) => reference);
+    expect(missing).toEqual([]);
   });
 });
