@@ -415,7 +415,7 @@ describe('PluginLoaderService — sandbox hook error surfacing', () => {
     expect(after.message ?? '').not.toContain('last hook error');
   });
 
-  // Paced in the worker host one at a time, these two are read by no caller: the chain must not wait for the plugin's turn.
+  // Paced in the worker host, these two are read by no caller: the chain must not wait for the plugin's turn.
   it.each(['message:persisted', 'message:deleted'] as const)(
     'does not hold the chain for a sandboxed %s, and records its failure once it settles',
     async event => {

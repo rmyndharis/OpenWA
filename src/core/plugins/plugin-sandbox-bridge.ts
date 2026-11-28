@@ -628,7 +628,7 @@ export class PluginSandboxBridge {
                 ...(hasError && failClosed ? { error: new Error(result.error || 'sandbox hook failed') } : {}),
               };
             });
-          // No caller reads the result of a paced event, which waits for the plugin's earlier ones (see
+          // No caller reads the result of a paced event, which may wait behind the plugin's earlier ones (see
           // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles.
           if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
             void dispatched.catch((error: unknown) =>
