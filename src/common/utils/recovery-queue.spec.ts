@@ -526,6 +526,17 @@ describe('RecoveryQueue', () => {
     ['SQLite busy', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }), true],
     ['a disk I/O error', Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_WRITE' }), true],
     ['a full disk', { driverError: { code: 'SQLITE_FULL' } }, true],
+    // The code decides: none of these carries a message the connection test would match.
+    ['a read-only PostgreSQL', { driverError: { code: '25006' } }, true],
+    ['a full PostgreSQL disk', { driverError: { code: '53100' } }, true],
+    ['PostgreSQL out of memory', { driverError: { code: '53200' } }, true],
+    ['a PostgreSQL I/O error', { driverError: { code: '58030' } }, true],
+    ...['08000', '08001', '08003', '08004', '08006'].map((code): [string, unknown, boolean] => [
+      `a PostgreSQL connection exception ${code}`,
+      { driverError: { code } },
+      true,
+    ]),
+    ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
     ['nothing', null, false],
   ])('reads %s as the database being away: %s', (_label, error, expected) => {

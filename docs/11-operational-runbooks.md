@@ -404,7 +404,7 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 
 ### Runbook: Database Unavailable (what the gateway keeps)
 
-**Trigger:** the database refuses statements (a dropped PostgreSQL connection, a full or read-only SQLite volume) and the log shows `message_change_parked`, `webhook_dispatch_parked`, `sent_write_kept`, `message_row_kept`, `baileys_inbound_kept` or `session_row_write_kept`.
+**Trigger:** the database refuses statements (a dropped PostgreSQL connection, a PostgreSQL server that answers read-only after a failover or has run out of disk space or memory, a full or read-only SQLite volume) and the log shows `message_change_parked`, `webhook_dispatch_parked`, `sent_write_kept`, `message_row_kept`, `baileys_inbound_kept` or `session_row_write_kept`.
 
 **Impact:** message changes (revokes, edits, reactions, receipts), webhook events, session row writes and the SENT state of sends WhatsApp accepted wait in memory, and in the recovery journal, until the database answers; deliveries of a message whose change is waiting are held, and a change of a message whose send is waiting waits behind it. Past the bounds below, they are lost, each with a log line.
 

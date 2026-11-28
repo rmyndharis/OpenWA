@@ -129,12 +129,19 @@ export function recoveryQueueOptions(postgres: boolean, graceMs: number): Recove
  */
 const SQLITE_UNAVAILABLE = /^SQLITE_(IOERR|FULL|CANTOPEN|READONLY)/;
 
+/**
+ * PostgreSQL SQLSTATEs that say the server cannot write or be reached now (a read-only transaction, as a demoted
+ * primary answers after a failover; a full disk; no memory; an I/O error; a connection exception), not that a statement
+ * is wrong: like a dropped connection, they say nothing of the record. A protocol violation (08P01) is not among them.
+ */
+const POSTGRES_UNAVAILABLE = /^(25006|53100|53200|58030|08000|08001|08003|08004|08006)$/;
+
 /** Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. */
 export function isDatabaseUnavailable(error: unknown): boolean {
   if (isTransientDbError(error)) return true;
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;
   const code = e?.driverError?.code ?? e?.code;
-  return typeof code === 'string' && SQLITE_UNAVAILABLE.test(code);
+  return typeof code === 'string' && (SQLITE_UNAVAILABLE.test(code) || POSTGRES_UNAVAILABLE.test(code));
 }
 
 /**
