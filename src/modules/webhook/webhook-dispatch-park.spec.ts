@@ -1334,6 +1334,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
             findLidsForPhone: () => Promise.resolve([]),
           },
           hookManager,
+          purgeEmissions: new Map(),
         }) as unknown as { purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void> };
         // The message arrives a few seconds before the clear: the clock is shifted, never frozen.
         const realNow = Date.now.bind(Date);
