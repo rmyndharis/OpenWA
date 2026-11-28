@@ -1387,7 +1387,9 @@ export class WwebjsMessaging {
           try {
             // Same pre-gate + limiter as live media: a large historical blob shouldn't bloat the
             // response/heap. Callers (the status seed) can tighten the cap below the global default.
-            const capped = await this.host.capInboundMediaFor(msg, mediaMaxBytes);
+            const capped = await this.host.capInboundMediaFor(msg, mediaMaxBytes, undefined, error =>
+              this.host.isPageTransportError(error),
+            );
             if (capped) {
               out.media = capped;
               // Only an inlined payload spends budget; an omitted marker carries no base64.

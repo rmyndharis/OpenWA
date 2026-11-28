@@ -1,6 +1,8 @@
 import type { Client } from 'whatsapp-web.js';
 import { WwebjsStatus } from './wwebjs-status';
 import { WwebjsLifecycle } from './wwebjs-lifecycle';
+import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
+import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 import { type WwebjsEngineHost } from './wwebjs-host';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -51,29 +53,22 @@ describe('deleteStatus on whatsapp-web.js', () => {
 describe('collectStatuses when a page call fails', () => {
   const transportErr = new Error('Protocol error (Runtime.callFunctionOn): Session closed.');
 
-  function makeCollector(firstMedia: unknown) {
+  // Text stories only: a story's media goes through the adapter (see the describe below).
+  function makeCollector() {
     const reportIfPageTransportError = jest.fn();
-    const secondMsgMedia = jest.fn().mockResolvedValue(undefined);
     const host = {
       ensureReady: jest.fn(),
       getClient: () => ({}) as unknown as Client,
       isPageTransportError: (error: unknown) => error === transportErr,
       reportIfPageTransportError,
-      capInboundMediaFor: jest.fn().mockRejectedValueOnce(firstMedia).mockImplementation(secondMsgMedia),
       logger: createLogger('wwebjs-status-collect.spec'),
     } as unknown as WwebjsEngineHost;
     const status = new WwebjsStatus(host) as unknown as {
       collectStatuses(broadcasts: unknown[]): Promise<Array<{ id: string; media?: unknown }>>;
     };
-    return { status, reportIfPageTransportError, secondMsgMedia };
+    return { status, reportIfPageTransportError };
   }
 
-  const imageStory = (n: number) => ({
-    id: { _serialized: `false_status@broadcast_${n}` },
-    type: 'image',
-    hasMedia: true,
-    timestamp: 1_700_000_000 + n,
-  });
   const textStory = (n: number) => ({
     id: { _serialized: `false_status@broadcast_${n}` },
     type: 'chat',
@@ -82,25 +77,8 @@ describe('collectStatuses when a page call fails', () => {
 
   const poster = (n: number) => jest.fn().mockResolvedValue({ id: { _serialized: `62811${n}@c.us` } });
 
-  it('answers a page that dies downloading a story with the 503, not the stories read before it', async () => {
-    const { status, reportIfPageTransportError, secondMsgMedia } = makeCollector(transportErr);
-    const laterContact = jest.fn();
-
-    await expect(
-      status.collectStatuses([
-        { msgs: [textStory(1)], getContact: poster(1) },
-        { msgs: [imageStory(2), imageStory(3)], getContact: poster(2) },
-        { msgs: [textStory(4)], getContact: laterContact },
-      ]),
-    ).rejects.toThrow(EngineTransportError);
-
-    expect(reportIfPageTransportError).toHaveBeenCalledWith(transportErr, 'collectStatuses');
-    expect(secondMsgMedia).not.toHaveBeenCalled();
-    expect(laterContact).not.toHaveBeenCalled();
-  });
-
   it("answers a page that dies reading a poster's contact with the 503, not the stories read before it", async () => {
-    const { status, reportIfPageTransportError } = makeCollector(undefined);
+    const { status, reportIfPageTransportError } = makeCollector();
     const laterContact = jest.fn();
 
     await expect(
@@ -114,15 +92,60 @@ describe('collectStatuses when a page call fails', () => {
     expect(reportIfPageTransportError).toHaveBeenCalledWith(transportErr, 'collectStatuses');
     expect(laterContact).not.toHaveBeenCalled();
   });
+});
 
-  it('still lists every story, without the media, when a download fails for another reason', async () => {
-    const { status, reportIfPageTransportError, secondMsgMedia } = makeCollector(new Error('media key expired'));
+// A story's media goes through the adapter's capInboundMediaFor, which answers a failed download with the omitted
+// marker, as live delivery needs. A page that dies under one must still end the read.
+describe('getContactStatuses on the adapter when a media download fails', () => {
+  const dead = new Error('Protocol error (Runtime.callFunctionOn): Target closed.');
 
-    const collected = await status.collectStatuses([{ msgs: [imageStory(8), imageStory(9)], getContact: poster(8) }]);
+  const setup = (failure: unknown, pageGone: boolean) => {
+    const adapter = new WhatsAppWebJsAdapter({ sessionId: 'status-media', sessionDataPath: '/tmp/status-media' });
+    const pupPage = { evaluate: jest.fn().mockRejectedValue(failure), isClosed: () => pageGone, on: jest.fn() };
+    const client: Record<string, unknown> = { pupPage, pupBrowser: { connected: !pageGone } };
+    const imageStory = (n: number) => ({
+      id: { _serialized: `false_status@broadcast_${n}` },
+      type: 'image',
+      hasMedia: true,
+      timestamp: 1_700_000_000 + n,
+      _data: { size: 1000, mimetype: 'image/jpeg' },
+      client,
+    });
+    const laterContact = jest.fn().mockResolvedValue({ id: { _serialized: '628113@c.us' } });
+    client.getBroadcasts = jest.fn().mockResolvedValue([
+      {
+        msgs: [imageStory(1), imageStory(2)],
+        getContact: jest.fn().mockResolvedValue({ id: { _serialized: '628111@c.us' } }),
+      },
+      { msgs: [imageStory(3)], getContact: laterContact },
+    ]);
+    const internals = adapter as unknown as { lifecycle: { client: unknown; status: EngineStatus } };
+    internals.lifecycle.client = client;
+    internals.lifecycle.status = EngineStatus.READY;
+    return { adapter, pupPage, laterContact };
+  };
 
-    expect(collected.map(s => s.id)).toEqual(['false_status@broadcast_8', 'false_status@broadcast_9']);
-    expect(collected[0].media).toBeUndefined();
-    expect(secondMsgMedia).toHaveBeenCalled();
-    expect(reportIfPageTransportError).not.toHaveBeenCalled();
+  it('answers a page that dies downloading a story with the 503, and asks it for nothing more', async () => {
+    const { adapter, pupPage, laterContact } = setup(dead, true);
+
+    await expect(adapter.getContactStatuses()).rejects.toThrow(EngineTransportError);
+    expect(pupPage.evaluate).toHaveBeenCalledTimes(1);
+    expect(laterContact).not.toHaveBeenCalled();
+    // Reported as the death it is.
+    expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+  });
+
+  it('still lists every story, with the omitted marker, when a download fails for another reason', async () => {
+    const { adapter, pupPage } = setup(new Error('Evaluation failed: media key expired'), false);
+
+    const statuses = await adapter.getContactStatuses();
+
+    expect(statuses.map(s => [s.id, s.media?.omitted])).toEqual([
+      ['false_status@broadcast_1', true],
+      ['false_status@broadcast_2', true],
+      ['false_status@broadcast_3', true],
+    ]);
+    expect(pupPage.evaluate).toHaveBeenCalledTimes(3);
+    expect(adapter.getStatus()).toBe(EngineStatus.READY);
   });
 });

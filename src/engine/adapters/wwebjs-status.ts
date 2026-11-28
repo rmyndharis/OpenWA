@@ -138,7 +138,9 @@ export class WwebjsStatus {
         let media: IncomingMessage['media'];
         if (msg.hasMedia) {
           try {
-            media = await this.host.capInboundMediaFor(msg);
+            media = await this.host.capInboundMediaFor(msg, undefined, undefined, error =>
+              this.host.isPageTransportError(error),
+            );
           } catch (error) {
             if (this.host.isPageTransportError(error)) {
               this.host.reportIfPageTransportError(error, 'collectStatuses');

@@ -1,4 +1,6 @@
 import { RESOLVED_SEND_IDS_MAX, WwebjsMessaging } from './wwebjs-messaging';
+import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
+import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { createLogger } from '../../common/services/logger.service';
 import type { WwebjsEngineHost } from './wwebjs-host';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
@@ -111,8 +113,8 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
   });
 
   // Each message of a history page costs up to three more page calls: its sender, its quoted message and its
-  // media. Three messages from different senders, and the second one's call fails, so what was read before the
-  // failure and what is asked after it are both observable.
+  // media (downloaded through the adapter, see the next describe). Three messages from different senders, and the
+  // second one's call fails, so what was read before the failure and what is asked after it are both observable.
   const historyPage = () => {
     const historyMsg = (n: number) => ({
       id: { _serialized: `M${n}` },
@@ -131,14 +133,13 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
       id: { _serialized: '628111@c.us' },
       fetchMessages: jest.fn().mockResolvedValue([m1, m2, m3]),
     });
-    const failSecond = (site: 'sender' | 'quoted message' | 'media', error: unknown) => {
+    const failSecond = (site: 'sender' | 'quoted message', error: unknown) => {
       if (site === 'sender') m2.getContact.mockRejectedValue(error);
-      else if (site === 'quoted message') m2.getQuotedMessage.mockRejectedValue(error);
-      else (setup.host.capInboundMediaFor as jest.Mock).mockResolvedValueOnce(undefined).mockRejectedValueOnce(error);
+      else m2.getQuotedMessage.mockRejectedValue(error);
     };
     return { ...setup, m3, failSecond };
   };
-  const SITES = ['sender', 'quoted message', 'media'] as const;
+  const SITES = ['sender', 'quoted message'] as const;
 
   it.each(SITES)(
     'answers a page that dies reading the %s of a message with the 503, not the messages read before it',
@@ -160,5 +161,74 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
 
     expect(rows.map(row => row.id)).toEqual(['M1', 'M2', 'M3']);
     expect(reportIfPageTransportError).not.toHaveBeenCalled();
+  });
+});
+
+// History media goes through the adapter's capInboundMediaFor, which answers a failed download with the omitted
+// marker, as live delivery needs. A page that dies under one must still end the read, as at the sender or the quote.
+describe('getChatHistory on the adapter when a media download fails', () => {
+  const dead = new Error('Protocol error (Runtime.callFunctionOn): Target closed.');
+
+  const setup = (failure: unknown, pageGone: boolean) => {
+    const adapter = new WhatsAppWebJsAdapter({ sessionId: 'history-media', sessionDataPath: '/tmp/history-media' });
+    const pupPage = { evaluate: jest.fn().mockRejectedValue(failure), isClosed: () => pageGone, on: jest.fn() };
+    const client: Record<string, unknown> = { pupPage, pupBrowser: { connected: !pageGone } };
+    const msg = (n: number) => ({
+      id: { _serialized: `false_628111@c.us_M${n}`, id: `M${n}` },
+      from: '628111@c.us',
+      to: '628999@c.us',
+      type: 'image',
+      body: '',
+      timestamp: 1_700_000_000 + n,
+      fromMe: false,
+      hasMedia: true,
+      hasQuotedMsg: false,
+      _data: { size: 1000, mimetype: 'image/jpeg' },
+      client,
+      getContact: jest.fn().mockResolvedValue({ id: { _serialized: '628111@c.us' }, pushname: 'A' }),
+    });
+    client.getChatById = jest.fn().mockResolvedValue({
+      id: { _serialized: '628111@c.us' },
+      fetchMessages: jest.fn().mockResolvedValue([msg(1), msg(2), msg(3)]),
+    });
+    const internals = adapter as unknown as { lifecycle: { client: unknown; status: EngineStatus } };
+    internals.lifecycle.client = client;
+    internals.lifecycle.status = EngineStatus.READY;
+    return { adapter, pupPage, message: msg };
+  };
+
+  it('answers a page that dies downloading the media of a message with the 503, and asks it for nothing more', async () => {
+    const { adapter, pupPage } = setup(dead, true);
+
+    await expect(adapter.getChatHistory('628111@c.us', 10, true)).rejects.toThrow(EngineTransportError);
+    expect(pupPage.evaluate).toHaveBeenCalledTimes(1);
+    // Reported as the death it is.
+    expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+  });
+
+  // Live delivery passes no endsRead: a received message is emitted with the marker whatever the download did.
+  it('still answers the live path on a dead page with the omitted marker', async () => {
+    const { adapter, message } = setup(dead, true);
+    const cap = (adapter as unknown as { capInboundMediaFor: (msg: unknown) => Promise<unknown> }).capInboundMediaFor;
+
+    await expect(cap.call(adapter, message(1))).resolves.toEqual({
+      mimetype: 'image/jpeg',
+      omitted: true,
+      sizeBytes: 1000,
+    });
+  });
+
+  it('still lists every message, with the omitted marker, when a download fails for another reason', async () => {
+    const { adapter, pupPage } = setup(new Error('Evaluation failed: media key expired'), false);
+
+    const rows = await adapter.getChatHistory('628111@c.us', 10, true);
+
+    expect(rows.map(row => [row.id, row.media?.omitted])).toEqual([
+      ['false_628111@c.us_M1', true],
+      ['false_628111@c.us_M2', true],
+      ['false_628111@c.us_M3', true],
+    ]);
+    expect(pupPage.evaluate).toHaveBeenCalledTimes(3);
+    expect(adapter.getStatus()).toBe(EngineStatus.READY);
   });
 });

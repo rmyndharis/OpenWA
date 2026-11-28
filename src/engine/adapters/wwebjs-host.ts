@@ -38,10 +38,12 @@ export interface WwebjsEngineHost {
   navigationCount?(): number;
   ensureNotChannelRecipient(chatId: string): void;
   getNumberId(number: string): Promise<string | null>;
+  /** `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. */
   capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
+    endsRead?: (error: unknown) => boolean,
   ): Promise<IncomingMessage['media'] | undefined>;
   readonly config: WhatsAppWebJsConfig;
   /** Live callbacks bag — read per event, since initialize() installs it after delegates are built. */
