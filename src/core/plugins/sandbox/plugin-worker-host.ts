@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { deserialize, serialize } from 'v8';
 import {
   PluginWorkerChannel,
   PluginLifecycleMethod,
@@ -60,13 +61,21 @@ const MAX_LATE_HOOK_CLAIMS = 32;
 export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
 
 /**
- * `message:persisted` dispatches one plugin may have waiting for their turn (see PACED_HOOK_EVENTS). A wedged handler
- * keeps its turn until the turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise
- * grow the host's heap for good; past this, one is refused with an error, which the bridge logs and shows in the
- * plugin's health. A `message:deleted` is neither counted nor refused: a purge fires one per row it removed, so a
- * burst of them ends.
+ * How many `message:persisted` dispatches one plugin may have waiting for their turn (see PACED_HOOK_EVENTS);
+ * SANDBOX_MAX_QUEUED_HOOK_BYTES bounds what they hold. A wedged handler keeps its turn until the turn's ceiling (see
+ * PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past either bound, one is
+ * refused with an error, which the bridge logs and shows in the plugin's health. A `message:deleted` is neither
+ * counted nor refused: a purge fires one per row it removed, so a burst of them ends.
  */
 export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
+
+/**
+ * The serialized bytes of the `message:persisted` dispatches one plugin may have waiting for their turn (a stored row
+ * can carry its media inline, up to MEDIA_DOWNLOAD_MAX_BYTES): 64 MiB, the recovery queue's budget. One that would take
+ * the total past it is refused like one past SANDBOX_MAX_QUEUED_HOOKS, unless none is waiting, so a single larger row
+ * still goes. A `message:deleted` waits serialized too, neither counted nor refused.
+ */
+export const SANDBOX_MAX_QUEUED_HOOK_BYTES = 64 * 1024 * 1024;
 
 /**
  * Paced hook dispatches one plugin runs at once, each lane a chain of its own: half the capability calls the host runs
@@ -207,12 +216,13 @@ export class PluginWorkerHost {
   private readonly lateHookClaims = new Map<number, () => void>();
   // The turn of the last paced hook dispatch of each lane (see pacedHookLane): the next one of that lane starts once
   // it has ended. The ends of the turns still running (see startTurn), and how many `message:persisted` are waiting
-  // for their turn (see SANDBOX_MAX_QUEUED_HOOKS).
+  // for their turn and their serialized bytes (see SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_MAX_QUEUED_HOOK_BYTES).
   private readonly pacedHooks: Array<Promise<unknown>> = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () =>
     Promise.resolve(),
   );
   private readonly pacedTurns = new Set<() => void>();
   private pacedWaiting = 0;
+  private pacedWaitingBytes = 0;
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
   // capability call so the host never trusts worker-supplied session, instance, or hook claims.
@@ -321,10 +331,10 @@ export class PluginWorkerHost {
    * worker's handler is slow or wedged, this resolves `{ continue: true }` so the host's hook chain
    * is never stalled by an untrusted plugin (and `onTimeout` flags it for the caller). When the worker
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
-   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is copied as
-   * fired, then waits for the earlier ones of its lane (see pacedHookLane); a `message:persisted` past
-   * SANDBOX_MAX_QUEUED_HOOKS waiting is refused. Its timeout runs from when it is dispatched and answers the caller,
-   * while the lane waits until the handler is done (see startTurn).
+   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is serialized
+   * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); a `message:persisted` past
+   * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES waiting is refused. Its timeout runs from when it is
+   * dispatched and answers the caller, while the lane waits until the handler is done (see startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     if (!PACED_HOOK_EVENTS.has(options.event)) return this.dispatchHookNow(options);
@@ -335,21 +345,39 @@ export class PluginWorkerHost {
         error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
       });
     }
-    let data: unknown;
+    const lane = pacedHookLane(options.sessionId, options.data);
+    // The waiting closure keeps `queued` and the serialized copy, never the emitter's object.
+    const { data: fired, ...queued } = options;
+    let payload: Buffer;
     try {
-      // Posted when its turn comes: copied now, as posting would, since an emitter may change it meanwhile (a failed
-      // send drops the media bytes of the row it announced as PENDING). One that cannot be copied is refused here.
-      data = structuredClone(options.data);
+      // Posted when its turn comes: serialized now, as posting would copy it, since an emitter may change it meanwhile
+      // (a failed send drops the media bytes of the row it announced as PENDING); one that cannot be is refused here.
+      payload = serialize(fired);
     } catch (error) {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
-    if (counted) this.pacedWaiting++;
-    const lane = pacedHookLane(options.sessionId, data);
+    if (
+      counted &&
+      this.pacedWaitingBytes > 0 &&
+      this.pacedWaitingBytes + payload.length > SANDBOX_MAX_QUEUED_HOOK_BYTES
+    ) {
+      return Promise.resolve({
+        continue: true,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+      });
+    }
+    if (counted) {
+      this.pacedWaiting++;
+      this.pacedWaitingBytes += payload.length;
+    }
     let endTurn!: () => void;
     const turn = new Promise<void>(resolve => (endTurn = resolve));
     const dispatched = this.pacedHooks[lane].then(() => {
-      if (counted) this.pacedWaiting--;
-      return this.dispatchHookNow({ ...options, data }, endTurn);
+      if (counted) {
+        this.pacedWaiting--;
+        this.pacedWaitingBytes -= payload.length;
+      }
+      return this.dispatchHookNow({ ...queued, data: deserialize(payload) as unknown }, endTurn);
     });
     void dispatched.catch(() => endTurn()); // a dispatch that failed holds no lane
     this.pacedHooks[lane] = turn;

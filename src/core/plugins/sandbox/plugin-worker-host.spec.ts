@@ -1,6 +1,7 @@
 import { MessageChannel } from 'worker_threads';
 import {
   PluginWorkerHost,
+  SANDBOX_MAX_QUEUED_HOOK_BYTES,
   SANDBOX_MAX_QUEUED_HOOKS,
   SANDBOX_PACED_HOOK_LANES,
   pacedHookLane,
@@ -628,6 +629,11 @@ describe('PluginWorkerHost', () => {
       message: { id, ...fields },
     });
     const rowOf = (message: HookMessage): string => (message.data as { message: { id: string } }).message.id;
+    const mediaOf = (message: HookMessage): unknown =>
+      (message.data as { message: { metadata?: { media?: { data?: unknown } } } }).message.metadata?.media?.data;
+    const MIB = 1024 * 1024;
+    /** A stored row carrying its media inline, as message:persisted hands one over. */
+    const mediaRow = (id: string, data: string) => row(id, { metadata: { media: { mimetype: 'image/jpeg', data } } });
     const paced = (host: PluginWorkerHost, event: string, data: unknown, timeoutMs = 60_000) =>
       host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', timeoutMs });
     /** `perLane` row ids for each of the SANDBOX_PACED_HOOK_LANES places, in their order. */
@@ -750,19 +756,86 @@ describe('PluginWorkerHost', () => {
       const sent = watch(ch);
       // A media send's PENDING row, handed over as a shallow copy: its metadata is still the entity's own object.
       const media: { mimetype: string; data?: string } = { mimetype: 'image/png', data: 'iVBORw0KGgo=' };
+      const createdAt = new Date(1_700_000_000_000);
+      const thumbnail = Buffer.from('thumbnail');
+      const fired = row('row-1', { status: 'PENDING', createdAt, thumbnail, metadata: { media } });
+      // What posting it then would have carried to the worker (a Buffer arrives as a Uint8Array).
+      const asFired = structuredClone(fired);
       const before = paced(host, 'message:persisted', row('row-1'));
-      const pending = paced(host, 'message:persisted', row('row-1', { status: 'PENDING', metadata: { media } }));
+      const pending = paced(host, 'message:persisted', fired);
       // The send then fails, and the FAILED row drops the bytes from that same object.
       delete media.data;
+      createdAt.setTime(0);
+      thumbnail.fill(0);
       await sent.posts(1);
       sent.answer(sent.posted[0]);
       await sent.posts(2);
       sent.answer(sent.posted[1]);
       await Promise.all([before, pending]);
 
-      expect(sent.posted[1].data).toEqual(
-        row('row-1', { status: 'PENDING', metadata: { media: { mimetype: 'image/png', data: 'iVBORw0KGgo=' } } }),
-      );
+      expect(structuredClone(sent.posted[1].data)).toEqual(asFired);
+    });
+
+    it('refuses a message:persisted that would take the waiting bytes past the budget, while the earlier ones wait', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // Rows with 20 MiB of inline media each: three fit in the 64 MiB budget, the fourth and the fifth do not.
+      const media = 'A'.repeat(20 * MIB);
+      const stored = [1, 2, 3, 4, 5].map(n => paced(host, 'message:persisted', mediaRow(`media-${n}`, media)));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...stored]);
+
+      const refused = {
+        continue: true,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+      };
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        refused,
+        refused,
+      ]);
+      const posted = sent.posted.filter(message => rowOf(message).startsWith('media-'));
+      expect(posted.map(rowOf).sort()).toEqual(['media-1', 'media-2', 'media-3']);
+      expect(posted.every(message => mediaOf(message) === media)).toBe(true);
+      // Gone out, they no longer count: the next one is taken.
+      await expect(paced(host, 'message:persisted', mediaRow('media-6', media))).resolves.toEqual({ continue: true });
+    });
+
+    it('queues and posts whole a single message:persisted larger than the budget when none waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = paced(host, 'message:persisted', row('row-1'));
+      await flush();
+      const media = 'A'.repeat(SANDBOX_MAX_QUEUED_HOOK_BYTES + MIB);
+      const large = paced(host, 'message:persisted', mediaRow('row-1', media));
+      sent.answerAll();
+
+      await expect(Promise.all([busy, large])).resolves.toEqual([{ continue: true }, { continue: true }]);
+      expect(sent.posted).toHaveLength(2);
+      expect(mediaOf(sent.posted[1]) === media).toBe(true);
+    });
+
+    it('never refuses a message:deleted past the byte budget, and counts no waiting deletion against message:persisted', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // An echo merge's deletion carries the whole dropped row, inline media included.
+      const media = 'A'.repeat(20 * MIB);
+      const removed = [1, 2, 3, 4, 5].map(n => paced(host, 'message:deleted', mediaRow(`twin-${n}`, media)));
+      const stored = paced(host, 'message:persisted', mediaRow('stored', media));
+      sent.answerAll();
+
+      const all = [...busy, ...removed, stored];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(sent.posted).toHaveLength(all.length);
     });
 
     it('refuses at once a payload that cannot be copied, as posting it would', async () => {
