@@ -4476,6 +4476,9 @@ Every chat carrying a label.
 
 **Response** `200` — a bare array of `ChatSummary`, the same shape `GET /sessions/:sessionId/chats` returns.
 
+Each row carries the chat's last message, so a key blocked from `chats:read` or `messages:read` is refused here as
+on that list, besides one blocked from `labels:read`.
+
 The rows carry no `phone`: a label's chats are read through whatsapp-web.js, which lists none.
 
 **Errors:** `400` session not started (also when the session does not exist) · `401` · `404` no such label (a personal account holds none) · `501` Baileys, which has no label query · `409` conflict or engine not ready (retryable) · `503` the whatsapp-web.js page died or the command timed out, so nothing was read (retryable; says nothing about whether the label exists)

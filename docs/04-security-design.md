@@ -131,7 +131,7 @@ dashboard browser-session endpoints) bypass that classification.
 | Contacts     | `contacts:read`, `contacts:write`                                                                              | The directory, lookups, profile pictures, blocked list; upsert/delete/block/unblock                                                                                                                       |
 | Groups       | `groups:read`, `groups:manage`, `groups:invite`                                                                | Detail, settings, membership-request and picture reads; create/settings/participants/subject/description/member label/leave/picture/membership decisions; join preview, join, invite-code read and revoke |
 | Sessions     | `sessions:read`, `sessions:create`, `sessions:lifecycle`, `sessions:pair`, `sessions:config`, `sessions:proxy` | List/detail/config reads and session stats; create; start/stop/logout/force-kill/delete; QR and pairing code; tunable config, also at creation; the egress proxy, also at creation                        |
-| Labels       | `labels:read`, `labels:write`                                                                                  | Label lists and a chat's labels; label create/update/delete and assignment                                                                                                                                |
+| Labels       | `labels:read`, `labels:write`                                                                                  | Label lists, a label's chats and a chat's labels; label create/update/delete and assignment                                                                                                               |
 | Profile      | `profile:write`                                                                                                | Name, status and picture changes                                                                                                                                                                          |
 | Catalog      | `catalog:read`, `catalog:send`                                                                                 | Product catalogue reads; send-product                                                                                                                                                                     |
 | Templates    | `templates:read`, `templates:write`                                                                            | Template reads; create/update/delete                                                                                                                                                                      |
@@ -154,8 +154,10 @@ dashboard browser-session endpoints) bypass that classification.
 A route that touches more than one surface lists every capability (forwarding needs `messages:send`
 and `messages:read`, since it hands a stored message to another chat; so does a send that names a
 `quotedMessageId`, which copies the quoted message into the chat it sends to, except a reply, whose
-quote resolves inside that chat), and blocking **any** of them
-refuses it — the safe direction, since the operator blocked a capability for the data it reaches.
+quote resolves inside that chat; and a chat list, a label's included, needs `chats:read` and
+`messages:read`, since each row carries the chat's last message), and blocking **any** of them
+refuses it — the safe direction, since the operator blocked a
+capability for the data it reaches.
 The role is still checked first: blocking nothing cannot lift a `viewer` key above its role, and
 blocking `messages:send` on an `admin` key only removes the send routes. A stored list holding a name
 this release does not know (a hand edit, or a value another release wrote) blocks every capability,
