@@ -391,8 +391,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id).
     if (this.getStatus() !== EngineStatus.READY) return false;
     const lib = await this.lifecycle.loadLib();
-    await this.events.redeliverInbound(revivedInbound(lib, raw));
-    return true;
+    return this.events.redeliverInbound(revivedInbound(lib, raw));
   }
 
   /** An edit or delete of a stored copy the database refused, applied once it answers (see InboundRedelivery). */

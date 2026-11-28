@@ -293,6 +293,15 @@ class StoreUnreadable extends Error {
   }
 }
 
+/**
+ * A kept message being handed back (see BaileysEvents.redeliverInbound): `unread`, the store failure that kept it from
+ * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out.
+ */
+interface Redelivery {
+  unread?: unknown;
+  announced?: boolean;
+}
+
 export interface BaileysEventsHost {
   /** Live socket handle for media re-upload requests (inbound media download). */
   getSocket(): WASocket;
@@ -713,14 +722,22 @@ export class BaileysEvents {
   /**
    * A message kept because the stored message it needs could not be read (see keepUnreadInbound), handed back once the
    * store answers: processed as it would have been on arrival. Throws the store's failure when it still cannot read the
-   * target, so the caller keeps it, rather than keeping it again here.
+   * target, so the caller keeps it, rather than keeping it again here. False when a stop or another teardown cut the
+   * processing before what it carries went out, so the caller keeps it for the session's next engine; true otherwise:
+   * once it went out (kept, it would be announced twice), and once an unlink came, as the session dropped what it kept
+   * for that account.
    */
-  async redeliverInbound(msg: WAMessage): Promise<void> {
-    const redelivery: { unread?: unknown } = {};
-    await this.processInboundMessage(msg, { generation: this.storeGeneration, redelivery });
+  async redeliverInbound(msg: WAMessage): Promise<boolean> {
+    const generation = this.storeGeneration;
+    const clears = this.host.accountClears?.();
+    const redelivery: Redelivery = {};
+    await this.processInboundMessage(msg, { generation, redelivery });
     if (redelivery.unread !== undefined) {
       throw redelivery.unread instanceof Error ? redelivery.unread : new Error('The message store could not be read');
     }
+    return (
+      generation === this.storeGeneration || redelivery.announced === true || clears !== this.host.accountClears?.()
+    );
   }
 
   /**
@@ -741,7 +758,7 @@ export class BaileysEvents {
    */
   private keepUnread(
     msg: WAMessage,
-    opts: { redelivery?: { unread?: unknown } },
+    opts: { redelivery?: Redelivery },
     error: unknown,
     targetId: string | undefined,
   ): void {
@@ -1133,7 +1150,7 @@ export class BaileysEvents {
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
       // Set for a message kept because its stored target could not be read, handed back (see redeliverInbound).
-      redelivery?: { unread?: unknown };
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     try {
@@ -1470,6 +1487,7 @@ export class BaileysEvents {
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
       releasePreparation: () => void;
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     const remoteJid = msg.key.remoteJid!;
@@ -1528,6 +1546,7 @@ export class BaileysEvents {
       admin?: boolean;
       /** Whether every copy of the target this adapter knows reads as the sender's (see judgeGroupDelete). */
       own?: boolean;
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     const remoteJid = msg.key.remoteJid!;
@@ -1707,7 +1726,10 @@ export class BaileysEvents {
           { kind: 'text', envelope: msg.key, anyAuthor: false, body: edited.body },
           resolveStored,
         );
-        this.announceWhenHandedOn(edited.messageId, opts.ticket, () => this.host.getOnMessageEdited()?.(edited));
+        this.announceWhenHandedOn(edited.messageId, opts.ticket, () => {
+          if (opts.redelivery) opts.redelivery.announced = true;
+          this.host.getOnMessageEdited()?.(edited);
+        });
         return;
       }
       // Other protocol messages (ephemeral, history sync, etc.) — skip silently.
@@ -1729,7 +1751,10 @@ export class BaileysEvents {
           keyParticipant(msg.key) ?? (msg.key.fromMe === true ? this.host.normalizedSelfJid() : remoteJid),
         ),
       };
-      this.announceWhenHandedOn(rm?.key?.id, opts.ticket, () => this.host.getOnMessageReaction()?.(event));
+      this.announceWhenHandedOn(rm?.key?.id, opts.ticket, () => {
+        if (opts.redelivery) opts.redelivery.announced = true;
+        this.host.getOnMessageReaction()?.(event);
+      });
       return;
     }
   }
@@ -2572,7 +2597,7 @@ export class BaileysEvents {
     b: typeof BaileysLib,
     msg: WAMessage,
     content: WAMessage['message'],
-    opts: { redelivery?: { unread?: unknown } },
+    opts: { generation: number; redelivery?: Redelivery },
   ): Promise<void> {
     const encrypted = content?.encEventResponseMessage;
     const eventKey = encrypted?.eventCreationMessageKey;
@@ -2612,11 +2637,11 @@ export class BaileysEvents {
         { encPayload, encIv },
         { eventEncKey, eventCreatorJid, eventMsgId: eventKey.id, responderJid },
       );
-      await this.emitEventResponse(eventKey, {
-        eventResponseMessageKey: msg.key,
-        senderTimestampMs: response.timestampMs,
-        response,
-      });
+      await this.emitEventResponse(
+        eventKey,
+        { eventResponseMessageKey: msg.key, senderTimestampMs: response.timestampMs, response },
+        opts,
+      );
     } catch (error) {
       this.host.logger.debug('Could not read a kept RSVP', {
         action: 'baileys_event_response_failed',
@@ -2634,11 +2659,16 @@ export class BaileysEvents {
    * message's key. An RSVP to an event the store does not hold cannot be decrypted and never
    * arrives here. Decryption authenticates the responder, since the key is derived from their jid.
    */
-  private async emitEventResponse(eventKey: BaileysMessageUpdate['key'], rsvp: BaileysEventResponse): Promise<void> {
+  private async emitEventResponse(
+    eventKey: BaileysMessageUpdate['key'],
+    rsvp: BaileysEventResponse,
+    // A handed-back RSVP: announced only while no teardown came since its redelivery began (see redeliverInbound).
+    redelivered?: { generation: number; redelivery?: Redelivery },
+  ): Promise<void> {
     const callback = this.host.getOnEventResponse();
     const envelope = rsvp.eventResponseMessageKey;
     if (!callback || !eventKey?.id || !eventKey.remoteJid || !envelope?.id) return;
-    const generation = this.storeGeneration;
+    const generation = redelivered?.generation ?? this.storeGeneration;
     // Learned before any id below is canonicalized, as an inbound message does, so a guest answering
     // for the first time is not reported by lid once and by phone number afterwards.
     this.host.recordKeyLidMappings(envelope);
@@ -2694,6 +2724,7 @@ export class BaileysEvents {
       const name = b.normalizeMessageContent(stored.message)?.eventMessage?.name;
       if (name) event.eventName = name;
     }
+    if (redelivered?.redelivery) redelivered.redelivery.announced = true;
     callback(event);
   }
 
@@ -3522,7 +3553,7 @@ export class BaileysEvents {
     chatJid: string,
     content: WAMessage['message'],
     generation: number,
-    opts: { redelivery?: { unread?: unknown } } = {},
+    opts: { redelivery?: Redelivery } = {},
   ): Promise<void> {
     try {
       const pollUpdate = content?.pollUpdateMessage;
@@ -3636,7 +3667,10 @@ export class BaileysEvents {
         timestamp: Math.floor(timestampMs / 1000),
         timestampMs,
       };
-      this.announceWhenHandedOn(targetId, undefined, () => this.host.getOnPollVote()?.(event));
+      this.announceWhenHandedOn(targetId, undefined, () => {
+        if (opts.redelivery) opts.redelivery.announced = true;
+        this.host.getOnPollVote()?.(event);
+      });
     } catch (error) {
       this.host.logger.debug('Could not process poll vote', {
         action: 'baileys_poll_vote_failed',

@@ -14567,6 +14567,51 @@ describe('a message whose stored target the store fails to read', () => {
     expect(written).toEqual({ ...stored, message: null });
   });
 
+  it.each([
+    [
+      'a poll vote',
+      {
+        pollUpdateMessage: {
+          pollCreationMessageKey: { id: 'POLL1', remoteJid: chat, fromMe: true },
+          vote: { encPayload: Buffer.alloc(20, 1).toString('base64'), encIv: Buffer.alloc(12, 2).toString('base64') },
+        },
+      },
+    ],
+    [
+      'an encrypted edit',
+      {
+        secretEncryptedMessage: {
+          targetMessageKey: { id: 'M1', remoteJid: chat, fromMe: false },
+          encPayload: 'eA==',
+          encIv: 'eA==',
+          secretEncType: 2,
+        },
+      },
+    ],
+  ])(
+    'answers false for %s handed back and cut by a stop once its target was read, so the session keeps it',
+    async (_l, message) => {
+      const adapter = newAdapter();
+      await adapter.initialize({ onPollVote: jest.fn(), onMessageEdited: jest.fn() });
+      fakeSock.fire('connection.update', { connection: 'open' });
+      const kept = { key: { remoteJid: chat, fromMe: false, id: 'KEPT-1' }, message, messageTimestamp: 1700000080 };
+      let answer!: () => void;
+      const reached = new Promise<void>(resolve =>
+        fakeStore.getMessage.mockImplementationOnce(() => {
+          resolve();
+          return new Promise(done => (answer = () => done(null)));
+        }),
+      );
+      const handing = adapter.redeliverInbound(JSON.stringify(kept));
+      await reached;
+
+      await adapter.disconnect();
+      answer();
+
+      expect(await handing).toBe(false);
+    },
+  );
+
   // A stop, a replaced connection and a destroy leave the account linked: a store write they overtook is still the
   // session's to land once the database answers. An unlink clears the account, and what it overtook goes with it.
   describe('when a teardown lands while the store write is out', () => {

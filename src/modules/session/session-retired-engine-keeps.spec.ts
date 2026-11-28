@@ -268,6 +268,25 @@ describe('a store write a Baileys engine hands on once the session retired it', 
     expect(f.kept()).toEqual([]);
   });
 
+  // A redelivery a teardown cut before what it carries went out answers false (see BaileysEvents.redeliverInbound).
+  it('keeps a handed-back message its engine answered false for, for the next engine to land once', async () => {
+    const f = await fixture();
+    const first = await f.start();
+    first.redeliverInbound.mockResolvedValue(false);
+    f.callbacksOf(first).onInboundUnreadable?.({ messageId: 'VOTE-1', raw: 'vote on POLL1', targetId: 'POLL1' });
+
+    await f.landed();
+    expect(first.redeliverInbound).toHaveBeenCalledWith('vote on POLL1');
+    expect(f.kept()).toEqual(['message VOTE-1']);
+    await f.lifecycle.stop(ID);
+    await f.ownership.release(ID);
+    const next = await f.start();
+    await f.landed();
+
+    expect(next.redeliverInbound.mock.calls).toEqual([['vote on POLL1']]);
+    expect(f.kept()).toEqual([]);
+  });
+
   it('hands what an engine keeps after a shutdown to the projector', async () => {
     const f = await fixture();
     const first = await f.start();

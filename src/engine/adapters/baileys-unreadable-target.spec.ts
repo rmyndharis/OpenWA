@@ -1,4 +1,4 @@
-import { createCipheriv, createHmac } from 'node:crypto';
+import { createCipheriv, createHash, createHmac } from 'node:crypto';
 import { BufferJSON } from '@whiskeysockets/baileys';
 import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
 import {
@@ -47,6 +47,8 @@ const lib = {
     },
   },
   downloadMediaMessage: jest.fn(),
+  // A vote read with the poll's secret: it chose the poll's first option.
+  decryptPollVote: jest.fn(() => ({ selectedOptions: [createHash('sha256').update('Yes').digest()] })),
 } as unknown as Lib;
 
 const group = '120363000000000001@g.us';
@@ -149,12 +151,25 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     messageTimestamp: 1_786_000_000,
     message: { conversation: 'old text', messageContextInfo: { messageSecret: secret.toString('base64') } },
   } as unknown as WAMessage;
+  const poll = {
+    key: { id: 'POLL1', remoteJid: group, participant: author, fromMe: false },
+    messageTimestamp: 1_786_000_010,
+    message: {
+      pollCreationMessage: { name: 'Lunch?', options: [{ optionName: 'Yes' }, { optionName: 'No' }] },
+      messageContextInfo: { messageSecret: secret.toString('base64') },
+    },
+  } as unknown as WAMessage;
+  // How many times the account was unlinked.
+  let unlinks = 0;
+  // The next store read waits until the case releases it.
+  let holding: { reached: () => void; released: Promise<void> } | undefined;
   // How the store answers: with the message, with nothing, or by failing.
   let store: 'answers' | 'empty' | 'fails' = 'answers';
   const edited: string[] = [];
   const reacted: string[] = [];
   const responded: string[] = [];
   const revoked: string[] = [];
+  const voted: string[] = [];
   // What the session keeps, and whether it was handed back yet.
   const kept: Array<{ msg: WAMessage; targetId?: string; handed: boolean }> = [];
   // The changes of the stored copy the session keeps, refused by the store.
@@ -182,8 +197,15 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     consumeOwnSend: () => false,
     getAdmitInbound: () => undefined,
     getStoredMessage: (id: string) => {
-      if (store === 'fails') return Promise.reject(unavailable());
-      return Promise.resolve(store === 'answers' && id === 'ORIG1' ? stored : null);
+      const answer = (): Promise<WAMessage | null> => {
+        if (store === 'fails') return Promise.reject(unavailable());
+        return Promise.resolve(store === 'answers' ? ({ ORIG1: stored, POLL1: poll }[id] ?? null) : null);
+      };
+      if (!holding) return answer();
+      const { reached, released } = holding;
+      holding = undefined;
+      reached();
+      return released.then(answer);
     },
     putStoredMessage: () => undefined,
     updateStoredMessage: (_id: string, change: (m: WAMessage) => WAMessage | null) => {
@@ -199,6 +221,7 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     isChangeKept: (targetId: string) => kept.some(entry => !entry.handed && entry.targetId === targetId),
     // The session keeps the copy of the original the store refused, to write it once it answers.
     isStoredCopyKept: (messageId: string) => copyKept && messageId === 'ORIG1',
+    accountClears: () => unlinks,
     getOnMessage: () => () => undefined,
     getOnMessageCreate: () => undefined,
     getOnMessageRevoked: () => (r: { id: string }) => revoked.push(r.id),
@@ -209,7 +232,7 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     getOnGroupEvent: () => undefined,
     getOnEventResponse: () => (e: { response: string; responseMessageId: string }) =>
       responded.push(`${e.responseMessageId} ${e.response}`),
-    getOnPollVote: () => undefined,
+    getOnPollVote: () => (v: { selectedOptions: string[] }) => voted.push(v.selectedOptions.join(',')),
     findContact: () => null,
     getOnCall: () => undefined,
     getOnPresenceUpdate: () => undefined,
@@ -225,10 +248,23 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     reacted,
     responded,
     revoked,
+    voted,
     kept,
     storedChanges,
     debug,
     store: (answer: 'answers' | 'empty' | 'fails') => (store = answer),
+    /** The account is unlinked: the store is fenced and the unlink counted, in one step, as the adapter does. */
+    unlink: (): void => {
+      events.fenceStoredWrites();
+      unlinks++;
+    },
+    /** Holds the next store read: `reached` once it is made, `release` lets it answer. */
+    holdRead: (): { reached: Promise<void>; release: () => void } => {
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      const reached = new Promise<void>(resolve => (holding = { reached: resolve, released }));
+      return { reached, release };
+    },
     /** Hand back what the session kept, in the order it kept it, as the session does: through the JSON form. */
     handBack: async (): Promise<void> => {
       for (const entry of kept.filter(e => !e.handed)) {
@@ -504,5 +540,112 @@ describe('a change of the stored copy of a message the store refused', () => {
     await until(() => run.storedChanges.length === 1, 'the delete kept');
 
     expect(run.storedChanges[0].change.kind).toBe('blank');
+  });
+});
+
+/**
+ * A kept message is handed back to the session's engine once the store answers. A stop, a replaced connection or a
+ * destroy can land while it is processed: one that lands before what it carries went out leaves it kept, for the next
+ * engine to announce once; one that lands after it went out settles it, as keeping it would announce it twice; an
+ * unlink settles it unannounced, as the session dropped what it kept for that account.
+ */
+describe('a kept message handed back while a teardown lands', () => {
+  const vote = (): WAMessage => ({
+    key: { id: 'VOTE-1', remoteJid: group, participant: author, fromMe: false },
+    messageTimestamp: 1_786_000_400,
+    message: {
+      pollUpdateMessage: {
+        pollCreationMessageKey: { id: 'POLL1', remoteJid: group, participant: author, fromMe: false },
+        vote: { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      },
+    },
+  });
+  /** Hands `msg` back to the engine of `run`, through the JSON form the session keeps it in. */
+  const handBack = (run: ReturnType<typeof setup>, msg: WAMessage): Promise<boolean> =>
+    run.events.redeliverInbound(revivedInbound(real, keptInboundRaw(real, msg)));
+  const announced = (run: ReturnType<typeof setup>): string[] => [
+    ...run.voted,
+    ...run.edited,
+    ...run.reacted,
+    ...run.responded,
+  ];
+  // What follows a released read is microtasks alone: one turn of the loop has seen all of it.
+  const turn = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+
+  it.each([
+    ['a poll vote', vote, 'Yes'],
+    ['an encrypted edit', edit, 'edited text'],
+    ['an encrypted reaction', reaction, 'heart'],
+  ] as const)(
+    'keeps %s a stop cut once its target was read, for the next engine to announce once',
+    async (_l, make, landed) => {
+      const run = setup();
+      const read = run.holdRead();
+      const handing = handBack(run, make());
+      await read.reached;
+
+      run.events.fenceStoredWrites();
+
+      // Answered at the stop, nothing having gone out: the session keeps it.
+      expect(await handing).toBe(false);
+      read.release();
+      await turn();
+      expect(announced(run)).toEqual([]);
+      const next = setup();
+      expect(await handBack(next, make())).toBe(true);
+      expect(announced(next)).toEqual([landed]);
+    },
+  );
+
+  it('keeps an RSVP a stop cut once its event was read, for the next engine to announce once', async () => {
+    const run = setup();
+    const read = run.holdRead();
+    const handing = handBack(run, rsvp());
+    await read.reached;
+
+    run.events.fenceStoredWrites();
+    read.release();
+    const settled = await handing;
+
+    expect(run.responded).toEqual([]);
+    expect(settled).toBe(false);
+    const next = setup();
+    expect(await handBack(next, rsvp())).toBe(true);
+    expect(next.responded).toEqual(['RSVP-A going']);
+  });
+
+  it.each([
+    ['a poll vote', vote, 'getOnPollVote', 'Yes'],
+    ['an encrypted edit', edit, 'getOnMessageEdited', 'edited text'],
+    ['an encrypted reaction', reaction, 'getOnMessageReaction', 'heart'],
+  ] as const)('settles %s a stop cut only after it went out, announced once', async (_l, make, callback, landed) => {
+    const run = setup();
+    const host = (run.events as unknown as { host: Record<string, () => (event: unknown) => void> }).host;
+    const announce = host[callback]();
+    // The stop lands as it goes out.
+    host[callback] = () => event => {
+      announce(event);
+      run.events.fenceStoredWrites();
+    };
+
+    expect(await handBack(run, make())).toBe(true);
+    expect(announced(run)).toEqual([landed]);
+  });
+
+  it.each([
+    ['a poll vote', vote],
+    ['an encrypted edit', edit],
+  ] as const)('settles %s an unlink cut once its target was read, announcing nothing', async (_l, make) => {
+    const run = setup();
+    const read = run.holdRead();
+    const handing = handBack(run, make());
+    await read.reached;
+
+    run.unlink();
+
+    expect(await handing).toBe(true);
+    read.release();
+    await turn();
+    expect(announced(run)).toEqual([]);
   });
 });
