@@ -1103,8 +1103,9 @@ export interface EngineEventCallbacks {
    */
   onInboundUnreadable?: (kept: { messageId: string; raw: string; targetId?: string }) => void;
   /**
-   * Whether the session keeps a message that changes `targetId` (see onInboundUnreadable): a later edit or reaction of
-   * that message is kept behind it, so the older one, handed back later, does not undo it. Baileys only.
+   * Whether the session keeps a message that changes `targetId` (see onInboundUnreadable): a later edit, reaction,
+   * poll vote or RSVP of that message is kept behind it, so the older one, handed back later, does not undo it.
+   * Baileys only.
    */
   isChangeKept?: (targetId: string) => boolean;
   /**

@@ -118,6 +118,36 @@ const vote = () =>
     },
   });
 
+const voteFor = (id, option, senderTimestampMs) =>
+  envelope(id, MEMBER, {
+    pollUpdateMessage: {
+      pollCreationMessageKey: { id: 'POLL1', remoteJid: GROUP, participant: AUTHOR, fromMe: false },
+      senderTimestampMs,
+      vote: sealResponse(
+        'Poll Vote',
+        'POLL1',
+        MEMBER,
+        lib.proto.Message.PollVoteMessage.encode({
+          selectedOptions: [createHash('sha256').update(option).digest()],
+        }).finish(),
+      ),
+    },
+  });
+
+const EVENT_KEY = { id: 'EVT1', remoteJid: GROUP, participant: AUTHOR, fromMe: false };
+const rsvpFor = (id, response, timestampMs) =>
+  envelope(id, MEMBER, {
+    encEventResponseMessage: {
+      eventCreationMessageKey: EVENT_KEY,
+      ...sealResponse(
+        'Event Response',
+        'EVT1',
+        MEMBER,
+        lib.proto.Message.EventResponseMessage.encode({ response, timestampMs }).finish(),
+      ),
+    },
+  });
+
 const rsvp = () =>
   envelope('RSVP-A', MEMBER, {
     encEventResponseMessage: {
@@ -139,13 +169,18 @@ function session({ changeKept = false } = {}) {
   let failing = true;
   const kept = [];
   const landed = [];
+  // The ids of the messages carrying no content of their own whose handling ended (kept, read or dropped).
+  const handled = [];
   const to = kind => payload => landed.push({ kind, payload });
   const noop = () => undefined;
   const socket = { user: { id: '6280000000000:1@s.whatsapp.net' }, updateMediaMessage: noop };
   const events = new BaileysEvents({
     getSocket: () => socket,
     getSocketOrNull: () => socket,
-    logger: silent,
+    logger: {
+      ...silent,
+      debug: (_message, meta) => meta?.action === 'baileys_drop_non_content' && handled.push(meta.msgId),
+    },
     toNeutralJid: jid => jid.replace('@s.whatsapp.net', '@c.us'),
     normalizedSelfJid: () => SELF,
     loadLib: () => Promise.resolve(lib),
@@ -162,7 +197,8 @@ function session({ changeKept = false } = {}) {
         ? Promise.reject(Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }))
         : Promise.resolve(stored[id] ? storedMessage(id) : null),
     keepUnreadInbound: (msg, targetId) => kept.push({ raw: keptInboundRaw(lib, msg), targetId }),
-    isChangeKept: () => changeKept,
+    // As the session answers it: true while it keeps a change of the message, or as the test asks.
+    isChangeKept: targetId => changeKept || kept.some(k => k.targetId === targetId),
     findContact: () => null,
     getOnMessage: () => to('message'),
     getOnMessageCreate: () => to('create'),
@@ -181,6 +217,7 @@ function session({ changeKept = false } = {}) {
     events,
     kept,
     landed,
+    handled,
     answer: () => (failing = false),
     /** Waits for something to be kept, or to land, failing at a deadline rather than hanging. */
     until: async condition => {
@@ -261,4 +298,108 @@ test('a plain edit kept behind a kept change of its message lands as an edit, it
   assert.equal(landed.length, 1);
   assert.equal(landed[0].kind, 'edited');
   assert.equal(landed[0].payload.body, 'second edit');
+});
+
+test('a vote that comes after one kept while its poll could not be read is kept behind it, and lands after it', async () => {
+  const s = session();
+  // The member votes Pizza while the store cannot read the poll: the vote is kept.
+  s.events.handleMessagesUpsert({ messages: [voteFor('VOTE-1', 'Pizza', 1_786_000_000_100)], type: 'notify' });
+  await s.until(() => s.kept.length === 1);
+  assert.equal(s.kept[0].targetId, 'POLL1');
+
+  // The store answers; before the kept vote is handed back, the member changes the vote to Sushi.
+  s.answer();
+  s.events.handleMessagesUpsert({ messages: [voteFor('VOTE-2', 'Sushi', 1_786_000_000_200)], type: 'notify' });
+  await s.until(() => s.handled.includes('VOTE-2'));
+  for (const k of [...s.kept]) await s.events.redeliverInbound(revivedInbound(lib, k.raw));
+
+  // A consumer that keeps the last vote it heard per voter ends on Sushi.
+  assert.deepEqual(
+    s.landed.map(l => [l.kind, l.payload.selectedOptions, l.payload.timestampMs]),
+    [
+      ['vote', ['Pizza'], 1_786_000_000_100],
+      ['vote', ['Sushi'], 1_786_000_000_200],
+    ],
+  );
+});
+
+test('an RSVP that comes after one kept while its event could not be read is kept behind it, and lands after it', async () => {
+  const { GOING, NOT_GOING } = lib.proto.Message.EventResponseMessage.EventResponseType;
+  const s = session();
+  // The library reads the event with the key the RSVP carries, before the RSVP reaches the adapter, and fails.
+  const first = rsvpFor('RSVP-1', GOING, 1_786_000_000_100);
+  s.events.noteUnreadStoredMessage(first.message.encEventResponseMessage.eventCreationMessageKey);
+  s.events.handleMessagesUpsert({ messages: [first], type: 'notify' });
+  await s.until(() => s.kept.length === 1);
+
+  // The store answers. The responder changes the answer: the library reads the event and decrypts it itself,
+  // re-emitting it on the event's key, and the RSVP's own message follows.
+  s.answer();
+  const later = rsvpFor('RSVP-2', NOT_GOING, 1_786_000_000_200);
+  s.events.handleMessagesUpdate([
+    {
+      key: EVENT_KEY,
+      update: {
+        eventResponses: [
+          {
+            eventResponseMessageKey: later.key,
+            senderTimestampMs: 1_786_000_000_200,
+            response: { response: NOT_GOING, timestampMs: 1_786_000_000_200 },
+          },
+        ],
+      },
+    },
+  ]);
+  s.events.handleMessagesUpsert({ messages: [later], type: 'notify' });
+  await s.until(() => s.handled.includes('RSVP-2'));
+  for (const k of [...s.kept]) await s.events.redeliverInbound(revivedInbound(lib, k.raw));
+
+  assert.deepEqual(
+    s.landed.map(l => [l.kind, l.payload.responseMessageId, l.payload.response]),
+    [
+      ['rsvp', 'RSVP-1', 'going'],
+      ['rsvp', 'RSVP-2', 'not_going'],
+    ],
+  );
+});
+
+test('an RSVP whose answer was held for a kept change of its event is kept when its message comes after that change left', async () => {
+  const { GOING, NOT_GOING } = lib.proto.Message.EventResponseMessage.EventResponseType;
+  const s = session();
+  const first = rsvpFor('RSVP-1', GOING, 1_786_000_000_100);
+  s.events.noteUnreadStoredMessage(first.message.encEventResponseMessage.eventCreationMessageKey);
+  s.events.handleMessagesUpsert({ messages: [first], type: 'notify' });
+  await s.until(() => s.kept.length === 1);
+  s.answer();
+
+  // The library decrypts the later answer while the first one is kept: held, not announced.
+  const later = rsvpFor('RSVP-2', NOT_GOING, 1_786_000_000_200);
+  s.events.handleMessagesUpdate([
+    {
+      key: EVENT_KEY,
+      update: {
+        eventResponses: [
+          {
+            eventResponseMessageKey: later.key,
+            senderTimestampMs: 1_786_000_000_200,
+            response: { response: NOT_GOING, timestampMs: 1_786_000_000_200 },
+          },
+        ],
+      },
+    },
+  ]);
+  // The kept one is handed back and leaves before the later RSVP's own message is read (it waited in the limiter).
+  await s.events.redeliverInbound(revivedInbound(lib, s.kept[0].raw));
+  s.kept.splice(0);
+  s.events.handleMessagesUpsert({ messages: [later], type: 'notify' });
+  await s.until(() => s.handled.includes('RSVP-2'));
+  for (const k of [...s.kept]) await s.events.redeliverInbound(revivedInbound(lib, k.raw));
+
+  assert.deepEqual(
+    s.landed.map(l => [l.kind, l.payload.responseMessageId, l.payload.response]),
+    [
+      ['rsvp', 'RSVP-1', 'going'],
+      ['rsvp', 'RSVP-2', 'not_going'],
+    ],
+  );
 });
