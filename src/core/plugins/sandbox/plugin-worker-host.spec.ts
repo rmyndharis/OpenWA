@@ -1,6 +1,7 @@
 import { MessageChannel } from 'worker_threads';
 import {
   PluginWorkerHost,
+  SANDBOX_MAX_QUEUED_DELETION_BYTES,
   SANDBOX_MAX_QUEUED_HOOK_BYTES,
   SANDBOX_MAX_QUEUED_HOOKS,
   SANDBOX_PACED_HOOK_LANES,
@@ -821,19 +822,73 @@ describe('PluginWorkerHost', () => {
       expect(mediaOf(sent.posted[1]) === media).toBe(true);
     });
 
-    it('never refuses a message:deleted past the byte budget, and counts no waiting deletion against message:persisted', async () => {
+    // An echo merge's deletion carries the whole dropped row, media included. These carry a Buffer, which keeps the
+    // test's copies off the heap; the host counts serialized bytes whatever they hold.
+    const blobOf = (message: HookMessage): number =>
+      (message.data as { message: { blob: Uint8Array } }).message.blob.length;
+
+    it('refuses a message:deleted that would take the waiting deletion bytes past their budget, while the earlier ones wait', async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
       const sent = watch(ch);
       const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
       await flush();
-      // An echo merge's deletion carries the whole dropped row, inline media included.
-      const media = 'A'.repeat(20 * MIB);
-      const removed = [1, 2, 3, 4, 5].map(n => paced(host, 'message:deleted', mediaRow(`twin-${n}`, media)));
-      const stored = paced(host, 'message:persisted', mediaRow('stored', media));
+      // 60 MiB each: four fit in the 256 MiB, the fifth does not.
+      const blob = Buffer.alloc(60 * MIB);
+      const removed = [1, 2, 3, 4, 5].map(n => paced(host, 'message:deleted', row(`twin-${n}`, { blob })));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...removed]);
+
+      const refused = {
+        continue: true,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_DELETION_BYTES} bytes`,
+      };
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        refused,
+      ]);
+      const posted = sent.posted.filter(message => rowOf(message).startsWith('twin-'));
+      expect(posted.map(rowOf).sort()).toEqual(['twin-1', 'twin-2', 'twin-3', 'twin-4']);
+      expect(posted.every(message => blobOf(message) === blob.length)).toBe(true);
+      // Gone out, they no longer count: the next one is taken.
+      await expect(paced(host, 'message:deleted', row('twin-6', { blob }))).resolves.toEqual({ continue: true });
+    });
+
+    it('queues and posts whole a single message:deleted larger than its budget when none waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = paced(host, 'message:persisted', row('row-1'));
+      await flush();
+      const blob = Buffer.alloc(SANDBOX_MAX_QUEUED_DELETION_BYTES + MIB);
+      const large = paced(host, 'message:deleted', row('row-1', { blob }));
       sent.answerAll();
 
-      const all = [...busy, ...removed, stored];
+      await expect(Promise.all([busy, large])).resolves.toEqual([{ continue: true }, { continue: true }]);
+      expect(sent.posted).toHaveLength(2);
+      expect(blobOf(sent.posted[1])).toBe(blob.length);
+    });
+
+    it('counts the waiting bytes of message:deleted and message:persisted apart, so neither refuses the other', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // 200 MiB of deletions and 60 MiB of stored rows waiting: past either budget, were they one total.
+      const blob = Buffer.alloc(20 * MIB);
+      const removed = Array.from({ length: 10 }, (_, i) => paced(host, 'message:deleted', row(`twin-${i}`, { blob })));
+      const stored = Array.from({ length: 3 }, (_, i) =>
+        paced(host, 'message:persisted', row(`stored-${i}`, { blob })),
+      );
+      const oneMoreStored = paced(host, 'message:persisted', row('stored-more'));
+      const oneMoreRemoved = paced(host, 'message:deleted', row('twin-more'));
+      sent.answerAll();
+
+      const all = [...busy, ...removed, ...stored, oneMoreStored, oneMoreRemoved];
       await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
       expect(sent.posted).toHaveLength(all.length);
     });
@@ -1129,7 +1184,7 @@ describe('PluginWorkerHost', () => {
       expect(sent.posted).toHaveLength(SANDBOX_PACED_HOOK_LANES);
     });
 
-    it('never refuses a message:deleted, and counts none waiting against message:persisted', async () => {
+    it('counts no waiting message:deleted toward the 10000, nor against message:persisted', async () => {
       const ch = new FakeChannel();
       const host = new PluginWorkerHost(ch);
       const sent = watch(ch);

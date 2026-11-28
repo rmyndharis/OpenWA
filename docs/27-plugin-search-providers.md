@@ -323,7 +323,7 @@ ctx interface is planned; for now the search contract types above are the stable
   120 s after it was dispatched if it never does (four times `PLUGIN_CAP_TIMEOUT_MS`). A handler that makes more
   than two capability calls at once can still meet that bound, and the calls past it are refused. Past 10,000
   `message:persisted`, or 64 MiB of them with their inline media, waiting per plugin the next one is refused; a
-  `message:deleted` never is (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
+  `message:deleted` only past 256 MiB of waiting deletions (see [30 - Plugin Sandboxing](./30-plugin-sandboxing.md)).
 
 ---
 
