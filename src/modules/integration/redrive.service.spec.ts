@@ -396,6 +396,36 @@ describe('RedriveService', () => {
     expect(events.update).toHaveBeenCalledTimes(1);
   });
 
+  // The take then expires after five minutes; the error the request is answered with is the hold's, which came first.
+  it('answers the refused hold, and logs the put back, when the database refuses both after the claim', async () => {
+    const refused = new Error('Connection terminated unexpectedly');
+    const putBackRefused = new Error('SQLITE_BUSY: database is locked');
+    setRows([
+      {
+        id: 'f3',
+        pluginId: 'p',
+        instanceId: 'i',
+        deliveryId: 'd3',
+        payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+      } as { id: string },
+    ]);
+    (events.update as jest.Mock).mockRejectedValueOnce(refused);
+    (repo.update as jest.Mock).mockResolvedValueOnce({ affected: 1 }).mockRejectedValueOnce(putBackRefused);
+    const logged = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(makeSvc().redriveInstance('p', 'i', null)).rejects.toBe(refused);
+      expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+      expect(logged).toHaveBeenCalledWith(
+        expect.stringContaining('could not be put back'),
+        putBackRefused.message,
+        expect.objectContaining({ id: 'f3', deliveryId: 'd3', action: 'ingress_redrive_put_back_failed' }),
+      );
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it('keeps a row it put back redrivable though its event could not be handed back, and says so', async () => {
     setRows([
       {
