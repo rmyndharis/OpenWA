@@ -2119,9 +2119,15 @@ test('with events:read blocked, the QR modal Start opens shows the code once the
     fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
     await screen.findByText('Generating QR code...');
 
-    // The engine has produced its code, and no push tells this key so.
+    // The engine has produced its code, and no push tells this key so. The poll's interval is set again whenever the
+    // modal's state changes, and its first read can land after a single tick on a loaded runner: move the clock until
+    // the code shows, against a real deadline, rather than once.
     Object.assign(fresh, { status: 'qr_ready' });
-    act(() => mock.timers.tick(5_000));
+    const deadline = Date.now() + 10_000;
+    while (!screen.queryByAltText('QR Code') && Date.now() < deadline) {
+      act(() => mock.timers.tick(5_000));
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+    }
     await screen.findByAltText('QR Code');
     assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}`), 'the poll did not read the session');
     assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}/qr`), 'the poll did not fetch the code');
