@@ -370,8 +370,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // Renewal runs regardless of auto-start: a session started through the API later is claimed the
     // same way and must keep its lease alive.
     this.ownership?.startHeartbeat();
-    // What the journal kept of the deletions the last process had not handed over goes out once the plugins that
-    // mirror them are back, their hooks registered.
+    // What the journal kept of the deletions the last process had not handed over goes out once the boot restore of
+    // the plugins is over, with the hooks of every plugin it brought back registered; one it could not bring back
+    // misses it.
     void (this.pluginLoader?.whenRestored() ?? Promise.resolve()).then(() => this.handOverKept());
 
     if (!resolveFeatureFlags(this.configService).autoStartSessions) {
