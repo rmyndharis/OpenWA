@@ -1511,6 +1511,49 @@ describe('PluginWorkerHost', () => {
       }
     });
 
+    it('keeps the clear starts of the 4096 sessions that marked one last', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const deletion = (sessionId: string, id: string, startsBurst = false, timeoutMs = 60_000) =>
+          host.dispatchHook({
+            event: 'message:deleted',
+            data: { sessionId, message: { id } },
+            sessionId,
+            source: 'SessionService',
+            timeoutMs,
+            waitForRoom: true,
+            ...(startsBurst ? { startsBurst } : {}),
+          });
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Every place busy with a clear of session-0; then clears of 4095 more sessions, which fills the 4096.
+        const all = idsPerLane(1).map((id, i) => deletion('session-0', id, i === 0));
+        await flush();
+        for (let s = 1; s <= 4095; s++) all.push(deletion(`session-${s}`, `first-${s}`, true));
+        // A new clear of session-0 moves it to the newest; one more session then drops the oldest, session-1, alone.
+        all.push(deletion('session-0', 'again', true));
+        all.push(deletion('session-4096', 'first-4096', true));
+        while (all.length - SANDBOX_PACED_HOOK_LANES < SANDBOX_MAX_QUEUED_HOOKS) {
+          all.push(deletion('session-4096', `more-${all.length}`));
+        }
+
+        await expect(stillWaiting(deletion('session-0', 'kept', false, 5000))).resolves.toBe('waiting');
+        await expect(stillWaiting(deletion('session-2', 'oldest kept', false, 5000))).resolves.toBe('waiting');
+        await expect(stillWaiting(deletion('session-1', 'dropped', false, 5000))).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(all);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it("gives a clear's first deletion its own budget, though the plugin returned nothing for longer", async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
