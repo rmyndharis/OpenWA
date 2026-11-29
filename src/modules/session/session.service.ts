@@ -269,7 +269,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // to every plugin yet (see keptDeletions).
     @Optional()
     private readonly journal?: RecoveryJournal,
-    // Settles once the boot restore brought the plugins back; what the journal kept of those deletions waits for it.
+    // Settles once the boot restore of the plugins is over; what the journal kept of those deletions waits for it.
     @Optional()
     private readonly pluginLoader?: PluginLoaderService,
   ) {
@@ -2124,7 +2124,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * waiting for room among a sandboxed plugin's waiting deletions (see HookExecuteOptions.waitForRoom): a chat of any
    * size reaches every plugin that keeps up, at the pace of the slowest of them, and none holds all of its deletions
    * at once. No request waits for it, and it is removed once drained. What it has not handed over is kept in the
-   * recovery journal (see keptDeletions), so a restart or a crash hands it over once the plugins are back.
+   * recovery journal (see keptDeletions), so a restart or a crash hands it over once the boot restore of the plugins is
+   * over.
    */
   private readonly purgeEmissions = new Map<string, Promise<void>>();
 
