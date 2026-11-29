@@ -124,10 +124,17 @@ export class RecoveryJournal {
     else this.write(`${JSON.stringify({ l: lane, k: key })}\n`);
   }
 
-  /** Records kept at shutdown that stay in the file for the next start. */
-  noteKept(count: number): void {
+  /** How many records of a lane the file holds now. */
+  count(lane: JournalLane): number {
+    let count = 0;
+    for (const id of this.live.keys()) if (id.startsWith(`${lane}\u0000`)) count++;
+    return count;
+  }
+
+  /** Records kept at shutdown that stay in the file for the next start, and what they are. */
+  noteKept(count: number, what = 'what the database refused'): void {
     if (count > 0) {
-      this.logger.warn('Keeping what the database refused in the recovery journal for the next start', {
+      this.logger.warn(`Keeping ${what} in the recovery journal for the next start`, {
         path: this.path,
         records: count,
         action: 'recovery_journal_kept',

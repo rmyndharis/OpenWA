@@ -530,6 +530,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     this.shuttingDown = true;
     this.watchdog.stop();
     this.ownership?.stopHeartbeat();
+    // No batch of a purge leaves the journal from here on (see handedOver): what it holds waits for the next start.
+    this.journal?.noteKept(this.journal.count('deletion'), "cleared chats' deletions not yet handed to plugins");
     // Reconnect timers + engine teardown belong to the lifecycle owner. Run before waiting on the
     // detached auto-start: a launch it has in flight already registered its engine, so this destroys
     // it and the run unwinds. Waiting first would let a stalled init (an unreachable WhatsApp Web, a

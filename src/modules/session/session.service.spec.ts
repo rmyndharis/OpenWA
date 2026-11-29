@@ -10132,7 +10132,7 @@ describe('SessionService', () => {
           messageRepository as never,
           dataSource as never,
           registry,
-          { start: jest.fn() } as never,
+          { start: jest.fn(), stop: jest.fn() } as never,
           new SessionErrorStore(),
           new SessionRestrictionStore(),
           {} as never,
@@ -10280,6 +10280,25 @@ describe('SessionService', () => {
         expect(of('sess-b')).toEqual(['b0']);
         expect(deletedHooks()).toHaveLength(4);
         expect(readFileSync(path, 'utf8')).toBe('');
+      });
+
+      it('says at a stop how many batches it leaves in the journal for the next start', async () => {
+        const journal = new RecoveryJournal(path);
+        const owner = boot(journal);
+        holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(1, 500));
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+        const warn = jest.spyOn(LoggerService.prototype, 'warn');
+
+        await owner.onModuleDestroy();
+
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("cleared chats' deletions not yet handed to plugins"),
+          expect.objectContaining({ action: 'recovery_journal_kept', records: 2 }),
+        );
+        expect(kept()).toHaveLength(2);
+        warn.mockRestore();
+        journal.close();
       });
 
       it('hands every deletion over from memory when the journal cannot be written, a stop included', async () => {
