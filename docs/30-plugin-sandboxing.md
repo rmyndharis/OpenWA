@@ -60,9 +60,10 @@ from disk is user-installed and sandboxed.
   other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
   holding the chain while the plugin's handlers keep returning, so a cleared chat's deletions reach every sandboxed
   subscriber at the pace of the slowest one that keeps up. A deletion of a clear that has to wait for room is refused
-  once 5 s have passed since the later of the first deletion of that clear to reach the plugin (for a plugin
-  enabled, restarted or activated for the session during the clear, the first one after that) and the plugin's last
-  returned `message:persisted` or `message:deleted` handler, recorded the same way, and so is each later deletion of
+  once 5 s have passed since the latest of the first deletion of that clear to reach the plugin (for a plugin
+  enabled, restarted or activated for the session during the clear, the first one after that), the plugin's last
+  returned `message:persisted` or `message:deleted` handler, and the plugin taking up such work with none of it
+  running or waiting (a clear resuming after a pause), recorded the same way, and so is each later deletion of
   that clear at once until a handler returns; a clear in another session never extends that time. So a plugin that
   returns nothing within 5 s of the first deletion of a clear to reach it is skipped for the rest of that clear, or
   until a handler returns: one whose every handler runs past the budget is skipped unless results of work it began

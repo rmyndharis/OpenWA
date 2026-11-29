@@ -1535,6 +1535,35 @@ describe('PluginWorkerHost', () => {
       }
     });
 
+    it('gives a plugin that went idle in the middle of a clear its 5 s again when the rest of it comes', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // The clear's first row reaches the plugin and is answered: nothing of it is running or waiting then.
+        const first = purge(host, row('first')).result;
+        await sent.posts(1);
+        sent.answer(sent.posted[0]);
+        await first;
+        // The purge pauses (its database stalled between two batches), then the rest of the same clear comes at once.
+        jest.advanceTimersByTime(20_000);
+        const all = idsPerLane(1).map(id => purge(host, row(id)).result);
+        await flush();
+        for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS; i++) all.push(purge(host, row(`waiting-${i}`)).result);
+
+        const next = purge(host, row('next'), 5000);
+        await expect(stillWaiting(next.result)).resolves.toBe('waiting');
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...all, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('keeps the starts of the 4096 clears that began last', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
