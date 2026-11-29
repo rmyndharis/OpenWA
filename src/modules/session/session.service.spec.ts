@@ -84,6 +84,10 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
 import { RecoveryQueue, recoveryQueueOptions, type RecoveryRecord } from '../../common/utils/recovery-queue';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { KeptHistory, ReceivedRow } from './received-row';
 import { KeptChatPurge, journalChatPurge, restoredChatPurge, type ChatPurgeSteps } from './chat-purge-record';
 import { HookManager } from '../../core/hooks';
@@ -10091,6 +10095,169 @@ describe('SessionService', () => {
         'db down',
         expect.objectContaining({ action: 'chat_local_purge_failed' }),
       );
+    });
+
+    describe('kept in the recovery journal until handed to the plugins', () => {
+      let dir: string;
+      let path: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'purge-journal-'));
+        path = join(dir, 'recovery-journal.jsonl');
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      /** The batches the file keeps for the next start, the last line of each key winning as when it loads. */
+      const kept = (): unknown[] => {
+        const batches = new Map<string, unknown>();
+        for (const line of (existsSync(path) ? readFileSync(path, 'utf8') : '').split('\n').filter(Boolean)) {
+          const { l, k, v } = JSON.parse(line) as { l: string; k: string; v?: unknown };
+          if (l !== 'deletion') continue;
+          if (v === undefined) batches.delete(k);
+          else batches.set(k, v);
+        }
+        return [...batches.values()];
+      };
+
+      /** A session service over the mocks above, as the app builds it: with the journal, a drain flag and the loader. */
+      const boot = (
+        journal: RecoveryJournal,
+        { draining = () => false, restored }: { draining?: () => boolean; restored?: Promise<void> } = {},
+      ): SessionService =>
+        new SessionService(
+          repository as never,
+          messageRepository as never,
+          dataSource as never,
+          registry,
+          { start: jest.fn() } as never,
+          new SessionErrorStore(),
+          new SessionRestrictionStore(),
+          {} as never,
+          hookManager as never,
+          lifecycle,
+          lidMappingStore as never,
+          configService as never,
+          undefined,
+          { isShuttingDown: draining } as never,
+          webhookService as never,
+          journal,
+          (restored ? { whenRestored: () => restored } : undefined) as never,
+        );
+      const chainsOf = (owner: SessionService): Promise<unknown> =>
+        Promise.all([...(owner as unknown as { purgeEmissions: Map<string, Promise<void>> }).purgeEmissions.values()]);
+      const answerAtOnce = (): void => {
+        (hookManager.execute as jest.Mock).mockImplementation((_e: string, data: unknown) =>
+          Promise.resolve({ continue: true, data }),
+        );
+      };
+
+      it('keeps each batch from its delete until every row of it is handed over, through a compaction', async () => {
+        const journal = new RecoveryJournal(path);
+        const owner = boot(journal);
+        const deleted = holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(1, 500));
+
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+
+        // Both batches are kept once their rows are gone, each with the four columns of its rows and its session.
+        const batches = [
+          { s: 'sess-uuid-1', r: rows(500) },
+          { s: 'sess-uuid-1', r: rows(1, 500) },
+        ];
+        expect(kept()).toEqual(batches);
+        // Once the file grew well past what is kept it is written again with only that: the batches still are.
+        journal.put('copy', 'large', 'x'.repeat(2 * 1024 * 1024));
+        journal.del('copy', 'large');
+        journal.put('copy', 'small', 1);
+        expect(readFileSync(path, 'utf8')).not.toContain('large');
+        expect(kept()).toEqual(batches);
+
+        for (let i = 0; i < 500; i++) {
+          await deleted.fired(i + 1);
+          deleted.release(i);
+        }
+        await deleted.fired(501);
+        // The first batch is handed over whole and leaves; the second, its row held, stays.
+        expect(kept()).toEqual([batches[1]]);
+        deleted.release(500);
+        await chainsOf(owner);
+
+        expect(kept()).toEqual([]);
+        expect(readFileSync(path, 'utf8')).toBe('');
+        journal.close();
+      });
+
+      it('leaves what a stop cuts short to the next start, which hands it over whole once the plugins are back', async () => {
+        let draining = false;
+        const journal = new RecoveryJournal(path);
+        const first = boot(journal, { draining: () => draining });
+        const deleted = holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(3));
+        await first.clearChatMessages('sess-uuid-1', '123@c.us');
+        await deleted.fired(1);
+        deleted.release(0);
+        await deleted.fired(2);
+        const clear = (deletedHooks()[0][2] as { burstId: number }).burstId;
+
+        // The stop begins with the second row in flight; from then on the plugins answer at once, as once torn down.
+        draining = true;
+        answerAtOnce();
+        deleted.release(1);
+        await chainsOf(first);
+        expect(deletedIds()).toEqual(['row-0', 'row-1']);
+        expect(kept()).toEqual([{ s: 'sess-uuid-1', r: rows(3) }]);
+        journal.close();
+
+        // The next start, over the same file, with the session deleted meanwhile.
+        (hookManager.execute as jest.Mock).mockClear();
+        (repository.findOne as jest.Mock).mockResolvedValue(null);
+        let restore!: () => void;
+        const second = boot(new RecoveryJournal(path), { restored: new Promise<void>(resolve => (restore = resolve)) });
+        const replayed = holdDeleted();
+        second.onApplicationBootstrap();
+        await new Promise(resolve => setImmediate(resolve));
+        // Nothing reaches the plugins before the boot restore brought them back.
+        expect(deletedHooks()).toEqual([]);
+
+        restore();
+        for (let i = 0; i < 3; i++) {
+          await replayed.fired(i + 1);
+          expect(kept()).toHaveLength(1);
+          replayed.release(i);
+        }
+        await chainsOf(second);
+
+        // The whole batch, the row handed over before the stop included, under a clear number of its own.
+        const burstId = (deletedHooks()[0][2] as { burstId: number }).burstId;
+        expect(burstId).toEqual(expect.any(Number));
+        expect(burstId).not.toBe(clear);
+        expect(deletedHooks()).toEqual(
+          rows(3).map(message => [
+            'message:deleted',
+            { sessionId: 'sess-uuid-1', message },
+            { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true, burstId },
+          ]),
+        );
+        expect(readFileSync(path, 'utf8')).toBe('');
+      });
+
+      it('hands every deletion over from memory when the journal cannot be written, a stop included', async () => {
+        // A directory where the file should be: nothing can be written there, as on a full or read-only volume.
+        mkdirSync(path);
+        const journal = new RecoveryJournal(path);
+        const put = jest.spyOn(journal, 'put');
+        const owner = boot(journal, { draining: () => true });
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(3, 500));
+
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+        await chainsOf(owner);
+
+        expect(put.mock.results.map(result => result.value as unknown)).toEqual([false, false]);
+        expect(deletedIds()).toEqual(rows(503).map(row => row.id));
+      });
     });
   });
 

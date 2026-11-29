@@ -1193,9 +1193,10 @@ fi
 rm -f ./data/main.sqlite-{wal,shm,journal}
 cp "$BACKUP_DIR/main.sqlite" ./data/
 [ -f "$BACKUP_DIR/.api-key" ] && cp "$BACKUP_DIR/.api-key" ./data/
-# What the stopped app kept to retry, in its recovery journal, belongs to the data store just replaced: move
-# it aside, as scripts/restore.sh does, so no later start replays it into the restored one; read it or delete
-# it. A RECOVERY_JOURNAL_PATH set in .env names another file: move that one instead.
+# What the stopped app kept to retry or to hand to plugins, in its recovery journal, belongs to the data
+# store just replaced: move it aside, as scripts/restore.sh does, so no later start replays it into the
+# restored one; read it or delete it. A RECOVERY_JOURNAL_PATH set in .env names another file: move that
+# one instead.
 [ -s ./data/recovery-journal.jsonl ] &&
     mv ./data/recovery-journal.jsonl "./data/recovery-journal.jsonl.pre-restore-$(date +%Y%m%d%H%M%S)"
 

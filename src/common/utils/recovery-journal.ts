@@ -3,8 +3,12 @@ import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { createLogger } from '../services/logger.service';
 
-/** What the journal keeps: the recovery queue's lanes, and the copies of queued deliveries with no outbox row. */
-export type JournalLane = 'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'copy';
+/**
+ * What the journal keeps: the recovery queue's lanes, the copies of queued deliveries with no outbox row, and the rows
+ * a chat purge removed whose `message:deleted` is not handed to every plugin yet.
+ */
+export type JournalLane =
+  'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'copy' | 'deletion';
 const JOURNAL_LANES: readonly JournalLane[] = [
   'session',
   'send',
@@ -14,6 +18,7 @@ const JOURNAL_LANES: readonly JournalLane[] = [
   'purge',
   'dispatch',
   'copy',
+  'deletion',
 ];
 
 interface JournalLine {
@@ -38,13 +43,13 @@ const COMPACT_SLACK = 1024 * 1024;
 const WARN_EVERY_MS = 60_000;
 
 /**
- * What the database refused and this process keeps (the recovery queue's records, the copies of queued deliveries
- * whose outbox rows were never written), on disk so a restart or a crash finds it again: a JSON line per record kept or
- * changed and one per record that left, each fsynced; the last line of a key wins. A file is written only while
- * something is kept, emptied once nothing is, and written again with only what is kept when it loads and when it has
- * grown well past that. A line that cannot be read (a torn last line) is skipped with a log. A write that fails is
- * logged and empties the file: what is kept stays in memory only, and the file never holds an older state than memory.
- * One process owns the file.
+ * What this process keeps (what the database refused: the recovery queue's records, the copies of queued deliveries
+ * whose outbox rows were never written; and the deletions a chat purge has not handed to every plugin yet), on disk so
+ * a restart or a crash finds it again: a JSON line per record kept or changed and one per record that left, each
+ * fsynced; the last line of a key wins. A file is written only while something is kept, emptied once nothing is, and
+ * written again with only what is kept when it loads and when it has grown well past that. A line that cannot be read
+ * (a torn last line) is skipped with a log. A write that fails is logged and empties the file: what is kept stays in
+ * memory only, and the file never holds an older state than memory. One process owns the file.
  */
 export class RecoveryJournal {
   private readonly logger = createLogger('RecoveryJournal');
@@ -192,7 +197,7 @@ export class RecoveryJournal {
     // Only what is kept, so a torn last line cannot run into the first line written after it.
     this.rewrite([...entries.values()]);
     if (entries.size) {
-      this.logger.warn('Restoring what the database refused before the last stop, from the recovery journal', {
+      this.logger.warn('Restoring what the last process kept, from the recovery journal', {
         path: this.path,
         records: entries.size,
         action: 'recovery_journal_restored',

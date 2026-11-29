@@ -421,6 +421,7 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 - They share 64 MiB, measured on the data they hold, with inline media shed from events.
 - A delivery whose outbox row could not be written keeps a copy in memory for its retries: up to 10,000 copies and 64 MiB with content, then the oldest keep only what names the message (up to 16 MiB more, about 35,000 to 70,000 messages). Past that the oldest is dropped; a message or `message.edited` delivery keeps only a mark of its message and is not sent but recorded as a delivery failure, with its data for a redrive while `WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS` is set, unless a revoke, delete or edit of the message came after. A copy a revoke or a delete reached keeps that state until its delivery ends.
 - What is kept goes into `RECOVERY_JOURNAL_PATH` (default `./data/recovery-journal.jsonl`), so a restart or a crash finds it again. A stop keeps it there for the next start.
+- The journal also keeps, whether or not the database answers, the `message:deleted` of a cleared or deleted chat's removed rows not yet handed to every plugin: one record per batch of up to 500 rows (their ids, message ids, chat and session), from the batch's removal until each of its rows is handed over. A stop leaves those not handed over there; the next start hands them to the plugins once they are back, a batch handed over in part again whole (see doc 27).
 
 **Steps:**
 
@@ -880,8 +881,8 @@ User-managed files outside that list (for example the project-level `.env`) must
 #   - .env.generated / .api-key — generated configuration and bootstrap secret
 #                                  (.api-key from BOOTSTRAP_KEY_FILE when that is set)
 #   Not in the archive: recovery-journal.jsonl (RECOVERY_JOURNAL_PATH), what a stopped gateway
-#   kept to retry against its own database; replayed against a restored one it would send stale
-#   changes, so a restore starts without it.
+#   kept to retry against its own database or to hand to plugins; replayed against a restored one
+#   it would send stale changes, so a restore starts without it.
 #
 # The database paths resolve exactly like the app: MAIN_DATABASE_NAME / DATABASE_NAME from the
 # environment, then ./.env, then <data dir>/.env.generated, otherwise the app's ./data defaults,
@@ -1056,7 +1057,8 @@ secret/config files, all as the archive holds them, so restore only archives you
 current data dir first so a bad restore can be undone. When it replaces the SQLite data store or stages
 `database.sql`, it moves the recovery journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`)
 aside to `recovery-journal.jsonl.pre-restore-<ts>` beside it and prints where: what the stopped app kept to
-retry belongs to the data store it replaced, and the restored app starts without it. Read that file or delete it:
+retry or to hand to plugins belongs to the data store it replaced, and the restored app starts without it. Read
+that file or delete it:
 
 ```bash
 # 1. Stop the app (so files are quiescent)
