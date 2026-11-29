@@ -265,9 +265,11 @@ export class PluginWorkerHost {
       .flatMap(event => [pacedTally(event), pacedTally(event, true)])
       .map(tally => [tally, { count: 0, bytes: 0, roomWaiters: [] }]),
   );
-  // When a result of a paced dispatch, of either event or tally, last came back from the worker, and per session when
-  // its current clear began, most recent last (see pacedMovedAt).
+  // When a result of a paced dispatch, of either event or tally, last came back from the worker, when the plugin last
+  // took up paced work with none of it running or waiting, and per session when its current clear began, most recent
+  // last (see pacedMovedAt).
   private pacedResultAt = 0;
+  private pacedIdleAt = 0;
   private readonly pacedClearStarts = new Map<string, number>();
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
@@ -400,6 +402,11 @@ export class PluginWorkerHost {
         this.pacedClearStarts.delete(this.pacedClearStarts.keys().next().value!);
       }
     }
+    // Taken up with none of its paced work running or waiting: nothing of what comes next could have been answered yet,
+    // though a plugin loaded or activated mid-clear never saw that clear's first deletion.
+    if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(tally => tally.count === 0)) {
+      this.pacedIdleAt = Date.now();
+    }
     if (!waitForRoom && waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
       return Promise.resolve({ continue: true, error: `hook dispatch refused: ${pacedFull(waiting, 0)}` });
     }
@@ -470,14 +477,15 @@ export class PluginWorkerHost {
   }
 
   /**
-   * When the plugin last moved for a deletion of `sessionId` waiting for room: the later of the start of that session's
+   * When the plugin last moved for a deletion of `sessionId` waiting for room: the latest of the start of that session's
    * current clear (its startsBurst deletion), which covers a plugin idle before it and a clear behind an earlier one,
-   * and a paced dispatch's result coming back from the worker, on time or late, which covers a plugin that keeps
-   * working. A clear in another session moves nothing here, nor does a turn a given-back late claim or the ceiling
-   * starts: no result came back.
+   * a paced dispatch's result coming back from the worker, on time or late, which covers a plugin that keeps working,
+   * and the plugin taking up paced work with none running or waiting, which covers one loaded or activated mid-clear. A
+   * clear in another session moves nothing here, nor does a turn a given-back late claim or the ceiling starts: no
+   * result came back, and a plugin with a handler still running is not taking up work after none.
    */
   private pacedMovedAt(sessionId: string | undefined): number {
-    return Math.max(this.pacedResultAt, this.pacedClearStarts.get(sessionId ?? '') ?? 0);
+    return Math.max(this.pacedResultAt, this.pacedIdleAt, this.pacedClearStarts.get(sessionId ?? '') ?? 0);
   }
 
   /**

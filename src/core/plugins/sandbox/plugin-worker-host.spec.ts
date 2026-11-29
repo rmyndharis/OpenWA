@@ -1511,6 +1511,30 @@ describe('PluginWorkerHost', () => {
       }
     });
 
+    it("gives a plugin that took up paced work after none its 5 s, though it never saw the clear's first deletion", async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Loaded mid-clear (enabled, restarted or activated for the session): the clear's marked first deletion went to
+        // the plugin's previous host, so none of these is marked, and nothing has come back yet.
+        const all = idsPerLane(1).map(id => purge(host, row(id)).result);
+        await flush();
+        for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS; i++) all.push(purge(host, row(`waiting-${i}`)).result);
+
+        const next = purge(host, row('next'), 5000);
+        await expect(stillWaiting(next.result)).resolves.toBe('waiting');
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...all, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('keeps the clear starts of the 4096 sessions that marked one last', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
       try {
@@ -1528,9 +1552,11 @@ describe('PluginWorkerHost', () => {
             ...(startsBurst ? { startsBurst } : {}),
           });
         const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
-        // Every place busy with a clear of session-0; then clears of 4095 more sessions, which fills the 4096.
+        // Every place busy with a clear of session-0, long enough ago that only a clear start can let a deletion wait;
+        // then clears of 4095 more sessions, which fills the 4096.
         const all = idsPerLane(1).map((id, i) => deletion('session-0', id, i === 0));
         await flush();
+        jest.advanceTimersByTime(5000);
         for (let s = 1; s <= 4095; s++) all.push(deletion(`session-${s}`, `first-${s}`, true));
         // A new clear of session-0 moves it to the newest; one more session then drops the oldest, session-1, alone.
         all.push(deletion('session-0', 'again', true));

@@ -139,8 +139,9 @@ Clearing a chat's messages (`DELETE /api/sessions/:sessionId/chats/:chatId/messa
 the same handler keeps your index in step. The call answers once the rows are gone, and their `message:deleted`
 follow one at a time, each waiting for room among a sandboxed plugin's waiting deletions, so they reach every
 sandboxed subscriber at the pace of the slowest one that keeps up. A deletion that has to wait for room in a plugin
-waits until 5 s (the hook budget) have passed since the later of its clear's first deletion and the plugin's last
-returned `message:persisted` or `message:deleted` handler, and is then refused; the clear's later deletions are refused
+waits until 5 s (the hook budget) have passed since the latest of its clear's first deletion, the plugin's last
+returned `message:persisted` or `message:deleted` handler, and the plugin taking up such work with none running or
+waiting (a plugin enabled or restarted during a clear), and is then refused; the clear's later deletions are refused
 for that plugin at once, while the others go on at their own pace, until one of its handlers returns again. A clear in
 another session never extends that time. So each clear gives a plugin 5 s to return something, and a plugin whose
 every handler runs past that budget is skipped at the start of a clear.
