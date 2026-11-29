@@ -92,6 +92,9 @@ const SESSION_START_RETRY_DELAY_MS = 2_000;
 /** How often a stop writes its record again when the row changed under its writes and no peer holds it. */
 const KEEP_DOWN_PASSES = 5;
 
+/** The chat purges run so far, numbering each one's deletions (HookExecuteOptions.burstId). */
+let chatPurges = 0;
+
 /** The lifecycle requests that answer a retryable 503 when the database does not answer before they act, with what each does. */
 const LIFECYCLE_DONE = {
   start: 'started',
@@ -2102,7 +2105,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       lidsForPhone: phone => this.lidMappingStore.findLidsForPhone(phone),
     });
     const chatIds = [...new Set([chatId, ...expanded])];
-    for (let startsClear = true; ; startsClear = false) {
+    const burstId = ++chatPurges;
+    for (;;) {
       const rows = await this.messageRepository.find({
         where: { sessionId, chatId: In(chatIds), createdAt: LessThanOrEqual(bound) },
         select: { id: true, waMessageId: true, chatId: true, sessionId: true },
@@ -2113,34 +2117,30 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       this.emitPurged(
         sessionId,
         rows.map(row => ({ id: row.id, waMessageId: row.waMessageId, chatId: row.chatId, sessionId: row.sessionId })),
-        startsClear,
+        burstId,
       );
       if (rows.length < BATCH) return;
     }
   }
 
   /**
-   * Append the rows a purge removed to the session's chain (see purgeEmissions), the first of a clear marked as such
-   * (HookExecuteOptions.startsBurst), so each plugin gets its budget anew from it, whatever of an earlier clear waits.
+   * Append the rows a purge removed to the session's chain (see purgeEmissions), each carrying the number of its purge
+   * (HookExecuteOptions.burstId), so each plugin gets its budget anew from the first of them that reaches it, whatever
+   * of an earlier clear waits.
    */
   private emitPurged(
     sessionId: string,
     rows: Array<Pick<Message, 'id' | 'waMessageId' | 'chatId' | 'sessionId'>>,
-    startsClear: boolean,
+    burstId: number,
   ): void {
     const chain: Promise<void> = (this.purgeEmissions.get(sessionId) ?? Promise.resolve())
       .then(async () => {
-        for (const [i, message] of rows.entries()) {
+        for (const message of rows) {
           await this.hookManager
             .execute(
               'message:deleted',
               { sessionId, message },
-              {
-                sessionId,
-                source: 'SessionService',
-                waitForRoom: true,
-                ...(startsClear && i === 0 ? { startsBurst: true } : {}),
-              },
+              { sessionId, source: 'SessionService', waitForRoom: true, burstId },
             )
             .catch(() => undefined);
         }

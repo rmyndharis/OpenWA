@@ -440,28 +440,22 @@ describe('PluginLoaderService — sandbox hook error surfacing', () => {
     },
   );
 
-  it("hands the worker host a clear's first deletion marked as such, and the others not", async () => {
+  it('hands the worker host each deletion of a clear with the number of its clear, and others with none', async () => {
     const loader = makeLoader();
     await setupShim(loader, 'message:deleted');
     const hookManager = (loader as unknown as { hookManager: HookManager }).hookManager;
     const deleted = (id: string) => ({ sessionId: 's1', message: { id } });
+    const purged = { sessionId: 's1', source: 'SessionService', waitForRoom: true, burstId: 7 };
 
-    await hookManager.execute('message:deleted', deleted('first'), {
-      sessionId: 's1',
-      source: 'SessionService',
-      waitForRoom: true,
-      startsBurst: true,
-    });
-    await hookManager.execute('message:deleted', deleted('next'), {
-      sessionId: 's1',
-      source: 'SessionService',
-      waitForRoom: true,
-    });
+    await hookManager.execute('message:deleted', deleted('first'), purged);
+    await hookManager.execute('message:deleted', deleted('next'), purged);
+    await hookManager.execute('message:deleted', deleted('merged'), { sessionId: 's1', source: 'MessageSendService' });
 
-    const calls = loader.hosts[0].dispatchHook.mock.calls as Array<[{ waitForRoom?: boolean; startsBurst?: boolean }]>;
-    expect(calls.map(([options]) => [options.waitForRoom, options.startsBurst])).toEqual([
-      [true, true],
-      [true, undefined],
+    const calls = loader.hosts[0].dispatchHook.mock.calls as Array<[{ waitForRoom?: boolean; burstId?: number }]>;
+    expect(calls.map(([options]) => [options.waitForRoom, options.burstId])).toEqual([
+      [true, 7],
+      [true, 7],
+      [undefined, undefined],
     ]);
   });
 
@@ -1336,12 +1330,7 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
           'message:deleted',
           deleted(`row-${i}`),
           fromPurge
-            ? {
-                sessionId: SESSION,
-                source: 'SessionService',
-                waitForRoom: true,
-                ...(i === 0 ? { startsBurst: true } : {}),
-              }
+            ? { sessionId: SESSION, source: 'SessionService', waitForRoom: true, burstId: 1 }
             : { sessionId: SESSION, source: 'MessageSendService' },
         );
       }
@@ -1355,6 +1344,7 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
           sessionId: SESSION,
           source: 'SessionService',
           waitForRoom: true,
+          burstId: 1,
         })
         .finally(() => (answered = true));
       return { result, answered: () => answered };

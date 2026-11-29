@@ -148,8 +148,9 @@ interface HookDispatchOptions {
   // their bounds. onQueued is called once it has joined them, whether it waited or not.
   waitForRoom?: boolean;
   onQueued?: () => void;
-  // The first of a burst that waits for room (a chat clear's first deletion): its session's budget starts anew.
-  startsBurst?: boolean;
+  // The burst a dispatch that waits for room belongs to (a chat clear), different for each burst of its session: the
+  // first of a burst to reach this host starts that burst's budget (see pacedMovedAt).
+  burstId?: number;
 }
 
 interface ActiveCapEntry {
@@ -265,11 +266,9 @@ export class PluginWorkerHost {
       .flatMap(event => [pacedTally(event), pacedTally(event, true)])
       .map(tally => [tally, { count: 0, bytes: 0, roomWaiters: [] }]),
   );
-  // When a result of a paced dispatch, of either event or tally, last came back from the worker, when the plugin last
-  // took up paced work with none of it running or waiting, and per session when its current clear began, most recent
-  // last (see pacedMovedAt).
+  // When a result of a paced dispatch, of either event or tally, last came back from the worker, and per clear (its
+  // session and burstId) when the first deletion of it reached this host, most recent last (see pacedMovedAt).
   private pacedResultAt = 0;
-  private pacedIdleAt = 0;
   private readonly pacedClearStarts = new Map<string, number>();
   // Host-authoritative session/instance context and in-flight hook event chain for active hook
   // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
@@ -383,7 +382,7 @@ export class PluginWorkerHost {
    * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); one past
    * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES of its tally (see pacedTally) waiting is refused, unless
    * it waits for room (waitForRoom): it is let in where a waiting one of its tally has its turn, and waits on while the
-   * plugin keeps moving for its session (see pacedMovedAt), refused only once its timeoutMs pass with no move, or at
+   * plugin keeps moving for its clear (see pacedMovedAt), refused only once its timeoutMs pass with no move, or at
    * once when there was none for that long before. Its timeout runs from when it is dispatched and answers the caller,
    * while the lane waits until the handler is done (see startTurn).
    */
@@ -391,21 +390,17 @@ export class PluginWorkerHost {
     const waiting = this.pacedWaiting.get(pacedTally(options.event, options.waitForRoom));
     if (!waiting) return this.dispatchHookNow(options);
     // The waiting closures keep `queued` and the serialized copy, never the emitter's object or a config built for it.
-    const { data: fired, config, waitForRoom, onQueued, startsBurst, ...queued } = options;
-    if (startsBurst) {
-      // A clear's first deletion: its session's budget starts anew, whatever waits before it; bounded like the sessions
-      // of getOrCreateNetScopeId, the oldest dropped first.
-      const session = options.sessionId ?? '';
-      this.pacedClearStarts.delete(session);
-      this.pacedClearStarts.set(session, Date.now());
+    const { data: fired, config, waitForRoom, onQueued, burstId, ...queued } = options;
+    // The clear it belongs to, kept per session so that a clear of another session never moves its time.
+    const clear = burstId === undefined ? undefined : `${options.sessionId ?? ''}\0${burstId}`;
+    if (clear !== undefined && !this.pacedClearStarts.has(clear)) {
+      // The first deletion of its clear to reach this plugin, however the plugin joined the clear (two clears of one
+      // session running at once each keep their own): that clear's budget starts here, whatever waits before it.
+      // Bounded like the sessions of getOrCreateNetScopeId, the oldest dropped first.
+      this.pacedClearStarts.set(clear, Date.now());
       if (this.pacedClearStarts.size > MAX_NET_SCOPE_CACHE) {
         this.pacedClearStarts.delete(this.pacedClearStarts.keys().next().value!);
       }
-    }
-    // Taken up with none of its paced work running or waiting: nothing of what comes next could have been answered yet,
-    // though a plugin loaded or activated mid-clear never saw that clear's first deletion.
-    if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(tally => tally.count === 0)) {
-      this.pacedIdleAt = Date.now();
     }
     if (!waitForRoom && waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
       return Promise.resolve({ continue: true, error: `hook dispatch refused: ${pacedFull(waiting, 0)}` });
@@ -444,7 +439,7 @@ export class PluginWorkerHost {
     if (full === undefined) return enqueue();
     if (!waitForRoom) return Promise.resolve({ continue: true, error: `hook dispatch refused: ${full}` });
     // Not moving for a whole budget: a wedged plugin, and a wait would only hold the emitter.
-    if (Date.now() - this.pacedMovedAt(queued.sessionId) >= queued.timeoutMs) {
+    if (Date.now() - this.pacedMovedAt(clear) >= queued.timeoutMs) {
       return Promise.resolve({
         continue: true,
         error: `hook dispatch refused: ${full} and the plugin returned nothing in ${queued.timeoutMs}ms`,
@@ -455,7 +450,7 @@ export class PluginWorkerHost {
       let timer: ReturnType<typeof setTimeout>;
       // Once its budget passed, it waits on until a whole budget passes with the plugin not moving.
       const expire = (): void => {
-        const left = this.pacedMovedAt(queued.sessionId) + queued.timeoutMs - Date.now();
+        const left = this.pacedMovedAt(clear) + queued.timeoutMs - Date.now();
         if (left > 0) {
           timer = setTimeout(expire, left);
           return;
@@ -477,15 +472,14 @@ export class PluginWorkerHost {
   }
 
   /**
-   * When the plugin last moved for a deletion of `sessionId` waiting for room: the latest of the start of that session's
-   * current clear (its startsBurst deletion), which covers a plugin idle before it and a clear behind an earlier one,
-   * a paced dispatch's result coming back from the worker, on time or late, which covers a plugin that keeps working,
-   * and the plugin taking up paced work with none running or waiting, which covers one loaded or activated mid-clear. A
-   * clear in another session moves nothing here, nor does a turn a given-back late claim or the ceiling starts: no
-   * result came back, and a plugin with a handler still running is not taking up work after none.
+   * When the plugin last moved for a deletion of `clear` waiting for room: the later of the first deletion of that clear
+   * to reach this host (see HookDispatchOptions.burstId), which covers a plugin idle before it, one that joined it
+   * mid-way (loaded, activated for the session) and a clear behind an earlier one, and a paced dispatch's result coming
+   * back from the worker, on time or late, which covers a plugin that keeps working. A clear in another session moves
+   * nothing here, nor does a turn a given-back late claim or the ceiling starts: no result came back.
    */
-  private pacedMovedAt(sessionId: string | undefined): number {
-    return Math.max(this.pacedResultAt, this.pacedIdleAt, this.pacedClearStarts.get(sessionId ?? '') ?? 0);
+  private pacedMovedAt(clear: string | undefined): number {
+    return Math.max(this.pacedResultAt, clear === undefined ? 0 : (this.pacedClearStarts.get(clear) ?? 0));
   }
 
   /**

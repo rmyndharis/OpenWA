@@ -26,8 +26,8 @@ export const HOOK_FAIL_CLOSED_SYMBOL: unique symbol = Symbol('openwa.hookFailClo
  */
 export const HOOK_WAIT_FOR_ROOM_SYMBOL: unique symbol = Symbol('openwa.hookWaitForRoom');
 
-/** Attached the same way, carrying {@link HookExecuteOptions.startsBurst} to the sandbox bridge. */
-export const HOOK_STARTS_BURST_SYMBOL: unique symbol = Symbol('openwa.hookStartsBurst');
+/** Attached the same way, carrying {@link HookExecuteOptions.burstId} to the sandbox bridge. */
+export const HOOK_BURST_SYMBOL: unique symbol = Symbol('openwa.hookBurst');
 
 /**
  * Thrown when fail-closed hook execution is active and a plugin handler throws, reports an error,
@@ -183,17 +183,18 @@ export interface HookExecuteOptions<T> {
   failClosed?: boolean;
   /**
    * Wait for room among a sandboxed plugin's waiting dispatches like this one, instead of having it refused past their
-   * bounds, until the plugin's hook budget has passed since the later of this session's burst start (`startsBurst`) and
-   * the plugin's last returned handler. Only for an emitter that awaits each call before the next (the chat purge):
-   * the wait holds the chain.
+   * bounds, until the plugin's hook budget has passed since the later of the first call of this burst (`burstId`) to
+   * reach that plugin and the plugin's last returned handler. Only for an emitter that awaits each call before the next
+   * (the chat purge): the wait holds the chain.
    */
   waitForRoom?: boolean;
   /**
-   * With `waitForRoom`: this call is the first of a new burst of its session (a chat clear's first deletion), so each
-   * sandboxed plugin gets its hook budget anew from it to return something before it is skipped for the rest of the
-   * burst. A burst of another session moves nothing of it.
+   * With `waitForRoom`: the burst this call belongs to (a chat clear), the same on every call of it and different for
+   * each burst of the session. Each sandboxed plugin gets its hook budget anew from the first call of a burst to reach
+   * it, however it joins the burst, to return something; past that, a call of the burst that has to wait for room is
+   * refused at once until one of the plugin's handlers returns. A burst of another session moves nothing of it.
    */
-  startsBurst?: boolean;
+  burstId?: number;
 }
 
 @Injectable()
@@ -582,7 +583,7 @@ export class HookManager {
       writable: false,
     });
     Object.defineProperty(ctx, HOOK_WAIT_FOR_ROOM_SYMBOL, { value: options.waitForRoom === true });
-    Object.defineProperty(ctx, HOOK_STARTS_BURST_SYMBOL, { value: options.startsBurst === true });
+    Object.defineProperty(ctx, HOOK_BURST_SYMBOL, { value: options.burstId });
 
     for (const registration of registrations) {
       let shouldContinue: boolean;

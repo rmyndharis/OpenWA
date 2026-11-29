@@ -1,4 +1,4 @@
-import { HOOK_STARTS_BURST_SYMBOL, HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
+import { HOOK_BURST_SYMBOL, HOOK_WAIT_FOR_ROOM_SYMBOL, HookManager } from '../../hooks/hook-manager.service';
 import type { HookContext } from '../../hooks/hook.interfaces';
 import {
   PluginWorkerHost,
@@ -51,9 +51,16 @@ class IndexChannel implements PluginWorkerChannel {
 
 /**
  * The bridge's shim for message:deleted (plugin-sandbox-bridge.ts), reduced to the dispatch and its wait for room, with
- * every dispatch kept to read how it ended, and each refusal as it comes.
+ * every dispatch kept to read how it ended, and each refusal as it comes. While `active` reads false, a deletion passes
+ * the plugin by, as the bridge's per-session activation gate does.
  */
-function subscribe(hooks: HookManager, pluginId: string, channel: IndexChannel, capTimeoutMs?: number) {
+function subscribe(
+  hooks: HookManager,
+  pluginId: string,
+  channel: IndexChannel,
+  capTimeoutMs?: number,
+  active: () => boolean = () => true,
+) {
   const host = new PluginWorkerHost(
     channel,
     undefined,
@@ -69,9 +76,9 @@ function subscribe(hooks: HookManager, pluginId: string, channel: IndexChannel, 
   const dispatches: Array<Promise<DispatchResult>> = [];
   const refusals: string[] = [];
   hooks.register(pluginId, 'message:deleted', async ctx => {
-    const marks = ctx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean; [HOOK_STARTS_BURST_SYMBOL]?: boolean };
+    if (!active()) return { continue: true };
+    const marks = ctx as HookContext & { [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean; [HOOK_BURST_SYMBOL]?: number };
     const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
-    const startsBurst = marks[HOOK_STARTS_BURST_SYMBOL] === true;
     let onQueued: (() => void) | undefined;
     const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
     const dispatched = host.dispatchHook({
@@ -80,7 +87,7 @@ function subscribe(hooks: HookManager, pluginId: string, channel: IndexChannel, 
       sessionId: ctx.sessionId,
       source: ctx.source,
       ...(waitForRoom ? { waitForRoom, onQueued } : {}),
-      ...(startsBurst ? { startsBurst } : {}),
+      burstId: marks[HOOK_BURST_SYMBOL],
       timeoutMs: 5_000, // SANDBOX_HOOK_TIMEOUT_MS
     });
     dispatches.push(dispatched);
@@ -98,34 +105,50 @@ const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve))
 const FULL = SANDBOX_PACED_HOOK_LANES + SANDBOX_MAX_QUEUED_HOOKS;
 const ROWS = FULL + 200;
 
-/**
- * The removal of a cleared chat of `count` rows of `sessionId`, through SessionService's own chain, as one clear (its
- * first deletion marked); settles once it is drained.
- */
-function purge(hooks: HookManager, count = ROWS, sessionId = 's1'): Promise<void> {
-  const service = Object.assign(Object.create(SessionService.prototype) as SessionService, {
+/** SessionService reduced to its purge chain, which emits the rows its chat purges remove. */
+function purger(hooks: HookManager) {
+  return Object.assign(Object.create(SessionService.prototype) as SessionService, {
     hookManager: hooks,
     purgeEmissions: new Map(),
   }) as unknown as {
-    emitPurged(sessionId: string, rows: unknown[], startsClear: boolean): void;
+    emitPurged(sessionId: string, rows: unknown[], burstId: number): void;
     purgeEmissions: Map<string, Promise<void>>;
   };
-  const rows = Array.from({ length: count }, (_, i) => ({
-    id: `row-${i}`,
-    waMessageId: `wa-${i}`,
-    chatId: '628111@c.us',
-    sessionId,
-  }));
-  service.emitPurged(sessionId, rows, true);
-  return service.purgeEmissions.get(sessionId)!;
+}
+
+let clears = 0;
+
+/**
+ * One clear of `sessionId` handed to `service`'s chain in batches, as purgeStoredChatOnce does: each call appends the
+ * next `count` rows, all carrying the clear's own number, and settles once the chain is drained.
+ */
+function clearOf(service: ReturnType<typeof purger>, sessionId = 's1') {
+  const burstId = ++clears;
+  let next = 0;
+  return (count: number): Promise<void> => {
+    const rows = Array.from({ length: count }, (_, i) => ({
+      id: `row-${next + i}`,
+      waMessageId: `wa-${next + i}`,
+      chatId: '628111@c.us',
+      sessionId,
+    }));
+    service.emitPurged(sessionId, rows, burstId);
+    next += count;
+    return service.purgeEmissions.get(sessionId)!;
+  };
+}
+
+/** The removal of a cleared chat of `count` rows of `sessionId`, as one clear; settles once it is drained. */
+function purge(hooks: HookManager, count = ROWS, sessionId = 's1'): Promise<void> {
+  return clearOf(purger(hooks), sessionId)(count);
 }
 
 /** A stored message handed to a plugin, as the projector does without waiting for room. */
-function store(host: PluginWorkerHost, id: string): void {
+function store(host: PluginWorkerHost, id: string, sessionId = 's1'): void {
   void host.dispatchHook({
     event: 'message:persisted',
-    data: { sessionId: 's1', message: { id } },
-    sessionId: 's1',
+    data: { sessionId, message: { id } },
+    sessionId,
     source: 'MessageProjector',
     timeoutMs: 5_000,
   });
@@ -401,6 +424,122 @@ describe("a cleared chat's deletions beside a plugin that is slow to take them",
     expect(a.hooks).toBe(1_000 + ROWS);
     expect(mostly.refusals).toEqual([]);
     await mostly.host.terminate();
+  });
+
+  it('a plugin activated for the session mid-clear, with a handler open 6 s and nothing back, takes the rest at its pace', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200, 'stuck');
+    subscribe(hooks, 'index-a', a);
+    let active = false;
+    const late = subscribe(hooks, 'late-b', b, 30_000, () => active);
+    // Active for another session only: a stored row of it whose handler never returns holds a place, and nothing else
+    // comes back for 6 s.
+    store(late.host, 'stuck', 's2');
+    await jest.advanceTimersByTimeAsync(6_000);
+    // A clear of s1 begins while the plugin is not active for s1, so its first batch passes the plugin by; the plugin
+    // is then activated for s1 (PUT /api/plugins/:id/sessions) and receives the rest.
+    const clear = clearOf(purger(hooks));
+    await clear(500);
+    active = true;
+    let drained = false;
+    const rest = clear(ROWS).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await rest;
+    await flush();
+
+    expect(a.hooks).toBe(500 + ROWS);
+    expect(late.refusals).toEqual([]);
+    await late.host.terminate();
+  });
+
+  it("a plugin that received an earlier clear of the session and misses this one's first batch takes the rest at its pace", async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel(200, 'stuck');
+    subscribe(hooks, 'index-a', a);
+    let active = true;
+    const late = subscribe(hooks, 'late-b', b, 30_000, () => active);
+    // One stored row whose handler never returns holds its place; an earlier clear of s1 reaches the plugin whole, and
+    // then nothing comes back for well over 5 s.
+    store(late.host, 'stuck');
+    await flush();
+    await purge(hooks, 1_000);
+    await jest.advanceTimersByTimeAsync(20_000);
+    // The next clear of s1 passes the plugin by at first (not active for s1 then), and reaches it from its second
+    // batch.
+    active = false;
+    const clear = clearOf(purger(hooks));
+    await clear(500);
+    active = true;
+    let drained = false;
+    const rest = clear(ROWS).then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await rest;
+    await flush();
+
+    expect(a.hooks).toBe(1_000 + 500 + ROWS);
+    expect(late.refusals).toEqual([]);
+    await late.host.terminate();
+  });
+
+  it('beside a wedged plugin, two clears of one session alternating their batches wait once each', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel('never');
+    subscribe(hooks, 'index-a', a);
+    const wedged = subscribe(hooks, 'wedged-b', b, 30_000);
+    // Two purges of one session running at once append their batches of 500 to its chain in turn: the first fills the
+    // wedged plugin, then the second begins and the two alternate.
+    const service = purger(hooks);
+    const first = clearOf(service);
+    const second = clearOf(service);
+    const batches = [...Array.from({ length: 21 }, () => first), second, first, second, first];
+    let chain!: Promise<void>;
+    for (const batch of batches) chain = batch(500);
+    let drained = false;
+    void chain.then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(500 * batches.length);
+    // One wait for the first and one for the second, then every row of either refused at once.
+    expect(wedged.refusals.filter(error => error.endsWith('after waiting 5000ms'))).toHaveLength(2);
+    expect(wedged.refusals).toHaveLength(500 * batches.length - FULL);
+    await wedged.host.terminate();
+  });
+
+  it('beside a wedged plugin, a clear that reaches it only after a later clear of the session was skipped waits once too', async () => {
+    const hooks = new HookManager();
+    const a = new IndexChannel(0);
+    const b = new IndexChannel('never');
+    subscribe(hooks, 'index-a', a);
+    let active = false;
+    const wedged = subscribe(hooks, 'wedged-b', b, 30_000, () => active);
+    // Two purges of one session at once: the earlier one's first batch passes the plugin by (not active for the session
+    // yet), the later one then fills it and is skipped, and only after that does the earlier one's next batch come.
+    const service = purger(hooks);
+    const earlier = clearOf(service);
+    const later = clearOf(service);
+    await earlier(500);
+    active = true;
+    for (let i = 0; i < 21; i++) void later(500);
+    const chain = earlier(500);
+    let drained = false;
+    void chain.then(() => (drained = true));
+
+    await advanceUntil(() => drained, 30);
+    await chain;
+    await flush();
+
+    expect(a.hooks).toBe(500 * 23);
+    // Each clear gives the plugin 5 s from the first of its deletions to reach it: one wait for each.
+    expect(wedged.refusals.filter(error => error.endsWith('after waiting 5000ms'))).toHaveLength(2);
+    await wedged.host.terminate();
   });
 
   /**

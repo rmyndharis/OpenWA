@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, type Repository } from 'typeorm';
 import {
-  HOOK_STARTS_BURST_SYMBOL,
+  HOOK_BURST_SYMBOL,
   HOOK_WAIT_FOR_ROOM_SYMBOL,
   HookExecutionError,
   HookManager,
@@ -318,15 +318,15 @@ describe('HookManager', () => {
       return { continue: true };
     });
 
-    await hm.execute('message:deleted', {}, { source: 'test', waitForRoom: true, startsBurst: true });
+    await hm.execute('message:deleted', {}, { source: 'test', waitForRoom: true, burstId: 7 });
     await hm.execute('message:deleted', {}, { source: 'test', waitForRoom: true });
     await hm.execute('message:deleted', {}, { source: 'test' });
 
     const marksOf = (symbol: symbol) => seen.map(ctx => (ctx as unknown as Record<symbol, unknown>)[symbol]);
     expect(marksOf(HOOK_WAIT_FOR_ROOM_SYMBOL)).toEqual([true, true, false]);
-    expect(marksOf(HOOK_STARTS_BURST_SYMBOL)).toEqual([true, false, false]);
+    expect(marksOf(HOOK_BURST_SYMBOL)).toEqual([7, undefined, undefined]);
     expect(Object.prototype.propertyIsEnumerable.call(seen[0], HOOK_WAIT_FOR_ROOM_SYMBOL)).toBe(false);
-    expect(Object.prototype.propertyIsEnumerable.call(seen[0], HOOK_STARTS_BURST_SYMBOL)).toBe(false);
+    expect(Object.prototype.propertyIsEnumerable.call(seen[0], HOOK_BURST_SYMBOL)).toBe(false);
   });
 });
 

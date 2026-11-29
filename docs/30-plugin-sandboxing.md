@@ -60,11 +60,11 @@ from disk is user-installed and sandboxed.
   other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
   holding the chain while the plugin's handlers keep returning, so a cleared chat's deletions reach every sandboxed
   subscriber at the pace of the slowest one that keeps up. A deletion of a clear that has to wait for room is refused
-  once 5 s have passed since the latest of the clear's first deletion, the plugin's last returned
-  `message:persisted` or `message:deleted` handler, and the plugin taking up such work with none running or waiting
-  (a plugin enabled or restarted during a clear), recorded the same way, and so is each later deletion of that clear
-  at once until a handler returns; a clear in another session never extends that time. A handler that runs past the
-  5 s budget on every event so has its plugin skipped at the start of a clear.
+  once 5 s have passed since the later of the first deletion of that clear to reach the plugin (for a plugin
+  enabled, restarted or activated for the session during the clear, the first one after that) and the plugin's last
+  returned `message:persisted` or `message:deleted` handler, recorded the same way, and so is each later deletion of
+  that clear at once until a handler returns; a clear in another session never extends that time. A handler that
+  runs past the 5 s budget on every event so has its plugin skipped at the start of a clear.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

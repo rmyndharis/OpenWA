@@ -9910,9 +9910,9 @@ describe('SessionService', () => {
       expect(messageRepository.delete).toHaveBeenCalledTimes(2);
       await emitted();
       expect(deletedHooks()).toHaveLength(503);
-      // One clear, whatever its batches: only its first deletion opens a burst.
-      const opening = deletedHooks().filter(([, , options]) => (options as { startsBurst?: boolean }).startsBurst);
-      expect(opening.map(([, data]) => (data as { message: { id: string } }).message.id)).toEqual(['row-0']);
+      // One clear, whatever its batches: every deletion carries the same number.
+      const numbers = new Set(deletedHooks().map(([, , options]) => (options as { burstId?: number }).burstId));
+      expect([...numbers]).toEqual([expect.any(Number)]);
     });
 
     it('answers before the message:deleted of the removed rows settle, and fires them one at a time in order', async () => {
@@ -9932,17 +9932,14 @@ describe('SessionService', () => {
       deleted.release(2);
       await chain;
 
-      // The first deletion of the clear is marked as such, so each plugin gets its budget anew from it.
+      // Each deletion carries the number of its clear, so each plugin gets its budget anew from the first to reach it.
+      const burstId = (deletedHooks()[0][2] as { burstId?: number }).burstId;
+      expect(burstId).toEqual(expect.any(Number));
       expect(deletedHooks()).toEqual(
-        rows(3).map((message, i) => [
+        rows(3).map(message => [
           'message:deleted',
           { sessionId: 'sess-uuid-1', message },
-          {
-            sessionId: 'sess-uuid-1',
-            source: 'SessionService',
-            waitForRoom: true,
-            ...(i === 0 ? { startsBurst: true } : {}),
-          },
+          { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true, burstId },
         ]),
       );
       // Drained, the chain is gone.
@@ -9972,6 +9969,10 @@ describe('SessionService', () => {
 
       expect(deletedIds()).toEqual(['row-0', 'row-1', 'row-2']);
       expect(emissions().has('sess-uuid-1')).toBe(false);
+      // Three purges, three clears: each with a number of its own.
+      const numbers = deletedHooks().map(([, , options]) => (options as { burstId?: number }).burstId);
+      expect(numbers).toEqual([expect.any(Number), expect.any(Number), expect.any(Number)]);
+      expect(new Set(numbers).size).toBe(3);
     });
 
     it('fires the rows of a removal kept until the database answered the same way, after its replay returns', async () => {
