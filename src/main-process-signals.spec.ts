@@ -58,7 +58,8 @@ const timer = setInterval(() => {
       const { f } = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports;
       let outcome = 'no trap';
       try { f(); } catch (error) { outcome = error.constructor.name; }
-      fs.writeFileSync(process.env.WASM_OUTCOME_FILE, outcome);
+      fs.writeFileSync(process.env.WASM_OUTCOME_FILE + '.tmp', outcome);
+      fs.renameSync(process.env.WASM_OUTCOME_FILE + '.tmp', process.env.WASM_OUTCOME_FILE);
     }, 50);
   }).on('error', () => {});
 }, 100);
