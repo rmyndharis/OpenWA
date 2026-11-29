@@ -15039,3 +15039,69 @@ describe('a message whose stored target the store fails to read', () => {
     });
   });
 });
+
+describe('BaileysAdapter: a handed-back change across a logout WhatsApp does not acknowledge', () => {
+  const baileys = jest.requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys');
+  const chat = '628111@s.whatsapp.net';
+  const kept = {
+    key: { remoteJid: chat, fromMe: false, id: 'REACT-1' },
+    message: { reactionMessage: { key: { id: 'M1', remoteJid: chat, fromMe: false }, text: 'heart' } },
+    messageTimestamp: 1700000080,
+  };
+
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+    baileys.getContentType.mockImplementation(realGetContentType);
+    baileys.normalizeMessageContent.mockImplementation((c: unknown) => c);
+    fakeStore.getMessage.mockResolvedValue(null);
+  });
+
+  const ready = async (onMessageReaction: jest.Mock): Promise<BaileysAdapter> => {
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessageReaction });
+    fakeSock.fire('connection.update', { connection: 'open' });
+    expect(adapter.getStatus()).toBe(EngineStatus.READY);
+    return adapter;
+  };
+  /** The next store read (the reaction's target) is held until `release`. */
+  const holdRead = () => {
+    let release!: () => void;
+    let reached!: () => void;
+    const reachedP = new Promise<void>(resolve => (reached = resolve));
+    fakeStore.getMessage.mockImplementationOnce(() => {
+      reached();
+      return new Promise(resolve => (release = () => resolve(null)));
+    });
+    return { reached: reachedP, release: () => release() };
+  };
+
+  it('announces nothing once the engine left READY, and answers that it cannot run yet', async () => {
+    const onMessageReaction = jest.fn();
+    const adapter = await ready(onMessageReaction);
+    const read = holdRead();
+    const handing = adapter.redeliverInbound(JSON.stringify(kept));
+    await read.reached;
+    fakeSock.query.mockRejectedValueOnce(new Error('Timed Out'));
+    await expect(adapter.logout()).rejects.toThrow('Timed Out');
+    // The session evicts the engine now, the account still linked; then the target read answers.
+    expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
+    read.release();
+
+    expect(await handing).toBe(false);
+    expect(onMessageReaction).not.toHaveBeenCalled();
+  });
+
+  it('still announces a handed-back change while the engine is READY, once', async () => {
+    const onMessageReaction = jest.fn();
+    const adapter = await ready(onMessageReaction);
+    const read = holdRead();
+    const handing = adapter.redeliverInbound(JSON.stringify(kept));
+    await read.reached;
+    read.release();
+
+    expect(await handing).toBe(true);
+    expect(onMessageReaction).toHaveBeenCalledTimes(1);
+  });
+});

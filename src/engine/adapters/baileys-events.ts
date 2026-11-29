@@ -366,6 +366,8 @@ export interface BaileysEventsHost {
    * the account linked, an unlink does not.
    */
   accountClears?(): number;
+  /** Whether the engine is READY now: a handed-back change goes out only then (see announceWhenHandedOn). */
+  isReady?(): boolean;
   /**
    * Keep a change of the stored copy of `messageId` the store refused (`changeId` names the message that made it), for
    * the session to hand back once the store answers (see BaileysEvents.restoreStoredChange); undefined without one.
@@ -725,8 +727,9 @@ export class BaileysEvents {
    * A message kept because the stored message it needs could not be read (see keepUnreadInbound), handed back once the
    * store answers: processed as it would have been on arrival. Throws the store's failure when it still cannot read the
    * target, so the caller keeps it, rather than keeping it again here. False when a stop or another teardown cut the
-   * processing before what it carries went out, so the caller keeps it for the session's next engine, and when it would
-   * have to wait for the message it changes, still being processed, so the caller hands it back on a later pass; true
+   * processing before what it carries went out, or the engine left READY before it could, so the caller keeps it for
+   * the session's next engine, and when it would have to wait for the message it changes, still being processed, so the
+   * caller hands it back on a later pass; true
    * otherwise: once it went out (kept, it would be announced twice), and once an unlink came, as the session dropped
    * what it kept for that account.
    */
@@ -1794,6 +1797,12 @@ export class BaileysEvents {
   ): void {
     const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
     const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
+    // A handed-back change goes out only while the engine is READY: one that left it without a fence (a logout WhatsApp
+    // did not acknowledge) is evicted all the same, so the change waits for the session's next engine.
+    if (redelivery && this.host.isReady?.() === false) {
+      redelivery.held = true;
+      return;
+    }
     if (!messageId || !waits || this.changesAwaiting >= BaileysEvents.CHANGES_PARKED_LIMIT) {
       announce();
       return;
@@ -2745,7 +2754,14 @@ export class BaileysEvents {
       const name = b.normalizeMessageContent(stored.message)?.eventMessage?.name;
       if (name) event.eventName = name;
     }
-    if (redelivered?.redelivery) redelivered.redelivery.announced = true;
+    if (redelivered?.redelivery) {
+      // As announceWhenHandedOn: out only while the engine is READY, else kept for the session's next engine.
+      if (this.host.isReady?.() === false) {
+        redelivered.redelivery.held = true;
+        return;
+      }
+      redelivered.redelivery.announced = true;
+    }
     callback(event);
   }
 

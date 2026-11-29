@@ -243,6 +243,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
       accountClears: () => this.accountClears,
+      isReady: () => this.getStatus() === EngineStatus.READY,
       onStoredAccountCleared: () => {
         this.accountClears++;
         this.callbacks.onStoredAccountCleared?.();
