@@ -243,6 +243,35 @@ describe('RecoveryJournal', () => {
     journal.close();
   });
 
+  it('lets go of the records of a lane it does not know as unclaimed, with the lane and their count', () => {
+    mkdirSync(join(dir, 'nested'));
+    // A newer build's lane: two records still kept, one that left.
+    writeFileSync(
+      path,
+      [
+        { l: 'copy', k: 'a', v: 1 },
+        { l: 'future', k: 'b', v: { n: 1 } },
+        { l: 'future', k: 'c', v: { n: 2 } },
+        { l: 'future', k: 'c' },
+        { l: 'future', k: 'd', v: { n: 3 } },
+      ]
+        .map(line => `${JSON.stringify(line)}\n`)
+        .join(''),
+    );
+
+    const journal = new RecoveryJournal(path);
+
+    expect(journal.waiting()).toEqual(['copy']);
+    expect(lines()).toEqual([{ l: 'copy', k: 'a', v: 1 }]);
+    expect(actions(warn)).not.toContain('recovery_journal_line_skipped');
+    expect(error).toHaveBeenCalledWith(
+      expect.any(String),
+      undefined,
+      expect.objectContaining({ action: 'recovery_journal_unclaimed', lane: 'future', records: 2 }),
+    );
+    journal.close();
+  });
+
   it('logs the records it keeps at shutdown and those nothing takes', () => {
     const journal = new RecoveryJournal(path);
     journal.noteKept(0);
