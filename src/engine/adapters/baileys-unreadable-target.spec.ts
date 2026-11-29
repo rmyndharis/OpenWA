@@ -704,3 +704,79 @@ describe('a kept change handed back while the message it changes is still being 
     },
   );
 });
+
+describe('a handed-back change whose engine leaves READY with no fence while its read is out', () => {
+  const vote = (): WAMessage => ({
+    key: { id: 'VOTE-1', remoteJid: group, participant: author, fromMe: false },
+    messageTimestamp: 1_786_000_400,
+    message: {
+      pollUpdateMessage: {
+        pollCreationMessageKey: { id: 'POLL1', remoteJid: group, participant: author, fromMe: false },
+        vote: { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      },
+    },
+  });
+  const handBack = (run: ReturnType<typeof setup>, msg: WAMessage): Promise<boolean> =>
+    run.events.redeliverInbound(revivedInbound(real, keptInboundRaw(real, msg)));
+  const announced = (run: ReturnType<typeof setup>): string[] => [
+    ...run.voted,
+    ...run.edited,
+    ...run.reacted,
+    ...run.responded,
+  ];
+  /** `setup()` with the adapter's readiness on its host, which the engine leaves on `leave()`. */
+  const withReady = () => {
+    const run = setup();
+    const host = (run.events as unknown as { host: Record<string, unknown> }).host;
+    let ready = true;
+    host.isReady = () => ready;
+    return { run, host, leave: () => (ready = false) };
+  };
+
+  it.each([
+    ['an RSVP', rsvp],
+    ['a poll vote', vote],
+    ['an encrypted edit', edit],
+    ['an encrypted reaction', reaction],
+  ] as const)('%s: answers that it cannot run yet and announces nothing', async (_label, make) => {
+    const { run, leave } = withReady();
+    const read = run.holdRead();
+    const handing = handBack(run, make());
+    await read.reached;
+    leave();
+    read.release();
+
+    expect(await handing).toBe(false);
+    expect(announced(run)).toEqual([]);
+  });
+
+  it('an RSVP whose engine leaves READY during its second read (the event it answers) is held too', async () => {
+    const { run, leave } = withReady();
+    // The first read (the event's secret) answers at once; the second, for the event's chat and name, is held.
+    const first = run.holdRead();
+    const handing = handBack(run, rsvp());
+    await first.reached;
+    const second = run.holdRead();
+    first.release();
+    await second.reached;
+    leave();
+    second.release();
+
+    expect(await handing).toBe(false);
+    expect(announced(run)).toEqual([]);
+  });
+
+  it.each([
+    ['an RSVP', rsvp, 'RSVP-A going'],
+    ['a poll vote', vote, 'Yes'],
+  ] as const)('%s handed back while READY throughout goes out once', async (_label, make, landed) => {
+    const { run } = withReady();
+    const read = run.holdRead();
+    const handing = handBack(run, make());
+    await read.reached;
+    read.release();
+
+    expect(await handing).toBe(true);
+    expect(announced(run)).toEqual([landed]);
+  });
+});
