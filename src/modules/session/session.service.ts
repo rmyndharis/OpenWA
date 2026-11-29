@@ -2207,9 +2207,25 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   ): void {
     const chain: Promise<void> = (this.purgeEmissions.get(sessionId) ?? Promise.resolve())
       .then(async () => {
-        // For a kept batch, the end of each plugin's dispatch of each row.
-        const ends: Array<Promise<unknown>> = [];
-        const tracked = key === undefined ? {} : { onDispatch: (ended: Promise<unknown>) => ends.push(ended) };
+        // For a kept batch, how many plugin dispatches of its rows have not ended, and whether every row went out: a
+        // count, not the dispatches, so what a plugin answered is not held until the batch's slowest row ends.
+        const batch = key === undefined ? undefined : { pending: 0, queued: false };
+        const settle = (): void => {
+          if (key !== undefined && batch?.queued && batch.pending === 0) this.handedOver(key);
+        };
+        const ended = (): void => {
+          if (batch) batch.pending--;
+          settle();
+        };
+        const tracked =
+          batch === undefined
+            ? {}
+            : {
+                onDispatch: (dispatch: Promise<unknown>) => {
+                  batch.pending++;
+                  void dispatch.then(ended, ended);
+                },
+              };
         for (const message of rows) {
           // Stopping, the plugins go away and answer at once: a batch the journal holds waits for the next start.
           if (key !== undefined && this.stopping && this.journal?.has('deletion', key)) return;
@@ -2221,7 +2237,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
             )
             .catch(() => undefined);
         }
-        if (key !== undefined) void this.handedOver(key, ends);
+        if (batch) {
+          batch.queued = true;
+          settle();
+        }
       })
       .finally(() => {
         // A later purge may have appended to it meanwhile; that tail stays until it drains in turn.
@@ -2235,8 +2254,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * hook budget, or a refusal; an in-process handler, or a plugin a row skipped, ended with its call). Not when the
    * gateway began stopping first: its teardown ends what the plugins still had waiting without running it.
    */
-  private async handedOver(key: string, ends: Array<Promise<unknown>>): Promise<void> {
-    await Promise.allSettled(ends);
+  private handedOver(key: string): void {
     if (this.stopping) return;
     this.keptDeletions.delete(key);
     this.journal?.del('deletion', key);
