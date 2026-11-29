@@ -85,7 +85,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
 import { RecoveryQueue, recoveryQueueOptions, type RecoveryRecord } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { KeptHistory, ReceivedRow } from './received-row';
@@ -10241,6 +10241,37 @@ describe('SessionService', () => {
             { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true, burstId },
           ]),
         );
+        expect(readFileSync(path, 'utf8')).toBe('');
+      });
+
+      it('hands the kept batches over in the order each session kept them, and lets go of an entry holding none', async () => {
+        const row = (id: string, sessionId: string) => ({ id, waMessageId: `wa-${id}`, chatId: '123@c.us', sessionId });
+        const entries: Array<[string, unknown]> = [
+          ['one', { s: 'sess-a', r: [row('a0', 'sess-a'), row('a1', 'sess-a')] }],
+          ['no rows', { s: 'sess-a' }],
+          ['two', { s: 'sess-b', r: [row('b0', 'sess-b')] }],
+          ['three', { s: 'sess-a', r: [row('a2', 'sess-a')] }],
+          ['no row id', { s: 'sess-b', r: [{ waMessageId: 'wa-b1' }] }],
+        ];
+        writeFileSync(path, entries.map(([k, v]) => `${JSON.stringify({ l: 'deletion', k, v })}\n`).join(''));
+        let restore!: () => void;
+        const owner = boot(new RecoveryJournal(path), { restored: new Promise<void>(resolve => (restore = resolve)) });
+        const replayed = holdDeleted();
+        owner.onApplicationBootstrap();
+        restore();
+        for (let i = 0; i < 4; i++) {
+          await replayed.fired(i + 1);
+          replayed.release(i);
+        }
+        await chainsOf(owner);
+
+        const of = (sessionId: string): string[] =>
+          deletedHooks()
+            .filter(([, data]) => (data as { sessionId: string }).sessionId === sessionId)
+            .map(([, data]) => (data as { message: { id: string } }).message.id);
+        expect(of('sess-a')).toEqual(['a0', 'a1', 'a2']);
+        expect(of('sess-b')).toEqual(['b0']);
+        expect(deletedHooks()).toHaveLength(4);
         expect(readFileSync(path, 'utf8')).toBe('');
       });
 
