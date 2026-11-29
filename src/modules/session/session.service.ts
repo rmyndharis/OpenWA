@@ -2127,8 +2127,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
 
   /**
    * The batches the chains still hand over, by their key in the recovery journal, which keeps each from its delete until
-   * every row of it is handed over, and lists them from here when it writes the file again. A batch handed over in part
-   * when the process stopped is handed over again whole at the next start, so a plugin can get a row's deletion twice.
+   * every row of it is handed over (each plugin's dispatch of it ended: see handedOver), and lists them from here when it
+   * writes the file again. A batch handed over in part when the process stopped is handed over again whole at the next
+   * start, so a plugin can get a row's deletion twice.
    */
   private readonly keptDeletions = new Map<string, KeptDeletions>();
 
@@ -2192,7 +2193,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   /**
    * Append the rows a purge removed to the session's chain (see purgeEmissions), each carrying the number of its purge
    * (HookExecuteOptions.burstId), so each plugin gets its budget anew from the first of them that reaches it, whatever
-   * of an earlier clear waits. The batch kept under `key` leaves the journal once every row of it is handed over.
+   * of an earlier clear waits. The chain moves on once a row joined each plugin's waiting deletions; the batch kept
+   * under `key` leaves the journal only once each plugin's dispatch of each of its rows ended (see handedOver).
    */
   private emitPurged(
     sessionId: string,
@@ -2202,6 +2204,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   ): void {
     const chain: Promise<void> = (this.purgeEmissions.get(sessionId) ?? Promise.resolve())
       .then(async () => {
+        // For a kept batch, the end of each plugin's dispatch of each row.
+        const ends: Array<Promise<unknown>> = [];
+        const tracked = key === undefined ? {} : { onDispatch: (ended: Promise<unknown>) => ends.push(ended) };
         for (const message of rows) {
           // Stopping, the plugins go away and answer at once: a batch the journal holds waits for the next start.
           if (key !== undefined && this.stopping && this.journal?.has('deletion', key)) return;
@@ -2209,19 +2214,29 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
             .execute(
               'message:deleted',
               { sessionId, message },
-              { sessionId, source: 'SessionService', waitForRoom: true, burstId },
+              { sessionId, source: 'SessionService', waitForRoom: true, burstId, ...tracked },
             )
             .catch(() => undefined);
         }
-        if (key === undefined) return;
-        this.keptDeletions.delete(key);
-        this.journal?.del('deletion', key);
+        if (key !== undefined) void this.handedOver(key, ends);
       })
       .finally(() => {
         // A later purge may have appended to it meanwhile; that tail stays until it drains in turn.
         if (this.purgeEmissions.get(sessionId) === chain) this.purgeEmissions.delete(sessionId);
       });
     this.purgeEmissions.set(sessionId, chain);
+  }
+
+  /**
+   * Let a kept batch leave the journal once each plugin's dispatch of each of its rows ended (the worker's result, the
+   * hook budget, or a refusal; an in-process handler, or a plugin a row skipped, ended with its call). Not when the
+   * gateway began stopping first: its teardown ends what the plugins still had waiting without running it.
+   */
+  private async handedOver(key: string, ends: Array<Promise<unknown>>): Promise<void> {
+    await Promise.allSettled(ends);
+    if (this.stopping) return;
+    this.keptDeletions.delete(key);
+    this.journal?.del('deletion', key);
   }
 
   async sendChatState(id: string, chatId: string, state: ChatState): Promise<void> {

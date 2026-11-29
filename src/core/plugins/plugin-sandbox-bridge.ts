@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import {
   HOOK_BURST_SYMBOL,
+  HOOK_DISPATCH_SYMBOL,
   HOOK_FAIL_CLOSED_SYMBOL,
   HOOK_WAIT_FOR_ROOM_SYMBOL,
   HookContext,
@@ -585,6 +586,7 @@ export class PluginSandboxBridge {
           const marks = hookCtx as HookContext & {
             [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean;
             [HOOK_BURST_SYMBOL]?: number;
+            [HOOK_DISPATCH_SYMBOL]?: (ended: Promise<unknown>) => void;
           };
           const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
           let onQueued: (() => void) | undefined;
@@ -641,7 +643,8 @@ export class PluginSandboxBridge {
             });
           // No caller reads the result of a paced event, which may wait behind the plugin's earlier ones (see
           // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles. A chat
-          // purge's deletion holds the chain until it has joined the plugin's waiting ones or was refused.
+          // purge's deletion holds the chain until it has joined the plugin's waiting ones or was refused, and the purge
+          // is told when the dispatch ends (HookExecuteOptions.onDispatch).
           if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
             const recorded = dispatched.catch((error: unknown) =>
               this.recordSandboxHookError(
@@ -651,6 +654,7 @@ export class PluginSandboxBridge {
                 hookErrorLogState,
               ),
             );
+            marks[HOOK_DISPATCH_SYMBOL]?.(recorded);
             if (queued) await Promise.race([queued, recorded]);
             return { continue: true };
           }

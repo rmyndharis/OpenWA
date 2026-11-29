@@ -29,6 +29,9 @@ export const HOOK_WAIT_FOR_ROOM_SYMBOL: unique symbol = Symbol('openwa.hookWaitF
 /** Attached the same way, carrying {@link HookExecuteOptions.burstId} to the sandbox bridge. */
 export const HOOK_BURST_SYMBOL: unique symbol = Symbol('openwa.hookBurst');
 
+/** Attached the same way, carrying {@link HookExecuteOptions.onDispatch} to the sandbox bridge. */
+export const HOOK_DISPATCH_SYMBOL: unique symbol = Symbol('openwa.hookDispatch');
+
 /**
  * Thrown when fail-closed hook execution is active and a plugin handler throws, reports an error,
  * or returns a payload rejected by `options.accept`.
@@ -195,6 +198,13 @@ export interface HookExecuteOptions<T> {
    * refused at once until one of the plugin's handlers returns. A burst of another session moves nothing of it.
    */
   burstId?: number;
+  /**
+   * With `waitForRoom`: called by the bridge of each sandboxed plugin this call reaches, with a promise that settles
+   * once that plugin's dispatch of it ends (the worker's result, the hook budget, or a refusal), where the call itself
+   * returns once the dispatch joined the plugin's waiting ones. An in-process handler, and a plugin the call skips, are
+   * done when the call returns: nothing is reported for them.
+   */
+  onDispatch?: (ended: Promise<unknown>) => void;
 }
 
 @Injectable()
@@ -584,6 +594,7 @@ export class HookManager {
     });
     Object.defineProperty(ctx, HOOK_WAIT_FOR_ROOM_SYMBOL, { value: options.waitForRoom === true });
     Object.defineProperty(ctx, HOOK_BURST_SYMBOL, { value: options.burstId });
+    Object.defineProperty(ctx, HOOK_DISPATCH_SYMBOL, { value: options.onDispatch });
 
     for (const registration of registrations) {
       let shouldContinue: boolean;

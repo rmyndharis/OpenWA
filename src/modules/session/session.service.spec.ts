@@ -10230,7 +10230,8 @@ describe('SessionService', () => {
         }
         await chainsOf(second);
 
-        // The whole batch, the row handed over before the stop included, under a clear number of its own.
+        // The whole batch, the row handed over before the stop included, under a clear number of its own, each told
+        // when a sandboxed plugin is done with it.
         const burstId = (deletedHooks()[0][2] as { burstId: number }).burstId;
         expect(burstId).toEqual(expect.any(Number));
         expect(burstId).not.toBe(clear);
@@ -10238,7 +10239,13 @@ describe('SessionService', () => {
           rows(3).map(message => [
             'message:deleted',
             { sessionId: 'sess-uuid-1', message },
-            { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true, burstId },
+            {
+              sessionId: 'sess-uuid-1',
+              source: 'SessionService',
+              waitForRoom: true,
+              burstId,
+              onDispatch: expect.any(Function) as unknown,
+            },
           ]),
         );
         expect(readFileSync(path, 'utf8')).toBe('');
