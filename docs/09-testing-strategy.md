@@ -92,6 +92,10 @@ src/
         └── webhook.service.spec.ts
 ```
 
+Jest recycles a unit-test worker once its heap passes 1 GB after a test file (`workerIdleMemoryLimit` in
+`package.json`). A worker runs hundreds of files and what they leave behind accumulates: on a four-vCPU CI
+runner a worker otherwise reaches the default 4 GB heap limit of Node and crashes the file it is running.
+
 ### What Unit Tests Should Cover
 
 - Service behavior, validation, and error mapping.
