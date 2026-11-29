@@ -63,8 +63,10 @@ from disk is user-installed and sandboxed.
   once 5 s have passed since the later of the first deletion of that clear to reach the plugin (for a plugin
   enabled, restarted or activated for the session during the clear, the first one after that) and the plugin's last
   returned `message:persisted` or `message:deleted` handler, recorded the same way, and so is each later deletion of
-  that clear at once until a handler returns; a clear in another session never extends that time. A handler that
-  runs past the 5 s budget on every event so has its plugin skipped at the start of a clear.
+  that clear at once until a handler returns; a clear in another session never extends that time. So a plugin that
+  returns nothing within 5 s of the first deletion of a clear to reach it is skipped for the rest of that clear, or
+  until a handler returns: one whose every handler runs past the budget is skipped unless results of work it began
+  before the clear are still coming back, in which case it sets the pace.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out

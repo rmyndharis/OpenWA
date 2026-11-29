@@ -143,8 +143,10 @@ waits until 5 s (the hook budget) have passed since the later of the first delet
 plugin (for a plugin enabled, restarted or activated for the session during the clear, the first one after that) and
 the plugin's last returned `message:persisted` or `message:deleted` handler, and is then refused; the clear's later
 deletions are refused for that plugin at once, while the others go on at their own pace, until one of its handlers
-returns again. A clear in another session never extends that time. So each clear gives a plugin 5 s to return
-something, and a plugin whose every handler runs past that budget is skipped at the start of a clear.
+returns again. A clear in another session never extends that time. So a plugin that returns nothing within 5 s of
+the first deletion of a clear to reach it is skipped for the rest of that clear, or until one of its handlers
+returns: one whose every handler runs past that budget is skipped unless results of work it began before the clear
+are still coming back, in which case it sets the pace.
 Rows removed in bulk emit no `message:deleted`: deleting a session and message retention (`MESSAGE_RETENTION_DAYS`) leave the plugin's copies in its index until the plugin removes them itself. So does a restart while a cleared chat's deletions are still being delivered, for those not yet delivered.
 
 **Backfill is the plugin's responsibility.** The hook fires only for live traffic. A plugin installed on
