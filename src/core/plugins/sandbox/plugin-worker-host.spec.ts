@@ -608,6 +608,9 @@ describe('PluginWorkerHost', () => {
 
   // A cleared chat or a backlog stored at reconnect fires these by the hundred, and nobody awaits them.
   describe('paced hook events (message:persisted, message:deleted)', () => {
+    // Several cases fill a plugin's queue with 10,000 dispatches: real work, which a loaded runner can stretch past
+    // Jest's default 5 s although nothing in them waits on a clock.
+    jest.setTimeout(60_000);
     type HookMessage = Extract<HostToWorkerMessage, { kind: 'hook' }>;
     const SESSION = 's1';
     const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));

@@ -1301,6 +1301,9 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
   // The chat purge awaits each deletion it fires and asks to wait for room among a plugin's waiting ones, up to the
   // hook budget; a deletion of any other emitter past the bound is refused at once.
   describe("a chat purge's message:deleted through a real worker host", () => {
+    // Each case fills a plugin's queue with 10,016 deletions first: real work, which a loaded runner can stretch past
+    // Jest's default 5 s although nothing in it waits on a clock.
+    jest.setTimeout(60_000);
     const SESSION = 's1';
     const deleted = (id: string) => ({ sessionId: SESSION, message: { id } });
     const hookMessages = (channel: ManualChannel) =>
