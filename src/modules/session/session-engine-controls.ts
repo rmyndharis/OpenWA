@@ -278,6 +278,11 @@ export interface SessionEngineControlsHost {
   /** Same contract as SessionEngineWiringHost.bindingEpoch. */
   bindingEpoch(id: string): number;
   forgetBindingEpoch?(id: string): void;
+  /**
+   * Note an engine a stop, a force-kill or a shutdown retires, the account staying linked, before it leaves the registry
+   * (see SessionEngineWiringHost.keepsRetired).
+   */
+  retireKeeping?(id: string, engine: IWhatsAppEngine): void;
   /** delete(), once the row is removed: the claim guards nothing from there on (SessionOwnershipService.forget). */
   forgetClaim?(id: string, ownsClaim?: () => boolean): void;
   /**
@@ -806,6 +811,7 @@ export class SessionEngineControls {
         }
         // Reconciled regardless of the outcome: a wedged engine must not keep holding a concurrency
         // slot or read as "already started" to a later start().
+        this.host.retireKeeping?.(id, engine);
         this.engines.deleteIfLive(id, engine);
         if (!tornDown) {
           // The hard kill failed too, so the engine's process may still be alive. Local state is
@@ -964,8 +970,17 @@ export class SessionEngineControls {
           live?.end();
         }
       };
-      await (this.host.writePhone?.(id, clearPhone) ?? clearPhone());
-      await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true });
+      const failed = await (this.host.writePhone?.(id, clearPhone) ?? clearPhone()).then(
+        () => undefined,
+        (error: unknown) => ({ error }),
+      );
+      // Written even when the clear failed, so a status write the database refuses is kept as every other one is; the
+      // clear's error stays the logout's answer.
+      if (!failed) await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true });
+      else {
+        await this.host.updateStatus(id, SessionStatus.DISCONNECTED, { allowUnowned: true }).catch(() => undefined);
+        throw failed.error;
+      }
     } finally {
       if (!teardownLaunched) {
         releaseTeardown();
@@ -1054,6 +1069,7 @@ export class SessionEngineControls {
       // write so a delayed pre-initialize status update can never settle after the retirement.
       await this.fences.awaitInitialStatus(id, engine);
       const tornDown = await this.fences.teardownEngineSafely(id, engine, e => e.forceDestroy(), 'force-destroy');
+      this.host.retireKeeping?.(id, engine);
       this.engines.deleteIfLive(id, engine);
       if (!tornDown) {
         // As in stop(): local state is settled, but a kill that may have left the process alive is
@@ -1471,6 +1487,7 @@ export class SessionEngineControls {
     await Promise.allSettled(
       [...this.engines].map(([sessionId, engine]) => this.fences.destroyEngineSafely(sessionId, engine)),
     );
+    for (const [sessionId, engine] of this.engines) this.host.retireKeeping?.(sessionId, engine);
     this.engines.clear();
   }
 

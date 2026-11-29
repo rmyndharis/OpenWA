@@ -4,7 +4,7 @@ import { CapabilityAgnostic, CurrentApiKey } from './decorators/auth.decorators'
 import { ApiKey } from './entities/api-key.entity';
 import { ValidateApiKeyResponseDto } from './dto';
 import { EngineFactory } from '../../engine/engine.factory';
-import { apiKeyDeniedCapabilities, ApiKeyCapability } from './api-key-permissions';
+import { enforcedDeniedCapabilities, ApiKeyCapability } from './api-key-permissions';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -49,7 +49,7 @@ export class AuthValidateController {
       role: apiKey.role,
       engineType: this.engineFactory.getCurrentEngine(),
       scoped: (apiKey.allowedSessions?.length ?? 0) > 0,
-      deniedPermissions: apiKeyDeniedCapabilities(apiKey),
+      deniedPermissions: enforcedDeniedCapabilities(apiKey),
     };
   }
 }

@@ -3,8 +3,12 @@ import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { createLogger } from '../services/logger.service';
 
-/** What the journal keeps: the recovery queue's lanes, and the copies of queued deliveries with no outbox row. */
-export type JournalLane = 'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'copy';
+/**
+ * What the journal keeps: the recovery queue's lanes, the copies of queued deliveries with no outbox row, and the rows
+ * a chat purge removed whose `message:deleted` is not handed to every plugin yet.
+ */
+export type JournalLane =
+  'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'copy' | 'deletion';
 const JOURNAL_LANES: readonly JournalLane[] = [
   'session',
   'send',
@@ -14,19 +18,23 @@ const JOURNAL_LANES: readonly JournalLane[] = [
   'purge',
   'dispatch',
   'copy',
+  'deletion',
 ];
 
-interface JournalLine {
-  l: JournalLane;
+interface JournalLine<L extends string = JournalLane> {
+  l: L;
   k: string;
   /** What is kept under the key; absent on the line that says it left. */
   v?: unknown;
 }
 
-const isJournalLine = (line: unknown): line is JournalLine => {
-  const l = line as Partial<JournalLine> | null;
-  return typeof l === 'object' && l !== null && JOURNAL_LANES.includes(l.l as JournalLane) && typeof l.k === 'string';
+/** A line of the journal's shape, of a lane this build keeps or of one a newer build added. */
+const isJournalLine = (line: unknown): line is JournalLine<string> => {
+  const l = line as { l?: unknown; k?: unknown } | null;
+  return typeof l === 'object' && l !== null && typeof l.l === 'string' && typeof l.k === 'string';
 };
+
+const isKnownLane = (line: JournalLine<string>): line is JournalLine => JOURNAL_LANES.includes(line.l as JournalLane);
 
 /** The journal's file: RECOVERY_JOURNAL_PATH, else beside the other data under ./data. */
 export function resolveRecoveryJournalPath(): string {
@@ -38,13 +46,13 @@ const COMPACT_SLACK = 1024 * 1024;
 const WARN_EVERY_MS = 60_000;
 
 /**
- * What the database refused and this process keeps (the recovery queue's records, the copies of queued deliveries
- * whose outbox rows were never written), on disk so a restart or a crash finds it again: a JSON line per record kept or
- * changed and one per record that left, each fsynced; the last line of a key wins. A file is written only while
- * something is kept, emptied once nothing is, and written again with only what is kept when it loads and when it has
- * grown well past that. A line that cannot be read (a torn last line) is skipped with a log. A write that fails is
- * logged and empties the file: what is kept stays in memory only, and the file never holds an older state than memory.
- * One process owns the file.
+ * What this process keeps (what the database refused: the recovery queue's records, the copies of queued deliveries
+ * whose outbox rows were never written; and the deletions a chat purge has not handed to every plugin yet), on disk so
+ * a restart or a crash finds it again: a JSON line per record kept or changed and one per record that left, each
+ * fsynced; the last line of a key wins. A file is written only while something is kept, emptied once nothing is, and
+ * written again with only what is kept when it loads and when it has grown well past that. A line that cannot be read
+ * (a torn last line) is skipped with a log. A write that fails is logged and empties the file: what is kept stays in
+ * memory only, and the file never holds an older state than memory. One process owns the file.
  */
 export class RecoveryJournal {
   private readonly logger = createLogger('RecoveryJournal');
@@ -116,10 +124,17 @@ export class RecoveryJournal {
     else this.write(`${JSON.stringify({ l: lane, k: key })}\n`);
   }
 
-  /** Records kept at shutdown that stay in the file for the next start. */
-  noteKept(count: number): void {
+  /** How many records of a lane the file holds now. */
+  count(lane: JournalLane): number {
+    let count = 0;
+    for (const id of this.live.keys()) if (id.startsWith(`${lane}\u0000`)) count++;
+    return count;
+  }
+
+  /** Records kept at shutdown that stay in the file for the next start, and what they are. */
+  noteKept(count: number, what = 'what the database refused'): void {
     if (count > 0) {
-      this.logger.warn('Keeping what the database refused in the recovery journal for the next start', {
+      this.logger.warn(`Keeping ${what} in the recovery journal for the next start`, {
         path: this.path,
         records: count,
         action: 'recovery_journal_kept',
@@ -127,8 +142,8 @@ export class RecoveryJournal {
     }
   }
 
-  /** Records the last process left that nothing took (a lane with no owner now): they are let go. */
-  noteUnclaimed(lane: JournalLane, count: number): void {
+  /** Records the last process left that nothing takes (a lane with no owner now, or one this build does not know). */
+  noteUnclaimed(lane: string, count: number): void {
     this.logger.error('Records in the recovery journal that nothing can take are lost', undefined, {
       path: this.path,
       lane,
@@ -157,7 +172,7 @@ export class RecoveryJournal {
       this.stale = true;
       return;
     }
-    const entries = new Map<string, JournalLine>();
+    const entries = new Map<string, JournalLine<string>>();
     let skipped = 0;
     for (const raw of text.split('\n')) {
       if (!raw) continue;
@@ -184,17 +199,26 @@ export class RecoveryJournal {
         action: 'recovery_journal_line_skipped',
       });
     }
+    const kept: JournalLine[] = [];
+    // A newer build's lane: nothing here can take its records, so they are let go with one log per lane.
+    const unknown = new Map<string, number>();
     for (const line of entries.values()) {
+      if (!isKnownLane(line)) {
+        unknown.set(line.l, (unknown.get(line.l) ?? 0) + 1);
+        continue;
+      }
+      kept.push(line);
       const lane = this.restored.get(line.l) ?? [];
       this.restored.set(line.l, lane);
       lane.push([line.k, line.v]);
     }
+    for (const [lane, count] of unknown) this.noteUnclaimed(lane, count);
     // Only what is kept, so a torn last line cannot run into the first line written after it.
-    this.rewrite([...entries.values()]);
-    if (entries.size) {
-      this.logger.warn('Restoring what the database refused before the last stop, from the recovery journal', {
+    this.rewrite(kept);
+    if (kept.length) {
+      this.logger.warn('Restoring what the last process kept, from the recovery journal', {
         path: this.path,
-        records: entries.size,
+        records: kept.length,
         action: 'recovery_journal_restored',
       });
     }

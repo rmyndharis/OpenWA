@@ -108,12 +108,13 @@ export type ChatScopeKind = 'fenced' | 'filtered' | 'agnostic';
 export const ChatScoped = (kind: ChatScopeKind) => SetMetadata(CHAT_SCOPED_KEY, kind);
 
 /**
- * Exempt a handler from the chat fence's blanket refusal of `quotedMessageId`. Only mark a route
- * whose quote is bound to the chat it is sent into: `POST .../messages/reply` requires a
- * `quotedMessageId` and BOTH engines resolve it inside the named chat (Baileys asserts the stored
- * message belongs to it, whatsapp-web.js fetches it from that chat), so the quote cannot name a
- * chat outside the allowlist. Every other route refuses a quote outright, because a quote is a chat
- * reference the guard cannot see.
+ * Exempt a handler from the guard's refusal of `quotedMessageId` to a chat-restricted key and to a
+ * key blocked from `messages:read`. Only mark a route whose quote is bound to the chat it is sent
+ * into: `POST .../messages/reply` requires a `quotedMessageId` and BOTH engines resolve it inside
+ * the named chat (Baileys asserts the stored message belongs to it, whatsapp-web.js fetches it from
+ * that chat), so the quote cannot name a chat outside the allowlist, nor copy a message out of
+ * another chat. Every other route refuses a quote to those keys: for a chat-restricted key it is a
+ * chat reference the guard cannot see, and for the other it copies a stored message, as a forward.
  */
 export const ChatQuotedAllowed = () => SetMetadata(CHAT_QUOTED_ALLOWED_KEY, true);
 

@@ -11,7 +11,7 @@ import {
   HOOK_FAIL_CLOSED_SYMBOL,
 } from '../hooks';
 import { IPlugin, PluginInstance, PluginManifest, PluginStatus, PluginType } from './plugin.interfaces';
-import { PluginWorkerHost } from './sandbox/plugin-worker-host';
+import { PluginWorkerHost, SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_PACED_HOOK_LANES } from './sandbox/plugin-worker-host';
 import { HostToWorkerMessage, PluginLogLevel, PluginWorkerChannel, WorkerToHostMessage } from './sandbox/protocol';
 import { WorkerHookHandler, WorkerHookRegistry } from './sandbox/worker-hooks';
 import { LoggerService } from '../../common/services/logger.service';
@@ -19,6 +19,11 @@ import { PLUGIN_SEARCH_REGISTRY_PORT } from './plugin-host-ports';
 import { SearchProviderRegistry } from '../../modules/search/search-provider.registry';
 import { redactSecrets } from '../../common/services/logger.service';
 import { leastCpuMs } from '../../../test/helpers/cpu-time';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
+import { SessionService } from '../../modules/session/session.service';
 
 type FakeHost = {
   load: jest.Mock;
@@ -413,6 +418,86 @@ describe('PluginLoaderService — sandbox hook error surfacing', () => {
 
     const after = await loader.checkPluginHealth('p1');
     expect(after.message ?? '').not.toContain('last hook error');
+  });
+
+  // Paced in the worker host, these two are read by no caller: the chain must not wait for the plugin's turn.
+  it.each(['message:persisted', 'message:deleted'] as const)(
+    'does not hold the chain for a sandboxed %s, and records its failure once it settles',
+    async event => {
+      const loader = makeLoader();
+      const handler = await setupShim(loader, event);
+      let answer!: (result: { continue: boolean; error?: string }) => void;
+      loader.hosts[0].dispatchHook.mockImplementation(() => new Promise(resolve => (answer = resolve)));
+      let warned!: () => void;
+      const recorded = new Promise<void>(resolve => (warned = resolve));
+      const warnSpy = jest.spyOn(loggerOf(loader), 'warn').mockImplementation(() => warned());
+
+      await expect(handler(ctx(event))).resolves.toEqual({ continue: true });
+      expect(loader.hosts[0].dispatchHook).toHaveBeenCalledWith(expect.objectContaining({ event }));
+      expect(warnSpy).not.toHaveBeenCalled();
+      answer({ continue: false, error: 'boom' });
+      await recorded;
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`Sandboxed plugin p1 hook '${event}' handler failed: boom`),
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event }),
+      );
+    },
+  );
+
+  it('hands the worker host each deletion of a clear with the number of its clear, and others with none', async () => {
+    const loader = makeLoader();
+    await setupShim(loader, 'message:deleted');
+    const hookManager = (loader as unknown as { hookManager: HookManager }).hookManager;
+    const deleted = (id: string) => ({ sessionId: 's1', message: { id } });
+    const purged = { sessionId: 's1', source: 'SessionService', waitForRoom: true, burstId: 7 };
+
+    await hookManager.execute('message:deleted', deleted('first'), purged);
+    await hookManager.execute('message:deleted', deleted('next'), purged);
+    await hookManager.execute('message:deleted', deleted('merged'), { sessionId: 's1', source: 'MessageSendService' });
+
+    const calls = loader.hosts[0].dispatchHook.mock.calls as Array<[{ waitForRoom?: boolean; burstId?: number }]>;
+    expect(calls.map(([options]) => [options.waitForRoom, options.burstId])).toEqual([
+      [true, 7],
+      [true, 7],
+      [undefined, undefined],
+    ]);
+  });
+
+  it("tells a clear's emitter when the plugin's dispatch of a deletion ends, and nothing of one it skips", async () => {
+    const loader = makeLoader();
+    await setupShim(loader, 'message:deleted');
+    const hookManager = (loader as unknown as { hookManager: HookManager }).hookManager;
+    let answer!: (result: { continue: boolean }) => void;
+    // The deletion joins the plugin's waiting ones at once, and its dispatch ends when the worker answers.
+    loader.hosts[0].dispatchHook.mockImplementation(({ onQueued }: { onQueued?: () => void }) => {
+      onQueued?.();
+      return new Promise(resolve => (answer = resolve));
+    });
+    const ends: Array<Promise<unknown>> = [];
+    const purged = {
+      sessionId: 's1',
+      source: 'SessionService',
+      waitForRoom: true,
+      burstId: 7,
+      onDispatch: (ended: Promise<unknown>) => {
+        ends.push(ended);
+      },
+    };
+
+    await hookManager.execute('message:deleted', { sessionId: 's1', message: { id: 'first' } }, purged);
+    expect(ends).toHaveLength(1);
+    let ended = false;
+    void ends[0].then(() => (ended = true));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(ended).toBe(false);
+    answer({ continue: true });
+    await ends[0];
+
+    // A session the plugin is not active for: the deletion skips it, so there is nothing to wait for.
+    pluginOf(loader).activeSessions = ['s2'];
+    await hookManager.execute('message:deleted', { sessionId: 's1', message: { id: 'next' } }, purged);
+    expect(ends).toHaveLength(1);
   });
 
   it('does not log or record anything when the worker reports no error', async () => {
@@ -1252,6 +1337,221 @@ describe('PluginLoaderService - sandboxed pre-egress hook fail-closed propagatio
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  // The chat purge awaits each deletion it fires and asks to wait for room among a plugin's waiting ones, up to the
+  // hook budget; a deletion of any other emitter past the bound is refused at once.
+  describe("a chat purge's message:deleted through a real worker host", () => {
+    // Each case fills a plugin's queue with 10,016 deletions first: real work, which a loaded runner can stretch past
+    // Jest's default 5 s although nothing in it waits on a clock.
+    jest.setTimeout(60_000);
+    const SESSION = 's1';
+    const deleted = (id: string) => ({ sessionId: SESSION, message: { id } });
+    const hookMessages = (channel: ManualChannel) =>
+      channel.sent.filter((m): m is Extract<HostToWorkerMessage, { kind: 'hook' }> => m.kind === 'hook');
+    const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+    const lastHookErrorOf = (loader: RealHostLoader) =>
+      (
+        loader as unknown as { lastSandboxHookError: Map<string, { event: string; error: string }> }
+      ).lastSandboxHookError.get('p1');
+
+    beforeEach(() => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    });
+
+    /**
+     * p1 subscribed to message:deleted, every place busy, and as many waiting behind them as a plugin may have: of a
+     * purge, or of an emitter that does not wait.
+     */
+    const filled = async (fromPurge: boolean) => {
+      const harness = await createSandboxedHarness(false);
+      const warn = jest
+        .spyOn((harness.loader as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      harness.channel.reply({ kind: 'hook-subscribe', event: 'message:deleted' });
+      for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS + SANDBOX_PACED_HOOK_LANES; i++) {
+        await harness.hookManager.execute(
+          'message:deleted',
+          deleted(`row-${i}`),
+          fromPurge
+            ? { sessionId: SESSION, source: 'SessionService', waitForRoom: true, burstId: 1 }
+            : { sessionId: SESSION, source: 'MessageSendService' },
+        );
+      }
+      expect(hookMessages(harness.channel)).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+      return { ...harness, warn };
+    };
+    const purge = (hookManager: HookManager) => {
+      let answered = false;
+      const result = hookManager
+        .execute('message:deleted', deleted('purged'), {
+          sessionId: SESSION,
+          source: 'SessionService',
+          waitForRoom: true,
+          burstId: 1,
+        })
+        .finally(() => (answered = true));
+      return { result, answered: () => answered };
+    };
+
+    it('holds the purge until one of the waiting deletions has its turn, then answers', async () => {
+      const { hookManager, channel, warn } = await filled(true);
+      const purged = purge(hookManager);
+      await flush();
+      expect(purged.answered()).toBe(false);
+
+      channel.reply({ kind: 'hook-result', id: hookMessages(channel)[0].id, continue: true });
+      await expect(purged.result).resolves.toEqual({ continue: true, data: deleted('purged') });
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it('refuses the purge and records it like any refusal when no room comes within the hook budget', async () => {
+      const { hookManager, loader, warn } = await filled(true);
+      const purged = purge(hookManager);
+      jest.advanceTimersByTime(4999);
+      await flush();
+      expect(purged.answered()).toBe(false);
+
+      jest.advanceTimersByTime(1);
+      await expect(purged.result).resolves.toEqual({ continue: true, data: deleted('purged') });
+      const refusal = `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`;
+      expect(warn).toHaveBeenCalledWith(
+        `Sandboxed plugin p1 hook 'message:deleted' handler failed: ${refusal}`,
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event: 'message:deleted' }),
+      );
+      expect(lastHookErrorOf(loader)).toMatchObject({ event: 'message:deleted', error: refusal });
+    });
+
+    it('answers a deletion of any other emitter past the bound at once, and records its refusal', async () => {
+      const { hookManager, loader, warn } = await filled(false);
+
+      await expect(
+        hookManager.execute('message:deleted', deleted('twin'), { sessionId: SESSION, source: 'MessageSendService' }),
+      ).resolves.toEqual({ continue: true, data: deleted('twin') });
+      await flush();
+      const refusal = `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`;
+      expect(warn).toHaveBeenCalledWith(
+        `Sandboxed plugin p1 hook 'message:deleted' handler failed: ${refusal}`,
+        expect.objectContaining({ action: 'sandbox_hook_error', pluginId: 'p1', event: 'message:deleted' }),
+      );
+      expect(lastHookErrorOf(loader)).toMatchObject({ event: 'message:deleted', error: refusal });
+    });
+
+    // A purge's batch stays in the recovery journal until the plugin's dispatch of each of its deletions has ended:
+    // one that only joined the plugin's waiting ones would be lost by a restart.
+    describe('kept in the recovery journal until the plugin is done with it', () => {
+      const ROWS = 20;
+      const ids = Array.from({ length: ROWS }, (_, i) => `row-${i}`);
+      let dir: string;
+      let path: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'purge-dispatch-'));
+        path = join(dir, 'recovery-journal.jsonl');
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      /** The rows of the batches the file keeps for the next start, the last line of each key winning. */
+      const keptRows = (): string[] => {
+        const batches = new Map<string, Array<{ id: string }>>();
+        for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
+          const { l, k, v } = JSON.parse(line) as { l: string; k: string; v?: { r: Array<{ id: string }> } };
+          if (l !== 'deletion') continue;
+          if (v === undefined) batches.delete(k);
+          else batches.set(k, v.r);
+        }
+        return [...batches.values()].flat().map(row => row.id);
+      };
+
+      /** p1 subscribed to message:deleted, and a purge of ROWS rows through it, the chain done with them. */
+      const purged = async () => {
+        const harness = await createSandboxedHarness(false);
+        jest
+          .spyOn((harness.loader as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+          .mockImplementation(() => undefined);
+        harness.channel.reply({ kind: 'hook-subscribe', event: 'message:deleted' });
+        const journal = new RecoveryJournal(path);
+        const stop = { draining: false };
+        const rows = ids.map((id, i) => ({ id, waMessageId: `wa-${i}`, chatId: '123@c.us', sessionId: SESSION }));
+        const messages = {
+          find: jest.fn().mockResolvedValueOnce(rows).mockResolvedValue([]),
+          delete: jest.fn().mockResolvedValue({ affected: ROWS }),
+        };
+        const lids = {
+          findPhoneForLid: jest.fn().mockResolvedValue(null),
+          findLidsForPhone: jest.fn().mockResolvedValue([]),
+        };
+        const service = new SessionService(
+          {} as never,
+          messages as never,
+          {} as never,
+          { onRetire: jest.fn() } as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          {} as never,
+          harness.hookManager,
+          {} as never,
+          lids as never,
+          undefined,
+          undefined,
+          { isShuttingDown: () => stop.draining } as never,
+          undefined,
+          journal,
+        );
+        const internals = service as unknown as {
+          purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void>;
+          purgeEmissions: Map<string, Promise<void>>;
+        };
+        await internals.purgeStoredChatOnce(SESSION, '123@c.us', new Date());
+        await Promise.all([...internals.purgeEmissions.values()]);
+        // Every deletion is with the plugin's host: at most one per place posted to the worker, the rest waiting there.
+        expect(hookMessages(harness.channel).length).toBeLessThanOrEqual(SANDBOX_PACED_HOOK_LANES);
+        return { ...harness, journal, stop };
+      };
+
+      it('keeps the batch while the plugin has run none of its deletions', async () => {
+        const { journal } = await purged();
+        await flush();
+
+        expect(keptRows()).toEqual(ids);
+        journal.close();
+      });
+
+      it.each([
+        ['keeps it when the gateway began stopping first', true, ids],
+        ['lets it go once they all ended outside a stop (control)', false, []],
+      ] as const)(
+        'with the plugin gone before it ran them, its waiting deletions ending at once and the posted at the budget, %s',
+        async (_label, draining, kept) => {
+          const { journal, loader, stop } = await purged();
+          stop.draining = draining;
+          await loader.onModuleDestroy();
+          jest.advanceTimersByTime(5000);
+          await flush();
+
+          expect(keptRows()).toEqual(kept);
+          journal.close();
+        },
+      );
+
+      it('lets the batch go once the plugin returned a result for each of its deletions', async () => {
+        const { channel, journal } = await purged();
+        for (let answered = 0; answered < ROWS; answered++) {
+          await flush();
+          expect(keptRows()).toEqual(ids);
+          channel.reply({ kind: 'hook-result', id: hookMessages(channel)[answered].id, continue: true });
+        }
+        await flush();
+
+        expect(keptRows()).toEqual([]);
+        expect(readFileSync(path, 'utf8')).toBe('');
+        journal.close();
+      });
+    });
   });
 
   /** Channel wired directly to a real WorkerHookRegistry so worker-side dispatch logic runs end to end. */

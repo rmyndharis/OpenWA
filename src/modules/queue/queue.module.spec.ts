@@ -8,6 +8,7 @@ import { WebhookModule } from '../webhook/webhook.module';
 import { WebhookOutboxModule } from '../webhook/webhook-outbox.module';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { WebhookOutboxService } from '../webhook/webhook-outbox.service';
+import { SessionModule } from '../session/session.module';
 
 // A stub base keeps the factory from opening a Redis connection; ShutdownSafeQueue still extends it.
 jest.mock('bullmq', () => ({
@@ -69,12 +70,14 @@ describe('WebhookOutboxService wiring', () => {
     expect(Reflect.getMetadata('exports', WebhookOutboxModule)).toEqual([WebhookOutboxService, RecoveryJournal]);
   });
 
-  // The queued copies the outbox journals and the records the delivery service does share one file.
+  // The queued copies the outbox journals, the records the delivery service does and the deletions a chat purge has
+  // not handed to the plugins share one file.
   it('provides one recovery journal, beside the outbox', () => {
-    for (const owner of [QueueModule, WebhookModule]) {
+    for (const owner of [QueueModule, WebhookModule, SessionModule]) {
       expect(Reflect.getMetadata('providers', owner)).not.toContainEqual(
         expect.objectContaining({ provide: RecoveryJournal }),
       );
     }
+    expect(Reflect.getMetadata('imports', SessionModule)).toContain(WebhookOutboxModule);
   });
 });

@@ -113,7 +113,12 @@ describeWithRedis('WebSocket Redis presence Lua and RedisIoAdapter against real 
     it('prunes expired and orphaned node members atomically while preserving live nodes', async () => {
       const liveTracker = new WsRestrictedPresenceTracker(redis, { nodeId: `live-${randomUUID()}`, ttlMs: 30_000 });
       const expiredTracker = new WsRestrictedPresenceTracker(redis, { nodeId: `exp-${randomUUID()}`, ttlMs: 80 });
-      const observerTracker = new WsRestrictedPresenceTracker(redis, { nodeId: `obs-${randomUUID()}`, cacheTtlMs: 0 });
+      // A short heartbeat: after a check that prunes a node, a negative answer is trusted only once one has passed.
+      const observerTracker = new WsRestrictedPresenceTracker(redis, {
+        nodeId: `obs-${randomUUID()}`,
+        cacheTtlMs: 0,
+        heartbeatMs: 200,
+      });
       trackersToDestroy.push(liveTracker, expiredTracker, observerTracker);
       trackMember(liveTracker.nodeKey);
       trackMember(expiredTracker.nodeKey);
@@ -137,10 +142,12 @@ describeWithRedis('WebSocket Redis presence Lua and RedisIoAdapter against real 
       expect(membersAfterPrune).not.toContain(expiredTracker.nodeKey);
       expect(membersAfterPrune).not.toContain(orphanMember);
 
-      // Clearing the last live node brings cluster restricted presence cleanly down to false.
+      // Clearing the last live node brings cluster restricted presence down to false, once the heartbeat a pruned node
+      // gets to register again has passed.
       await liveTracker.syncLocal(false);
-      expect(await observerTracker.hasRestrictedNodes()).toBe(false);
       expect(await redis.sismember(WS_RESTRICTED_NODES_KEY, liveTracker.nodeKey)).toBe(0);
+      await waitUntil(async () => !(await observerTracker.hasRestrictedNodes()), 5_000);
+      expect(await observerTracker.hasRestrictedNodes()).toBe(false);
     });
 
     it('keeps a candidate member whose lease exists at EVAL time and returns the live count', async () => {

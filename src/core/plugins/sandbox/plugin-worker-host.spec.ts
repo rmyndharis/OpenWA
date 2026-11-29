@@ -1,6 +1,18 @@
 import { MessageChannel } from 'worker_threads';
-import { PluginWorkerHost } from './plugin-worker-host';
-import { PluginWorkerChannel, HostToWorkerMessage, WorkerToHostMessage, SANDBOX_MAX_PENDING_CAPS } from './protocol';
+import {
+  PluginWorkerHost,
+  SANDBOX_MAX_QUEUED_HOOK_BYTES,
+  SANDBOX_MAX_QUEUED_HOOKS,
+  SANDBOX_PACED_HOOK_LANES,
+  pacedHookLane,
+} from './plugin-worker-host';
+import {
+  PluginWorkerChannel,
+  HostToWorkerMessage,
+  WorkerToHostMessage,
+  SANDBOX_MAX_INFLIGHT_CAPS,
+  SANDBOX_MAX_PENDING_CAPS,
+} from './protocol';
 import { WorkerCapabilityClient } from './worker-capability';
 import { WorkerHookRegistry } from './worker-hooks';
 import { WebhookRegistry } from './worker-webhooks';
@@ -592,6 +604,1112 @@ describe('PluginWorkerHost', () => {
 
       await expect(pending).resolves.toEqual({ continue: true, error: 'plugin worker exited during hook dispatch' });
     });
+  });
+
+  // A cleared chat or a backlog stored at reconnect fires these by the hundred, and nobody awaits them.
+  describe('paced hook events (message:persisted, message:deleted)', () => {
+    // Several cases fill a plugin's queue with 10,000 dispatches: real work, which a loaded runner can stretch past
+    // Jest's default 5 s although nothing in them waits on a clock.
+    jest.setTimeout(60_000);
+    type HookMessage = Extract<HostToWorkerMessage, { kind: 'hook' }>;
+    const SESSION = 's1';
+    const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+    /** The next hook message the host posts. */
+    const nextHook = (ch: FakeChannel): Promise<HookMessage> =>
+      new Promise(resolve => {
+        const post = ch.postMessage.bind(ch);
+        ch.postMessage = message => {
+          post(message);
+          if (message.kind !== 'hook') return;
+          ch.postMessage = post;
+          resolve(message);
+        };
+      });
+    const hooks = (ch: FakeChannel): HookMessage[] => ch.sent.filter((m): m is HookMessage => m.kind === 'hook');
+    /** A payload naming the stored row `id`, as every emitter of the two events hands one over. */
+    const row = (id: string, fields: Record<string, unknown> = {}) => ({
+      sessionId: SESSION,
+      message: { id, ...fields },
+    });
+    const rowOf = (message: HookMessage): string => (message.data as { message: { id: string } }).message.id;
+    const mediaOf = (message: HookMessage): unknown =>
+      (message.data as { message: { metadata?: { media?: { data?: unknown } } } }).message.metadata?.media?.data;
+    const MIB = 1024 * 1024;
+    /** A stored row carrying its media inline, as message:persisted hands one over. */
+    const mediaRow = (id: string, data: string) => row(id, { metadata: { media: { mimetype: 'image/jpeg', data } } });
+    const paced = (host: PluginWorkerHost, event: string, data: unknown, timeoutMs = 60_000) =>
+      host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', timeoutMs });
+    /**
+     * A deletion whose emitter waits for room (the chat purge), of the clear numbered `burstId`, and the call reporting
+     * it joined the waiting ones.
+     */
+    const purge = (host: PluginWorkerHost, data: unknown, timeoutMs = 60_000, burstId = 1) => {
+      let joined!: () => void;
+      const queued = new Promise<void>(resolve => (joined = resolve));
+      const onQueued = jest.fn(() => joined());
+      const result = host.dispatchHook({
+        event: 'message:deleted',
+        data,
+        sessionId: SESSION,
+        source: 'SessionService',
+        timeoutMs,
+        waitForRoom: true,
+        onQueued,
+        burstId,
+      });
+      return { result, onQueued, queued };
+    };
+    /** `perLane` row ids for each of the SANDBOX_PACED_HOOK_LANES places, in their order. */
+    const idsPerLane = (perLane: number): string[] => {
+      const byLane: string[][] = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () => []);
+      for (let i = 0; byLane.some(ids => ids.length < perLane); i++) {
+        const ids = byLane[pacedHookLane(SESSION, row(`row-${i}`))];
+        if (ids.length < perLane) ids.push(`row-${i}`);
+      }
+      return byLane.flat();
+    };
+    /**
+     * Every place busy with an unanswered deletion, and as many more waiting behind them as one plugin may have: of a
+     * purge, which waits for room (one clear), or of an emitter that does not.
+     */
+    const fillWithDeletions = async (host: PluginWorkerHost, fromPurge = false) => {
+      const fire = (id: string) => (fromPurge ? purge(host, row(id)).result : paced(host, 'message:deleted', row(id)));
+      const inFlight = idsPerLane(1).map(fire);
+      await flush();
+      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) => fire(`waiting-${i}`));
+      return [...inFlight, ...waiting];
+    };
+    /**
+     * Watches the hook messages the host posts: the most it left unanswered at once, a wait for the n-th, and the
+     * worker's answer to one (to each as it is posted, once `answerAll` was called).
+     */
+    const watch = (ch: FakeChannel) => {
+      const posted: HookMessage[] = [];
+      const answered = new Set<number>();
+      const waits: Array<{ n: number; resolve: () => void }> = [];
+      let most = 0;
+      let answerAll = false;
+      const answer = (message: HookMessage): void => {
+        if (answered.has(message.id)) return;
+        answered.add(message.id);
+        ch.reply({ kind: 'hook-result', id: message.id, continue: true });
+      };
+      const post = ch.postMessage.bind(ch);
+      ch.postMessage = message => {
+        post(message);
+        if (message.kind !== 'hook') return;
+        posted.push(message);
+        most = Math.max(most, posted.length - answered.size);
+        for (const wait of waits.filter(w => posted.length >= w.n)) {
+          waits.splice(waits.indexOf(wait), 1);
+          wait.resolve();
+        }
+        // Safe from inside postMessage: the host records the dispatch before it posts it.
+        if (answerAll) answer(message);
+      };
+      return {
+        posted,
+        most: () => most,
+        posts: (n: number): Promise<void> =>
+          posted.length >= n ? Promise.resolve() : new Promise(resolve => waits.push({ n, resolve })),
+        answer,
+        answerAll: (): void => {
+          answerAll = true;
+          for (const message of [...posted]) answer(message);
+        },
+      };
+    };
+
+    it('sends a row to the same place every time, and a payload that names no row to the first', () => {
+      const place = pacedHookLane(SESSION, row('row-1'));
+      expect(pacedHookLane(SESSION, row('row-1'))).toBe(place);
+      expect(Number.isInteger(place) && place >= 0 && place < SANDBOX_PACED_HOOK_LANES).toBe(true);
+      expect(pacedHookLane(undefined, row('row-1'))).toBe(pacedHookLane('', row('row-1')));
+      for (const data of [undefined, null, 'text', { n: 1 }, { message: null }, { message: { id: 7 } }]) {
+        expect(pacedHookLane(SESSION, data)).toBe(0);
+      }
+    });
+
+    it(`never has more than ${SANDBOX_PACED_HOOK_LANES} in flight, and runs rows of different hashes side by side`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const ids = idsPerLane(3);
+      const dispatches = ids.map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+
+      // The first row of each place is out, and none of the rows behind them.
+      const places = sent.posted.map(message => pacedHookLane(SESSION, message.data)).sort((a, b) => a - b);
+      expect(places).toEqual([...Array(SANDBOX_PACED_HOOK_LANES).keys()]);
+      for (let i = 0; i < ids.length; i++) {
+        await sent.posts(i + 1);
+        sent.answer(sent.posted[i]);
+      }
+      await expect(Promise.all(dispatches)).resolves.toEqual(ids.map(() => ({ continue: true })));
+      expect(sent.posted).toHaveLength(ids.length);
+      expect(sent.most()).toBe(SANDBOX_PACED_HOOK_LANES);
+    });
+
+    it('holds a second event of a row until the first settled, while another row goes on', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const [a, b] = idsPerLane(1);
+      const stored = paced(host, 'message:persisted', row(a));
+      const removed = paced(host, 'message:deleted', row(a));
+      const other = paced(host, 'message:persisted', row(b));
+      const otherRemoved = paced(host, 'message:deleted', row(b));
+      await flush();
+
+      expect(sent.posted.map(message => [message.event, rowOf(message)])).toEqual([
+        ['message:persisted', a],
+        ['message:persisted', b],
+      ]);
+      sent.answer(sent.posted[1]);
+      await expect(other).resolves.toEqual({ continue: true });
+      await sent.posts(3);
+      expect(sent.posted[2]).toMatchObject({ event: 'message:deleted', data: { message: { id: b } } });
+      await flush();
+      // The other row went on twice; this one's deletion still waits for its first event.
+      expect(sent.posted).toHaveLength(3);
+      sent.answer(sent.posted[0]);
+      await sent.posts(4);
+      expect(sent.posted[3]).toMatchObject({ event: 'message:deleted', data: { message: { id: a } } });
+      sent.answer(sent.posted[2]);
+      sent.answer(sent.posted[3]);
+      await expect(Promise.all([stored, removed, otherRemoved])).resolves.toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+      ]);
+    });
+
+    it('posts a payload as it was when fired, though its emitter changes the object while it waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      // A media send's PENDING row, handed over as a shallow copy: its metadata is still the entity's own object.
+      const media: { mimetype: string; data?: string } = { mimetype: 'image/png', data: 'iVBORw0KGgo=' };
+      const createdAt = new Date(1_700_000_000_000);
+      const thumbnail = Buffer.from('thumbnail');
+      const fired = row('row-1', { status: 'PENDING', createdAt, thumbnail, metadata: { media } });
+      // What posting it then would have carried to the worker (a Buffer arrives as a Uint8Array).
+      const asFired = structuredClone(fired);
+      const before = paced(host, 'message:persisted', row('row-1'));
+      const pending = paced(host, 'message:persisted', fired);
+      // The send then fails, and the FAILED row drops the bytes from that same object.
+      delete media.data;
+      createdAt.setTime(0);
+      thumbnail.fill(0);
+      await sent.posts(1);
+      sent.answer(sent.posted[0]);
+      await sent.posts(2);
+      sent.answer(sent.posted[1]);
+      await Promise.all([before, pending]);
+
+      expect(structuredClone(sent.posted[1].data)).toEqual(asFired);
+    });
+
+    // A session-scoped plugin with a config of its own for the session gets one built afresh for each dispatch.
+    const withConfig = (host: PluginWorkerHost, event: string, data: unknown, config: Record<string, unknown>) =>
+      host.dispatchHook({ event, data, sessionId: SESSION, source: 'SessionService', config, timeoutMs: 60_000 });
+
+    it('posts the config a paced event was fired with, though its object changes while it waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const before = paced(host, 'message:persisted', row('row-1'));
+      const config = { endpoint: 'https://index.example', token: 'first' };
+      const waiting = withConfig(host, 'message:deleted', row('row-1'), config);
+      config.token = 'second';
+      await sent.posts(1);
+      sent.answer(sent.posted[0]);
+      await sent.posts(2);
+      sent.answer(sent.posted[1]);
+      await Promise.all([before, waiting]);
+
+      expect(sent.posted[1].config).toEqual({ endpoint: 'https://index.example', token: 'first' });
+    });
+
+    it('counts the config of a waiting paced event against the byte budget with its payload', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // Small rows, each with a config of 20 MiB: three fit in the 64 MiB, the fourth does not.
+      const config = { note: 'A'.repeat(20 * MIB) };
+      const removed = [1, 2, 3, 4].map(n => withConfig(host, 'message:deleted', row(`twin-${n}`), config));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...removed]);
+
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        {
+          continue: true,
+          error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+        },
+      ]);
+    });
+
+    it('refuses a message:persisted that would take the waiting bytes past the budget, while the earlier ones wait', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // Rows with 20 MiB of inline media each: three fit in the 64 MiB budget, the fourth and the fifth do not.
+      const media = 'A'.repeat(20 * MIB);
+      const stored = [1, 2, 3, 4, 5].map(n => paced(host, 'message:persisted', mediaRow(`media-${n}`, media)));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...stored]);
+
+      const refused = {
+        continue: true,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+      };
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        refused,
+        refused,
+      ]);
+      const posted = sent.posted.filter(message => rowOf(message).startsWith('media-'));
+      expect(posted.map(rowOf).sort()).toEqual(['media-1', 'media-2', 'media-3']);
+      expect(posted.every(message => mediaOf(message) === media)).toBe(true);
+      // Gone out, they no longer count: the next one is taken.
+      await expect(paced(host, 'message:persisted', mediaRow('media-6', media))).resolves.toEqual({ continue: true });
+    });
+
+    it('queues and posts whole a single message:persisted larger than the budget when none waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = paced(host, 'message:persisted', row('row-1'));
+      await flush();
+      const media = 'A'.repeat(SANDBOX_MAX_QUEUED_HOOK_BYTES + MIB);
+      const large = paced(host, 'message:persisted', mediaRow('row-1', media));
+      sent.answerAll();
+
+      await expect(Promise.all([busy, large])).resolves.toEqual([{ continue: true }, { continue: true }]);
+      expect(sent.posted).toHaveLength(2);
+      expect(mediaOf(sent.posted[1]) === media).toBe(true);
+    });
+
+    // An echo merge's deletion carries the whole dropped row, media included. These carry a Buffer, which keeps the
+    // test's copies off the heap; the host counts serialized bytes whatever they hold.
+    const blobOf = (message: HookMessage): number =>
+      (message.data as { message: { blob: Uint8Array } }).message.blob.length;
+
+    it('refuses a message:deleted that would take the waiting bytes past the budget, while the earlier ones wait', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // 20 MiB each: three fit in the 64 MiB, the fourth and the fifth do not.
+      const blob = Buffer.alloc(20 * MIB);
+      const removed = [1, 2, 3, 4, 5].map(n => paced(host, 'message:deleted', row(`twin-${n}`, { blob })));
+      sent.answerAll();
+      const results = await Promise.all([...busy, ...removed]);
+
+      const refused = {
+        continue: true,
+        error: `hook dispatch refused: queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`,
+      };
+      expect(results.slice(SANDBOX_PACED_HOOK_LANES)).toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+        refused,
+        refused,
+      ]);
+      const posted = sent.posted.filter(message => rowOf(message).startsWith('twin-'));
+      expect(posted.map(rowOf).sort()).toEqual(['twin-1', 'twin-2', 'twin-3']);
+      expect(posted.every(message => blobOf(message) === blob.length)).toBe(true);
+      // Gone out, they no longer count: the next one is taken.
+      await expect(paced(host, 'message:deleted', row('twin-6', { blob }))).resolves.toEqual({ continue: true });
+    });
+
+    it('queues and posts whole a single message:deleted larger than the budget when none waits', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = paced(host, 'message:persisted', row('row-1'));
+      await flush();
+      const blob = Buffer.alloc(SANDBOX_MAX_QUEUED_HOOK_BYTES + MIB);
+      const large = paced(host, 'message:deleted', row('row-1', { blob }));
+      sent.answerAll();
+
+      await expect(Promise.all([busy, large])).resolves.toEqual([{ continue: true }, { continue: true }]);
+      expect(sent.posted).toHaveLength(2);
+      expect(blobOf(sent.posted[1])).toBe(blob.length);
+    });
+
+    it('counts the waiting bytes of message:deleted and message:persisted apart, so neither refuses the other', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const busy = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // 60 MiB of deletions and 60 MiB of stored rows waiting: past the budget, were they one total.
+      const blob = Buffer.alloc(20 * MIB);
+      const removed = Array.from({ length: 3 }, (_, i) => paced(host, 'message:deleted', row(`twin-${i}`, { blob })));
+      const stored = Array.from({ length: 3 }, (_, i) =>
+        paced(host, 'message:persisted', row(`stored-${i}`, { blob })),
+      );
+      const oneMoreStored = paced(host, 'message:persisted', row('stored-more'));
+      const oneMoreRemoved = paced(host, 'message:deleted', row('twin-more'));
+      sent.answerAll();
+
+      const all = [...busy, ...removed, ...stored, oneMoreStored, oneMoreRemoved];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(sent.posted).toHaveLength(all.length);
+    });
+
+    it('waits for room for a message:deleted past the byte budget whose emitter asks to, and queues it once bytes go out', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const ids = idsPerLane(1);
+      const busy = ids.map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      // 60 MiB of a purge's deletions wait behind the first three rows: one more of 20 MiB would take them past the
+      // budget.
+      const blob = Buffer.alloc(20 * MIB);
+      const removed = ids.slice(0, 3).map(id => purge(host, row(id, { blob })).result);
+      const purged = purge(host, row('purged', { blob }));
+      await flush();
+      expect(purged.onQueued).not.toHaveBeenCalled();
+
+      // The first row is answered: the deletion behind it has its turn, and its 20 MiB go out.
+      sent.answer(sent.posted[0]);
+      await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+      expect(rowOf(sent.posted[SANDBOX_PACED_HOOK_LANES])).toBe(ids[0]);
+      expect(purged.onQueued).toHaveBeenCalledTimes(1);
+      sent.answerAll();
+      const all = [...busy, ...removed, purged.result];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(blobOf(sent.posted.find(message => rowOf(message) === 'purged')!)).toBe(blob.length);
+    });
+
+    it('refuses at once a payload that cannot be copied, as posting it would', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+
+      await expect(paced(host, 'message:persisted', row('row-1', { toJSON: () => 'row' }), 1000)).rejects.toThrow(
+        /could not be cloned/,
+      );
+      const unreadable = new Error('payload getter failed');
+      const payload = {
+        ...row('row-2'),
+        get extra(): never {
+          throw unreadable;
+        },
+      };
+      await expect(paced(host, 'message:persisted', payload, 1000)).rejects.toBe(unreadable);
+      await flush();
+      expect(hooks(ch)).toHaveLength(0);
+    });
+
+    it('lets the next event of a row go when posting one throws', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const post = ch.postMessage.bind(ch);
+      let refuse = true;
+      ch.postMessage = message => {
+        if (refuse && message.kind === 'hook') {
+          refuse = false;
+          throw new Error('channel closed');
+        }
+        post(message);
+      };
+      const failed = paced(host, 'message:persisted', row('row-1'));
+      const next = paced(host, 'message:deleted', row('row-1'));
+
+      await expect(failed).rejects.toThrow('channel closed');
+      await flush();
+      const [sentNext] = hooks(ch);
+      expect(sentNext).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+      ch.reply({ kind: 'hook-result', id: sentNext.id, continue: true });
+      await expect(next).resolves.toEqual({ continue: true });
+    });
+
+    it('runs those that name no row in the order they came, each once the one before settled, and other events at once', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const first = nextHook(ch);
+      const stored = paced(host, 'message:persisted', { n: 1 }, 1000);
+      const removed = paced(host, 'message:deleted', { n: 2 }, 1000);
+      const sentFirst = await first;
+      const other = host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 1000 });
+
+      expect(hooks(ch).map(m => m.event)).toEqual(['message:persisted', 'message:received']);
+      const second = nextHook(ch);
+      ch.reply({ kind: 'hook-result', id: sentFirst.id, continue: true });
+      const sentSecond = await second;
+      expect(sentSecond).toMatchObject({ event: 'message:deleted', data: { n: 2 } });
+      ch.reply({ kind: 'hook-result', id: sentSecond.id, continue: true });
+      ch.reply({ kind: 'hook-result', id: hooks(ch)[1].id, continue: true });
+      await expect(Promise.all([stored, removed, other])).resolves.toEqual([
+        { continue: true },
+        { continue: true },
+        { continue: true },
+      ]);
+    });
+
+    it('holds the next event of a row while the first, past its budget, still runs, and lets it go on the late answer', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const wedged = paced(host, 'message:persisted', row('row-1'), 100);
+        const next = paced(host, 'message:deleted', row('row-1'), 100);
+        await flush();
+        jest.advanceTimersByTime(100);
+
+        // The caller is answered at the budget; the row's turn is not over while its handler runs.
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+        await flush();
+        expect(sent.posted).toHaveLength(1);
+        sent.answer(sent.posted[0]);
+        await sent.posts(2);
+        expect(sent.posted[1]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+        sent.answer(sent.posted[1]);
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('lets the next event of a row go at the ceiling when a handler past its budget never answers', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        // capTimeoutMs = 100 (10th argument): the longest one capability call may wait is 4 x 100 ms.
+        const host = new PluginWorkerHost(
+          ch,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          100,
+        );
+        const sent = watch(ch);
+        const wedged = paced(host, 'message:persisted', row('row-1'), 50);
+        const next = paced(host, 'message:deleted', row('row-1'), 50);
+        await flush();
+        jest.advanceTimersByTime(399);
+
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 50ms' });
+        await flush();
+        expect(sent.posted).toHaveLength(1);
+        jest.advanceTimersByTime(1);
+        await sent.posts(2);
+        expect(sent.posted[1]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+        sent.answer(sent.posted[1]);
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each(['exits', 'is terminated'] as const)(
+      'lets the next event of a row go at once when the worker %s while a handler past its budget still runs',
+      async how => {
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        try {
+          const ch = new FakeChannel();
+          const host = new PluginWorkerHost(ch);
+          const sent = watch(ch);
+          const wedged = paced(host, 'message:persisted', row('row-1'), 100);
+          const next = paced(host, 'message:deleted', row('row-1'), 100);
+          await flush();
+          jest.advanceTimersByTime(100);
+          await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+          await flush();
+          expect(sent.posted).toHaveLength(1);
+
+          if (how === 'exits') ch.crash(1);
+          else await host.terminate();
+          await expect(next).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+          expect(sent.posted).toHaveLength(1);
+        } finally {
+          jest.useRealTimers();
+        }
+      },
+    );
+
+    it('lets the next event of a row go once the late claim of the first is given back', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const wedged = paced(host, 'message:persisted', row('row-1'), 100);
+        const next = paced(host, 'message:deleted', row('row-1'), 100);
+        await flush();
+        jest.advanceTimersByTime(100);
+        await expect(wedged).resolves.toEqual({ continue: true, error: 'hook timed out after 100ms' });
+
+        // 32 dispatches of another event time out unanswered too, pushing the row's late claim past the bound.
+        const others = Array.from({ length: 32 }, () =>
+          host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 100 }),
+        );
+        await flush();
+        expect(sent.posted.filter(message => message.event === 'message:deleted')).toHaveLength(0);
+        jest.advanceTimersByTime(100);
+        await Promise.all(others);
+
+        await sent.posts(34);
+        expect(sent.posted[33]).toMatchObject({ event: 'message:deleted', data: { message: { id: 'row-1' } } });
+        sent.answer(sent.posted[33]);
+        await expect(next).resolves.toEqual({ continue: true });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it(`keeps the calls of handlers past their budget within the host's ${SANDBOX_MAX_INFLIGHT_CAPS}, refusing none`, async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        // An outside index that stops answering: every call waits until it recovers.
+        const stalled: Array<() => void> = [];
+        let recovered = false;
+        const dispatcher = jest.fn((): Promise<unknown> =>
+          recovered ? Promise.resolve(null) : new Promise(resolve => stalled.push(() => resolve(null))),
+        );
+        const host = new PluginWorkerHost(
+          ch,
+          dispatcher,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          SANDBOX_MAX_INFLIGHT_CAPS,
+        );
+        // The worker: each handler makes one capability call and returns once it is answered.
+        const posted: HookMessage[] = [];
+        const refused: string[] = [];
+        const handlerOf = new Map<number, number>();
+        const post = ch.postMessage.bind(ch);
+        ch.postMessage = message => {
+          post(message);
+          if (message.kind === 'hook') {
+            posted.push(message);
+            const call = posted.length;
+            handlerOf.set(call, message.id);
+            const request: WorkerToHostMessage = {
+              kind: 'cap',
+              id: call,
+              verb: 'storage.set',
+              args: [rowOf(message)],
+              dispatchId: message.dispatchId,
+            };
+            void Promise.resolve().then(() => ch.reply(request));
+          } else if (message.kind === 'cap-result') {
+            if (!message.ok) refused.push(message.error);
+            ch.reply({ kind: 'hook-result', id: handlerOf.get(message.id)!, continue: true });
+          }
+        };
+        const ids = idsPerLane(3);
+        const dispatches = ids.map(id => paced(host, 'message:persisted', row(id), 100));
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(SANDBOX_PACED_HOOK_LANES);
+
+        // Two budgets go by with the index silent.
+        jest.advanceTimersByTime(100);
+        await flush();
+        jest.advanceTimersByTime(100);
+        await flush();
+        expect(refused).toEqual([]);
+        expect(posted).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+
+        // It answers again: each handler returns, and the rows behind them go on.
+        recovered = true;
+        stalled.splice(0).forEach(answer => answer());
+        const results = await Promise.all(dispatches);
+        expect(refused).toEqual([]);
+        expect(posted).toHaveLength(ids.length);
+        expect(results.filter(result => result.error !== undefined)).toEqual(
+          Array(SANDBOX_PACED_HOOK_LANES).fill({ continue: true, error: 'hook timed out after 100ms' }),
+        );
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('posts none of those still waiting once the worker was terminated', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const first = nextHook(ch);
+      const dispatches = [1, 2, 3].map(n => paced(host, 'message:persisted', { n }));
+      const sentFirst = await first;
+
+      await host.terminate();
+      // The one in flight is answered as the worker stops; the others' turn comes after it.
+      ch.reply({ kind: 'hook-result', id: sentFirst.id, continue: true });
+
+      await expect(Promise.all(dispatches)).resolves.toEqual([
+        { continue: true },
+        { continue: true, error: 'plugin worker is no longer running' },
+        { continue: true, error: 'plugin worker is no longer running' },
+      ]);
+      expect(hooks(ch)).toHaveLength(1);
+    });
+
+    it(`refuses a message:persisted past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting for their turn, whatever rows they name`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const inFlight = idsPerLane(1).map(id => paced(host, 'message:persisted', row(id)));
+      await flush();
+      const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, (_, i) =>
+        paced(host, 'message:persisted', row(`waiting-${i}`)),
+      );
+
+      await expect(paced(host, 'message:persisted', row('one-more'))).resolves.toEqual({
+        continue: true,
+        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
+      });
+      await host.terminate();
+      sent.answerAll();
+      await Promise.all([...inFlight, ...waiting]);
+      expect(sent.posted).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+    });
+
+    it(`refuses a message:deleted past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting, counted apart from message:persisted`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const removed = await fillWithDeletions(host);
+
+      const oneMore = paced(host, 'message:deleted', row('one-more'));
+      await expect(Promise.race([oneMore, flush().then(() => 'still waiting')])).resolves.toEqual({
+        continue: true,
+        error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`,
+      });
+      // The deletions waiting take no room from message:persisted.
+      const stored = paced(host, 'message:persisted', row('stored'));
+      sent.answerAll();
+      await expect(Promise.all([...removed, stored])).resolves.toEqual(
+        [...removed, stored].map(() => ({ continue: true })),
+      );
+      expect(sent.posted).toHaveLength(removed.length + 1);
+    });
+
+    it('keeps their room for the deletions that do not wait while a purge waits for room, counting it apart', async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      // Every place busy, and the bound of deletions that do not wait (an echo merge's) waiting behind them.
+      const removed = await fillWithDeletions(host);
+      // A purge hands its rows over one at a time, each once the one before joined the waiting ones or was refused.
+      const purged: Array<Promise<unknown>> = [];
+      const chain = (async () => {
+        for (let i = 0; i < 40; i++) {
+          const next = purge(host, row(`purged-${i}`));
+          purged.push(next.result);
+          await Promise.race([next.queued, next.result]);
+        }
+      })();
+      await flush();
+      // The plugin finishes one handler at a time, one slot of room each time, and an echo merge's deletion follows.
+      const echoes: Array<Promise<unknown>> = [];
+      let accepted = 0;
+      for (let i = 0; i < 20; i++) {
+        sent.answer(sent.posted[i]);
+        await flush();
+        const echo = paced(host, 'message:deleted', row(`twin-${i}`), 5_000);
+        echoes.push(echo);
+        if ((await Promise.race([echo, flush().then(() => 'waiting')])) === 'waiting') accepted++;
+      }
+
+      expect(accepted).toBe(20);
+      await host.terminate();
+      sent.answerAll();
+      await chain;
+      await Promise.all([...removed, ...purged, ...echoes]);
+    });
+
+    it(`waits for room for a message:deleted past the ${SANDBOX_MAX_QUEUED_HOOKS} waiting whose emitter asks to, and queues it once one has its turn`, async () => {
+      const ch = new FakeChannel();
+      const host = new PluginWorkerHost(ch);
+      const sent = watch(ch);
+      const removed = await fillWithDeletions(host, true);
+      const purged = purge(host, row('purged'));
+      await flush();
+      expect(purged.onQueued).not.toHaveBeenCalled();
+
+      // One in flight is answered: the next of its place has its turn, which makes room for one.
+      sent.answer(sent.posted[0]);
+      await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+      expect(purged.onQueued).toHaveBeenCalledTimes(1);
+      sent.answerAll();
+      const all = [...removed, purged.result];
+      await expect(Promise.all(all)).resolves.toEqual(all.map(() => ({ continue: true })));
+      expect(sent.posted.filter(message => rowOf(message) === 'purged')).toHaveLength(1);
+    });
+
+    it('refuses a message:deleted whose emitter waits for room when none comes within its budget', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const purged = purge(host, row('purged'), 5000);
+        let settled = false;
+        void purged.result.then(() => (settled = true));
+        jest.advanceTimersByTime(4999);
+        await flush();
+        expect(settled).toBe(false);
+
+        jest.advanceTimersByTime(1);
+        await flush();
+        expect(settled).toBe(true);
+        await expect(purged.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+        expect(purged.onQueued).not.toHaveBeenCalled();
+        // Room made later does not let it in.
+        sent.answerAll();
+        await Promise.all(removed);
+        expect(sent.posted).toHaveLength(removed.length);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('refuses at once a deletion waiting for room into a plugin that returned nothing for its budget, until it returns', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // The first waits its whole budget for room, which none of the waiting ones makes.
+        const first = purge(host, row('purged-1'), 5000);
+        jest.advanceTimersByTime(5000);
+        await expect(first.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+
+        // Nothing has moved for a whole budget: the next is refused at once.
+        const second = purge(host, row('purged-2'), 5000);
+        await expect(stillWaiting(second.result)).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+        // One takes its turn: the room goes to the next row, and the one after waits again for the next turn.
+        sent.answer(sent.posted[0]);
+        await sent.posts(SANDBOX_PACED_HOOK_LANES + 1);
+        const third = purge(host, row('purged-3'), 5000);
+        expect(third.onQueued).toHaveBeenCalledTimes(1);
+        const fourth = purge(host, row('purged-4'), 5000);
+        await expect(stillWaiting(fourth.result)).resolves.toBe('waiting');
+        sent.answer(sent.posted[1]);
+        await sent.posts(SANDBOX_PACED_HOOK_LANES + 2);
+        expect(fourth.onQueued).toHaveBeenCalledTimes(1);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...removed, third.result, fourth.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('keeps a deletion waiting for room past its budget while the plugin returns results of other events, until room comes', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        // Seven stored rows in each place, one in flight and six behind it: a backlog the plugin works through.
+        const stored = idsPerLane(7).map(id => paced(host, 'message:persisted', row(id)));
+        await flush();
+        // A purge fills its waiting deletions behind them, and its next row waits for room.
+        const purged = Array.from(
+          { length: SANDBOX_MAX_QUEUED_HOOKS },
+          (_, i) => purge(host, row(`purged-${i}`)).result,
+        );
+        const next = purge(host, row('purged-next'), 5000);
+        // Each second the plugin finishes the row in flight in each place, and the next stored row takes its turn.
+        let answered = 0;
+        const aSecond = async (): Promise<void> => {
+          jest.advanceTimersByTime(1000);
+          const open = sent.posted.slice(answered);
+          answered = sent.posted.length;
+          open.forEach(message => sent.answer(message));
+          await flush();
+        };
+        for (let s = 0; s < 6; s++) await aSecond();
+        // Six seconds on, past its budget, it still waits: the plugin kept returning results, of stored rows only.
+        await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toBe('waiting');
+        expect(next.onQueued).not.toHaveBeenCalled();
+
+        // The last stored row of each place is finished: the deletions behind take their turns, and room comes.
+        await aSecond();
+        expect(next.onQueued).toHaveBeenCalledTimes(1);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...stored, ...purged, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("lets a clear in another session move nothing of a session's 5 s", async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        const afterWaiting = {
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        };
+        // A deletion of this session's clear waits; 3 s on, another session's clear starts, its first deletion waiting
+        // (numbered like this one: a number tells the clears of one session apart).
+        const mine = purge(host, row('mine'), 5000);
+        jest.advanceTimersByTime(3000);
+        const theirs = host.dispatchHook({
+          event: 'message:deleted',
+          data: { sessionId: 's2', message: { id: 'theirs' } },
+          sessionId: 's2',
+          source: 'SessionService',
+          timeoutMs: 5000,
+          waitForRoom: true,
+          burstId: 1,
+        });
+
+        // Each is refused 5 s after its own clear began, the first not held for the other's.
+        jest.advanceTimersByTime(2000);
+        await expect(stillWaiting(mine.result)).resolves.toEqual(afterWaiting);
+        await expect(stillWaiting(theirs)).resolves.toBe('waiting');
+        jest.advanceTimersByTime(3000);
+        await expect(stillWaiting(theirs)).resolves.toEqual(afterWaiting);
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(removed);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('gives a plugin loaded mid-clear its 5 s from the first deletion of the clear that reaches it', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Loaded mid-clear (enabled or restarted): the clear's earlier deletions went to the plugin's previous host,
+        // these are the first of it this one receives, and nothing has come back yet.
+        const all = idsPerLane(1).map(id => purge(host, row(id)).result);
+        await flush();
+        for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS; i++) all.push(purge(host, row(`waiting-${i}`)).result);
+
+        const next = purge(host, row('next'), 5000);
+        await expect(stillWaiting(next.result)).resolves.toBe('waiting');
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...all, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('gives a plugin that went idle in the middle of a clear its 5 s again when the rest of it comes', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // The clear's first row reaches the plugin and is answered: nothing of it is running or waiting then.
+        const first = purge(host, row('first')).result;
+        await sent.posts(1);
+        sent.answer(sent.posted[0]);
+        await first;
+        // The purge pauses (its database stalled between two batches), then the rest of the same clear comes at once.
+        jest.advanceTimersByTime(20_000);
+        const all = idsPerLane(1).map(id => purge(host, row(id)).result);
+        await flush();
+        for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS; i++) all.push(purge(host, row(`waiting-${i}`)).result);
+
+        const next = purge(host, row('next'), 5000);
+        await expect(stillWaiting(next.result)).resolves.toBe('waiting');
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([...all, next.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('keeps the starts of the 4096 clears that began last', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        // Each session numbers its own clears: the first of each is 1 here.
+        const deletion = (sessionId: string, id: string, burstId: number, timeoutMs = 60_000) =>
+          host.dispatchHook({
+            event: 'message:deleted',
+            data: { sessionId, message: { id } },
+            sessionId,
+            source: 'SessionService',
+            timeoutMs,
+            waitForRoom: true,
+            burstId,
+          });
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Every place busy with a clear of session-0; 5 s on, a clear of each of 4095 more sessions: 4096 clears.
+        const all = idsPerLane(1).map(id => deletion('session-0', id, 1));
+        await flush();
+        jest.advanceTimersByTime(5000);
+        for (let s = 1; s <= 4095; s++) all.push(deletion(`session-${s}`, `first-${s}`, 1));
+        // A second clear of session-0 and one more session's: the two oldest go, session-0's first and session-1's.
+        all.push(deletion('session-0', 'again', 2));
+        all.push(deletion('session-4096', 'first-4096', 1));
+        while (all.length - SANDBOX_PACED_HOOK_LANES < SANDBOX_MAX_QUEUED_HOOKS) {
+          all.push(deletion('session-4096', `more-${all.length}`, 1));
+        }
+
+        // 5 s on, a clear whose start was kept finds it a whole budget old and is refused at once; the clear dropped
+        // keeps no start, so its next deletion is the first of it to reach the plugin again, and waits.
+        jest.advanceTimersByTime(5000);
+        const atOnce = {
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        };
+        await expect(stillWaiting(deletion('session-0', 'kept', 2, 5000))).resolves.toEqual(atOnce);
+        await expect(stillWaiting(deletion('session-2', 'oldest kept', 1, 5000))).resolves.toEqual(atOnce);
+        await expect(stillWaiting(deletion('session-1', 'dropped', 1, 5000))).resolves.toBe('waiting');
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(all);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('gives a new clear its own budget from its first deletion, though the plugin returned nothing for longer', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const stillWaiting = (result: Promise<unknown>) => Promise.race([result, flush().then(() => 'waiting')]);
+        // Ten seconds with nothing returned: a deletion of the same clear is refused at once.
+        jest.advanceTimersByTime(10_000);
+        const later = purge(host, row('later'), 5000);
+        await expect(stillWaiting(later.result)).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+
+        // The first deletion of a new clear waits its 5 s for a result, whatever already waits, and only then goes.
+        const opening = purge(host, row('opening'), 5000, 2);
+        await expect(stillWaiting(opening.result)).resolves.toBe('waiting');
+        jest.advanceTimersByTime(5000);
+        await expect(opening.result).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) after waiting 5000ms`,
+        });
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all(removed);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('reads no turn that a given-back late claim starts as the plugin moving', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        // Deletions of one row, so all in one place: the first in flight and never answered, the rest at the bound.
+        const first = purge(host, row('row-1'), 1000);
+        await flush();
+        const waiting = Array.from({ length: SANDBOX_MAX_QUEUED_HOOKS }, () => purge(host, row('row-1')).result);
+        // Its budget runs out, then 32 hooks nobody paces time out after it: its late claim is given back, which ends
+        // its turn while its handler still runs, and the next deletion of the row takes its turn.
+        jest.advanceTimersByTime(1000);
+        const received = Array.from({ length: 32 }, () =>
+          host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 1000 }),
+        );
+        await flush();
+        jest.advanceTimersByTime(1000);
+        await flush();
+        expect(sent.posted.filter(message => message.event === 'message:deleted')).toHaveLength(2);
+        const filler = purge(host, row('filler'));
+        expect(filler.onQueued).toHaveBeenCalledTimes(1);
+
+        // Five seconds since its work began, and nothing came back: the next deletion is refused at once.
+        jest.advanceTimersByTime(3000);
+        const next = purge(host, row('purged-next'), 5000);
+        await expect(Promise.race([next.result, flush().then(() => 'waiting')])).resolves.toEqual({
+          continue: true,
+          error: `hook dispatch refused: too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS}) and the plugin returned nothing in 5000ms`,
+        });
+
+        await host.terminate();
+        sent.answerAll();
+        await Promise.all([first.result, ...waiting, ...received, filler.result]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it.each(['exits', 'is terminated'] as const)(
+      'lets a message:deleted waiting for room go at once when the worker %s',
+      async how => {
+        const ch = new FakeChannel();
+        const host = new PluginWorkerHost(ch);
+        const sent = watch(ch);
+        const removed = await fillWithDeletions(host, true);
+        const purged = purge(host, row('purged'));
+        await flush();
+        expect(purged.onQueued).not.toHaveBeenCalled();
+
+        if (how === 'exits') ch.crash(1);
+        else await host.terminate();
+
+        await expect(purged.result).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+        expect(purged.onQueued).toHaveBeenCalledTimes(1);
+        // The ones in flight are answered as the worker stops (a terminated one's channel says nothing more).
+        sent.answerAll();
+        await Promise.all(removed);
+        expect(hooks(ch)).toHaveLength(SANDBOX_PACED_HOOK_LANES);
+      },
+    );
   });
 
   describe('logger + static context', () => {

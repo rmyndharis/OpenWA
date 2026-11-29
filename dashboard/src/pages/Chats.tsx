@@ -65,7 +65,7 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } from '../utils/sessionFeedSubscription';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
-import { useRole } from '../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { GlobalSearch } from '../components/GlobalSearch';
 import { RoomSearch, type DayJump } from '../components/chats/RoomSearch';
 import {
@@ -215,6 +215,13 @@ export function Chats() {
   useDocumentTitle(t('nav.chats'));
   const { error: showErrorToast, warning: showWarningToast, success: showSuccessToast } = useToastActions();
   const { canWrite, engineType } = useRole();
+  // What the key's blocklist leaves of the page's own reads and writes. Marking a chat read is a chats:manage write, so a
+  // key blocked from it is sent no read and keeps the counts the gateway holds, as a read-only key does.
+  const deniedPermissions = useDeniedPermissions();
+  const canMarkRead = canWrite && !deniedPermissions.includes('chats:manage');
+  const canReadContacts = !deniedPermissions.includes('contacts:read');
+  // GET /search needs the operator role and search:read.
+  const canSearch = canWrite && !deniedPermissions.includes('search:read');
 
   // Sessions list & active session
   // Every listed session, ready or not: the switcher shows the others with their state.
@@ -330,10 +337,16 @@ export function Chats() {
   // both, so the query is gated off entirely (never fired) rather than left to fail per-request.
   // The engine comes from the sign-in validate response, which every role can read.
   const channelsSupported = engineType === 'whatsapp-web.js';
+  // A key blocked from channels:read or status:read is not offered that tab (see ChatSidebar); a search hit can still
+  // switch to it, so the reads are gated here as well.
   const channelsQuery = useQuery({
     queryKey: ['channels', selectedSessionId],
     queryFn: () => sessionApi.getSubscribedChannels(selectedSessionId!),
-    enabled: Boolean(selectedSessionId) && channelsSupported && activeTab === 'channels',
+    enabled:
+      Boolean(selectedSessionId) &&
+      channelsSupported &&
+      activeTab === 'channels' &&
+      !deniedPermissions.includes('channels:read'),
   });
   const channelMessages = useChannelMessages(selectedSessionId, activeChannel?.id ?? null);
   const visibleChannelMessages = useMemo(
@@ -344,7 +357,10 @@ export function Chats() {
   // Status tab: both engines expose stored status content, so this query isn't engine-gated (unlike
   // channelsQuery above) — but it is tab-gated the same way, so selecting a session on another tab
   // doesn't fire a background /status fetch nobody is looking at.
-  const statusesQuery = useContactStatuses(selectedSessionId, activeTab === 'status');
+  const statusesQuery = useContactStatuses(
+    selectedSessionId,
+    activeTab === 'status' && !deniedPermissions.includes('status:read'),
+  );
 
   // A channel feed opens at its newest post, mirroring the chat room's initial scroll. The pane is
   // also keyed by channel id, so switching channels remounts the feed instead of reusing the DOM
@@ -918,15 +934,15 @@ export function Chats() {
     [markReadCoalescer],
   );
 
-  // Marking a chat read is an operator write; a read-only key would only collect 403 toasts.
-  // A session switch rebuilds the coalescer for the new session, and until that session's list is on
+  // Marking a chat read is an operator write (chats:manage); a read-only key, or one blocked from it, would only collect
+  // 403 toasts. A session switch rebuilds the coalescer for the new session, and until that session's list is on
   // screen the list is still the previous account's, so nothing is marked read.
   const markChatRead = useCallback(
     (chatId: string) => {
       if (keptUnread.has(readKey(selectedSessionId, chatId))) return;
-      if (canWrite && listedSessionRef.current === selectedSessionId) markReadCoalescer.call(chatId);
+      if (canMarkRead && listedSessionRef.current === selectedSessionId) markReadCoalescer.call(chatId);
     },
-    [markReadCoalescer, canWrite, selectedSessionId, keptUnread],
+    [markReadCoalescer, canMarkRead, selectedSessionId, keptUnread],
   );
 
   // 3. WebSocket integration for real-time messages
@@ -957,10 +973,10 @@ export function Chats() {
   // acknowledged the read the row of the chat still open is zeroed through the remembered patches, which keep the
   // zero over such a list. A chat that was left in the meantime keeps whatever count it has gathered since.
   useEffect(() => {
-    if (readAck && canWrite && readAck.sessionId === selectedSessionId && readAck.chatId === activeChat?.id) {
+    if (readAck && canMarkRead && readAck.sessionId === selectedSessionId && readAck.chatId === activeChat?.id) {
       markRowRead(readAck.chatId);
     }
-  }, [readAck, canWrite, selectedSessionId, activeChat?.id, markRowRead]);
+  }, [readAck, canMarkRead, selectedSessionId, activeChat?.id, markRowRead]);
 
   // The read withheld from a hidden tab is sent when the tab is visible again, if its chat is still the open one.
   useEffect(() => {
@@ -973,11 +989,11 @@ export function Chats() {
       markChatRead(open);
       // The messages that came while the tab was hidden are counted unread by any list reloaded meanwhile, and
       // are read now: the row says so, as it does when the chat is opened.
-      if (canWrite) markRowRead(open);
+      if (canMarkRead) markRowRead(open);
     };
     document.addEventListener('visibilitychange', sendWithheldRead);
     return () => document.removeEventListener('visibilitychange', sendWithheldRead);
-  }, [selectedSessionId, markChatRead, markRowRead, canWrite, withheldReads]);
+  }, [selectedSessionId, markChatRead, markRowRead, canMarkRead, withheldReads]);
 
   const handleIncomingMessage = useCallback(
     (event: { sessionId: string; message: Record<string, unknown> }) => {
@@ -1040,7 +1056,7 @@ export function Chats() {
       // sidebar does not list never appeared.
       const listOptions = {
         // Only a chat this key marks read is exempt from the unread count (see markChatRead).
-        activeChatId: canWrite ? activeChat?.id : undefined,
+        activeChatId: canMarkRead ? activeChat?.id : undefined,
         // A location message's body is the (multi-KB) base64 map thumbnail; show a label instead.
         locationLabel: `📍 ${t('chats.media.location')}`,
         // A contact message's body is the raw vCard; show a short label instead.
@@ -1056,7 +1072,7 @@ export function Chats() {
     [
       selectedSessionId,
       activeChat,
-      canWrite,
+      canMarkRead,
       reloadChatsInBackground,
       markChatRead,
       appendMessage,
@@ -1348,7 +1364,7 @@ export function Chats() {
       // another reload is already out, this call is answered by the trailing one, which starts after the
       // gap. A refetch that failed, or a session switch, sends nothing; a chat the user left keeps its
       // count.
-      const readChatId = canWrite ? activeChatId : undefined;
+      const readChatId = canMarkRead ? activeChatId : undefined;
       void reloadChatsInBackground(selectedSessionId).then(applied => {
         if (!applied || !readChatId || activeChatIdRef.current !== readChatId) return;
         markChatRead(readChatId);
@@ -1363,7 +1379,7 @@ export function Chats() {
     queryClient,
     reloadChatsInBackground,
     activeChatId,
-    canWrite,
+    canMarkRead,
     markChatRead,
     markRowRead,
     relistSessions,
@@ -1508,15 +1524,15 @@ export function Chats() {
     // Opening a chat is what reads it again after Mark as unread.
     keptUnread.delete(readKey(selectedSessionId, activeChat.id));
     markChatRead(activeChat.id);
-    // A read-only key sends no mark-as-read, so the chat stays unread on the gateway; clearing the
-    // badge here would only have the next chat-list load bring it back.
-    if (canWrite) {
+    // A key that cannot mark it read sends no mark-as-read, so the chat stays unread on the gateway;
+    // clearing the badge here would only have the next chat-list load bring it back.
+    if (canMarkRead) {
       const unread = chatsRef.current.find(c => c.id === activeChat.id)?.unreadCount ?? 0;
       unreadAtOpen.set(readKey(selectedSessionId, activeChat.id), unread);
       markRowRead(activeChat.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChat?.id, markChatRead, canWrite]);
+  }, [activeChat?.id, markChatRead, canMarkRead]);
 
   // The rows of the chats whose read fell due after they were left with their thread unseen come back unread: nobody
   // saw what they hold. The ones of another session are left to its own list, which asks the gateway.
@@ -1533,7 +1549,7 @@ export function Chats() {
   // brings its badge back, and the read that was withheld while it loaded goes out, with the badge cleared again, once a
   // later load of the thread succeeds. A refresh that fails after the thread showed leaves what was read as it is.
   useEffect(() => {
-    if (!activeChat || !canWrite || loadingMessages) return;
+    if (!activeChat || !canMarkRead || loadingMessages) return;
     const key = readKey(selectedSessionId, activeChat.id);
     if (messagesError && threadUnseen(queryClient, selectedSessionId, activeChat.id)) {
       const opened = unreadAtOpen.get(key) ?? 0;
@@ -1544,7 +1560,7 @@ export function Chats() {
     markChatRead(activeChat.id);
     markRowRead(activeChat.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChat?.id, loadingMessages, messagesError, canWrite]);
+  }, [activeChat?.id, loadingMessages, messagesError, canMarkRead]);
 
   // On Baileys a read names the incoming messages of the thread. The read of an opened chat waits for its thread
   // (see threadUnseen), so it names what the thread holds; once the thread is there the chat is read again, which the
@@ -1573,6 +1589,8 @@ export function Chats() {
       if (!isCurrent()) return null;
       const spelled = chatsRef.current.find(c => contactKey(c.id) === contactKey(phoneId));
       if (spelled) return spelled.id;
+      // The phone behind a privacy id is a contacts:read lookup, which a key blocked from it would be refused.
+      if (!canReadContacts) return null;
       const phone = phoneId.split('@')[0].replace(/\D/g, '');
       const privacyChats = chatsRef.current
         .filter(c => c.kind === 'individual' && c.id.endsWith('@lid'))
@@ -1597,7 +1615,7 @@ export function Chats() {
       }
       return null;
     },
-    [queryClient],
+    [queryClient, canReadContacts],
   );
 
   // --- Global search: jump to a hit's chat (and best-effort scroll to the message) ---
@@ -1889,10 +1907,14 @@ export function Chats() {
   // display name: Baileys names an unsaved contact by its bare push name too. Undefined until it loads.
   // Reading it walks every contact, and the engine answers each page from all of them, so it is read only when
   // something needs it: the Unknown filter, or a chat menu (its Save or Rename entry, and the dialog behind it).
+  // A key blocked from contacts:read is not offered the Unknown filter (see ChatSidebar), and its menus read nothing.
   const contactsQuery = useQuery({
     queryKey: ['contacts', selectedSessionId],
     queryFn: () => contactApi.list(selectedSessionId),
-    enabled: Boolean(selectedSessionId) && (menuOpenedFor === selectedSessionId || chatFilter === 'unknown'),
+    enabled:
+      canReadContacts &&
+      Boolean(selectedSessionId) &&
+      (menuOpenedFor === selectedSessionId || chatFilter === 'unknown'),
     staleTime: 5 * 60 * 1000,
     // contactApi.list already retried a throttled page; another attempt would walk every page again.
     retry: false,
@@ -2019,11 +2041,12 @@ export function Chats() {
     }
   };
 
-  // The blocklist decides whether a 1:1 chat offers Block or Unblock. Only a key that can act on it reads it.
+  // The blocklist decides whether a 1:1 chat offers Block or Unblock. Only a key that can act on it, and may read
+  // contacts, reads it.
   const blockedQuery = useQuery({
     queryKey: ['contacts-blocked', selectedSessionId],
     queryFn: () => contactApi.listBlocked(selectedSessionId),
-    enabled: Boolean(selectedSessionId) && canWrite,
+    enabled: Boolean(selectedSessionId) && canWrite && canReadContacts,
     staleTime: 60_000,
     retry: false,
   });
@@ -2371,7 +2394,8 @@ export function Chats() {
       {/* The page header gave way to the full-height layout; its title stays for screen readers. */}
       <h1 className="visually-hidden">{t('nav.chats')}</h1>
       {/* Real-time connection permanently dropped — let the user re-establish it instead of
-          silently showing stale chats. */}
+          silently showing stale chats. A key that blocks events:read gets no connection at all, and
+          its Refresh reads again what the page holds. */}
       {connectionFailed && (
         <div className="chats-reconnect-banner" role="alert">
           <AlertCircle size={16} />
@@ -2438,7 +2462,7 @@ export function Chats() {
             onComposeStatus={() => setComposeOpen(true)}
             formatChatTime={formatChatTime}
             messageSearch={
-              canWrite ? <GlobalSearch currentSessionId={selectedSessionId} onHit={handleSearchHit} /> : null
+              canSearch ? <GlobalSearch currentSessionId={selectedSessionId} onHit={handleSearchHit} /> : null
             }
             onNewChat={canWrite ? () => setShowNewChat(true) : undefined}
             newChatPanel={
@@ -2538,9 +2562,9 @@ export function Chats() {
                       </button>
 
                       <div className="room-header-actions">
-                        {/* GET /search needs the operator role, so a read-only key is not offered it, as with the
-                            sidebar's message search. */}
-                        {canWrite && (
+                        {/* GET /search needs the operator role and search:read, so a key without them is not
+                            offered it, as with the sidebar's message search. */}
+                        {canSearch && (
                           <button
                             ref={roomSearchButtonRef}
                             type="button"

@@ -386,7 +386,10 @@ no waiting, delayed or active jobs (the commands are in [14](./14-migration-guid
 redrive takes its dead letter (`claimedAt`), and marks the delivery's pending event dispatched, before it dispatches
 the replay, and retires the row once the replay is queued or delivered; a replay that fails puts both back. The
 reconciler does not replay the marked event and another redrive leaves a taken row alone, so neither sends the
-delivery again while the redrive runs. A take that is never settled is taken again by a redrive once it is five
+delivery again while the redrive runs. A redrive that finds the row taken leaves the event as it is: held by the
+redrive that took it, which hands it back if its replay fails, or, when a reconciler replay retired the row, pending,
+so the reconciler replays it again if its own replay job is lost. A take that
+is never settled is taken again by a redrive once it is five
 minutes old, and the row counts in `remaining` until then: its node stopped before or during the dispatch, or the
 database refused the write that puts back a failed replay (logged as `ingress_redrive_put_back_failed` with both ids)
 or that retires one that went out (`ingress_redrive_retire_failed`). The handler can then receive the delivery twice

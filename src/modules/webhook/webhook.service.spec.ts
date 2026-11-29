@@ -126,7 +126,11 @@ describe('WebhookService', () => {
         { provide: getRepositoryToken(WebhookDeliveryFailure, 'data'), useValue: failureRepository },
         {
           provide: WebhookOutboxService,
-          useValue: { open: jest.fn().mockResolvedValue(undefined), close: jest.fn().mockResolvedValue(undefined) },
+          useValue: {
+            open: jest.fn().mockResolvedValue(undefined),
+            close: jest.fn().mockResolvedValue(undefined),
+            isMessageHeld: jest.fn().mockReturnValue(false),
+          },
         },
         { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
         { provide: ConfigService, useValue: configService },

@@ -11,9 +11,10 @@ export interface BaileysMessageStore {
   /**
    * Persist a message (idempotent on the same id) so it can be referenced by reply/forward/react/delete.
    * A read of the id issued any time after this is called waits for the write, so the message is
-   * readable from the moment its write starts.
+   * readable from the moment its write starts. `createdAt` dates a copy written back later as when it was first
+   * written (now by default).
    */
-  put(sessionId: string, msg: WAMessage): Promise<void>;
+  put(sessionId: string, msg: WAMessage, createdAt?: Date): Promise<void>;
   /** Look up a previously-seen message by its id, or null. */
   getMessage(sessionId: string, messageId: string): Promise<WAMessage | null>;
   /**

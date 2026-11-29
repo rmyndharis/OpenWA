@@ -504,7 +504,8 @@
       "preparing": "Menyiapkan kode QR...",
       "showQr": "Tampilkan QR",
       "loading": "Memuat...",
-      "scanToConnect": "Pindai kode QR untuk terhubung"
+      "scanToConnect": "Pindai kode QR untuk terhubung",
+      "refused": "Kode QR Tidak Tersedia"
     },
     "details": {
       "title": "Detail Sesi",
@@ -809,7 +810,8 @@
       "blockAll": "Blokir semua",
       "clearAll": "Hapus semua",
       "inherited": "Pembatasan yang diwarisi dari kunci API Anda saat ini tidak dapat dihapus.",
-      "selfLocked": "Kunci API yang sedang digunakan tidak dapat mengubah pembatasannya sendiri."
+      "selfLocked": "Kunci API yang sedang digunakan tidak dapat mengubah pembatasannya sendiri.",
+      "unknownStored": "Kunci ini diblokir dari semuanya: daftar yang tersimpan memuat nama yang tidak dikenal rilis ini ({{names}}). Menyimpan perubahan pada daftar ini menggantinya dengan kemampuan yang ditampilkan di sini; perubahan lain membiarkannya seperti tersimpan."
     },
     "title": "Kunci API",
     "subtitle": "Kelola kunci API untuk autentikasi dan kontrol akses",

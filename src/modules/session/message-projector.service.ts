@@ -748,12 +748,14 @@ export class MessageProjector {
       // A copy waits for its row and the changes kept of its message, and is written blank when the row says revoked:
       // a revoke that landed while it was kept found no copy to clear, and its mark did not outlive a restart.
       const { sessionId, messageId } = kept;
-      if (this.rowPending(sessionId, messageId) || this.recovery.get('change', `${sessionId}:${messageId}`))
+      // The message's own records, as holdCopies reads them: each change record is kept under a key of its own.
+      const key = `${sessionId}:${messageId}`;
+      if (this.rowPending(sessionId, messageId) || this.parkedFor.get(key)?.length || this.parking.has(key))
         return false;
       const revoked = await this.messageRepository.exists({
         where: { sessionId, waMessageId: messageId, type: 'revoked' },
       });
-      return engine.restoreStoredCopy(kept.raw, revoked);
+      return engine.restoreStoredCopy(kept.raw, revoked, kept.since);
     },
     released: (kept, reason) => {
       if (!reason) return;
@@ -948,7 +950,9 @@ export class MessageProjector {
    * `message:persisted` runs once for the row that lands. Throws while the database refuses it.
    */
   private async storeReceivedRow(record: ReceivedRow): Promise<boolean> {
-    const { sessionId, row, direction } = record;
+    const { sessionId, direction } = record;
+    // Stamped when it arrived, as a live insert is, not when the database answers: the message list orders by it.
+    const row = { ...record.row, createdAt: new Date(record.since) };
     const connection = this.messageRepository.manager?.connection;
     const writes = captureSessionWrites(connection ?? this.messageRepository, sessionId);
     let stored: Message;
@@ -2831,9 +2835,11 @@ export class MessageProjector {
    * The delivery copies go first (engine revokes close them, REST deletes redact them), each judged by its own
    * payload, so a database that stops answering between the two never leaves a cleared row whose deliveries still
    * carry the content, and a spoofed cross-chat revoke cannot withdraw another chat's delivery; a payload that names no
-   * chat goes only when the stored row was read as the message's. A row that cannot be read is never cleared: the
-   * copies go, judged by their payloads, and the read's error is thrown, as is any database failure, for the caller
-   * to keep the revoke and try again. `announce` says the engine is still live. Must run on the message's chain.
+   * chat goes only when the stored row was read as the message's. A revoke kept since its copies went runs that step
+   * again once the row is cleared, for the deliveries made while it was kept. A row that cannot be read is never
+   * cleared: the copies go, judged by their payloads, and the read's error is thrown, as is any database failure, for
+   * the caller to keep the revoke and try again. `announce` says the engine is still live. Must run on the message's
+   * chain.
    */
   private async applyRevoke(
     sessionId: string,
@@ -2842,6 +2848,9 @@ export class MessageProjector {
     announce: boolean,
   ): Promise<void> {
     const judgeBy = slot.judge ?? slot.source;
+    // Its copies went in an earlier attempt, and it was kept since: a delivery or edit event of the message made
+    // meanwhile still holds the content, and goes too once the row is cleared.
+    const keptSinceCopies = slot.outboxSettled === true;
     const judge = async (): Promise<StoredRowVerdict | undefined> => {
       const judged = judgeBy && (await this.mutationProjector.storedRowVerdict(sessionId, waMessageId, judgeBy));
       if (judged?.reason) {
@@ -2853,7 +2862,15 @@ export class MessageProjector {
       }
       return judged;
     };
-    let verdict = slot.own ? ownRowVerdict(slot.own) : await judge();
+    // One with no claim (whatsapp-web.js names no actor) is not judged, yet it waits for a row kept to be written as a
+    // judged one does: cleared now, it would find no row, and the row would land later with the text.
+    let verdict = slot.own
+      ? ownRowVerdict(slot.own)
+      : judgeBy
+        ? await judge()
+        : this.rowPending(sessionId, waMessageId)
+          ? { exists: false, reason: null, unread: true, error: new Error('The row of the message is not written yet') }
+          : undefined;
     if (verdict?.reason) return;
     if (verdict?.unread) {
       if (!slot.outboxSettled) {
@@ -2892,6 +2909,7 @@ export class MessageProjector {
         result = await clear(target);
       }
     }
+    if (keptSinceCopies) await this.revokeCopies(sessionId, waMessageId, slot, verdict);
     this.markedEdited.get(sessionId)?.delete(waMessageId);
     if (!result?.affected || !slot.notify || !announce) return;
     const row = await this.messageRepository.findOne({ where: target }).catch(() => null);
@@ -3621,7 +3639,8 @@ export class MessageProjector {
       this.eventsGateway.emitMessageRevoked(id, revokedPayload);
     };
     // whatsapp-web.js reports only what WhatsApp Web itself accepted, so it passes no actor and is applied at
-    // once: its ids name the chat, so no row of another chat can hold the id. An engine that applies no
+    // once (waiting only for a row kept to be written): its ids name the chat, so no row of another chat can hold the
+    // id. An engine that applies no
     // validation to a revoke says who made it, and the stored row says whose message it names: a revoke the
     // row proves foreign is dropped, announcement included.
     if (!source) {

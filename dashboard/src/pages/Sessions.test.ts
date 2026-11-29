@@ -111,6 +111,7 @@ function resetFetchCalls(): void {
   logoutFailure = null;
   confirmGate = null;
   qrGate = null;
+  qrRefusal = null;
   listGate = null;
   pairingGate = null;
   configPatchGate = null;
@@ -164,6 +165,8 @@ let confirmGate: Promise<void> | null = null;
 let startGate: Promise<void> | null = null;
 // When set, GET .../qr for that one session answers only once `until` settles.
 let qrGate: { sessionId: string; until: Promise<void> } | null = null;
+// When set, GET .../qr answers 403 with this message, as the guard refuses a key it will not hand the code.
+let qrRefusal: string | null = null;
 // When set, the next GET /api/sessions reads the rows as they are when it arrives but answers only once
 // this settles, so a test can land an older read after a newer one. Spent by that one read.
 let listGate: Promise<void> | null = null;
@@ -315,6 +318,7 @@ function installFetchStub(): void {
     if (method === 'GET' && qrMatch) {
       const found = SESSIONS.find(s => s.id === qrMatch[1]);
       if (!found) return Promise.resolve(jsonResponse({ message: 'not found' }, 404));
+      if (qrRefusal) return Promise.resolve(jsonResponse({ statusCode: 403, message: qrRefusal }, 403));
       const answer = () => jsonResponse({ qrCode: 'data:image/png;base64,FAKE', status: found.status });
       if (qrGate?.sessionId === found.id) return qrGate.until.then(answer);
       return Promise.resolve(answer());
@@ -2066,6 +2070,144 @@ test('Refresh on a feed that never connected re-reads the list once the socket i
     'expected the re-read to clear the failed read error',
   );
   assert.equal(screen.queryByRole('alert') === null, true, 'expected the feed banner to be gone once connected');
+});
+
+// A key that blocks events:read gets no socket at all, so nothing ever pushes a status change to the cards.
+test('a key blocked from events:read is told the cards are not live, and Refresh reads the list again', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['events:read']));
+  try {
+    renderSessions();
+    await screen.findByText('new-device');
+    assert.equal(lastSocket(), null, 'a socket was opened for a key that blocks events:read');
+    const listReads = (): number => fetchCalls.filter(c => c.method === 'GET' && c.path === '/api/sessions').length;
+    assert.equal(listReads(), 1);
+
+    const banner = await screen.findByRole('alert');
+    within(banner).getByText('Live updates disconnected');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => assert.equal(listReads(), 2));
+    assert.equal(lastSocket(), null, 'Refresh dialled a socket for a key that blocks events:read');
+  } finally {
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+test('with events:read blocked, the QR modal Start opens shows the code once the session has one', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
+  resetFetchCalls();
+  const fresh: Session = {
+    id: 'sess-fresh-1',
+    name: 'fresh-device',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(fresh);
+  // A start answers before the engine connects, so the list read right after it still holds the session initializing.
+  startResult = { answer: { status: 'initializing', engineLoaded: true } };
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['events:read']));
+  try {
+    renderSessions();
+    const card = (await screen.findByText('fresh-device')).closest('.session-card') as HTMLElement;
+    // The modal's poll is a 5 s interval created when it opens: put it on the fake clock first.
+    mock.timers.enable({ apis: ['setInterval'] });
+    fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
+    await screen.findByText('Generating QR code...');
+
+    // The engine has produced its code, and no push tells this key so. The poll's interval is set again whenever the
+    // modal's state changes, and its first read can land after a single tick on a loaded runner: move the clock until
+    // the code shows, against a real deadline, rather than once.
+    Object.assign(fresh, { status: 'qr_ready' });
+    const deadline = Date.now() + 10_000;
+    while (!screen.queryByAltText('QR Code') && Date.now() < deadline) {
+      act(() => mock.timers.tick(5_000));
+      await act(() => new Promise<void>(resolve => setTimeout(resolve, 10)));
+    }
+    await screen.findByAltText('QR Code');
+    assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}`), 'the poll did not read the session');
+    assert.ok(findFetchCall('GET', `/api/sessions/${fresh.id}/qr`), 'the poll did not fetch the code');
+
+    // The list is read again for the status that moved, so the card offers the code too once the modal is closed.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+    const showQr = (await within(card).findByRole('button', { name: 'Show QR' })) as HTMLButtonElement;
+    assert.equal(showQr.disabled, false);
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(fresh), 1);
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+// sessions:pair covers the QR and the pairing code, the credentials that link an account. A key blocked from it is
+// offered neither, rather than a modal whose every read is refused.
+test('a key blocked from sessions:pair is offered no Show QR, and Start opens no QR modal', async () => {
+  const { screen, fireEvent, within } = rtl;
+  resetFetchCalls();
+  const fresh: Session = {
+    id: 'sess-fresh-2',
+    name: 'pairless-device',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(fresh);
+  const startAndReadBack = async (): Promise<HTMLElement> => {
+    Object.assign(fresh, { status: 'created', engineLoaded: false });
+    // The start answers before the engine connects; the list read right after it finds a code waiting.
+    startResult = {
+      answer: { status: 'initializing', engineLoaded: true },
+      leaves: { status: 'qr_ready', engineLoaded: true },
+    };
+    renderSessions();
+    const card = (await screen.findByText(fresh.name)).closest('.session-card') as HTMLElement;
+    fireEvent.click(within(card).getByRole('button', { name: 'Start' }));
+    // The read back is applied in the same pass that decides on the modal.
+    await within(card).findByText('Scan QR code to connect');
+    return card;
+  };
+  try {
+    // The same key blocking nothing gets the modal.
+    await startAndReadBack();
+    await screen.findByText('Scan QR Code');
+    rtl.cleanup();
+
+    window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['sessions:pair']));
+    const card = await startAndReadBack();
+    // Compared as booleans: a failing assert.equal on a DOM node formats the whole jsdom tree and stalls the runner.
+    assert.equal(screen.queryByRole('dialog') === null, true, 'Start opened the QR modal');
+    assert.equal(within(card).queryByRole('button', { name: 'Show QR' }) === null, true, 'the card offers Show QR');
+    const waiting = (await screen.findByText(SESSION_QR.name)).closest('.session-card') as HTMLElement;
+    assert.equal(within(waiting).queryByRole('button', { name: 'Show QR' }) === null, true, 'a waiting card offers it');
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(fresh), 1);
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+// The page offers the code, but the gateway refuses it anyway (here, a blocklist holding a name this release does not
+// know, which refuses every capability while the session metadata lists none).
+test('a QR read the gateway refuses closes the modal and shows its reason', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  qrRefusal = 'API key carries capability restrictions this release does not recognise';
+  renderSessions();
+  const card = (await screen.findByText(SESSION_QR.name)).closest('.session-card') as HTMLElement;
+  fireEvent.click(within(card).getByRole('button', { name: 'Show QR' }));
+  await screen.findByText('QR Code Unavailable');
+  screen.getByText(qrRefusal);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true, 'the modal stayed open'));
+  assert.equal(
+    fetchCalls.filter(c => c.method === 'GET' && c.path === `/api/sessions/${SESSION_QR.id}/qr`).length,
+    1,
+    'the refused code was asked for again',
+  );
 });
 
 test('a failed mount read is retried when the feed first connects after its own retries', async () => {

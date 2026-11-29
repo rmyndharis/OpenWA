@@ -56,6 +56,18 @@ jobs:
               ;;
           esac
 
+      # A tag can be pushed on any commit, and a published version can never be withdrawn or used
+      # again, so only a commit main already holds is released, as release.yml does for the app. The
+      # checkout is the tag alone, one commit deep, so main's history is fetched down to the tagged commit.
+      - name: Verify the tagged commit is on main
+        run: |
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag '$GITHUB_REF_NAME' points at $(git rev-parse HEAD), which main does not hold. Merge it to main and tag the merged commit."
+            exit 1
+          fi
+          echo "$(git rev-parse HEAD) is on main"
+
       - name: Guard — tag version matches package.json version
         env:
           REF_NAME: ${{ github.ref_name }}

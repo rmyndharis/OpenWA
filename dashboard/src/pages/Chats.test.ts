@@ -2240,6 +2240,60 @@ test('a read-only key opening a chat sends no mark-as-read', async () => {
   }
 });
 
+// Marking a chat read is a chats:manage write. A key blocked from it would be refused every read the page sends on its
+// own, each one audited as a failed authentication and shown as a warning toast.
+test('a key blocked from chats:manage opening a chat sends no mark-as-read and keeps the badge', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['chats:manage']));
+  try {
+    const { container } = renderChats();
+    await screen.findByText(SESSION.name);
+    const aliceRow = await screen.findByText('Alice');
+    await runWithFakeTimers(async tick => {
+      fireEvent.click(aliceRow);
+      await flushMicrotasks();
+      assert.ok(within(container.querySelector('.room-messages') as HTMLElement).getByText('hello from alice'));
+      // Past the mark-as-read quiet window, so a queued call would have gone out.
+      await tick(1_000);
+    });
+    assert.ok(!findFetchCall('POST', `/api/sessions/${SESSION.id}/chats/read`), 'the chat was marked read');
+    assert.ok(
+      screen.queryByLabelText('2 unread messages'),
+      'the unread badge was cleared for a chat never marked read',
+    );
+    // A message arriving in the open chat is unread on the gateway too, so it counts and sends nothing.
+    const socket = lastSocket();
+    assert.ok(socket, 'expected the page to have opened a socket');
+    socket.receive('message', {
+      type: 'event',
+      timestamp: new Date(1_700_002_000_000).toISOString(),
+      payload: {
+        event: 'message.received',
+        sessionId: SESSION.id,
+        data: {
+          id: 'wamid.live.unmanaged',
+          chatId: CHAT.id,
+          from: CHAT.id,
+          to: 'me',
+          body: 'second from alice',
+          type: 'text',
+          fromMe: false,
+          timestamp: 1_700_001_500,
+        },
+      },
+    });
+    await waitFor(() =>
+      assert.ok(screen.queryByLabelText('3 unread messages'), 'the open chat did not count the arrival'),
+    );
+    assert.ok(!findFetchCall('POST', `/api/sessions/${SESSION.id}/chats/read`), 'the arrival was marked read');
+  } finally {
+    window.sessionStorage.setItem('openwa_user_role', 'admin');
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
 // Stage a file in the open room and wait for the preview banner. A non-image type is used on
 // purpose: the image branch calls URL.createObjectURL, which JSDOM does not implement.
 //

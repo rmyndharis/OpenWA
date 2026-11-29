@@ -78,11 +78,11 @@ describe('GET /api/health/ready while a restore holds the data connection', () =
 
 // The restore writes on a connection of its own and holds its write lock until it commits. The probe's statement
 // reads no table, so it needs no lock, in either journal mode; one that did would fail the probe once the shared
-// connection's busy timeout ran out, holding the event loop meanwhile.
+// connection's busy timeout ran out, holding the event loop meanwhile, and answer 503.
 describe.each<SqliteJournalMode>(['WAL', 'DELETE'])(
   'the readiness probe beside a restore holding its lock (%s)',
   journal => {
-    it('answers 200 at once', async () => {
+    it("answers 200 without waiting for the restore's lock", async () => {
       const dir = mkdtempSync(join(tmpdir(), 'owa-ready-lock-'));
       const file = join(dir, 'data.sqlite');
       const open = (): Promise<DataSource> =>
@@ -109,10 +109,8 @@ describe.each<SqliteJournalMode>(['WAL', 'DELETE'])(
           {} as never,
         );
         const hold = (await holdSharedConnection(data))!;
-        const startedAt = Date.now();
 
         await expect(controller.readiness()).resolves.toMatchObject({ status: 'ok' });
-        expect(Date.now() - startedAt).toBeLessThan(1_000);
         writer.exec('ROLLBACK');
         hold.release();
       } finally {

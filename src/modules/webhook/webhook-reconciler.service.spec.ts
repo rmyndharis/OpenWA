@@ -236,7 +236,7 @@ describe('WebhookReconcilerService', () => {
 
     const stats = await service.sweep(OPTS);
 
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched', 'message.received');
     expect(stats).toMatchObject({ replayed: 1, failed: 0 });
   });
 
@@ -256,7 +256,7 @@ describe('WebhookReconcilerService', () => {
     const stats = await service.sweep(OPTS);
 
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ failed: 1, replayed: 0 });
   });
 
@@ -286,7 +286,7 @@ describe('WebhookReconcilerService', () => {
 
     const stats = await service.sweep(OPTS);
 
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'dispatched', 'message.received');
     expect(delivery.redeliver).not.toHaveBeenCalled();
     expect(outbox.countAttempt).not.toHaveBeenCalled();
     expect(delivery.recordReplayExhaustion).not.toHaveBeenCalled();
@@ -301,7 +301,7 @@ describe('WebhookReconcilerService', () => {
 
     // Replaying here would deliver an event the operator has already unsubscribed from.
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ skipped: 1 });
   });
 
@@ -312,7 +312,7 @@ describe('WebhookReconcilerService', () => {
     const stats = await service.sweep(OPTS);
 
     expect(delivery.redeliver).not.toHaveBeenCalled();
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(stats).toMatchObject({ skipped: 1, replayed: 0 });
   });
 
@@ -536,7 +536,7 @@ describe('WebhookReconcilerService', () => {
 
     const stats = await svc.sweep(OPTS);
 
-    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed');
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'stored-key_wh-1', 'failed', 'message.received');
     expect(outbox.countAttempt).not.toHaveBeenCalled();
     expect(delivery.redeliver).not.toHaveBeenCalled();
     expect(stats.replayed).toBe(0);

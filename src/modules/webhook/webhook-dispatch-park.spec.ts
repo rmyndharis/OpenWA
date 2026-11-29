@@ -29,6 +29,8 @@ import { WebhookService } from './webhook.service';
 import { WebhookReconcilerService } from './webhook-reconciler.service';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { MessageProjector } from '../session/message-projector.service';
+import { MessageService } from '../message/message.service';
+import { SessionService } from '../session/session.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { HookManager } from '../../core/hooks';
@@ -70,6 +72,8 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
   // 'on': every statement fails; 'writes': the database reads but refuses every write.
   // 'outbox writes': the database answers everything but a write of the outbox table.
   let outage: 'off' | 'on' | 'writes' | 'outbox writes';
+  // The statements refused since a test last cleared it.
+  let refusals: number;
   let retryDelay: number;
   let retentionHours: number;
 
@@ -79,6 +83,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
     mockFetch.mockReset();
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
     outage = 'off';
+    refusals = 0;
     retryDelay = 50;
     retentionHours = 0;
     owns = true;
@@ -102,6 +107,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       const write = !/^\s*SELECT/i.test(String(args[0]));
       const outboxWrite = write && String(args[0]).includes('webhook_outbox_events');
       if (outage === 'on' || (outage === 'writes' && write) || (outage === 'outbox writes' && outboxWrite)) {
+        refusals++;
         return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
       }
       return realQuery.apply(this, args);
@@ -804,7 +810,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
       expect(received()).toEqual([]);
       // The delivery ended with its withdrawal: no copy is left behind for it.
-      expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+      expect(
+        outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+      ).toBeUndefined();
     });
 
     it('sends nothing more once an engine revoke took the message back', async () => {
@@ -856,7 +864,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         });
 
         expect(received().map(data => data.body)).toEqual(['first text']);
-        expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+        expect(
+          outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+        ).toBeUndefined();
       });
 
       it('sends the placeholder once a delete through the API took it back', async () => {
@@ -970,7 +980,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         expect(more).toEqual([]);
         expect(row).toMatchObject({ attempts: 2 });
         expect(row.payload).toBeFalsy();
-        expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+        expect(
+          outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+        ).toBeUndefined();
       });
 
       it('stops it and records it as failed with its data for a redrive when no change came', async () => {
@@ -1016,7 +1028,9 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
           expect(row).toMatchObject({ attempts: 1 });
           if (hours) expect(row.payload).toMatchObject({ id: 'U-1', body: 'first text' });
           else expect(row.payload).toBeFalsy();
-          expect(outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`)).toBeUndefined();
+          expect(
+            outbox.unwrittenCopy(webhook.id, `msg_${sessionId}_U-1_${webhook.id}`, 'message.received'),
+          ).toBeUndefined();
         },
       );
 
@@ -1163,6 +1177,19 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       expect(await rows()).toEqual([['H-1', 'edited text']]);
     });
 
+    it('hold a revoke with no actor of one of them until its row is stored, which it then clears', async () => {
+      outage = 'writes';
+      await projector.persistHistoryMessages(sessionId, engine, [history('H-1')]);
+      outage = 'off';
+      // whatsapp-web.js reports a revoke with no actor.
+      await projector.recordRevoke(sessionId, 'H-1', undefined, true);
+
+      await recover();
+      await recover();
+
+      expect(await rows()).toEqual([['H-1', '']]);
+    });
+
     it('have a bound of their own, the oldest batch given up with a loss logged, the received messages untouched', async () => {
       outage = 'writes';
       void projector.handleInboundMessage(sessionId, engine, history('R-9', 'live text'));
@@ -1269,6 +1296,64 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
           expect(persisted).toEqual(['R-1 text first text']);
         },
       );
+
+      it('stamped with its arrival, so it lists before a later message of its chat stored live', async () => {
+        // The message arrives a few seconds before the next one of its chat: the clock is shifted, never frozen.
+        const realNow = Date.now.bind(Date);
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+        outage = 'writes';
+        await projector.handleInboundMessage(sessionId, engine, msg)?.settled;
+        clock.mockRestore();
+        expect(projector.recoveryQueue().get('receive', `${sessionId}:R-1`)).toBeDefined();
+        // The database answers for the next message of the chat before the queue's pass.
+        outage = 'off';
+        const later = { ...msg, id: 'R-2', body: 'second text', timestamp: 1_700_000_005 };
+        await projector.handleInboundMessage(sessionId, engine, later)?.settled;
+
+        await recover();
+
+        const service = new MessageService(
+          ds.getRepository(Message),
+          engines,
+          projector,
+          hookManager,
+          {} as never,
+          {} as never,
+          {} as never,
+        );
+        const { messages } = await service.getMessages(sessionId);
+        expect(messages.map(row => row.waMessageId)).toEqual(['R-2', 'R-1']);
+      });
+
+      it('arrived before a clear of its chat, goes with the purge that runs once it is stored', async () => {
+        // The removal a clear makes, through SessionService's own code (as a kept purge runs it).
+        const purger = Object.assign(Object.create(SessionService.prototype) as SessionService, {
+          messageRepository: ds.getRepository(Message),
+          lidMappingStore: {
+            findPhoneForLid: () => Promise.resolve(null),
+            findLidsForPhone: () => Promise.resolve([]),
+          },
+          hookManager,
+          purgeEmissions: new Map(),
+        }) as unknown as { purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void> };
+        // The message arrives a few seconds before the clear: the clock is shifted, never frozen.
+        const realNow = Date.now.bind(Date);
+        const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+        outage = 'writes';
+        await projector.handleInboundMessage(sessionId, engine, msg)?.settled;
+        clock.mockRestore();
+        outage = 'off';
+        // The chat is cleared before the queue's pass stores the row: the purge finds nothing of it yet.
+        const cutoff = new Date();
+        await purger.purgeStoredChatOnce(sessionId, CHAT, cutoff);
+        await recover();
+        expect(await rows()).toEqual([['R-1', 'text', 'first text']]);
+
+        // The purge kept for the clear runs after the row, with the same cutoff.
+        await purger.purgeStoredChatOnce(sessionId, CHAT, cutoff);
+
+        expect(await rows()).toEqual([]);
+      });
 
       it('with a revoke that came while its row was kept written to it, not read as absent', async () => {
         outage = 'writes';
@@ -1475,6 +1560,82 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
 
         expect(calls).toEqual([`copy ${copyOf('E-1')}`, 'change edit', 'change blank']);
         expect(projector.isChangeKept(sessionId, 'E-1')).toBe(false);
+      });
+
+      it('stores a row and writes the copy kept before it once the database answers, after passes it refused', async () => {
+        const second = {
+          id: 'E-2',
+          chatId: CHAT,
+          from: CHAT,
+          to: '628222@c.us',
+          fromMe: false,
+          type: 'text',
+          body: 'second text',
+          timestamp: 1_700_000_000,
+        } as IncomingMessage;
+        outage = 'writes';
+        projector.keepStoredCopy(sessionId, { messageId: 'E-2', raw: copyOf('E-2') });
+        await projector.handleInboundMessage(sessionId, engine, second)?.settled;
+        // Its announcement goes out live, its outbox row refused: done with before the passes are counted.
+        await waitUntil(() => mockFetch.mock.calls.length === 1);
+        expect(projector.isStoredCopyKept(sessionId, 'E-2')).toBe(true);
+        expect(projector.recoveryQueue().get('receive', `${sessionId}:E-2`)).toBeDefined();
+        // The copy comes first and waits for its row: each pass ends at the row, the first statement refused.
+        for (let pass = 0; pass < 2; pass++) {
+          refusals = 0;
+          await projector.retryParkedChanges();
+          expect(refusals).toBe(1);
+        }
+
+        await recover();
+        await recover();
+
+        const row = await ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: 'E-2' });
+        expect([row.type, row.body]).toEqual(['text', 'second text']);
+        expect(calls).toEqual([`copy ${copyOf('E-2')}`]);
+      });
+
+      describe('and a revoke of the message kept, its row refused', () => {
+        beforeEach(async () => {
+          await ds.getRepository(Message).insert({
+            sessionId,
+            waMessageId: 'E-1',
+            chatId: CHAT,
+            from: CHAT,
+            to: '628222@c.us',
+            body: 'secret',
+            type: 'text',
+            direction: MessageDirection.INCOMING,
+            timestamp: 1_700_000_000,
+          });
+          outage = 'on';
+          projector.keepStoredCopy(sessionId, { messageId: 'E-1', raw: copyOf('E-1') });
+          void projector.recordRevoke(sessionId, 'E-1', undefined, true);
+          await waitUntil(() => [...projector.recoveryQueue().records('change')].length > 0);
+        });
+
+        const blank = async (): Promise<void> => {
+          // The copy never holds the text: it is written after the revoke cleared the row, blank.
+          expect(calls).toEqual([`copy ${copyOf('E-1')} revoked`]);
+          const row = await ds.getRepository(Message).findOneByOrFail({ sessionId, waMessageId: 'E-1' });
+          expect([row.type, row.body]).toEqual(['revoked', '']);
+        };
+
+        it('writes the copy back blank, after the revoke', async () => {
+          await recover();
+          await recover();
+
+          await blank();
+        });
+
+        it('writes the copy back blank after a pass the database refused', async () => {
+          await projector.retryParkedChanges();
+
+          await recover();
+          await recover();
+
+          await blank();
+        });
       });
 
       it('names a lost delete of a copy in its log, as a deleted text may survive in the copy', async () => {

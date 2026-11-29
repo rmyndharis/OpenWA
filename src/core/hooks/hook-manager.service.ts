@@ -21,6 +21,18 @@ const ECHO_ORIGIN_TTL_MS = 5 * 60_000;
 export const HOOK_FAIL_CLOSED_SYMBOL: unique symbol = Symbol('openwa.hookFailClosed');
 
 /**
+ * Attached to `HookContext` the same way (not enumerable, not writable), carrying
+ * {@link HookExecuteOptions.waitForRoom} to the sandbox bridge.
+ */
+export const HOOK_WAIT_FOR_ROOM_SYMBOL: unique symbol = Symbol('openwa.hookWaitForRoom');
+
+/** Attached the same way, carrying {@link HookExecuteOptions.burstId} to the sandbox bridge. */
+export const HOOK_BURST_SYMBOL: unique symbol = Symbol('openwa.hookBurst');
+
+/** Attached the same way, carrying {@link HookExecuteOptions.onDispatch} to the sandbox bridge. */
+export const HOOK_DISPATCH_SYMBOL: unique symbol = Symbol('openwa.hookDispatch');
+
+/**
  * Thrown when fail-closed hook execution is active and a plugin handler throws, reports an error,
  * or returns a payload rejected by `options.accept`.
  */
@@ -172,6 +184,27 @@ export interface HookExecuteOptions<T> {
    * Defaults to `isPreEgressFailClosed()` for {@link PRE_EGRESS_HOOK_EVENTS} and `false` otherwise.
    */
   failClosed?: boolean;
+  /**
+   * Wait for room among a sandboxed plugin's waiting dispatches like this one, instead of having it refused past their
+   * bounds, until the plugin's hook budget has passed since the later of the first call of this burst (`burstId`) to
+   * reach that plugin and the plugin's last returned handler. Only for an emitter that awaits each call before the next
+   * (the chat purge): the wait holds the chain.
+   */
+  waitForRoom?: boolean;
+  /**
+   * With `waitForRoom`: the burst this call belongs to (a chat clear), the same on every call of it and different for
+   * each burst of the session. Each sandboxed plugin gets its hook budget anew from the first call of a burst to reach
+   * it, however it joins the burst, to return something; past that, a call of the burst that has to wait for room is
+   * refused at once until one of the plugin's handlers returns. A burst of another session moves nothing of it.
+   */
+  burstId?: number;
+  /**
+   * With `waitForRoom`: called by the bridge of each sandboxed plugin this call reaches, with a promise that settles
+   * once that plugin's dispatch of it ends (the worker's result, the hook budget, or a refusal), where the call itself
+   * returns once the dispatch joined the plugin's waiting ones. An in-process handler, and a plugin the call skips, are
+   * done when the call returns: nothing is reported for them.
+   */
+  onDispatch?: (ended: Promise<unknown>) => void;
 }
 
 @Injectable()
@@ -559,6 +592,9 @@ export class HookManager {
       configurable: false,
       writable: false,
     });
+    Object.defineProperty(ctx, HOOK_WAIT_FOR_ROOM_SYMBOL, { value: options.waitForRoom === true });
+    Object.defineProperty(ctx, HOOK_BURST_SYMBOL, { value: options.burstId });
+    Object.defineProperty(ctx, HOOK_DISPATCH_SYMBOL, { value: options.onDispatch });
 
     for (const registration of registrations) {
       let shouldContinue: boolean;

@@ -463,8 +463,9 @@ PLUGIN_STATE_ROOT="$(openwa_resolve PLUGIN_STATE_DIR "$DATA_DIR" path)"
 PLUGIN_STATE_TARGET="$PLUGIN_STATE_ROOT/plugins"
 # The app reads the plaintext admin key from BOOTSTRAP_KEY_FILE when that is set.
 ADMIN_KEY_FILE="$(openwa_resolve BOOTSTRAP_KEY_FILE "$DATA_DIR/.api-key" path)"
-# What a stopped app kept to retry, against the data store it ran on: replayed into a restored one, it would send stale
-# changes and events. A restore that replaces the SQLite data store or stages a PostgreSQL dump moves it aside.
+# What a stopped app kept to retry, or to hand to plugins, against the data store it ran on: replayed into a restored
+# one, it would send stale changes, events and deletions. A restore that replaces the SQLite data store or stages a
+# PostgreSQL dump moves it aside.
 RECOVERY_JOURNAL=""
 if [ -f "$STAGE/openwa.sqlite" ] || [ -f "$STAGE/database.sql" ]; then
   RECOVERY_JOURNAL="$(openwa_resolve RECOVERY_JOURNAL_PATH "${DATA_DIR%/}/recovery-journal.jsonl" path)"
@@ -731,7 +732,7 @@ set_journal_aside() {
   done
   mv "$RECOVERY_JOURNAL" "$aside"
   log "Moved the recovery journal aside -> $aside"
-  log "  what the app kept to retry against the replaced data store is not replayed into the restored one;"
+  log "  what the app kept to retry, or to hand to plugins, against the replaced data store is not replayed into the restored one;"
   log "  keep the file to read what it held, or delete it"
 }
 

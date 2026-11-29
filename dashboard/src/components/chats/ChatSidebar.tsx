@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import type { UseQueryResult } from '@tanstack/react-query';
 import type { Channel, Chat, ContactStatusGroup, Session } from '../../services/api';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { CHAT_LIST_FILTERS, type ChatListFilter } from '../../utils/chatFilters';
 import { chatTitle, savedChatName } from '../../utils/formatPhone';
 import { onTabListKeyDown } from '../../utils/tabKeys';
@@ -249,6 +249,15 @@ function ChatSidebar({
   const { t } = useTranslation();
   // Posting a status needs an operator key; a read-only key would only reach a 403.
   const { canWrite, scoped } = useRole();
+  // A tab whose list the key may not read (channels:read, status:read) is not offered, nor the Unknown filter, which the
+  // address book decides (contacts:read).
+  const deniedPermissions = useDeniedPermissions();
+  const tabs = (['chats', 'channels', 'status'] as const).filter(
+    tab => tab === 'chats' || !deniedPermissions.includes(`${tab}:read`),
+  );
+  const filters = deniedPermissions.includes('contacts:read')
+    ? CHAT_LIST_FILTERS.filter(filter => filter !== 'unknown')
+    : CHAT_LIST_FILTERS;
   const [showMessageSearch, setShowMessageSearch] = useState(false);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
@@ -311,7 +320,7 @@ function ChatSidebar({
       <div className="sidebar-header-box">
         {/* Chats / Channels / Status tabs */}
         <div className="chats-tabs" role="tablist" onKeyDown={onTabListKeyDown}>
-          {(['chats', 'channels', 'status'] as const).map(tab => (
+          {tabs.map(tab => (
             <button
               key={tab}
               type="button"
@@ -365,7 +374,7 @@ function ChatSidebar({
       {/* Quick filters over the chat list. Toggle buttons, not tabs: the tab bar above already is one. */}
       {activeTab === 'chats' && (
         <div className="chat-filters" role="group" aria-label={t('chats.filters.label')}>
-          {CHAT_LIST_FILTERS.map(filter => (
+          {filters.map(filter => (
             <button
               key={filter}
               type="button"

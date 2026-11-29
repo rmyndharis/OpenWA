@@ -482,6 +482,7 @@
       }
     },
     "testEnvironment": "node",
+    "workerIdleMemoryLimit": "1GB",
     "coveragePathIgnorePatterns": [
       "/node_modules/",
       "src/common/changelog-sections\\.spec\\.ts$",

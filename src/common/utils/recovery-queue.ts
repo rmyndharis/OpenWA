@@ -39,7 +39,15 @@ export interface RecoveryRecord {
   pinned?(): boolean;
   /** A step that must run for every record before any record's retry (the outbox steps of message changes). */
   prepare?(): Promise<void>;
-  /** One more try: resolves true once nothing is left of the record, and throws when the database fails. */
+  /**
+   * Whether its retry inserts rows of `messages` (a received row, a history batch, a bulk item): a chat purge that ran
+   * while it was kept runs again once it is stored (see SessionService.purgeStoredChat).
+   */
+  insertsMessages?(): boolean;
+  /**
+   * One more try: resolves true once nothing is left of the record, and throws when the database fails, never resolving
+   * false for a statement it refused (a pass while failing goes on past a record that does not settle).
+   */
   retry(): Promise<boolean>;
   /** The record was given up on: it logs what is lost. */
   lost(reason: RecoveryLoss): void;
@@ -126,21 +134,29 @@ export function recoveryQueueOptions(postgres: boolean, graceMs: number): Recove
  */
 const SQLITE_UNAVAILABLE = /^SQLITE_(IOERR|FULL|CANTOPEN|READONLY)/;
 
+/**
+ * PostgreSQL SQLSTATEs that say the server cannot write or be reached now (a read-only transaction, as a demoted
+ * primary answers after a failover; a full disk; no memory; an I/O error; a connection exception), not that a statement
+ * is wrong: like a dropped connection, they say nothing of the record. A protocol violation (08P01) is not among them.
+ */
+const POSTGRES_UNAVAILABLE = /^(25006|53100|53200|58030|08000|08001|08003|08004|08006)$/;
+
 /** Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. */
 export function isDatabaseUnavailable(error: unknown): boolean {
   if (isTransientDbError(error)) return true;
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;
   const code = e?.driverError?.code ?? e?.code;
-  return typeof code === 'string' && SQLITE_UNAVAILABLE.test(code);
+  return typeof code === 'string' && (SQLITE_UNAVAILABLE.test(code) || POSTGRES_UNAVAILABLE.test(code));
 }
 
 /**
  * Retries what the database refused, one unref'd timer while anything is kept. A pass runs every record's
  * `prepare` first, then every `retry`, lanes in order and records oldest first. An error that says the database
- * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries one
- * record, and the first that settles resets the wait and lets the pass drain the rest. Any other error counts against
- * its record alone, which is given up on after {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will
- * never take cannot hold back the others.
+ * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries the
+ * records in order until one settles, which resets the wait and lets the pass drain the rest, and the first refusal
+ * still ends it. A record that does not settle (one that waits for another) does not end it, so a record waiting first
+ * cannot hold back the one it waits for. Any other error counts against its record alone, which is given up on after
+ * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others.
  */
 export class RecoveryQueue {
   // Per lane, in the order the records were first kept: one kept again under its key keeps its place, so the first is
@@ -166,8 +182,11 @@ export class RecoveryQueue {
   private running?: Promise<void>;
   private failing = false;
   private delayMs: number;
-  // Lanes whose shutdown pass ran: what is kept in them after it is lost.
+  // Lanes whose shutdown pass ran: nothing in them is tried again in this process. What the journal holds of them stays
+  // in them for the next start, read as kept and written again by a compaction, but counted against no bound.
   private readonly stopped = new Set<RecoveryLane>();
+  // Of those, the lanes whose shutdown pass is over (it ended, or its budget did): see isDrained.
+  private readonly drained = new Set<RecoveryLane>();
   private readonly codecs: Partial<Record<RecoveryLane, RecoveryCodec>> = {};
   // Lanes the journal restores records to whose owner has not registered yet: no pass runs until none is left, so the
   // outbox steps of restored changes come before any restored dispatch goes out.
@@ -247,9 +266,15 @@ export class RecoveryQueue {
       return;
     }
     if (this.stopped.has(record.lane)) {
-      // After the shutdown pass: kept for the next start when the journal takes it, else lost.
+      // After the shutdown pass: kept for the next start when the journal takes it, else lost. In the lane before the
+      // write, so a compaction the write starts keeps it.
+      const lane = this.lanes[record.lane];
+      lane.set(key, record);
       if (this.journal(key, record)) this.options.journal!.noteKept(1);
-      else record.lost('shutdown');
+      else {
+        lane.delete(key);
+        record.lost('shutdown');
+      }
       return;
     }
     const lane = this.lanes[record.lane];
@@ -284,17 +309,21 @@ export class RecoveryQueue {
 
   /**
    * One pass at shutdown over `lanes`, bounded by `budgetMs` (the outbox steps of every lane run first, as in any pass),
-   * then the loss of whatever is left in them is logged. Nothing is kept in them or retried after it; the other lanes
-   * go on until their own pass.
+   * then the loss of whatever is left in them that the journal does not hold is logged. Nothing in them is tried after
+   * it: what the journal holds stays kept for the next start, as does what is kept in them afterwards (see park), each
+   * read by get() and records() and written again by a compaction, and counted against no bound. The other lanes go on
+   * until their own pass.
    */
   async drain(budgetMs: number, lanes: readonly RecoveryLane[] = LANES): Promise<void> {
-    for (const lane of lanes) this.stopped.add(lane);
+    // A lane whose pass ran already is not tried again.
+    const fresh = lanes.filter(lane => !this.stopped.has(lane));
+    for (const lane of fresh) this.stopped.add(lane);
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.entries(lanes).length) {
+    if (this.entries(fresh).length) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        (this.running ?? Promise.resolve()).then(() => this.pass(true, lanes)),
+        (this.running ?? Promise.resolve()).then(() => this.pass(true, fresh)),
         new Promise<void>(resolve => {
           timer = setTimeout(resolve, budgetMs);
           timer.unref?.();
@@ -302,16 +331,27 @@ export class RecoveryQueue {
       ]);
       clearTimeout(timer);
     }
-    // What the journal holds stays there for the next start; the rest is lost.
+    for (const lane of fresh) this.drained.add(lane);
     let kept = 0;
-    for (const [key, record] of this.entries(lanes)) {
-      const journaled = this.options.journal?.has(record.lane, key) === true;
-      this.drop(key, record, !journaled);
-      if (journaled) kept++;
-      else record.lost('shutdown');
+    for (const [key, record] of this.entries(fresh)) {
+      if (this.options.journal?.has(record.lane, key) === true) {
+        this.forgetSize(record);
+        kept++;
+      } else {
+        this.drop(key, record);
+        record.lost('shutdown');
+      }
     }
     this.options.journal?.noteKept(kept);
     this.schedule();
+  }
+
+  /**
+   * Whether the lane's shutdown pass is over: what it left is the next start's, and an owner that lands its records
+   * itself (SessionRows.landKept) tries none of them again in this process. False while that pass runs.
+   */
+  isDrained(lane: RecoveryLane): boolean {
+    return this.drained.has(lane);
   }
 
   /** Run a pass now (tests, and the recovery of a database that answers again). */
@@ -356,9 +396,17 @@ export class RecoveryQueue {
     this.evictAged();
     try {
       if (this.failing && !final) {
-        const [first] = this.entries(lanes);
-        if (first && (await this.step(first, true))) this.recovered();
-        else return;
+        // One that does not settle asked the database nothing it refused (a refusal throws): it waits for another
+        // record, its row say, which may come later in the queue, so the next is tried.
+        let settled = false;
+        for (const entry of this.entries(lanes)) {
+          if (this.kept(...entry) && (await this.step(entry, true))) {
+            settled = true;
+            break;
+          }
+        }
+        if (!settled) return;
+        this.recovered();
       }
       // The outbox steps of every lane still kept go first, also in a pass that tries only some lanes.
       const prepared = [...new Set([...lanes, ...this.live()])];
@@ -410,6 +458,8 @@ export class RecoveryQueue {
   }
 
   private measure(key: string, record: RecoveryRecord): void {
+    // What a stopped lane keeps is for the next start: it must not push out what the lanes still running keep.
+    if (this.stopped.has(record.lane)) return;
     const size = record.bytes();
     this.bytes += size - (this.sizes.get(record) ?? 0);
     this.sizes.set(record, size);
@@ -465,7 +515,7 @@ export class RecoveryQueue {
    */
   private bound(lane: RecoveryLane): void {
     const inLane = this.lanes[lane];
-    while (inLane.size > this.options.maxRecords[lane]) {
+    while (!this.stopped.has(lane) && inLane.size > this.options.maxRecords[lane]) {
       const entries = [...inLane.entries()].filter(([, kept]) => kept.pinned?.() !== true);
       const entry = entries.find(([, kept]) => kept.expendable?.() === true) ?? entries[0];
       if (!entry) break;
@@ -483,7 +533,7 @@ export class RecoveryQueue {
 
   private evictAged(): void {
     const now = this.now();
-    for (const [key, record] of this.entries()) {
+    for (const [key, record] of this.entries(this.live())) {
       if (record.ageCapped() && now - record.since > this.options.maxAgeMs[record.lane]) {
         this.drop(key, record);
         record.lost('age');

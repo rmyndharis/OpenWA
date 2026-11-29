@@ -42,7 +42,7 @@ import {
   isValidProxyUrl,
   sessionNameIssues,
 } from '../utils/sessionForm';
-import { useToast } from '../hooks/useToast';
+import { useToast, useToastActions } from '../hooks/useToast';
 import { useRole } from '../hooks/useRole';
 import { useSessionPairing } from '../hooks/useSessionPairing';
 import type { TFunction } from 'i18next';
@@ -109,10 +109,13 @@ export function Sessions() {
   const { t } = useTranslation();
   useDocumentTitle(t('sessions.title'));
   const toast = useToast();
-  const { canWrite, isAdmin, scoped } = useRole();
+  const { error: showErrorToast } = useToastActions();
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
   // Creating a session and changing its proxy are refused for any session-scoped key, whatever its role.
   const canCreate = canWrite && !scoped;
   const canEditProxy = isAdmin && !scoped;
+  // The QR and the pairing code are operator reads of sessions:pair, so a key without them is offered neither.
+  const canPair = canWrite && !deniedPermissions.includes('sessions:pair');
   const queryClient = useQueryClient();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
@@ -256,6 +259,11 @@ export function Sessions() {
     return pushedRead.current.rows;
   }, [fetchSessions]);
 
+  // A QR read the gateway refused (403) closes the modal; the reason is shown instead.
+  const showQrRefusal = useCallback(
+    (message: string) => showErrorToast(t('sessions.qr.refused'), message),
+    [showErrorToast, t],
+  );
   const {
     qrData,
     pairingMode,
@@ -272,7 +280,7 @@ export function Sessions() {
     applyQrPush,
     dismissQrForSession,
     clearQrCodeForSession,
-  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions });
+  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions, onQrRefused: showQrRefusal });
 
   const {
     showCreateModal,
@@ -334,7 +342,8 @@ export function Sessions() {
     onQRCode: applyQrPush,
     onSessionRestriction: refetchSessions,
     // Everything pushed during a socket gap is lost, and nothing else on this page re-reads the list
-    // after mount, so a card would sit on its pre-gap status until the operator reloaded.
+    // after mount, so a card would sit on its pre-gap status until the operator reloaded. A key that
+    // blocks events:read gets no feed at all, and its banner's Refresh comes here too.
     onReconnect: refetchSessions,
     onSessionStatus: useCallback(
       (event: { sessionId: string; status: string }) => {
@@ -492,7 +501,7 @@ export function Sessions() {
       // modal open over a connected session and then poll for a QR that can never arrive. A stopped session keeps
       // its link, and a start answers before the engine connects, so `initializing` with a phone is linked too.
       if (row?.status === 'ready') return;
-      if (!row || (isSessionStarted(row) && awaitsPairing(row))) handleShowQR(id);
+      if (canPair && (!row || (isSessionStarted(row) && awaitsPairing(row)))) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
       // A credential teardown for this name is still settling — the backend fails closed with 409 +
@@ -512,7 +521,7 @@ export function Sessions() {
       const fresh = await fetchSessions();
       const current = fresh.find(s => s.id === id);
       if (current && isSessionStarted(current)) {
-        if (awaitsPairing(current)) handleShowQR(id);
+        if (canPair && awaitsPairing(current)) handleShowQR(id);
         return;
       }
       // The answer to this request, not the row's lastError: that is shown on the card, and it can be the
@@ -773,8 +782,9 @@ export function Sessions() {
       />
 
       {/* The live feed is dead until the operator retries: the socket exhausted its attempts, or the
-          server closed it. Without this the cards freeze on their last pushed status and a session
-          that has since dropped is indistinguishable from a healthy idle page. */}
+          server closed it, or the key blocks events:read and gets no feed (its Refresh reads the list
+          again). Without this the cards freeze on their last pushed status and a session that has
+          since dropped is indistinguishable from a healthy idle page. */}
       {connectionFailed && (
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />
@@ -1377,9 +1387,9 @@ export function Sessions() {
                   <div className="qr-placeholder">
                     <QrCode size={80} className="qr-icon" />
                     <p>{session.status === 'qr_ready' ? t('sessions.qr.scanToConnect') : t('sessions.qr.preparing')}</p>
-                    {/* The QR is operator-only over REST and the socket, so a read-only key would open a
-                      modal that never gets a code. */}
-                    {canWrite && (
+                    {/* The QR is operator-only over REST and the socket, and needs sessions:pair, so a key without
+                      them would open a modal that never gets a code. */}
+                    {canPair && (
                       <button
                         className="btn-sm"
                         onClick={() => handleShowQR(session.id)}

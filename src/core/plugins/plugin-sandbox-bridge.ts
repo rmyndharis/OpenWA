@@ -2,7 +2,10 @@ import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import {
+  HOOK_BURST_SYMBOL,
+  HOOK_DISPATCH_SYMBOL,
   HOOK_FAIL_CLOSED_SYMBOL,
+  HOOK_WAIT_FOR_ROOM_SYMBOL,
   HookContext,
   HookEvent,
   HookManager,
@@ -21,7 +24,7 @@ import {
   resolvePluginConfig,
   sessionScopeKey,
 } from './plugin-activation';
-import { PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
+import { PACED_HOOK_EVENTS, PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import { dispatchCapabilityVerb } from './sandbox/capability-router';
 import { PluginLogLevel, SANDBOX_LOG_MAX_PER_WINDOW, SANDBOX_LOG_WINDOW_MS } from './sandbox/protocol';
 import { shouldDispatchToPlugin } from './handover-gate';
@@ -580,12 +583,22 @@ export class PluginSandboxBridge {
             }
           }
           let timedOut = false;
-          return liveHost
+          const marks = hookCtx as HookContext & {
+            [HOOK_WAIT_FOR_ROOM_SYMBOL]?: boolean;
+            [HOOK_BURST_SYMBOL]?: number;
+            [HOOK_DISPATCH_SYMBOL]?: (ended: Promise<unknown>) => void;
+          };
+          const waitForRoom = marks[HOOK_WAIT_FOR_ROOM_SYMBOL] === true;
+          let onQueued: (() => void) | undefined;
+          const queued = waitForRoom ? new Promise<void>(resolve => (onQueued = resolve)) : undefined;
+          const dispatched = liveHost
             .dispatchHook({
               event,
               data: hookCtx.data,
               sessionId: hookCtx.sessionId,
               source: hookCtx.source,
+              ...(waitForRoom ? { waitForRoom, onQueued } : {}),
+              burstId: marks[HOOK_BURST_SYMBOL],
               // The host resolves the per-session slice (real secrets; the worker is the plugin's
               // trusted execution context) and ships it; the worker exposes it as ctx.config.
               config: resolvePluginConfig(
@@ -628,6 +641,24 @@ export class PluginSandboxBridge {
                 ...(hasError && failClosed ? { error: new Error(result.error || 'sandbox hook failed') } : {}),
               };
             });
+          // No caller reads the result of a paced event, which may wait behind the plugin's earlier ones (see
+          // PACED_HOOK_EVENTS): the chain goes on without it, and a failure is still recorded when it settles. A chat
+          // purge's deletion holds the chain until it has joined the plugin's waiting ones or was refused, and the purge
+          // is told when the dispatch ends (HookExecuteOptions.onDispatch).
+          if (PACED_HOOK_EVENTS.has(event) && !failClosed) {
+            const recorded = dispatched.catch((error: unknown) =>
+              this.recordSandboxHookError(
+                pluginId,
+                event,
+                error instanceof Error ? error.message : String(error),
+                hookErrorLogState,
+              ),
+            );
+            marks[HOOK_DISPATCH_SYMBOL]?.(recorded);
+            if (queued) await Promise.race([queued, recorded]);
+            return { continue: true };
+          }
+          return dispatched;
         },
         priority,
       );

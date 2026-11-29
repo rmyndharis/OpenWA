@@ -710,6 +710,70 @@ describe('SessionEngineLifecycle SQL-fenced status and metadata writes', () => {
     });
   });
 
+  // A read that FAILS (a database error) proves no more about the owner than a failed write: the engine is live and this
+  // node owns the session, so what the read was to confirm goes out after the log. A row naming a peer still holds it
+  // back (see 'when ownership has moved to a peer').
+  describe('when the ownership read before a side effect is rejected', () => {
+    type Fixture = ReturnType<typeof buildLifecycleFixture>;
+    /** The confirmations the wiring asks for, each settled once its side effect is decided. */
+    const confirmations = (f: Fixture): Array<Promise<boolean>> => {
+      const asked: Array<Promise<boolean>> = [];
+      const lifecycle = f.lifecycle as unknown as { confirmRowOwnership: (id: string) => Promise<boolean> };
+      const confirm = lifecycle.confirmRowOwnership.bind(f.lifecycle);
+      jest.spyOn(lifecycle, 'confirmRowOwnership').mockImplementation(id => {
+        const confirmed = confirm(id);
+        asked.push(confirmed);
+        return confirmed;
+      });
+      return asked;
+    };
+    const sites = {
+      'account restriction': {
+        fire: (f: Fixture) => f.callbacks().onAccountRestriction?.({ kind: 'reachout_timelock', code: 'TIMELOCK' }),
+        applied: (f: Fixture) =>
+          f.restrictions.set.mock.calls.length === 1 &&
+          f.events.emitSessionRestriction.mock.calls.length === 1 &&
+          f.webhooks.dispatch.mock.calls.some(([, event]) => event === 'session.restriction') &&
+          f.audit.logWarn.mock.calls.length === 1,
+      },
+      'action required': {
+        fire: (f: Fixture) => f.callbacks().onActionRequired?.('confirm on phone'),
+        applied: (f: Fixture) => f.hooks.execute.mock.calls.some(([event]) => event === 'session:error'),
+      },
+      'reconnect loop': {
+        fire: (f: Fixture) => {
+          for (let attempt = 1; attempt <= 5; attempt++) f.callbacks().onReconnecting?.(attempt, 30_000);
+        },
+        applied: (f: Fixture) => f.webhooks.dispatch.mock.calls.some(([, event]) => event === 'session.reconnect_loop'),
+      },
+    };
+
+    it.each(Object.keys(sites) as Array<keyof typeof sites>)(
+      '%s: logs the failure, then goes out while owned and live',
+      async site => {
+        const f = buildLifecycleFixture();
+        await f.lifecycle.start(ID, { explicit: true });
+        f.webhooks.dispatch.mockClear();
+        f.hooks.execute.mockClear();
+        const warn = jest
+          .spyOn((f.lifecycle as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger, 'warn')
+          .mockImplementation(() => undefined);
+        const asked = confirmations(f);
+        f.ownership.hasLiveOwnClaim.mockRejectedValueOnce(new Error('Connection terminated unexpectedly'));
+
+        sites[site].fire(f);
+        await Promise.all(asked);
+
+        expect(asked).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith(
+          'Failed to confirm row ownership before emitting engine side effects',
+          expect.objectContaining({ sessionId: ID, error: 'Connection terminated unexpectedly' }),
+        );
+        expect(sites[site].applied(f)).toBe(true);
+      },
+    );
+  });
+
   it('delegates isSessionRetired to DB-clock hasLiveOwnClaim on PostgreSQL without comparing local clock', async () => {
     const f = buildLifecycleFixture();
     f.ownership.isPostgres = true;

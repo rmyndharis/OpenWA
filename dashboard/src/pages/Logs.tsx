@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Download, Search, Filter, Loader2, FileText, AlertCircle } from 'lucide-react';
 import type { AuditLog } from '../services/api';
@@ -36,6 +36,11 @@ export function Logs() {
   const filteredLogs = logs.filter(matchesSearch);
 
   const totalPages = Math.ceil(total / limit);
+  // The daily prune deletes the oldest rows, the ones on the last pages, so a page read again can lie past the end of
+  // the table: its answer then moves to the last page instead of showing an empty one.
+  useEffect(() => {
+    if (total > 0 && page > totalPages) setPage(totalPages);
+  }, [total, page, totalPages]);
   // Distinguish "filters matched nothing on this page" from "there are no logs at all": the search
   // box only filters the fetched page (the API has no text search), so a non-match here must not
   // read as "no such event exists" while more pages may hold it.

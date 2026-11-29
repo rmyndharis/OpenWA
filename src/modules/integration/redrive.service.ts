@@ -69,14 +69,16 @@ export class RedriveService implements OnModuleDestroy {
    * `sessionScope` is the instance's CURRENT binding (null or '*' for all sessions). Only rows written under
    * that binding are replayed or counted: dispatch refuses a delivery whose instance was bound to another
    * session since, so a row of an earlier binding would be retired here and dead-lettered again by its job.
+   * `progress` counts the deliveries that went out as they go, for a caller to tell them when a later write fails.
    */
   redriveInstance(
     pluginId: string,
     instanceId: string,
     sessionScope: string | null,
+    progress = { redriven: 0 },
   ): Promise<{ redriven: number; remaining: number; batchSize: number }> {
     const run = this.lock.run(`redrive:${pluginId}:${instanceId}`, () =>
-      this.redriveBatch(pluginId, instanceId, sessionScope),
+      this.redriveBatch(pluginId, instanceId, sessionScope, progress),
     );
     this.inFlight.add(run);
     const forget = () => void this.inFlight.delete(run);
@@ -88,6 +90,7 @@ export class RedriveService implements OnModuleDestroy {
     pluginId: string,
     instanceId: string,
     sessionScope: string | null,
+    progress: { redriven: number },
   ): Promise<{ redriven: number; remaining: number; batchSize: number }> {
     const base = { pluginId, instanceId, direction: 'inbound' as const, redriven: false };
     // A job of the all-sessions scope carries no session or '*', whichever way it was stored.
@@ -110,7 +113,6 @@ export class RedriveService implements OnModuleDestroy {
       ? []
       : await this.repo.find({ select: { id: true }, where: free(), order, take: REDRIVE_BATCH_SIZE });
 
-    let redriven = 0;
     for (const { id } of rows) {
       if (this.stop.signal.aborted) break;
       let row: IntegrationDeliveryFailure | null;
@@ -132,22 +134,27 @@ export class RedriveService implements OnModuleDestroy {
       if (!row) continue;
       if (this.stop.signal.aborted) break;
       const stored = (row.payload ?? {}) as StoredDlqPayload;
-      // The delivery is taken before it goes out. Its event first, so the reconciler does not replay it: a live-path
-      // inline failure leaves it 'pending' beside this row, with the payload the reconciler replays, which stays until
-      // the dispatch went out. Then the row, taken only while no other redrive holds it, so a redrive running on another
-      // node leaves it alone. A take never settled (the node stopped, or the database refused the write that retires or
-      // puts back the row) is taken again once it is five minutes old: the handler may then receive the delivery twice,
-      // under the delivery id it keys its side effects on, rather than never. A legacy row (deliveryId null) predates
-      // persist-before-ack and has no event.
-      const heldEvent = row.deliveryId ? await this.holdEvent(pluginId, instanceId, row.deliveryId) : false;
-      const { affected } = await this.repo
-        .update({ id: row.id, redriven: false, claimedAt: this.unclaimed() }, { claimedAt: new Date() })
-        .catch(async (error: unknown) => {
-          // Nothing went out: the event goes back to the reconciler. A row another redrive took keeps it held.
-          if (heldEvent) await this.restoreEvent(row);
-          throw error;
-        });
+      // The delivery is taken before it goes out. The row first, taken only while no other redrive holds it, so a
+      // redrive running on another node leaves it alone. A take never settled (the node stopped, or the database refused
+      // the write that retires or puts back the row) is taken again once it is five minutes old: the handler may then
+      // receive the delivery twice, under the delivery id it keys its side effects on, rather than never. A take that
+      // loses, to another redrive or to the reconciler retiring the row as it replays the delivery itself, touches
+      // nothing else, so the event stays with whoever replays it.
+      const { affected } = await this.repo.update(
+        { id: row.id, redriven: false, claimedAt: this.unclaimed() },
+        { claimedAt: new Date() },
+      );
       if (!affected) continue;
+      // Then its event, so the reconciler does not replay it: a live-path inline failure leaves it 'pending' beside this
+      // row, with the payload the reconciler replays, which stays until the dispatch went out. Refused, nothing went out:
+      // the row is put back (a put back refused too leaves the take to expire). A legacy row (deliveryId null) predates
+      // persist-before-ack and has no event.
+      const heldEvent = row.deliveryId
+        ? await this.holdEvent(pluginId, instanceId, row.deliveryId).catch(async (error: unknown) => {
+            await this.putBack(row, false).catch(() => undefined);
+            throw error;
+          })
+        : false;
       if (row.claimedAt) {
         this.logger.warn(
           'A delivery an earlier redrive took and never settled is taken again; its handler may get it twice',
@@ -190,7 +197,7 @@ export class RedriveService implements OnModuleDestroy {
       // Queued or delivered: the row is retired. A swallowed inline-dispatch failure ('failed') sent nothing, so the row
       // is redrivable again with one more attempt, rather than retired and the event lost for good.
       if (outcome !== 'failed') {
-        redriven++;
+        progress.redriven++;
         await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch((error: unknown) =>
           this.logger.warn('A redriven delivery went out but could not be retired; a redrive takes it again later', {
             id: row.id,
@@ -214,7 +221,7 @@ export class RedriveService implements OnModuleDestroy {
       }
     }
     const remaining = await this.repo.count({ where });
-    return { redriven, remaining, batchSize: REDRIVE_BATCH_SIZE };
+    return { redriven: progress.redriven, remaining, batchSize: REDRIVE_BATCH_SIZE };
   }
 
   /** Retires a delivery's event while still 'pending', so the reconciler does not replay it; whether it did. */

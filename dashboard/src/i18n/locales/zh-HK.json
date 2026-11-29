@@ -499,7 +499,8 @@
       "preparing": "正在準備 QR 碼...",
       "showQr": "顯示 QR",
       "loading": "正在載入...",
-      "scanToConnect": "掃描 QR 碼以連線"
+      "scanToConnect": "掃描 QR 碼以連線",
+      "refused": "QR 碼無法使用"
     },
     "details": {
       "title": "工作階段詳情",
@@ -809,7 +810,8 @@
       "blockAll": "全部封鎖",
       "clearAll": "全部清除",
       "inherited": "無法移除從目前 API 金鑰繼承的限制。",
-      "selfLocked": "正在使用的 API 金鑰無法更改自身限制。"
+      "selfLocked": "正在使用的 API 金鑰無法更改自身限制。",
+      "unknownStored": "此金鑰已被封鎖所有權限：其儲存的清單包含此版本無法識別的名稱（{{names}}）。儲存對此清單的更改會將其替換為此處顯示的權限；其他修改會保留原清單。"
     },
     "title": "API 金鑰",
     "subtitle": "管理用於認證及存取控制的 API 金鑰",

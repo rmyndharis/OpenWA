@@ -6,12 +6,13 @@
  * never leave a directly reachable route behind.
  */
 export const DASHBOARD_PAGE_CAPABILITIES = {
-  '/': ['stats:read', 'sessions:read'],
+  // The statistics are a part only an unscoped admin's overview reads; the page leaves them out for a key blocking them.
+  '/': ['sessions:read'],
   '/sessions': ['sessions:read'],
-  '/chats': ['chats:read', 'messages:read'],
+  '/chats': ['chats:read', 'messages:read', 'sessions:read'],
   '/number-checker': ['contacts:read', 'sessions:read'],
   '/webhooks': ['webhooks:read'],
-  '/templates': ['templates:read'],
+  '/templates': ['templates:read', 'sessions:read'],
   '/api-keys': ['apikeys:manage'],
   '/message-tester': ['messages:send', 'sessions:read'],
   '/infrastructure': ['infra:read'],

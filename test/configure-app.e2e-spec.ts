@@ -751,7 +751,7 @@ describe('production HTTP surface with the body cap raised for a restore', () =>
           // Both keys are active; only 'known-key' is an admin no restriction limits, and 'late-key' once read.
           recognise: (headers: { 'x-api-key'?: unknown }) =>
             headers['x-api-key'] === 'known-key' || headers['x-api-key'] === 'viewer-key' ? 'h' : undefined,
-          isUnscopedAdmin: (headers: { 'x-api-key'?: unknown }) =>
+          isUnrestrictedAdmin: (headers: { 'x-api-key'?: unknown }) =>
             (headers['x-api-key'] === 'known-key' && !(demotedElsewhere && reloaded)) ||
             (headers['x-api-key'] === 'late-key' && reloaded),
           refresh: () => {
@@ -838,7 +838,7 @@ describe('production HTTP surface with the body cap raised for a restore', () =>
       code: 'IMPORT_TOO_LARGE',
       message:
         `A backup above ${25 * MB} bytes is read only from a caller with an admin API key ` +
-        'that no session or chat restriction limits.',
+        'that no session or chat restriction or blocked capability limits.',
     });
     expect(restored).toEqual([]);
   });
@@ -902,7 +902,7 @@ describe('production HTTP surface with the body cap raised for a restore', () =>
     expect(res.status).toBe(413);
     expect((res.body as { message: string }).message).toBe(
       `A backup above ${25 * MB} bytes is read only from a caller with an admin API key ` +
-        'that no session or chat restriction limits.',
+        'that no session or chat restriction or blocked capability limits.',
     );
   });
 

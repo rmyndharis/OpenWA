@@ -146,7 +146,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -208,7 +208,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -251,7 +251,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -302,7 +302,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -381,7 +381,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -443,7 +443,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -514,7 +514,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -585,7 +585,7 @@
             }
           },
           "403": {
-            "description": "The key is valid but refused here: its allowedIps exclude this client, or it is restricted to selected chats. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The key is valid but refused here: its allowedIps exclude this client, or it is restricted to selected chats. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -636,7 +636,7 @@
             }
           },
           "403": {
-            "description": "The key is valid but refused here: its allowedIps exclude this client, or it is restricted to selected chats. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The key is valid but refused here: its allowedIps exclude this client, or it is restricted to selected chats. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -676,7 +676,7 @@
             }
           },
           "403": {
-            "description": "Session key refused by IP or chat restrictions. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Session key refused by IP or chat restrictions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -762,7 +762,7 @@
             }
           },
           "403": {
-            "description": "Key lacks the OPERATOR role, is restricted to specific sessions, or set proxyUrl without the ADMIN role. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Key lacks the OPERATOR role, is restricted to specific sessions, set proxyUrl without the ADMIN role, or set proxyUrl or proxyType while blocked from sessions:proxy, or config while blocked from sessions:config. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -863,7 +863,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -925,7 +925,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -988,7 +988,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1080,7 +1080,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1161,7 +1161,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1243,7 +1243,7 @@
             }
           },
           "403": {
-            "description": "Key lacks the ADMIN role, or is restricted to specific sessions. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Key lacks the ADMIN role, or is restricted to specific sessions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1324,7 +1324,7 @@
             }
           },
           "403": {
-            "description": "Key lacks the ADMIN role, or is restricted to specific sessions. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Key lacks the ADMIN role, or is restricted to specific sessions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1396,7 +1396,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1498,7 +1498,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1615,7 +1615,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1717,7 +1717,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1809,7 +1809,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -1892,7 +1892,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2005,7 +2005,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2105,7 +2105,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2218,7 +2218,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2320,7 +2320,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2423,7 +2423,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2536,7 +2536,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2643,7 +2643,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2725,7 +2725,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2827,7 +2827,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -2929,7 +2929,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3031,7 +3031,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3133,7 +3133,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3236,7 +3236,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3338,7 +3338,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3400,7 +3400,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3472,7 +3472,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3535,7 +3535,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3596,7 +3596,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3685,7 +3685,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3747,7 +3747,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3818,7 +3818,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3901,7 +3901,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -3963,7 +3963,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4027,7 +4027,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4099,7 +4099,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4162,7 +4162,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4223,7 +4223,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4312,7 +4312,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4374,7 +4374,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4561,7 +4561,7 @@
             }
           },
           "403": {
-            "description": "The API key is restricted to selected chats and either sent no `chatId` or named a chat outside its allowlist. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The API key is restricted to selected chats and either sent no `chatId` or named a chat outside its allowlist. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4661,7 +4661,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4802,7 +4802,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -4933,7 +4933,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5083,7 +5083,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5234,7 +5234,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5385,7 +5385,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5537,7 +5537,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5678,7 +5678,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5818,7 +5818,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -5972,7 +5972,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6103,7 +6103,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6235,7 +6235,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6366,7 +6366,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6478,7 +6478,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6569,7 +6569,7 @@
             }
           },
           "403": {
-            "description": "The calling key is restricted with `allowedChats`. A batch row has no key owner, so the status cannot be checked against the key's allowlist and a chat-restricted key is refused; use the single-send routes instead. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The calling key is restricted with `allowedChats`. A batch row has no key owner, so the status cannot be checked against the key's allowlist and a chat-restricted key is refused; use the single-send routes instead. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6650,7 +6650,7 @@
             }
           },
           "403": {
-            "description": "The calling key is restricted with `allowedChats`. A batch row has no key owner, so the cancel cannot be checked against the key's allowlist and a chat-restricted key is refused. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The calling key is restricted with `allowedChats`. A batch row has no key owner, so the cancel cannot be checked against the key's allowlist and a chat-restricted key is refused. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6762,7 +6762,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6875,7 +6875,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -6995,7 +6995,7 @@
             }
           },
           "403": {
-            "description": "The message was received, not sent by this account (only its own messages carry receipts), or the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The message was received, not sent by this account (only its own messages carry receipts), or the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7106,7 +7106,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -7198,7 +7198,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -7300,7 +7300,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -7412,7 +7412,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the pin (in a group only admins may pin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The whatsapp-web.js engine refused the pin (in a group only admins may pin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7524,7 +7524,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the unpin (in a group only admins may unpin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The whatsapp-web.js engine refused the unpin (in a group only admins may unpin, or the chat is with a contact the account blocked). Also answered when WhatsApp Web reports the send as failed, which its sender says no more about, so a rate limit of the send reads the same. The Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7636,7 +7636,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -7738,7 +7738,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the edit. Both engines refuse a message the account did not send and one with no text or caption to edit (a location, sticker, poll, contact card or audio); whatsapp-web.js reads the refusal from the page. Past its own guards the Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the edit. Both engines refuse a message the account did not send and one with no text or caption to edit (a location, sticker, poll, contact card or audio); whatsapp-web.js reads the refusal from the page. Past its own guards the Baileys engine has no acceptance signal and answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7840,7 +7840,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -7942,7 +7942,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8015,7 +8015,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8076,7 +8076,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8165,7 +8165,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8237,7 +8237,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8368,7 +8368,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8410,7 +8410,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8455,7 +8455,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8497,7 +8497,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8540,7 +8540,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8608,7 +8608,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8669,7 +8669,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8731,7 +8731,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8803,7 +8803,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8896,7 +8896,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -8916,7 +8916,7 @@
             }
           },
           "413": {
-            "description": "Body refused before it was parsed. Above `BODY_SIZE_LIMIT` or half the in-flight body budget: raise the limit. With code IMPORT_TOO_LARGE: the body is within the limit, but this process has no memory to restore it. The body is decoded to one string and parsed whole, which takes about 2.2 bytes of heap per byte of a backup all in ASCII, so before the body is read one above the free heap divided by 2.5, or above 536870888 bytes, is refused. A body with any character outside ASCII decodes to two bytes a character, so once read it is refused above the free heap divided by 4. The message names both figures; nothing was written. A caller without an admin key that no session or chat restriction limits (the only kind the route accepts) is refused above 26214400 bytes whatever the memory, and is not told the figures. A body without Content-Length counts as BODY_SIZE_LIMIT long; when that is above the limit, the message says the length is needed.",
+            "description": "Body refused before it was parsed. Above `BODY_SIZE_LIMIT` or half the in-flight body budget: raise the limit. With code IMPORT_TOO_LARGE: the body is within the limit, but this process has no memory to restore it. The body is decoded to one string and parsed whole, which takes about 2.2 bytes of heap per byte of a backup all in ASCII, so before the body is read one above the free heap divided by 2.5, or above 536870888 bytes, is refused. A body with any character outside ASCII decodes to two bytes a character, so once read it is refused above the free heap divided by 4. The message names both figures; nothing was written. A caller without an admin key that no session or chat restriction or blocked capability limits (the only kind the route accepts) is refused above 26214400 bytes whatever the memory, and is not told the figures. A body without Content-Length counts as BODY_SIZE_LIMIT long; when that is above the limit, the message says the length is needed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8968,7 +8968,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9030,7 +9030,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9113,7 +9113,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9206,7 +9206,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9298,7 +9298,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9374,7 +9374,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9465,7 +9465,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9574,7 +9574,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9663,7 +9663,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9755,7 +9755,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9847,7 +9847,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -9938,7 +9938,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10029,7 +10029,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10110,7 +10110,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10199,7 +10199,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10291,7 +10291,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10402,7 +10402,7 @@
             }
           },
           "403": {
-            "description": "The API key is restricted to selected chats and this group is outside its allowlist. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The API key is restricted to selected chats and this group is outside its allowlist. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10504,7 +10504,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -10605,7 +10605,7 @@
             }
           },
           "403": {
-            "description": "The API key is restricted to selected chats and this group is outside its allowlist. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The API key is restricted to selected chats and this group is outside its allowlist. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10714,7 +10714,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the change (the account is not a group admin). Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the change (the account is not a group admin). Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10835,7 +10835,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10944,7 +10944,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11055,7 +11055,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11166,7 +11166,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11271,7 +11271,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11383,7 +11383,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11495,7 +11495,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11606,7 +11606,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11727,7 +11727,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11849,7 +11849,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the group lookup the label message depends on, for example because the account is no longer a member of the group. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the group lookup the label message depends on, for example because the account is no longer a member of the group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11960,7 +11960,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -12061,7 +12061,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -12160,7 +12160,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12279,7 +12279,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. A group with no picture is not refused: WhatsApp accepts the delete and the route answers 200. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the change: editing the group info takes an admin, or any member of a group whose info is not restricted to admins. A group with no picture is not refused: WhatsApp accepts the delete and the route answers 200. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12390,7 +12390,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the request — admin rights required for this group. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the request — admin rights required for this group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12501,7 +12501,7 @@
             }
           },
           "403": {
-            "description": "The engine refused the request — admin rights required for this group. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused the request — admin rights required for this group. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12613,7 +12613,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the name change. The Baileys engine has no acceptance signal and answers 200 for a rename WhatsApp declined. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The whatsapp-web.js engine refused the name change. The Baileys engine has no acceptance signal and answers 200 for a rename WhatsApp declined. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12705,7 +12705,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -12807,7 +12807,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the picture change. The Baileys engine has no acceptance signal and answers 200 for an upload WhatsApp declined. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The whatsapp-web.js engine refused the picture change. The Baileys engine has no acceptance signal and answers 200 for an upload WhatsApp declined. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12907,7 +12907,7 @@
             }
           },
           "403": {
-            "description": "The whatsapp-web.js engine refused the picture removal. The Baileys engine has no acceptance signal and answers 200 for a removal WhatsApp declined. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The whatsapp-web.js engine refused the picture removal. The Baileys engine has no acceptance signal and answers 200 for a removal WhatsApp declined. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13009,7 +13009,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp generated no link for this request. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp generated no link for this request. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13090,7 +13090,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13195,7 +13195,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13296,7 +13296,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13416,7 +13416,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13516,7 +13516,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13621,7 +13621,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13735,7 +13735,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13853,7 +13853,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -13973,7 +13973,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -14078,7 +14078,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -14179,7 +14179,7 @@
             }
           },
           "403": {
-            "description": "The engine refused — channel creation may be disabled for this account. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused — channel creation may be disabled for this account. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14270,7 +14270,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -14369,7 +14369,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14482,7 +14482,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -14594,7 +14594,7 @@
             }
           },
           "403": {
-            "description": "The engine refused — not found, or this account does not own it. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused — not found, or this account does not own it. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14706,7 +14706,7 @@
             }
           },
           "403": {
-            "description": "The engine refused. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14818,7 +14818,7 @@
             }
           },
           "403": {
-            "description": "The engine refused — not the owner, or the user is not an admin. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine refused — not the owner, or the user is not an admin. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14940,7 +14940,7 @@
             }
           },
           "403": {
-            "description": "The engine did not transfer the channel. On whatsapp-web.js this is the only outcome a failure can produce: the page swallows every error into a plain false, so the cause is not reported. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The engine did not transfer the channel. On whatsapp-web.js this is the only outcome a failure can produce: the page swallows every error into a plain false, so the cause is not reported. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15062,7 +15062,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the operation. The request was well formed — the refusal happened WhatsApp-side, most often because the account lacks the admin rights the operation requires. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15144,7 +15144,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15212,7 +15212,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15263,7 +15263,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15360,7 +15360,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15420,7 +15420,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15478,7 +15478,7 @@
             }
           },
           "403": {
-            "description": "Key lacks OPERATOR role; on whatsapp-web.js, the id is not one of the account's own statuses; on Baileys, the status was not posted by this session in the last 24 hours (it was posted from the phone or from another node, or before the session's engine was last created by a restart, a stop and start, or a reconnect the gateway runs itself), so its recipients are unknown and the revoke cannot be addressed to them. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Key lacks OPERATOR role; on whatsapp-web.js, the id is not one of the account's own statuses; on Baileys, the status was not posted by this session in the last 24 hours (it was posted from the phone or from another node, or before the session's engine was last created by a restart, a stop and start, or a reconnect the gateway runs itself), so its recipients are unknown and the revoke cannot be addressed to them. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15568,7 +15568,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15659,7 +15659,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15760,7 +15760,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15871,7 +15871,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -15982,7 +15982,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16074,7 +16074,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16146,7 +16146,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16238,7 +16238,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16309,7 +16309,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16432,7 +16432,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16531,7 +16531,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16642,7 +16642,7 @@
             }
           },
           "403": {
-            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "WhatsApp refused the catalog query. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16727,7 +16727,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16799,7 +16799,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16881,7 +16881,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16946,7 +16946,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -16997,7 +16997,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17066,7 +17066,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17147,7 +17147,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17218,7 +17218,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17309,7 +17309,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17380,7 +17380,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17469,7 +17469,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17560,7 +17560,7 @@
             }
           },
           "403": {
-            "description": "A session-restricted key may not replace the full active set — full activation replacement requires an unrestricted key. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "A session-restricted key may not replace the full active set — full activation replacement requires an unrestricted key. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17661,7 +17661,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -17742,7 +17742,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18282,7 +18282,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18372,7 +18372,7 @@
             }
           },
           "403": {
-            "description": "sessionScope is outside the key's allowedSessions. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "sessionScope is outside the key's allowedSessions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18443,7 +18443,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18501,7 +18501,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18587,7 +18587,7 @@
             }
           },
           "403": {
-            "description": "The new sessionScope is outside the key's allowedSessions. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "The new sessionScope is outside the key's allowedSessions. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18656,7 +18656,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18734,7 +18734,7 @@
             }
           },
           "403": {
-            "description": "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
             "content": {
               "application/json": {
                 "schema": {
@@ -18911,7 +18911,7 @@
             }
           },
           "403": {
-            "description": "Chat scope denied, or chat-restricted search hits a plugin provider without built-in fallback. Also returned when the API key's role, session or chat scope, or IP allow-list does not allow this operation.",
+            "description": "Chat scope denied, or chat-restricted search hits a plugin provider without built-in fallback. Also returned when the API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19910,7 +19910,7 @@
           },
           "proxyUrl": {
             "type": "string",
-            "description": "Optional per-session egress proxy URL (http/https/socks4/socks5; credentialed form \"http://user:pass@host\" allowed). Must be a REAL, REACHABLE proxy — an unreachable value silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. Setting it requires an ADMIN key (403 otherwise).",
+            "description": "Optional per-session egress proxy URL (http/https/socks4/socks5; credentialed form \"http://user:pass@host\" allowed). Must be a REAL, REACHABLE proxy — an unreachable value silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. Setting it requires an ADMIN key not blocked from sessions:proxy (403 otherwise).",
             "maxLength": 255
           },
           "proxyType": {

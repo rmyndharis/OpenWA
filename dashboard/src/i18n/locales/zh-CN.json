@@ -499,7 +499,8 @@
       "preparing": "正在准备 QR 码...",
       "showQr": "显示 QR",
       "loading": "正在加载...",
-      "scanToConnect": "扫描 QR 码以连接"
+      "scanToConnect": "扫描 QR 码以连接",
+      "refused": "QR 码不可用"
     },
     "details": {
       "title": "会话详情",
@@ -809,7 +810,8 @@
       "blockAll": "全部封禁",
       "clearAll": "全部清除",
       "inherited": "无法移除从当前 API 密钥继承的限制。",
-      "selfLocked": "正在使用的 API 密钥无法更改自身限制。"
+      "selfLocked": "正在使用的 API 密钥无法更改自身限制。",
+      "unknownStored": "此密钥已被封禁所有权限：其保存的列表包含此版本无法识别的名称（{{names}}）。保存对此列表的更改会将其替换为此处显示的权限；其他修改会保留原列表。"
     },
     "title": "API 密钥",
     "subtitle": "管理用于认证和访问控制的 API 密钥",

@@ -46,7 +46,28 @@ from disk is user-installed and sandboxed.
 - **Hook safety.** Hook handlers run in the worker and are dispatched with a **time budget**
   (`SANDBOX_HOOK_TIMEOUT_MS`, a hardcoded 5s). A slow or wedged handler is skipped (`continue: true`)
   once the budget runs out, so each sandboxed subscriber can delay the hook chain by at most 5 s per
-  event, never indefinitely.
+  event, never indefinitely, but for a chat clear's deletions (below). `message:persisted` and
+  `message:deleted`, which the gateway fires for every message it stores or removes, never hold it for their
+  handlers: the worker receives at most `SANDBOX_PACED_HOOK_LANES` (16) of them at a time, those of one
+  message in the order they were fired, each with its own budget, and their result neither stops nor changes
+  the chain. A turn ends when its handler returns, even after its budget ran out, or four times
+  `PLUGIN_CAP_TIMEOUT_MS` (120 s by default) after it was dispatched if it never does, so a slow handler delays
+  the ones after it rather than losing them. Up to `SANDBOX_MAX_QUEUED_HOOKS` (10,000) of each event wait per
+  plugin, the two counted apart, holding up to
+  `SANDBOX_MAX_QUEUED_HOOK_BYTES` (64 MiB) of serialized rows each, inline media included; one past either bound
+  is refused and recorded as a hook error, though a single larger row still goes when none of its kind is
+  waiting. A chat clear or delete hands its rows' `message:deleted` over one at a time, counted apart from the
+  other deletions under the same two bounds so it never takes their room, and waits for room past them instead,
+  holding the chain while the plugin's handlers keep returning, so a cleared chat's deletions reach every sandboxed
+  subscriber at the pace of the slowest one that keeps up. A deletion of a clear that has to wait for room is refused
+  once 5 s have passed since the latest of the first deletion of that clear to reach the plugin (for a plugin
+  enabled, restarted or activated for the session during the clear, the first one after that), the plugin's last
+  returned `message:persisted` or `message:deleted` handler, and the plugin taking up such work with none of it
+  running or waiting (a clear resuming after a pause), recorded the same way, and so is each later deletion of
+  that clear at once until a handler returns; a clear in another session never extends that time. So a plugin that
+  returns nothing within 5 s of the first deletion of a clear to reach it is skipped for the rest of that clear, or
+  until a handler returns: one whose every handler runs past the budget is skipped unless results of work it began
+  before the clear are still coming back, in which case it sets the pace.
   A plain text send may wait up to `SIMULATE_TYPING_MAX_MS` (5 s by default) for typing simulation before the engine send. Do not await sends inside hooks or webhook handlers; start the promise with a `.catch` handler and return promptly. Webhook dispatch remains bounded at 5 s inline, which is every dispatch without the queue, replays included; queued dispatch gets the typing cap plus 5 s, capped at 25 s (10 s by default).
 - **Resource & runaway containment.** Each worker has a heap cap (`maxOldGenerationSizeMb`, a hardcoded
   256 MB). An OOM terminates the worker, not the host. A wedged **lifecycle** call (load/unload) times out
@@ -169,7 +190,11 @@ Built-in plugins were unaffected and still run in-process.
 | ---------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `SANDBOX_MAX_OLD_GEN_MB` (worker `maxOldGenerationSizeMb`) | 256     | per-plugin V8-heap cap; a heap OOM kills the worker, not the host (native/Buffer memory is outside it, see the memory-kind boundary above) |
 | `SANDBOX_HOOK_TIMEOUT_MS`                                  | 5000 ms | budget before a sandboxed hook handler is skipped                                                                                          |
+| `SANDBOX_PACED_HOOK_LANES`                                 | 16      | `message:persisted` and `message:deleted` dispatches one plugin runs at once, half of `SANDBOX_MAX_INFLIGHT_CAPS`; per message in order    |
+| `SANDBOX_MAX_QUEUED_HOOKS`                                 | 10000   | waiting `message:persisted`, `message:deleted` or a purge's deletions per plugin, counted apart; past it one is refused (a purge waits)    |
+| `SANDBOX_MAX_QUEUED_HOOK_BYTES`                            | 64 MiB  | serialized bytes of each count's waiting dispatches (inline media included); one past it is refused unless none of its count waits         |
 
-Both are hardcoded constants (`SANDBOX_MAX_OLD_GEN_MB` in `plugin-loader.service.ts`, `SANDBOX_HOOK_TIMEOUT_MS`
-in `plugin-sandbox-bridge.ts`) — **neither is an environment variable**, so changing either requires a
-code change.
+All are hardcoded constants (`SANDBOX_MAX_OLD_GEN_MB` in `plugin-loader.service.ts`, `SANDBOX_HOOK_TIMEOUT_MS`
+in `plugin-sandbox-bridge.ts`, `SANDBOX_PACED_HOOK_LANES`, `SANDBOX_MAX_QUEUED_HOOKS` and
+`SANDBOX_MAX_QUEUED_HOOK_BYTES` in `sandbox/plugin-worker-host.ts`) — **none
+is an environment variable**, so changing one requires a code change.

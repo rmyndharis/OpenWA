@@ -2,15 +2,20 @@ import type { RecoveryLoss, RecoveryRecord } from '../../common/utils/recovery-q
 
 /** What a kept chat purge runs, through the session service: the purge itself, and the log of a loss. */
 export interface ChatPurgeSteps {
-  /** Remove the chat's rows stored up to the cutoff, as the live purge does; throws while the database refuses it. */
+  /**
+   * Remove the chat's rows stored up to the cutoff, as the live purge does: false while rows of the session the database
+   * refused are still to be inserted (it runs again after them), and throws while the database refuses it.
+   */
   purge(record: KeptChatPurge): Promise<boolean>;
   released(record: KeptChatPurge, reason?: RecoveryLoss): void;
 }
 
 /**
- * The removal of a cleared or deleted chat's stored rows the database refused, kept to run once it answers. Bounded by
- * its cutoff, so it removes nothing stored since; a later purge of the same chat replaces it, its cutoff the later.
- * Kept whatever its age, as a delete is: the messages the account cleared would otherwise stay in the API.
+ * The removal of a cleared or deleted chat's stored rows the database refused, kept to run once it answers, or kept
+ * after it ran while rows of its session the database refused are still to be inserted, to run again after them.
+ * Bounded by its cutoff, so it removes nothing that arrived since; a later purge of the same chat replaces it, its
+ * cutoff the later. Kept whatever its age, as a delete is: the messages the account cleared would otherwise stay in the
+ * API.
  */
 export class KeptChatPurge implements RecoveryRecord {
   readonly lane = 'purge' as const;

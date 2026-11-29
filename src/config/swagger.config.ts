@@ -167,7 +167,8 @@ const ERROR_RESPONSE: SchemaObject = {
 };
 
 /** The auth guard's 403, answered before any handler runs. */
-const AUTH_FORBIDDEN = "API key's role, session or chat scope, or IP allow-list does not allow this operation";
+const AUTH_FORBIDDEN =
+  "API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation";
 
 /**
  * Give every API-key operation its auth refusals, a 400 when it takes a body (the JSON parser and the

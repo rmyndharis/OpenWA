@@ -60,12 +60,13 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     private readonly repo: Repository<BaileysStoredMessage>,
   ) {}
 
-  put(sessionId: string, msg: WAMessage): Promise<void> {
+  /** Store a message; `createdAt` dates a copy written back later as when it was first written (now by default). */
+  put(sessionId: string, msg: WAMessage, createdAt = new Date()): Promise<void> {
     const waMessageId = msg.key?.id;
     if (!waMessageId) {
       return Promise.resolve();
     }
-    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg));
+    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg, createdAt));
   }
 
   /**
@@ -131,7 +132,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     return write;
   }
 
-  private async write(sessionId: string, waMessageId: string, msg: WAMessage): Promise<void> {
+  private async write(sessionId: string, waMessageId: string, msg: WAMessage, createdAt: Date): Promise<void> {
     const { BufferJSON } = await this.loadLib();
     const serializedMessage = JSON.stringify(msg, BufferJSON.replacer);
     // Idempotent: the same message arrives from the send return AND the messages.upsert echo.
@@ -141,10 +142,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     // string-compares '…:11' < '…:11.000' = TRUE, causing every same-second row to be over-evicted
     // and the store to be wiped to ~0.
     try {
-      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt: new Date() }, [
-        'sessionId',
-        'waMessageId',
-      ]);
+      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt }, ['sessionId', 'waMessageId']);
     } catch (err) {
       if (isMissingParentSessionError(err)) {
         // Orphaned adapter: the sessions row was deleted/recreated (reconnect churn) while this
@@ -241,17 +239,22 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
   }
 
   /**
-   * Whether a row read raw from the table (a backup) is one an unlinked account left, hidden until its kept clear lands.
-   * Its stamp is read as the ORM reads it for an entity, so it compares as the reads of this store do.
+   * Whether a row read raw from the table (a backup) is one an unlinked account left, by the clears kept when this is
+   * called: a backup asks as its snapshot is taken, so a clear that lands during the download, which deletes from the
+   * live table only, does not let through the rows the snapshot still holds. Its stamp is read as the ORM reads it for
+   * an entity, so it compares as the reads of this store do.
    */
-  hidesRaw(row: { sessionId?: unknown; createdAt?: unknown }): boolean {
-    const hidden = typeof row.sessionId === 'string' ? this.clearedUpTo.get(row.sessionId) : undefined;
-    if (!hidden) return false;
-    const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
-    const stamp: unknown = column
-      ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
-      : row.createdAt;
-    return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+  rawRowHider(): (row: { sessionId?: unknown; createdAt?: unknown }) => boolean {
+    const clearedUpTo = new Map(this.clearedUpTo);
+    return row => {
+      const hidden = typeof row.sessionId === 'string' ? clearedUpTo.get(row.sessionId) : undefined;
+      if (!hidden) return false;
+      const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
+      const stamp: unknown = column
+        ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
+        : row.createdAt;
+      return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+    };
   }
 
   // Up to when an unlinked account's rows read as absent, by session, until clearSession deletes them.

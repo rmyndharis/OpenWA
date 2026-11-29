@@ -56,9 +56,9 @@ export async function awaitNoOpenTransaction(
 }
 
 /**
- * The readiness probe's `SELECT 1`, which goes past a restore's hold (holdSharedConnection). It reads no table, so a
- * restore's write lock on another connection never makes it wait, and a held probe would report a single-node gateway
- * down, with nothing to fail over to, for the whole restore.
+ * The `SELECT 1` of the readiness and infrastructure status probes, which goes past a restore's hold
+ * (holdSharedConnection). It reads no table, so a restore's write lock on another connection never makes it wait, and a
+ * held probe would report a single-node gateway down, with nothing to fail over to, for the whole restore.
  */
 export function selectOne(dataSource: DataSource): Promise<unknown> {
   const gate = gates.get(dataSource);

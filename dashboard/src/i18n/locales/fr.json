@@ -504,7 +504,8 @@
       "preparing": "Préparation du code QR...",
       "showQr": "Afficher le QR",
       "loading": "Chargement...",
-      "scanToConnect": "Scannez le code QR pour vous connecter"
+      "scanToConnect": "Scannez le code QR pour vous connecter",
+      "refused": "Code QR indisponible"
     },
     "details": {
       "title": "Détails de la session",
@@ -815,7 +816,8 @@
       "blockAll": "Tout bloquer",
       "clearAll": "Tout effacer",
       "inherited": "Les restrictions héritées de votre clé API actuelle ne peuvent pas être supprimées.",
-      "selfLocked": "La clé API utilisée ne peut pas modifier ses propres restrictions."
+      "selfLocked": "La clé API utilisée ne peut pas modifier ses propres restrictions.",
+      "unknownStored": "Cette clé est bloquée pour tout : sa liste enregistrée contient des noms que cette version ne connaît pas ({{names}}). Enregistrer une modification de cette liste la remplace par les capacités affichées ici ; les autres modifications la conservent telle qu'enregistrée."
     },
     "title": "Clés API",
     "subtitle": "Gérez les clés API pour l'authentification et le contrôle d'accès",

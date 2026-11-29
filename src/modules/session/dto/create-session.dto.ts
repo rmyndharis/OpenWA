@@ -57,7 +57,7 @@ export class CreateSessionDto {
       'silently blocks the WhatsApp WebSocket (no QR is ever delivered). On whatsapp-web.js the session ' +
       'start then times out (~30s → 504 Gateway Timeout); on Baileys the start succeeds and the session ' +
       'keeps retrying the connection. Leave unset unless your network cannot reach WhatsApp directly. ' +
-      'Setting it requires an ADMIN key (403 otherwise).',
+      'Setting it requires an ADMIN key not blocked from sessions:proxy (403 otherwise).',
     maxLength: 255,
   })
   @IsOptional()

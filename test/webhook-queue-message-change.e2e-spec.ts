@@ -251,9 +251,11 @@ describeQueueOn('A queued message delivery after its message changed (e2e)', () 
 
       expect(received.slice(1)).toEqual(expected[change]);
       // The delivery ended, withdrawn or sent: no copy is left behind for it.
-      expect(app.get(WebhookOutboxService).unwrittenCopy(webhookId, `msg_${sessionId}_${id}_${webhookId}`)).toBe(
-        undefined,
-      );
+      expect(
+        app
+          .get(WebhookOutboxService)
+          .unwrittenCopy(webhookId, `msg_${sessionId}_${id}_${webhookId}`, 'message.received'),
+      ).toBe(undefined);
     },
     60000,
   );
@@ -378,7 +380,9 @@ describeQueueOn('A queued message delivery after its message changed (e2e)', () 
   // The node that queued the job keeps its copy in memory; a worker of another node has none, and no outbox row to read.
   describe('a queued delivery whose outbox row could not be written, run by a worker with no copy of it', () => {
     const elsewhere = (sessionId: string, id: string, webhookId: string): void =>
-      app.get(WebhookOutboxService).forgetUnwritten(webhookId, `msg_${sessionId}_${id}_${webhookId}`);
+      app
+        .get(WebhookOutboxService)
+        .forgetUnwritten(webhookId, `msg_${sessionId}_${id}_${webhookId}`, 'message.received');
 
     it.each([
       ['an engine revoke', []],

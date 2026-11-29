@@ -1,6 +1,5 @@
 import type { ApiKey } from './entities/api-key.entity';
 import { normalizeChatAllowList } from '../../common/security/chat-scope';
-import { normalizeDeniedCapabilities } from './api-key-permissions';
 
 /**
  * Collapse an `allowedSessions` list to the two shapes the enforcement sites actually distinguish.
@@ -48,6 +47,8 @@ export type ApiKeyAuthorization = Pick<
  * Membership, not order: both allowlists are enforced with `.includes()`, so a reorder authorizes
  * exactly the same and is sorted away here. `''`, `[]` and NULL all mean "unscoped" at every
  * enforcement site and normalize to the same value, so a legacy row does not read as a change.
+ * The blocked capabilities are taken as stored, not as the known names among them: a name this
+ * release does not know blocks every capability, so a list that gains one authorizes differently.
  */
 export function apiKeyAuthorizationFingerprint(key: ApiKeyAuthorization): string {
   const scope = (list: string[] | null | undefined): string[] | null => {
@@ -59,7 +60,7 @@ export function apiKeyAuthorizationFingerprint(key: ApiKeyAuthorization): string
     scope(key.allowedIps),
     scope(key.allowedSessions),
     scope(normalizeChatAllowList(key.allowedChats)),
-    scope(normalizeDeniedCapabilities(key.deniedPermissions)),
+    scope(key.deniedPermissions),
     apiKeyExpiryTime(key.expiresAt),
   ]);
 }

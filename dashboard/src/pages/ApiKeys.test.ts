@@ -33,11 +33,14 @@ let updateBodies: Record<string, unknown>[] = [];
 let updateStatus = 200;
 let updateGate: Promise<void> | undefined;
 const updatePaths: string[] = [];
+// Every path the page asked for, in order.
+const requested: string[] = [];
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
+    requested.push(path);
     if (path === '/api/sessions') return Promise.resolve(jsonResponse([]));
     if (init?.method === 'POST' && path === '/api/auth/api-keys') {
       createBody = JSON.parse(String(init.body));
@@ -93,6 +96,7 @@ afterEach(() => {
   updateStatus = 200;
   updateGate = undefined;
   updatePaths.length = 0;
+  requested.length = 0;
   window.sessionStorage.removeItem('openwa_api_key_id');
 });
 
@@ -530,12 +534,52 @@ test('saving an untouched key sends nothing, even with an expiry and lists set',
   assert.deepEqual(updateBodies, []);
 });
 
-test('saving a key with a stored capability name the picker does not list sends the listed ones', async () => {
-  const { fireEvent, waitFor } = rtl;
+// The gateway blocks a key from everything while its stored list holds a name this release does not know. Only a change
+// to the picker replaces that list (with the names it shows); any other edit leaves it, and the block, as stored.
+test('a key whose stored list holds an unknown name keeps it through an edit that leaves the picker alone', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  for (const deniedPermissions of [['messages:read', 'messages:future'], ['messages:future']]) {
+    const save = await openEdit({ ...billingBot, deniedPermissions });
+    fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), { target: { value: '10.0.0.1' } });
+    fireEvent.click(save);
+    await waitFor(() => assert.equal(updateBodies.length, 1));
+    assert.deepEqual(updateBodies[0], { allowedIps: ['10.0.0.1'] }, `stored ${deniedPermissions.join(', ')}`);
+    rtl.cleanup();
+    queryClient?.clear();
+    updateBodies = [];
+  }
+});
+
+test('the edit dialog names the stored names this release does not know, and only for such a key', async () => {
+  const { screen } = rtl;
+  await openEdit({ ...billingBot, deniedPermissions: ['messages:read', 'messages:future'] });
+  const note = screen.getByText(/messages:future/, { selector: '[role="note"]' });
+  assert.match(note.textContent ?? '', /blocked from everything/);
+  rtl.cleanup();
+  queryClient?.clear();
+
+  await openEdit({ ...billingBot, deniedPermissions: ['messages:read'] });
+  assert.equal(screen.queryByText(/blocked from everything/) === null, true, 'a known list was called unknown');
+});
+
+test('a change to the picker replaces a stored list holding an unknown name with the names it shows', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
   const save = await openEdit({ ...billingBot, deniedPermissions: ['messages:read', 'messages:future'] });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'messages:send' }));
   fireEvent.click(save);
   await waitFor(() => assert.equal(updateBodies.length, 1));
-  assert.deepEqual(updateBodies[0], { deniedPermissions: ['messages:read'] });
+  assert.deepEqual(updateBodies[0], { deniedPermissions: ['messages:read', 'messages:send'] });
+});
+
+test('a key whose stored names are all unknown is cleared by a change to the picker', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, deniedPermissions: ['messages:future'] });
+  const box = screen.getByRole('checkbox', { name: 'messages:send' });
+  fireEvent.click(box);
+  fireEvent.click(box);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { deniedPermissions: [] });
 });
 
 test('an edit sends only what changed', async () => {
@@ -985,4 +1029,19 @@ test('a refused delayed key update keeps the draft available for retry and cance
   assert.deepEqual(updateBodies, [{ role: 'viewer' }]);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   assert.equal(screen.queryByRole('dialog') === null, true);
+});
+
+// The session picker of the key forms reads GET /sessions, which a key blocking sessions:read is refused.
+test('an admin blocked from sessions:read is not sent the session list', async () => {
+  // The same admin blocking something else reads it.
+  renderApiKeys(['messages:send']);
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(requested.includes('/api/sessions'), 'the session list was not requested');
+  rtl.cleanup();
+  requested.length = 0;
+
+  renderApiKeys(['sessions:read']);
+  // The session read starts in the same commit as the key list's, which the row has waited for.
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });

@@ -499,7 +499,8 @@
       "preparing": "QR 코드를 준비하는 중...",
       "showQr": "QR 표시",
       "loading": "로딩 중...",
-      "scanToConnect": "QR 코드를 스캔해 연결하세요"
+      "scanToConnect": "QR 코드를 스캔해 연결하세요",
+      "refused": "QR 코드를 사용할 수 없음"
     },
     "details": {
       "title": "세션 상세 정보",
@@ -809,7 +810,8 @@
       "blockAll": "모두 차단",
       "clearAll": "모두 지우기",
       "inherited": "현재 API 키에서 상속된 제한은 제거할 수 없습니다.",
-      "selfLocked": "사용 중인 API 키는 자체 제한을 변경할 수 없습니다."
+      "selfLocked": "사용 중인 API 키는 자체 제한을 변경할 수 없습니다.",
+      "unknownStored": "이 키는 모든 권한이 차단되어 있습니다. 저장된 목록에 이 릴리스가 모르는 이름({{names}})이 있기 때문입니다. 이 목록을 변경해 저장하면 여기에 표시된 권한으로 바뀌고, 다른 변경은 저장된 목록을 그대로 둡니다."
     },
     "title": "API 키",
     "subtitle": "인증 및 접근 제어를 위한 API 키를 관리하세요",

@@ -106,7 +106,11 @@ function installFetchStub(): void {
     if (new URL(url, 'http://localhost').searchParams.get('severity') === 'warn') {
       return Promise.resolve(jsonResponse({ data: [], total: 0 }));
     }
-    const reply = jsonResponse({ data: LOGS, total: listTotal ?? LOGS.length });
+    // An offset past the last row answers an empty page with the current total, as the gateway's audit list does.
+    const reply =
+      listTotal !== null && offset >= listTotal
+        ? jsonResponse({ data: [], total: listTotal })
+        : jsonResponse({ data: LOGS, total: listTotal ?? LOGS.length });
     return firstPageGate && offset === 0 ? firstPageGate.then(() => reply) : Promise.resolve(reply);
   }) as typeof fetch;
 }
@@ -147,8 +151,12 @@ before(async () => {
 
 afterEach(() => rtl.cleanup());
 
+// The client of the page last rendered, for a test that refetches what it shows.
+let logsClient: QueryClient | undefined;
+
 function renderLogs(gcTime?: number): HTMLElement {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime } } });
+  logsClient = client;
   return rtl.render(
     createElement(QueryClientProvider, { client }, createElement(ToastProvider, null, createElement(Logs))),
   ).container;
@@ -387,6 +395,29 @@ test('the pager marks the current page for assistive technology', async () => {
     fireEvent.click(screen.getByRole('button', { name: '3' }));
     await waitFor(() => assert.deepEqual(current(), [null, null, 'page']));
     await screen.findByText('infra.restart');
+  } finally {
+    listTotal = null;
+  }
+});
+
+// The daily audit prune deletes the oldest rows, the ones on the last pages, so the next read of a later page can find
+// the table ending before it.
+test('a page past the end once old rows were pruned moves to the new last page', async () => {
+  const { screen, fireEvent, waitFor, act } = rtl;
+  listTotal = 100;
+  const current = (name: string) => screen.getByRole('button', { name }).getAttribute('aria-current');
+  try {
+    renderLogs();
+    await screen.findByText('infra.restart');
+    fireEvent.click(screen.getByRole('button', { name: '5' }));
+    await waitFor(() => assert.equal(current('5'), 'page'));
+    await screen.findByText('infra.restart');
+
+    listTotal = 60;
+    await act(() => logsClient!.invalidateQueries({ queryKey: ['logs'] }));
+    await waitFor(() => assert.equal(current('3'), 'page'));
+    await screen.findByText('infra.restart');
+    assert.equal(screen.queryByText('No logs found') === null, true, 'the page said there are no logs');
   } finally {
     listTotal = null;
   }

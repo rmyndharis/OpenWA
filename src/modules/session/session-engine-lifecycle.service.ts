@@ -320,6 +320,13 @@ export class SessionEngineLifecycle {
   // a row that is still this node's or has no owner.
   private readonly operatorTeardowns = new Map<string, IWhatsAppEngine>();
 
+  // The engines this node retired, while it owned their session, by a stop, a force-kill, a shutdown, a terminal failure
+  // (an engine error, a reconnect with no attempt left) or a reconnect that replaced them, by session and held weakly.
+  // Their account stays linked, so a store write one of them hands on once the database refused it is still the
+  // session's (see SessionEngineWiringHost.keepsRetired). Dropped when the session is deleted, when its claim is lost to
+  // a peer, and when an engine of it clears an unlink.
+  private readonly keepingRetired = new Map<string, WeakSet<IWhatsAppEngine>>();
+
   // The ONE-SHOT budget for an automatic stuck-auth credential reset, hoisted out of the adapter
   // instance and keyed by session id. recoverFromStuckAuth() (a generation that authenticated but
   // never reached readiness) claims this synchronously before it wipes LocalAuth; a claim returns true
@@ -436,6 +443,10 @@ export class SessionEngineLifecycle {
       isLiveEngine: (id, engine) => this.isLiveEngine(id, engine),
       isOperatorTeardown: (id, engine) => this.operatorTeardowns.get(id) === engine,
       ownsSession: id => this.ownsSession(id),
+      keepsRetired: (id, engine) => this.keepingRetired.get(id)?.has(engine) === true,
+      forgetRetired: id => {
+        this.keepingRetired.delete(id);
+      },
       hasOwnership: () => Boolean(this.ownership),
       confirmRowOwnership: id => this.confirmRowOwnership(id),
       handleEngineReady: (id, engine, phone, pushName) => this.handleEngineReady(id, engine, phone, pushName),
@@ -449,7 +460,12 @@ export class SessionEngineLifecycle {
       cancelReconnect: id => this.cancelReconnect(id),
       endReadyStretch: id => this.endReadyStretch(id),
       parkReconnectInitFailure: (id, run, reason) => this.parkReconnectInitFailure(id, run, reason),
-      evictAndForceDestroy: (id, engine) => this.evictAndForceDestroy(id, engine),
+      // An engine failure (a replaced connection, a 403 close) leaves the account linked; one that cleared the account's
+      // stores first keeps nothing all the same (see keeps in SessionEngineEventWiring).
+      evictAndForceDestroy: (id, engine) => {
+        this.retireKeeping(id, engine);
+        this.evictAndForceDestroy(id, engine);
+      },
       trackPendingCredentialTeardown: (sessionName, raw) => this.trackPendingCredentialTeardown(sessionName, raw),
       reportRestrictionLifted: (id, lifted) => this.reportRestrictionLifted(id, lifted),
       claimStuckAuthRecovery: (id, engine) => {
@@ -508,7 +524,9 @@ export class SessionEngineLifecycle {
         this.bindingEpochs.delete(id);
         this.phoneWrites.forget(id);
         this.rows.forget(id);
+        this.keepingRetired.delete(id);
       },
+      retireKeeping: (id, engine) => this.retireKeeping(id, engine),
       forgetClaim: (id, ownsClaim) => this.ownership?.forget(id, ownsClaim),
       readAfterPhoneWrites: (id, read) => this.phoneWrites.readSettled(id, read),
       writePhone: (id, write) => this.phoneWrites.run(id, write),
@@ -609,9 +627,21 @@ export class SessionEngineLifecycle {
     }
   }
 
-  /** Delegate: SessionEngineControls.stopOrphanEngines. */
+  /**
+   * Delegate: SessionEngineControls.stopOrphanEngines. Its sessions were lost to a peer or are being replaced by an
+   * import: no engine retired before keeps for them any more (see keepingRetired).
+   */
   stopOrphanEngines(sessionIds: string[]): Promise<{ stopped: string[]; notRunning: string[]; failed: string[] }> {
+    for (const id of sessionIds) this.keepingRetired.delete(id);
     return this.controls.stopOrphanEngines(sessionIds);
+  }
+
+  /** Note `engine` in keepingRetired as it retires, while it is still the live one and this node owns its session. */
+  private retireKeeping(id: string, engine: IWhatsAppEngine): void {
+    if (!this.isLiveEngine(id, engine) || !this.ownsSession(id)) return;
+    let retired = this.keepingRetired.get(id);
+    if (!retired) this.keepingRetired.set(id, (retired = new WeakSet()));
+    retired.add(engine);
   }
 
   // --- Fence delegates (SessionLifecycleFences) ------------------------------------------------
@@ -807,8 +837,8 @@ export class SessionEngineLifecycle {
 
   /**
    * Confirms against the database that this node still holds a live claim on `id` before firing
-   * external notifications on callbacks that do not issue their own fenced row UPDATE.
-   * Fails closed on DB errors so an isolated stale node does not spray duplicate events.
+   * external notifications on callbacks that do not issue their own fenced row UPDATE. A read that
+   * fails proves nothing about the owner, as a failed write does not: this node's own claim answers.
    */
   private async confirmRowOwnership(id: string): Promise<boolean> {
     if (!this.ownsSession(id)) return false;
@@ -823,7 +853,7 @@ export class SessionEngineLifecycle {
         sessionId: id,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return this.ownsSession(id);
     }
   }
 
@@ -1095,8 +1125,9 @@ export class SessionEngineLifecycle {
     // the link opens, are dropped instead of stored and dispatched under this session. A start() racing
     // the logout still waits for it: the logout registers its credential fence in this same tick.
     this.engines.deleteIfLive(id, engine);
-    // logout() wipes the wrong account's credentials and removes this device from that account.
-    await this.teardownEngineSafely(id, engine, e => e.logout(), 'logout', sessionName);
+    // logout() wipes the wrong account's credentials and removes this device from that account. As a refused link: the
+    // session's stores and what it keeps are the bound account's, and stay.
+    await this.teardownEngineSafely(id, engine, e => e.logout({ refusedLink: true }), 'logout', sessionName);
     // Re-fence after the await, as handleEngineDisconnected does: a concurrent start() may have
     // registered an engine while logout ran. If so it must not get FAILED written over it.
     if (this.engines.has(id)) return;
@@ -1811,6 +1842,8 @@ export class SessionEngineLifecycle {
       // scheduling a reconnect), so guard on its presence: evictAndForceDestroy takes a non-null engine.
       const deadEngine = this.engines.get(id);
       if (deadEngine) {
+        // Its account stays linked, as after onError's terminal eviction.
+        this.retireKeeping(id, deadEngine);
         this.evictAndForceDestroy(id, deadEngine);
       }
       // Terminal: drop the reconnect state too. Nothing fires again for this episode, and a stale
@@ -1946,6 +1979,7 @@ export class SessionEngineLifecycle {
           // same tick. destroyWithEscalation escalates to a SIGKILL so the replacement browser can't
           // collide with the orphan (#1081); each step is bounded, so it can't wedge a second time.
           await this.fences.destroyWithEscalation(id, oldEngine);
+          this.retireKeeping(id, oldEngine);
           this.engines.deleteIfLive(id, oldEngine);
           // A failed read of the old engine's report during that teardown armed a retry for it. The attempt that
           // links the next engine ends it: a start since then owns a state of its own, and a later attempt

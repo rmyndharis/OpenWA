@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { RecoveryJournal } from './recovery-journal';
@@ -99,7 +99,7 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['retry a']);
   });
 
-  it('backs off while the database fails, probes one record a pass, and drains every record once it answers', async () => {
+  it('backs off while the database fails, ends each pass at the record it refuses, and drains every record once it answers', async () => {
     const queue = new RecoveryQueue(options());
     let available = false;
     const flaky = (name: string) => () => {
@@ -122,6 +122,116 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['retry a', 'retry a', 'retry a', 'retry a', 'retry a', 'retry b']);
     expect(queue.size).toBe(0);
   });
+
+  it('goes on past a record that waits while the database fails, so one waiting first holds nothing back', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    let waiting = true;
+    const flaky = (name: string) => () => {
+      log.push(`retry ${name}`);
+      return available ? Promise.resolve(true) : Promise.reject(down());
+    };
+    // A copy that waits for its row, say: it settles nothing and asks the database nothing.
+    const first = () => (log.push('retry first'), Promise.resolve(!waiting));
+    queue.park('first', record('first', 'receive', { retry: first }));
+    queue.park('a', record('a', 'change', { retry: flaky('a') }));
+    queue.park('b', record('b', 'change', { retry: flaky('b') }));
+
+    await queue.flush();
+    expect(log).toEqual(['retry first', 'retry a']);
+    // While failing, the pass still ends at the first record the database refuses.
+    log.length = 0;
+    await queue.flush();
+    expect(log).toEqual(['retry first', 'retry a']);
+    available = true;
+    log.length = 0;
+    await queue.flush();
+
+    expect(log).toEqual(['retry first', 'retry a', 'retry first', 'retry b']);
+    expect(queue.size).toBe(1);
+    waiting = false;
+    await queue.flush();
+    expect(queue.size).toBe(0);
+  });
+
+  it('lands a change kept in a later lane past the copy that waits for it while failing, then the copy, in one pass', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    const answer = (): Promise<boolean> => (available ? Promise.resolve(true) : Promise.reject(down()));
+    // The copy of a message waits while a change of the message is kept, as the projector's copy step does.
+    const copy = () => (log.push('retry copy'), queue.get('change', 'm1') ? Promise.resolve(false) : answer());
+    queue.park('copy', record('copy', 'receive', { retry: copy }));
+    queue.park('m1', record('m1', 'change', { retry: () => (log.push('retry m1'), answer()) }));
+
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(log).toEqual(['retry copy', 'retry m1']);
+    available = true;
+    log.length = 0;
+    await jest.advanceTimersByTimeAsync(2000);
+
+    expect(log).toEqual(['retry copy', 'retry m1', 'retry copy']);
+    expect(queue.size).toBe(0);
+  });
+
+  it('ends a pass while failing at the first database failure, though a record behind it would settle', async () => {
+    const queue = new RecoveryQueue(options());
+    let available = false;
+    queue.park(
+      'down',
+      record('down', 'receive', {
+        retry: () => (log.push('retry down'), available ? Promise.resolve(true) : Promise.reject(down())),
+      }),
+    );
+    queue.park('ready', record('ready', 'change'));
+
+    await jest.advanceTimersByTimeAsync(1000);
+    await jest.advanceTimersByTimeAsync(2000);
+    await jest.advanceTimersByTimeAsync(4000);
+    expect(log).toEqual(['retry down', 'retry down', 'retry down']);
+    available = true;
+    await jest.advanceTimersByTimeAsync(8000);
+
+    expect(log).toEqual(['retry down', 'retry down', 'retry down', 'retry down', 'retry ready']);
+  });
+
+  it.each([
+    ['the database answering', true, ['retry copy', 'retry row'], ['retry copy']],
+    [
+      'after a pass the database refused',
+      false,
+      ['retry copy', 'retry row'],
+      ['retry copy', 'retry row', 'retry copy'],
+    ],
+  ])(
+    'writes a record that waits for one kept behind it in its lane once that one lands, %s',
+    async (_label, answering, first, next) => {
+      const queue = new RecoveryQueue(options());
+      let available = answering;
+      // A copy kept before its row waits for the row, which sits behind it in the same lane.
+      queue.park(
+        'copy',
+        record('copy', 'receive', {
+          retry: () => (log.push('retry copy'), Promise.resolve(!queue.get('receive', 'row'))),
+        }),
+      );
+      queue.park(
+        'row',
+        record('row', 'receive', {
+          retry: () => (log.push('retry row'), available ? Promise.resolve(true) : Promise.reject(down())),
+        }),
+      );
+
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(log).toEqual(first);
+      available = true;
+      log.length = 0;
+      // The next pass comes after the first delay, or twice it after a refused one.
+      await jest.advanceTimersByTimeAsync(answering ? 1000 : 2000);
+
+      expect(log).toEqual(next);
+      expect(queue.size).toBe(0);
+    },
+  );
 
   it('counts an error of its own against one record, which is given up on after three, and settles the others', async () => {
     const queue = new RecoveryQueue(options());
@@ -416,6 +526,17 @@ describe('RecoveryQueue', () => {
     ['SQLite busy', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' }), true],
     ['a disk I/O error', Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR_WRITE' }), true],
     ['a full disk', { driverError: { code: 'SQLITE_FULL' } }, true],
+    // The code decides: none of these carries a message the connection test would match.
+    ['a read-only PostgreSQL', { driverError: { code: '25006' } }, true],
+    ['a full PostgreSQL disk', { driverError: { code: '53100' } }, true],
+    ['PostgreSQL out of memory', { driverError: { code: '53200' } }, true],
+    ['a PostgreSQL I/O error', { driverError: { code: '58030' } }, true],
+    ...['08000', '08001', '08003', '08004', '08006'].map((code): [string, unknown, boolean] => [
+      `a PostgreSQL connection exception ${code}`,
+      { driverError: { code } },
+      true,
+    ]),
+    ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
     ['nothing', null, false],
   ])('reads %s as the database being away: %s', (_label, error, expected) => {
@@ -631,6 +752,88 @@ describe('RecoveryQueue with a journal', () => {
         .take('change')
         .map(([key]) => key),
     ).toEqual(['a', 'late']);
+  });
+
+  /** Runs `rewrite` with a growing count until the journal file is written again with only what is kept. */
+  const compactedBy = (rewrite: (i: number) => void): void => {
+    let size = statSync(journal.path).size;
+    for (let i = 0; i < 100; i++) {
+      rewrite(i);
+      const now = statSync(journal.path).size;
+      if (now < size) return;
+      size = now;
+    }
+    throw new Error('the journal file was never written again');
+  };
+  /** 60 kB that differ for each `i`. */
+  const large = (i: number): string => String(i).padStart(6, '0').repeat(10_000);
+
+  it('keeps what the shutdown pass left for the next start through a later compaction of the file', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('change', codec('change'));
+    queue.register('dispatch', codec('dispatch'));
+    queue.park('a', kept('a', 'change', { retry: () => Promise.reject(down()) }));
+    await queue.drain(1000, ['change']);
+    // Teardown goes on: an event of a lane still running is kept and rewritten until the file is written again.
+    const event = kept('event', 'dispatch', { retry: () => Promise.reject(down()) });
+    queue.park('event', event);
+    compactedBy(i => {
+      event.held = large(i);
+      queue.remeasure('dispatch', 'event');
+    });
+
+    expect(
+      restart()
+        .take('change')
+        .map(([key]) => key),
+    ).toEqual(['a']);
+  });
+
+  it('keeps what is kept in a lane after its shutdown pass through a compaction, one its own write starts included', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('change', codec('change'));
+    await queue.drain(1000, ['change']);
+    queue.park('late', kept('late'));
+    // More of the lane is kept after its pass, each write appending to the file, until one of them compacts it.
+    const churn = kept('churn');
+    let last = '';
+    compactedBy(i => {
+      churn.held = last = large(i);
+      queue.park('churn', churn);
+    });
+
+    const restored = new Map(restart().take('change'));
+    expect([...restored.keys()]).toEqual(['late', 'churn']);
+    expect((restored.get('churn') as { held: string }).held).toBe(last);
+  });
+
+  it('tries nothing a shutdown pass left, nor gives it up for a bound or the age cap of the lanes still running', async () => {
+    const queue = new RecoveryQueue(options({ maxBytes: 3 }));
+    queue.register('change', codec('change'));
+    queue.register('dispatch', codec('dispatch'));
+    const a = kept('a', 'change', { retry: () => (log.push('retry a'), Promise.reject(down())) });
+    queue.park('a', a);
+    await queue.drain(1000, ['change']);
+    // More of the lane is kept after its pass than its count cap allows.
+    for (const name of ['b', 'c', 'd']) queue.park(name, kept(name));
+    // Events kept during teardown fill the byte budget the lanes share: none is given up for what the pass left.
+    for (const name of ['e1', 'e2', 'e3']) {
+      queue.park(name, kept(name, 'dispatch', { retry: () => Promise.resolve(false) }));
+    }
+    await queue.flush();
+    // What the pass left changes, and is measured again, with its lane over the count cap and the budget spent.
+    a.held = 'a changed';
+    queue.remeasure('change', 'a');
+    // A second shutdown pass of the lane tries nothing again.
+    await queue.drain(1000, ['change']);
+    expect(log).toEqual(['retry a']);
+    // Long past the age cap, a pass gives up the events, and keeps what the shutdown pass left.
+    now += 120_000;
+    await queue.flush();
+
+    expect(log).toEqual(['retry a', 'lost e1 age', 'lost e2 age', 'lost e3 age']);
+    expect(['a', 'b', 'c', 'd'].map(key => journal.has('change', key))).toEqual([true, true, true, true]);
+    expect(new Map(restart().take('change')).get('a')).toEqual({ name: 'a', held: 'a changed', since: a.since });
   });
 
   it('loses what is kept after the shutdown pass when the journal cannot take it', async () => {

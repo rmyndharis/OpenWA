@@ -293,6 +293,17 @@ class StoreUnreadable extends Error {
   }
 }
 
+/**
+ * A kept message being handed back (see BaileysEvents.redeliverInbound): `unread`, the store failure that kept it from
+ * being read again; `announced`, set as what it carries (a vote, an RSVP, an edit, a reaction) goes out; `held`, set
+ * when that would have to wait for the message it changes, still being processed (see announceWhenHandedOn).
+ */
+interface Redelivery {
+  unread?: unknown;
+  announced?: boolean;
+  held?: boolean;
+}
+
 export interface BaileysEventsHost {
   /** Live socket handle for media re-upload requests (inbound media download). */
   getSocket(): WASocket;
@@ -349,6 +360,14 @@ export interface BaileysEventsHost {
   isChangeKept?(targetId: string): boolean;
   /** Whether the session keeps the copy of `messageId` the store refused, to write it once it answers. */
   isStoredCopyKept?(messageId: string): boolean;
+  /**
+   * How many times the account was unlinked and its stored state cleared. A write the store refused, or a read it could
+   * not answer, is kept only while this has not moved since it began: a stop, a replaced connection or a destroy leave
+   * the account linked, an unlink does not.
+   */
+  accountClears?(): number;
+  /** Whether the engine is READY now: a handed-back change goes out only then (see announceWhenHandedOn). */
+  isReady?(): boolean;
   /**
    * Keep a change of the stored copy of `messageId` the store refused (`changeId` names the message that made it), for
    * the session to hand back once the store answers (see BaileysEvents.restoreStoredChange); undefined without one.
@@ -495,6 +514,14 @@ export class BaileysEvents {
   private readonly deletedForEveryone = new Set<string>();
 
   /**
+   * What became of the answer the library decrypted for an RSVP, by the RSVP's id, until its own message arrives: held
+   * while its event had a change kept (not announced from the update; the message is kept when it arrives, to be read
+   * after the kept change, see keptBehind, even once that change left), or announced (the message is not kept, even
+   * behind a change kept since, or the answer would go out twice). Bounded as deletedForEveryone is.
+   */
+  private readonly decryptedResponses = new Map<string, 'held' | 'announced'>();
+
+  /**
    * The latest edit of a message still being processed, by id, with the key it was sent under. The
    * edit is announced first and finds no row or preview to change, and a repeat delivery can be stored
    * after the edit was applied, so the original is stored and announced with this text instead, and
@@ -567,10 +594,12 @@ export class BaileysEvents {
   private static readonly OUTCOME_HOLD_MS = 5 * 60_000;
 
   /**
-   * Bumped by fenceStoredWrites when the account is unlinked. A message stores its copy only while the
-   * generation it arrived under is current: one still processing when the store is wiped (a media
-   * download outlives the socket, and the limiter queue is unbounded) must not recreate a row of the
-   * unlinked account afterwards.
+   * Bumped by fenceStoredWrites at every teardown: a stop, a destroy, a terminal close and an unlink. A
+   * message stores its copy only while the generation it arrived under is current: one still processing
+   * when the store is wiped (a media download outlives the socket, and the limiter queue is unbounded)
+   * must not recreate a row of the unlinked account afterwards. What a teardown overtook once it was out
+   * is kept by the unlink count instead (see BaileysEventsHost.accountClears), as only an unlink ends
+   * the account.
    */
   private storeGeneration = 0;
 
@@ -697,14 +726,24 @@ export class BaileysEvents {
   /**
    * A message kept because the stored message it needs could not be read (see keepUnreadInbound), handed back once the
    * store answers: processed as it would have been on arrival. Throws the store's failure when it still cannot read the
-   * target, so the caller keeps it, rather than keeping it again here.
+   * target, so the caller keeps it, rather than keeping it again here. False when a stop or another teardown cut the
+   * processing before what it carries went out, or the engine left READY before it could, so the caller keeps it for
+   * the session's next engine, and when it would have to wait for the message it changes, still being processed, so the
+   * caller hands it back on a later pass; true
+   * otherwise: once it went out (kept, it would be announced twice), and once an unlink came, as the session dropped
+   * what it kept for that account.
    */
-  async redeliverInbound(msg: WAMessage): Promise<void> {
-    const redelivery: { unread?: unknown } = {};
-    await this.processInboundMessage(msg, { generation: this.storeGeneration, redelivery });
+  async redeliverInbound(msg: WAMessage): Promise<boolean> {
+    const generation = this.storeGeneration;
+    const clears = this.host.accountClears?.();
+    const redelivery: Redelivery = {};
+    await this.processInboundMessage(msg, { generation, redelivery });
     if (redelivery.unread !== undefined) {
       throw redelivery.unread instanceof Error ? redelivery.unread : new Error('The message store could not be read');
     }
+    if (clears !== this.host.accountClears?.()) return true;
+    if (redelivery.held) return false;
+    return generation === this.storeGeneration || redelivery.announced === true;
   }
 
   /**
@@ -725,7 +764,7 @@ export class BaileysEvents {
    */
   private keepUnread(
     msg: WAMessage,
-    opts: { redelivery?: { unread?: unknown } },
+    opts: { redelivery?: Redelivery },
     error: unknown,
     targetId: string | undefined,
   ): void {
@@ -746,12 +785,18 @@ export class BaileysEvents {
   }
 
   /**
-   * Whether an edit or reaction is kept behind a change of the same message the session keeps (see
-   * keepUnreadInbound): applied now, it would be undone by the older one handed back after it. Handed back itself, it
-   * comes after that one, in the order both arrived in.
+   * Whether an edit, reaction, poll vote or RSVP is kept behind a change of the same message the session keeps (see
+   * keepUnreadInbound): applied now, it would be undone by the older one handed back after it (a vote or an RSVP
+   * replaces the voter's last one). Handed back itself, it comes after that one, in the order both arrived in. `held`
+   * keeps one whose answer was held for such a change (see decryptedResponses), whatever the session keeps by now.
    */
-  private keptBehind(msg: WAMessage, targetId: string | null | undefined, opts: { redelivery?: unknown }): boolean {
-    if (opts.redelivery || !targetId || this.host.isChangeKept?.(targetId) !== true) return false;
+  private keptBehind(
+    msg: WAMessage,
+    targetId: string | null | undefined,
+    opts: { redelivery?: unknown },
+    held = false,
+  ): boolean {
+    if (opts.redelivery || !targetId || (!held && this.host.isChangeKept?.(targetId) !== true)) return false;
     this.host.logger.warn('Keeping a change of a message behind one of it that is kept, to land after it', {
       msgId: msg.key.id ?? 'unknown',
       targetId,
@@ -1111,7 +1156,7 @@ export class BaileysEvents {
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
       // Set for a message kept because its stored target could not be read, handed back (see redeliverInbound).
-      redelivery?: { unread?: unknown };
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     try {
@@ -1152,6 +1197,7 @@ export class BaileysEvents {
               handled = true;
               return;
             }
+            const clears = this.host.accountClears?.();
             const revealed = await this.revealEncryptedModification(
               b,
               msg,
@@ -1159,12 +1205,16 @@ export class BaileysEvents {
               contentType,
               opts.generation,
             );
-            if (!revealed || opts.generation !== this.storeGeneration) return;
-            handled = true;
-            // The target could not be read: kept to be read once the store answers, not dropped for good.
+            if (!revealed) return;
+            // The target could not be read: kept to be read once the store answers, not dropped for good. Across a
+            // stop or another teardown too, which leaves the account linked, but not once an unlink cleared it.
             if ('unread' in revealed) {
+              if (clears !== this.host.accountClears?.()) return;
+              handled = true;
               return this.keepUnread(msg, opts, revealed.unread, encrypted?.targetMessageKey?.id ?? undefined);
             }
+            if (opts.generation !== this.storeGeneration) return;
+            handled = true;
             await this.processMessageChange(b, msg, revealed.content, revealed.contentType, {
               ...opts,
               yieldSlot,
@@ -1198,9 +1248,10 @@ export class BaileysEvents {
       if (contentType && BAILEYS_NON_CONTENT_TYPES.has(contentType)) {
         if (contentType === 'pollUpdateMessage') {
           const pollId = normalizedRoot?.pollUpdateMessage?.pollCreationMessageKey?.id;
-          await this.prepareMessageChange(pollId, opts, () =>
-            this.processPollVote(b, msg, remoteJid, chatJid, normalizedRoot, opts.generation, opts),
-          );
+          await this.prepareMessageChange(pollId, opts, async () => {
+            if (this.keptBehind(msg, pollId, opts)) return;
+            await this.processPollVote(b, msg, remoteJid, chatJid, normalizedRoot, opts.generation, opts);
+          });
         }
         // An RSVP the library decrypts itself, reading the event through the store: one it could not read for a failed
         // read is kept, and read here once handed back.
@@ -1214,6 +1265,12 @@ export class BaileysEvents {
               new Error('The event an RSVP answers could not be read from the store'),
               eventKey.id ?? undefined,
             );
+          } else {
+            // Read after a kept change of its event, from this message, unless the update announced its answer (see
+            // decryptedResponses).
+            const decrypted = msg.key.id ? this.decryptedResponses.get(msg.key.id) : undefined;
+            if (msg.key.id) this.decryptedResponses.delete(msg.key.id);
+            if (decrypted !== 'announced') this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
           }
         }
         this.host.logger.debug('Dropping a message that carries no content of its own', {
@@ -1436,6 +1493,7 @@ export class BaileysEvents {
       ticket?: InboundTicket;
       yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R>;
       releasePreparation: () => void;
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     const remoteJid = msg.key.remoteJid!;
@@ -1494,6 +1552,7 @@ export class BaileysEvents {
       admin?: boolean;
       /** Whether every copy of the target this adapter knows reads as the sender's (see judgeGroupDelete). */
       own?: boolean;
+      redelivery?: Redelivery;
     },
   ): Promise<void> {
     const remoteJid = msg.key.remoteJid!;
@@ -1673,7 +1732,16 @@ export class BaileysEvents {
           { kind: 'text', envelope: msg.key, anyAuthor: false, body: edited.body },
           resolveStored,
         );
-        this.announceWhenHandedOn(edited.messageId, opts.ticket, () => this.host.getOnMessageEdited()?.(edited));
+        this.announceWhenHandedOn(
+          edited.messageId,
+          opts.ticket,
+          () => {
+            if (opts.redelivery) opts.redelivery.announced = true;
+            this.host.getOnMessageEdited()?.(edited);
+          },
+          false,
+          opts.redelivery,
+        );
         return;
       }
       // Other protocol messages (ephemeral, history sync, etc.) — skip silently.
@@ -1695,7 +1763,16 @@ export class BaileysEvents {
           keyParticipant(msg.key) ?? (msg.key.fromMe === true ? this.host.normalizedSelfJid() : remoteJid),
         ),
       };
-      this.announceWhenHandedOn(rm?.key?.id, opts.ticket, () => this.host.getOnMessageReaction()?.(event));
+      this.announceWhenHandedOn(
+        rm?.key?.id,
+        opts.ticket,
+        () => {
+          if (opts.redelivery) opts.redelivery.announced = true;
+          this.host.getOnMessageReaction()?.(event);
+        },
+        false,
+        opts.redelivery,
+      );
       return;
     }
   }
@@ -1708,18 +1785,30 @@ export class BaileysEvents {
    * (`behindChangesOnly`) never waits for the message: it waits only behind the changes already waiting, so they
    * are announced in the order they arrived. A change waits at most the three media deadlines a change aimed at a
    * delivery in flight waits (see targetsForeignMessage), and no more than CHANGES_PARKED_LIMIT wait at once, the
-   * limit of those changes.
+   * limit of those changes. A kept change handed back (`redelivery`) waits for nothing: one that would is marked held
+   * and not announced, so the session keeps it and hands it back once its message is out.
    */
   private announceWhenHandedOn(
     messageId: string | null | undefined,
     ticket: InboundTicket | undefined,
     announce: () => void,
     behindChangesOnly = false,
+    redelivery?: Redelivery,
   ): void {
     const waiting = messageId && !ticket ? this.changesAwaitingEmit.get(messageId) : undefined;
     const waits = !!waiting || (!behindChangesOnly && !ticket && !!messageId && this.inboundInFlight.has(messageId));
+    // A handed-back change goes out only while the engine is READY: one that left it without a fence (a logout WhatsApp
+    // did not acknowledge) is evicted all the same, so the change waits for the session's next engine.
+    if (redelivery && this.host.isReady?.() === false) {
+      redelivery.held = true;
+      return;
+    }
     if (!messageId || !waits || this.changesAwaiting >= BaileysEvents.CHANGES_PARKED_LIMIT) {
       announce();
+      return;
+    }
+    if (redelivery) {
+      redelivery.held = true;
       return;
     }
     this.changesAwaiting++;
@@ -2225,8 +2314,12 @@ export class BaileysEvents {
   ): void {
     if (!messageId) return;
     const generation = this.storeGeneration;
-    // Kept rather than lost: a delete the copy misses leaves the taken-back text in it, to quote, forward or resend.
-    const keep = (error?: unknown): void => {
+    const clears = this.host.accountClears?.();
+    // Kept rather than lost: a delete the copy misses leaves the taken-back text in it, to quote, forward or resend. One
+    // a stop or another teardown overtook too, for the session's next engine to apply, as the account stays linked; not
+    // one an unlink overtook, which goes with the account. True once kept.
+    const keep = (error?: unknown): boolean => {
+      if (clears !== this.host.accountClears?.()) return false;
       this.host.logger.warn('Keeping an edit or delete of a stored copy, to apply it once the store answers', {
         msgId: messageId,
         kind: change.kind,
@@ -2234,19 +2327,31 @@ export class BaileysEvents {
         action: 'baileys_copy_change_kept',
       });
       this.host.keepStoredChange?.(messageId, changeId || messageId, change);
+      return true;
     };
     // A copy kept to be written is not in the store yet: the change applies after it lands, not to nothing now.
-    if (this.host.isStoredCopyKept?.(messageId)) return keep();
+    if (this.host.isStoredCopyKept?.(messageId)) {
+      keep();
+      return;
+    }
     const apply = async (): Promise<void> => {
-      if (generation !== this.storeGeneration) return;
+      // Torn down while the change waited for its message: this engine writes nothing more.
+      if (generation !== this.storeGeneration) {
+        keep();
+        return;
+      }
       const changed = this.storedChangeOf(b, change, resolve);
-      await this.host.updateStoredMessage(messageId, stored =>
-        generation === this.storeGeneration ? changed(stored) : null,
-      );
+      let fenced = false;
+      await this.host.updateStoredMessage(messageId, stored => {
+        if (generation === this.storeGeneration) return changed(stored);
+        fenced = true;
+        return null;
+      });
+      if (fenced) keep();
     };
     const inFlight = this.inboundInFlight.get(messageId)?.done;
     void (inFlight ? inFlight.then(apply) : apply()).catch(err => {
-      if (generation === this.storeGeneration && isDatabaseUnavailable(err)) return keep(err);
+      if (isDatabaseUnavailable(err) && keep(err)) return;
       this.host.logger.warn('Failed to apply an edit or delete to the message store', {
         msgId: messageId,
         error: err instanceof Error ? err.message : String(err),
@@ -2404,7 +2509,18 @@ export class BaileysEvents {
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;
         this.host.getOnMessageAck()?.(u.key.id, status, chatId);
       }
+      // An RSVP of an event with a change kept is read after it, from its own message (see decryptedResponses).
+      const held = !!u.key?.id && this.host.isChangeKept?.(u.key.id) === true;
       for (const rsvp of u.update?.eventResponses ?? []) {
+        const responseId = rsvp.eventResponseMessageKey?.id;
+        if (responseId) {
+          this.decryptedResponses.set(responseId, held ? 'held' : 'announced');
+          if (this.decryptedResponses.size > BaileysEvents.DELETED_FOR_EVERYONE_LIMIT) {
+            const [oldest] = this.decryptedResponses.keys();
+            this.decryptedResponses.delete(oldest);
+          }
+          if (held) continue;
+        }
         void this.emitEventResponse(u.key, rsvp).catch(err =>
           this.host.logger.warn('Failed to report an event response', {
             msgId: u.key?.id,
@@ -2511,7 +2627,7 @@ export class BaileysEvents {
     b: typeof BaileysLib,
     msg: WAMessage,
     content: WAMessage['message'],
-    opts: { redelivery?: { unread?: unknown } },
+    opts: { generation: number; redelivery?: Redelivery },
   ): Promise<void> {
     const encrypted = content?.encEventResponseMessage;
     const eventKey = encrypted?.eventCreationMessageKey;
@@ -2551,11 +2667,11 @@ export class BaileysEvents {
         { encPayload, encIv },
         { eventEncKey, eventCreatorJid, eventMsgId: eventKey.id, responderJid },
       );
-      await this.emitEventResponse(eventKey, {
-        eventResponseMessageKey: msg.key,
-        senderTimestampMs: response.timestampMs,
-        response,
-      });
+      await this.emitEventResponse(
+        eventKey,
+        { eventResponseMessageKey: msg.key, senderTimestampMs: response.timestampMs, response },
+        opts,
+      );
     } catch (error) {
       this.host.logger.debug('Could not read a kept RSVP', {
         action: 'baileys_event_response_failed',
@@ -2573,11 +2689,16 @@ export class BaileysEvents {
    * message's key. An RSVP to an event the store does not hold cannot be decrypted and never
    * arrives here. Decryption authenticates the responder, since the key is derived from their jid.
    */
-  private async emitEventResponse(eventKey: BaileysMessageUpdate['key'], rsvp: BaileysEventResponse): Promise<void> {
+  private async emitEventResponse(
+    eventKey: BaileysMessageUpdate['key'],
+    rsvp: BaileysEventResponse,
+    // A handed-back RSVP: announced only while no teardown came since its redelivery began (see redeliverInbound).
+    redelivered?: { generation: number; redelivery?: Redelivery },
+  ): Promise<void> {
     const callback = this.host.getOnEventResponse();
     const envelope = rsvp.eventResponseMessageKey;
     if (!callback || !eventKey?.id || !eventKey.remoteJid || !envelope?.id) return;
-    const generation = this.storeGeneration;
+    const generation = redelivered?.generation ?? this.storeGeneration;
     // Learned before any id below is canonicalized, as an inbound message does, so a guest answering
     // for the first time is not reported by lid once and by phone number afterwards.
     this.host.recordKeyLidMappings(envelope);
@@ -2632,6 +2753,14 @@ export class BaileysEvents {
       if (generation !== this.storeGeneration) return;
       const name = b.normalizeMessageContent(stored.message)?.eventMessage?.name;
       if (name) event.eventName = name;
+    }
+    if (redelivered?.redelivery) {
+      // As announceWhenHandedOn: out only while the engine is READY, else kept for the session's next engine.
+      if (this.host.isReady?.() === false) {
+        redelivered.redelivery.held = true;
+        return;
+      }
+      redelivered.redelivery.announced = true;
     }
     callback(event);
   }
@@ -3461,7 +3590,7 @@ export class BaileysEvents {
     chatJid: string,
     content: WAMessage['message'],
     generation: number,
-    opts: { redelivery?: { unread?: unknown } } = {},
+    opts: { redelivery?: Redelivery } = {},
   ): Promise<void> {
     try {
       const pollUpdate = content?.pollUpdateMessage;
@@ -3483,12 +3612,14 @@ export class BaileysEvents {
       }
 
       let original: Awaited<ReturnType<BaileysEvents['readTarget']>>;
+      const clears = this.host.accountClears?.();
       try {
         original = await this.readTarget(targetId, 'reading the poll a vote targets', true);
       } catch (error) {
         if (!(error instanceof StoreUnreadable)) throw error;
-        // The poll could not be read: the vote is kept to be read once the store answers, not dropped for good.
-        if (generation === this.storeGeneration) this.keepUnread(msg, opts, error.cause, targetId);
+        // The poll could not be read: the vote is kept to be read once the store answers, not dropped for good. Across
+        // a stop or another teardown too, which leaves the account linked, but not once an unlink cleared it.
+        if (clears === this.host.accountClears?.()) this.keepUnread(msg, opts, error.cause, targetId);
         return;
       }
       if (generation !== this.storeGeneration) return;
@@ -3573,7 +3704,16 @@ export class BaileysEvents {
         timestamp: Math.floor(timestampMs / 1000),
         timestampMs,
       };
-      this.announceWhenHandedOn(targetId, undefined, () => this.host.getOnPollVote()?.(event));
+      this.announceWhenHandedOn(
+        targetId,
+        undefined,
+        () => {
+          if (opts.redelivery) opts.redelivery.announced = true;
+          this.host.getOnPollVote()?.(event);
+        },
+        false,
+        opts.redelivery,
+      );
     } catch (error) {
       this.host.logger.debug('Could not process poll vote', {
         action: 'baileys_poll_vote_failed',

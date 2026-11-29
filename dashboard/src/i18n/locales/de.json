@@ -499,7 +499,8 @@
       "preparing": "QR-Code wird vorbereitet...",
       "showQr": "QR-Code anzeigen",
       "loading": "Wird geladen...",
-      "scanToConnect": "QR-Code scannen, um die Verbindung herzustellen"
+      "scanToConnect": "QR-Code scannen, um die Verbindung herzustellen",
+      "refused": "QR-Code nicht verfügbar"
     },
     "details": {
       "title": "Sitzungsdetails",
@@ -809,7 +810,8 @@
       "blockAll": "Alle blockieren",
       "clearAll": "Alle löschen",
       "inherited": "Vom aktuellen API-Schlüssel geerbte Einschränkungen können nicht entfernt werden.",
-      "selfLocked": "Der verwendete API-Schlüssel kann seine eigenen Einschränkungen nicht ändern."
+      "selfLocked": "Der verwendete API-Schlüssel kann seine eigenen Einschränkungen nicht ändern.",
+      "unknownStored": "Dieser Schlüssel ist für alles blockiert: Seine gespeicherte Liste enthält Namen, die diese Version nicht kennt ({{names}}). Eine gespeicherte Änderung dieser Liste ersetzt sie durch die hier gezeigten Fähigkeiten; andere Änderungen lassen sie wie gespeichert."
     },
     "title": "API-Schlüssel",
     "subtitle": "API-Schlüssel für Authentifizierung und Zugriffskontrolle verwalten",

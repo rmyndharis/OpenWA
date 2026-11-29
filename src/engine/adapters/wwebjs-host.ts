@@ -38,10 +38,12 @@ export interface WwebjsEngineHost {
   navigationCount?(): number;
   ensureNotChannelRecipient(chatId: string): void;
   getNumberId(number: string): Promise<string | null>;
+  /** `endsRead`: a download failure it accepts is thrown instead of answered with the omitted marker. */
   capInboundMediaFor(
     msg: Message,
     maxBytesOverride?: number,
     ticket?: InboundTicket,
+    endsRead?: (error: unknown) => boolean,
   ): Promise<IncomingMessage['media'] | undefined>;
   readonly config: WhatsAppWebJsConfig;
   /** Live callbacks bag — read per event, since initialize() installs it after delegates are built. */
@@ -82,6 +84,15 @@ export function rethrowIfNavigation(host: WwebjsEngineHost, error: unknown, sinc
   // a host that does read one as dead keeps it a death. A page that really died reports through the death listeners.
   if (isNavigationError(error, navigationsSeen(host) !== since) && !host.isPageTransportError(error))
     throw new EnginePageReloadingError();
+}
+
+/**
+ * Whether a failure ends a read that walks a page (history, statuses) rather than leave one item without a field: the
+ * page died, or navigated since `since`, which the read's catch answers with the 503 or the 409 of
+ * {@link rethrowIfNavigation}. Handed to capInboundMediaFor so a download the page loses reaches that catch.
+ */
+export function endsPageRead(host: WwebjsEngineHost, error: unknown, since: number): boolean {
+  return host.isPageTransportError(error) || isNavigationError(error, navigationsSeen(host) !== since);
 }
 
 /**

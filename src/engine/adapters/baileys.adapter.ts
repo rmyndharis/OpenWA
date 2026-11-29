@@ -94,6 +94,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   private readonly events: BaileysEvents;
   private readonly lifecycle: BaileysLifecycle;
   private callbacks: EngineEventCallbacks = {};
+  // How many times the account was unlinked and its stored state cleared (see onStoredAccountCleared).
+  private accountClears = 0;
   /** Connection-lifecycle state is owned by the lifecycle delegate; these accessors alias it by
    *  reference so delegate host closures (and an unmodified spec poking `adapter.sock` via a cast)
    *  keep working byte-identically — the liveCalls precedent below. */
@@ -180,16 +182,21 @@ export class BaileysAdapter implements IWhatsAppEngine {
         accept?: Parameters<BaileysSessionStore['recordMessageEdit']>[4],
       ) => this.sessionStore.recordMessageEdit(chatId, messageId, text, type, accept),
       // A copy the database could not take is kept to be written once it answers (see restoreStoredCopy): a later edit,
-      // reaction, vote or RSVP of the message is read with the secret it holds.
-      putStoredMessage: msg =>
-        this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
+      // reaction, vote or RSVP of the message is read with the secret it holds. Not one an unlink overtook while it was
+      // written: the session dropped what it kept for that account before the unlink's clear waited for this write. A
+      // stop or a replaced connection unlinks nothing, so a copy refused across one is still kept.
+      putStoredMessage: msg => {
+        const clears = this.accountClears;
+        return this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
           const lib = this.lifecycle.loadedLib;
           const callback = this.callbacks.onStoredCopyRefused;
-          if (lib && callback && msg.key.id && isDatabaseUnavailable(error)) {
+          const current = clears === this.accountClears;
+          if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
             callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg) });
           }
           throw error;
-        }),
+        });
+      },
       updateStoredMessage: (messageId, change) =>
         this.config.messageStore?.update(this.config.dbSessionId, messageId, change),
       removeStoredMessage: (messageId, shouldRemove) =>
@@ -235,7 +242,12 @@ export class BaileysAdapter implements IWhatsAppEngine {
       },
       isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
       isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
-      onStoredAccountCleared: () => this.callbacks.onStoredAccountCleared?.(),
+      accountClears: () => this.accountClears,
+      isReady: () => this.getStatus() === EngineStatus.READY,
+      onStoredAccountCleared: () => {
+        this.accountClears++;
+        this.callbacks.onStoredAccountCleared?.();
+      },
       onStoredAccountWipeRefused: before =>
         this.callbacks.onStoredAccountWipeRefused?.({ raw: JSON.stringify({ before: before.toISOString() }) }),
       keepStoredChange: (messageId, changeId, change) =>
@@ -335,8 +347,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.lifecycle.disconnect();
   }
 
-  async logout(): Promise<void> {
-    return this.lifecycle.logout();
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
   }
 
   destroy(): Promise<void> {
@@ -377,11 +389,11 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   /** A message kept because a stored message it needs could not be read, handed back (see InboundRedelivery). */
   async redeliverInbound(raw: string): Promise<boolean> {
-    // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id).
-    if (this.getStatus() !== EngineStatus.READY) return false;
     const lib = await this.lifecycle.loadLib();
-    await this.events.redeliverInbound(revivedInbound(lib, raw));
-    return true;
+    // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id). Checked with
+    // no await before the delegate reads the store generation: every teardown leaves READY in the step it fences in.
+    if (this.getStatus() !== EngineStatus.READY) return false;
+    return this.events.redeliverInbound(revivedInbound(lib, raw));
   }
 
   /** An edit or delete of a stored copy the database refused, applied once it answers (see InboundRedelivery). */
@@ -392,12 +404,12 @@ export class BaileysAdapter implements IWhatsAppEngine {
   }
 
   /** A copy of a message the database refused, written once it answers (see InboundRedelivery). */
-  async restoreStoredCopy(raw: string, revoked: boolean): Promise<boolean> {
+  async restoreStoredCopy(raw: string, revoked: boolean, keptAt: number): Promise<boolean> {
     const store = this.config.messageStore;
     if (!store) return true;
     const msg = revivedInbound(await this.lifecycle.loadLib(), raw);
     const deleted = revoked || (!!msg.key.id && this.events.wasDeletedForEveryone(msg.key.id));
-    await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg);
+    await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg, new Date(keptAt));
     return true;
   }
 

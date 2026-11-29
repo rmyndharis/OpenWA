@@ -55,6 +55,16 @@ export interface WebhookRedriveResult {
   remaining: number;
 }
 
+/** The counts of a redrive that has replayed nothing yet. */
+export const emptyWebhookRedriveResult = (): WebhookRedriveResult => ({
+  redriven: 0,
+  delivered: 0,
+  enqueued: 0,
+  failed: 0,
+  skipped: 0,
+  remaining: 0,
+});
+
 /**
  * Operator redrive of lost outbound webhook deliveries: the outbound twin of the integration
  * RedriveService. A terminal row of webhook_delivery_failures keeps the pre-hook event data while
@@ -119,8 +129,13 @@ export class WebhookRedriveService implements OnModuleDestroy {
     }
   }
 
-  redrive(request: WebhookRedriveRequest, allowedSessions?: string[] | null): Promise<WebhookRedriveResult> {
-    const run = this.running.then(() => this.redriveBatch(request, allowedSessions));
+  /** `result` is counted into as the replays go, for a caller to tell what went out when a later read fails. */
+  redrive(
+    request: WebhookRedriveRequest,
+    allowedSessions?: string[] | null,
+    result: WebhookRedriveResult = emptyWebhookRedriveResult(),
+  ): Promise<WebhookRedriveResult> {
+    const run = this.running.then(() => this.redriveBatch(request, allowedSessions, result));
     // The chain must survive a failed batch, or every later call would inherit its rejection.
     this.running = run.catch(() => undefined);
     return run;
@@ -128,16 +143,9 @@ export class WebhookRedriveService implements OnModuleDestroy {
 
   private async redriveBatch(
     request: WebhookRedriveRequest,
-    allowedSessions?: string[] | null,
+    allowedSessions: string[] | null | undefined,
+    result: WebhookRedriveResult,
   ): Promise<WebhookRedriveResult> {
-    const result: WebhookRedriveResult = {
-      redriven: 0,
-      delivered: 0,
-      enqueued: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: 0,
-    };
     // The calling key's allowedSessions is authoritative; the body's sessionId may only narrow it.
     const sessionScope = resolveSessionScope(allowedSessions, request.sessionId);
     if (sessionScope !== null && sessionScope.length === 0) return result;

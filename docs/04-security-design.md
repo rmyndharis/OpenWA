@@ -130,8 +130,8 @@ dashboard browser-session endpoints) bypass that classification.
 | Chats        | `chats:read`, `chats:manage`                                                                                   | A session's chat list and presence reads; mark read/unread, archive, mute, pin, delete a chat                                                                                                             |
 | Contacts     | `contacts:read`, `contacts:write`                                                                              | The directory, lookups, profile pictures, blocked list; upsert/delete/block/unblock                                                                                                                       |
 | Groups       | `groups:read`, `groups:manage`, `groups:invite`                                                                | Detail, settings, membership-request and picture reads; create/settings/participants/subject/description/member label/leave/picture/membership decisions; join preview, join, invite-code read and revoke |
-| Sessions     | `sessions:read`, `sessions:create`, `sessions:lifecycle`, `sessions:pair`, `sessions:config`, `sessions:proxy` | List/detail/config reads and session stats; create; start/stop/logout/force-kill/delete; QR and pairing code; tunable config; the egress proxy                                                            |
-| Labels       | `labels:read`, `labels:write`                                                                                  | Label lists and a chat's labels; label create/update/delete and assignment                                                                                                                                |
+| Sessions     | `sessions:read`, `sessions:create`, `sessions:lifecycle`, `sessions:pair`, `sessions:config`, `sessions:proxy` | List/detail/config reads and session stats; create; start/stop/logout/force-kill/delete; QR and pairing code; tunable config, also at creation; the egress proxy, also at creation                        |
+| Labels       | `labels:read`, `labels:write`                                                                                  | Label lists, a label's chats and a chat's labels; label create/update/delete and assignment                                                                                                               |
 | Profile      | `profile:write`                                                                                                | Name, status and picture changes                                                                                                                                                                          |
 | Catalog      | `catalog:read`, `catalog:send`                                                                                 | Product catalogue reads; send-product                                                                                                                                                                     |
 | Templates    | `templates:read`, `templates:write`                                                                            | Template reads; create/update/delete                                                                                                                                                                      |
@@ -152,8 +152,12 @@ dashboard browser-session endpoints) bypass that classification.
 | API keys     | `apikeys:manage`                                                                                               | Key lifecycle (create/list/get/update/revoke/delete)                                                                                                                                                      |
 
 A route that touches more than one surface lists every capability (forwarding needs `messages:send`
-and `messages:read`, since it hands a stored message to another chat), and blocking **any** of them
-refuses it — the safe direction, since the operator blocked a capability for the data it reaches.
+and `messages:read`, since it hands a stored message to another chat; so does a send that names a
+`quotedMessageId`, which copies the quoted message into the chat it sends to, except a reply, whose
+quote resolves inside that chat; and a chat list, a label's included, needs `chats:read` and
+`messages:read`, since each row carries the chat's last message), and blocking **any** of them
+refuses it — the safe direction, since the operator blocked a
+capability for the data it reaches.
 The role is still checked first: blocking nothing cannot lift a `viewer` key above its role, and
 blocking `messages:send` on an `admin` key only removes the send routes. A stored list holding a name
 this release does not know (a hand edit, or a value another release wrote) blocks every capability,
@@ -170,7 +174,7 @@ the last-admin invariant, and setting one on the last usable admin is refused wi
 session/chat scope, such a key can authenticate but may be blocked from key management, so counting
 it as a surviving admin would bless a management lockout.
 
-`POST /api/mcp` and the Bull Board queue dashboard refuse a key with any blocked capability (`403`):
+`POST /mcp` and the Bull Board queue dashboard refuse a key with any blocked capability (`403`):
 neither surface is split into capability-classified handlers, so the blocklist cannot be enforced
 there. Infrastructure data and storage export and import, `PUT /api/infra/config`,
 `POST /api/infra/restart` and the plugin lifecycle writes require a fully unrestricted key.
@@ -180,9 +184,14 @@ instead follows the rules above.
 
 The dashboard receives the active key's blocklist in the browser-session metadata. A page whose
 primary read capability is blocked is absent from the sidebar and its route is not mounted, so a
-direct URL is redirected to the first page the key may use. This is only navigation hardening; the
-API guard remains the authorization boundary for every request and for write actions inside a
-readable page. When `events:read` is blocked, the dashboard does not open its Socket.IO connection.
+direct URL is redirected to the first page the key may use. Inside a page, a read or write the page
+would send on its own for a blocked capability (a picker's session list, a contact picture, marking an
+opened chat read) is not sent, and a tab or search box the key cannot read is not offered, since
+every refusal is audited as a failed authentication. This is only navigation hardening; the API guard
+remains the authorization boundary for every request and for write actions inside a readable page.
+When `events:read` is blocked, the dashboard does not open its Socket.IO connection:
+the Sessions and Chats pages show their live-updates banner, whose Refresh reads the page's data
+again, and the QR modal reads the session itself until a code exists.
 
 A session's egress proxy (`proxyUrl` on `POST /api/sessions`, `PATCH /api/sessions/:sessionId/proxy`)
 is set only by an unscoped `admin` key; any other key gets `403`. The proxy is trusted egress chosen by
@@ -360,7 +369,7 @@ OpenWA serves plain HTTP on its port; terminate **TLS at your reverse proxy / lo
 | Bootstrap admin key file (`data/.api-key`, or `BOOTSTRAP_KEY_FILE`) | Plaintext raw ADMIN key, written `0600` on first boot                                                         | Owner-only file permissions; removed when the key it holds is revoked or deleted. Delete it once the key is stored elsewhere.                                                                                                                                                                                                         |
 | Plugin instance secrets                                             | Plaintext: `plugin_instances.secret`, `verifyToken`, `config`                                                 | Database access control; `secret`, `verifyToken` and the config fields a plugin marks secret are masked on API reads. `GET /api/infra/export-data` leaves them out unless `?includePluginSecrets=true`, which exports them verbatim, so treat such an export file as a secret.                                                        |
 | Generated config (`data/.env.generated`)                            | Plaintext file, written `0600`                                                                                | Owner-only file permissions.                                                                                                                                                                                                                                                                                                          |
-| Recovery journal (`RECOVERY_JOURNAL_PATH`)                          | Plaintext JSON lines, `0600`: kept changes (edited text), event data, delivery copies, sent bulk items        | Owner-only file permissions; written only while the database refuses work, emptied once it took it all.                                                                                                                                                                                                                               |
+| Recovery journal (`RECOVERY_JOURNAL_PATH`)                          | Plaintext JSON lines, `0600`: kept changes (edited text), event data, delivery copies, sent bulk items        | Owner-only file permissions; written while the database refuses work and while a cleared chat's deletions (message, chat and session ids) still go to plugins, emptied once nothing is kept.                                                                                                                                          |
 | Queued webhook jobs (Redis, with `QUEUE_ENABLED=true`)              | Plaintext JSON: the body to post, and the pre-hook data while failure payloads are retained (`replayData`)    | Redis access control. A job also holds, when its outbox row could not be written, the pre-hook data (`unwritten`) and the change of the message the queuing node wrote (`unwrittenChange`, a 60 s `held:` key); a `webhook:before` redaction does not apply to them in Redis. Kept: completed 1 h or 10,000, failed 24 h or 5,000.    |
 | Media files (`STORAGE_TYPE=local`, under `STORAGE_LOCAL_PATH`)      | Plaintext files: `0600` in `0700` directories, under a root set `0700` at every boot when the gateway owns it | Owner-only permissions; the gateway warns at boot when it does not own the root. Files written before 0.31.0 keep their mode but sit under the `0700` root. With `STORAGE_TYPE=s3` the bucket policy protects the objects; the root, set the same way, can hold what was stored before the move and any outage fallback.              |
 | Storage export archive (`data/exports/`)                            | Plaintext `tar.gz` of every stored file, written `0600` in a `0700` directory                                 | Owner-only permissions, so as private as the media it copies, on `local` and `s3` alike. Deleted after `STORAGE_EXPORT_TTL_MS` (default 1 h), or by the boot sweep once older than `STORAGE_EXPORT_SWEEP_MAX_AGE_MS` (default 24 h). Treat it as the media store itself.                                                              |

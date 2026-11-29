@@ -32,7 +32,8 @@
  * clustered case. The 9 s left over is the reserve for the waits that have no cap of their own, before
  * and after the HTTP close: the database waits listed at the end, the BullModule
  * re-await of the worker close (closeWorkerIfStarted settles it once its cap is hit), the DataSource
- * close and the ffmpeg kill. They take milliseconds when nothing is wedged.
+ * close and the ffmpeg kill. They take milliseconds when nothing is wedged, except the wait for a
+ * restore in flight (see the end), which on SQLite can last as long as the restore's checkpoint.
  *
  * The producer queue close is a stage of its own: ShutdownSafeQueue settles it, rejected or hung (a
  * half-open Redis socket never answers QUIT), within QUEUE_CLOSE_TIMEOUT_MS. Each queue is registered
@@ -58,6 +59,17 @@
  * not awaited) and the session ownership release. They wait on the database. A wedged database ends the
  * stop at the force-exit, with status 1, before the kill; the stages behind these waits (worker close,
  * usage flush, plugin onDisable) get only the time that is left.
+ *
+ * The infra data destroy hook waits for a restore in flight too, so the shared connection never closes
+ * under the callers a restore holds (infra-data.service.ts). A restore still replacing rows rolls back
+ * within one 500-row chunk, but on a SQLite data file in WAL mode a committed one holds the hook until
+ * its PASSIVE checkpoint has copied the restored pages from the WAL into the database file, on a worker
+ * thread with no deadline. Its worst case grows with the restore, up to the largest one the body limit
+ * admits, far past the milliseconds the reserve is sized for: a stop that lands then can end at the
+ * force-exit, with status 1 and the hooks Nest has not reached yet skipped, and the kill deadline above
+ * does not cover it. The committed restore is kept in the WAL, which SQLite copies into the file at the
+ * next open. A stop planned after a large restore waits for its answer, which comes once that
+ * checkpoint has ended.
  *
  * One database does not stay inside that bound: SQLite. better-sqlite3 waits for a lock held by another
  * process synchronously, up to SQLITE_BUSY_TIMEOUT_MS (30 s) a write, and the event loop is blocked

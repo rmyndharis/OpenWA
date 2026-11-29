@@ -488,7 +488,7 @@ describe('WebhookOutboxService.currentMessagePayload() (SQLite)', () => {
     expect(await outbox.currentMessagePayload('w1', 'msg_s1_M_w1', 'session.status')).toBeUndefined();
     expect(await outbox.currentMessagePayload('w1', 'missing', 'message.sent')).toBeUndefined();
 
-    await outbox.close('w1', 'msg_s1_M_w1', 'dispatched');
+    await outbox.close('w1', 'msg_s1_M_w1', 'dispatched', 'message.sent');
     expect(await outbox.currentMessagePayload('w1', 'msg_s1_M_w1', 'message.sent')).toBeNull();
   });
 

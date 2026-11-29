@@ -87,6 +87,17 @@ describe('DatabaseUnavailableFilter', () => {
       failedStatement(sqliteError('attempt to write a readonly database', 'SQLITE_READONLY')),
     ],
     ['a full disk under SQLite', failedStatement(sqliteError('database or disk is full', 'SQLITE_FULL'))],
+    [
+      'a read-only PostgreSQL, as after a failover',
+      failedStatement(pgError('cannot execute UPDATE in a read-only transaction', '25006')),
+    ],
+    [
+      'a full disk under PostgreSQL',
+      failedStatement(pgError('could not extend file "base/16384/16397": No space left on device', '53100')),
+    ],
+    ['PostgreSQL out of memory', failedStatement(pgError('out of memory', '53200'))],
+    ['a PostgreSQL I/O error', failedStatement(pgError('could not read block 0 in file "base/16384/16397"', '58030'))],
+    ['a PostgreSQL connection exception', failedStatement(pgError('could not send data to server', '08006'))],
   ])('answers 503 to %s, and logs the driver text', async (_label, error) => {
     const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
 
@@ -122,6 +133,7 @@ describe('DatabaseUnavailableFilter', () => {
       failedStatement(pgError('relation "connection_log" does not exist', '42P01')),
     ],
     ['a refused login', pgError('password authentication failed for user "openwa"', '28P01')],
+    ['a PostgreSQL protocol violation', failedStatement(pgError('invalid frontend message type 0', '08P01'))],
     [
       "a value the database refused, quoting the caller's text",
       failedStatement(pgError('invalid input syntax for type uuid: "my-connection"', '22P02')),

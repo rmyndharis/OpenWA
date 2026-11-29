@@ -30,9 +30,9 @@ export function Dashboard() {
   const { t } = useTranslation();
   useDocumentTitle(t('dashboard.title'));
   const navigate = useNavigate();
-  const { canWrite, isAdmin, scoped } = useRole();
-  // The cross-session statistics also refuse a session-scoped key, whatever its role.
-  const canReadStats = isAdmin && !scoped;
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
+  // The cross-session statistics also refuse a session-scoped key, whatever its role, and a key that blocks them.
+  const canReadStats = isAdmin && !scoped && !deniedPermissions.includes('stats:read');
   const toast = useToast();
   const {
     data: sessions = [],
@@ -41,10 +41,11 @@ export function Dashboard() {
     isLoadingError: sessionsNeverLoaded,
   } = useSessionsQuery(SESSION_REFRESH_MS);
   const { data: stats } = useSessionStatsQuery(SESSION_REFRESH_MS);
-  // GET /webhooks is OPERATOR-only and /stats/overview ADMIN-only. A key without the role is not sent
-  // them, since the gateway audits every refusal as a failed authentication; their cards show the
-  // unavailable placeholder.
-  const { data: webhooks } = useWebhooksQuery(canWrite);
+  // GET /webhooks is OPERATOR-only and /stats/overview ADMIN-only. A key without the role, or blocked from
+  // the capability, is not sent them, since the gateway audits every refusal as a failed authentication;
+  // their cards show the unavailable placeholder.
+  const canReadWebhooks = canWrite && !deniedPermissions.includes('webhooks:read');
+  const { data: webhooks } = useWebhooksQuery(canReadWebhooks);
   const { data: overview } = useStatsOverviewQuery(canReadStats);
   const stopMutation = useStopSessionMutation();
   const unavailable = '—';
@@ -62,7 +63,7 @@ export function Dashboard() {
     : null;
   // A viewer is not sent the webhook read, and a pending or failed read is not zero webhooks either.
   // A failed background refetch keeps the cached list, which still counts.
-  const webhookCount = !canWrite || !webhooks ? unavailable : webhooks.length;
+  const webhookCount = !canReadWebhooks || !webhooks ? unavailable : webhooks.length;
 
   const handleDisconnect = async (id: string) => {
     try {

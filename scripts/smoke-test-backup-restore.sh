@@ -3545,7 +3545,8 @@ pass "(bb) snapshot dir containment, preflight order, and -2/-3 collision naming
 
 echo ""
 echo "==> (bc) a restore that replaces or stages the data store moves the recovery journal aside"
-# What a stopped app kept to retry against the data store it replaces would be replayed into the restored one.
+# What a stopped app kept to retry, or to hand to plugins, against the data store it replaces would be replayed into the
+# restored one.
 BC="$WORK/bc"
 mkdir -p "$BC/sqlite" "$BC/postgres" "$BC/main-only" "$BC/generated"
 make_fixture "$BC/sqlite/main.sqlite" "bc-main"

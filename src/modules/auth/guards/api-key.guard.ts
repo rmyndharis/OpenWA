@@ -36,10 +36,10 @@ import {
   ChatScopeKind,
 } from '../decorators/auth.decorators';
 import {
+  ApiKeyCapability,
   hasBlockedCapabilities,
   hasUnrecognizedDeniedEntry,
   isCapabilityDenied,
-  type ApiKeyCapability,
 } from '../api-key-permissions';
 import { resolveClientIp } from '../../../common/utils/ip';
 import { presentedApiKey } from '../../../common/security/bearer-token';
@@ -196,6 +196,10 @@ export class ApiKeyGuard implements CanActivate {
         throw new ForbiddenException(`API key is blocked from this capability (${blocked})`);
       }
     }
+    // A quote copies the stored message it names into the chat the send names, as a forward does, so it reads.
+    if (isCapabilityDenied(apiKey, ApiKeyCapability.MESSAGES_READ) && this.quotesUnboundMessage(request, context)) {
+      throw new ForbiddenException(`API key is blocked from this capability (${ApiKeyCapability.MESSAGES_READ})`);
+    }
 
     // true refuses every restricted key; 'capabilities' (RequireUnblockedKey) only a key with blocked capabilities.
     const requireUnrestricted = this.reflector.getAllAndOverride<boolean | 'capabilities'>(UNRESTRICTED_KEY, [
@@ -314,19 +318,26 @@ export class ApiKeyGuard implements CanActivate {
 
     // `quotedMessageId` is a chat reference the guard does not otherwise read: the quote resolves
     // from the global message store, so a restricted key could quote a message from a chat outside
-    // its allowlist into an allowed one. Refuse it outright, unless the handler is marked
-    // @ChatQuotedAllowed because it binds the quote to the chat it sends into (the reply route).
+    // its allowlist into an allowed one. Refuse it outright.
+    if (this.quotesUnboundMessage(request, context)) {
+      throw new ForbiddenException('API key is restricted to selected chats');
+    }
+  }
+
+  /**
+   * Whether the body names a `quotedMessageId` the handler does not bind to the chat it sends into. The quote resolves
+   * from the session's whole message store; only a handler marked @ChatQuotedAllowed (the reply route) resolves it
+   * inside the named chat.
+   */
+  private quotesUnboundMessage(request: Request, context: ExecutionContext): boolean {
     const quotedAllowed = this.reflector.getAllAndOverride<boolean>(CHAT_QUOTED_ALLOWED_KEY, [
       context.getHandler(),
       context.getClass(),
     ]);
     const body: unknown = request.body;
-    if (!quotedAllowed && body !== null && typeof body === 'object') {
-      const quoted = (body as { quotedMessageId?: unknown }).quotedMessageId;
-      if (quoted !== undefined && quoted !== null && quoted !== '') {
-        throw new ForbiddenException('API key is restricted to selected chats');
-      }
-    }
+    if (quotedAllowed || body === null || typeof body !== 'object') return false;
+    const quoted = (body as { quotedMessageId?: unknown }).quotedMessageId;
+    return quoted !== undefined && quoted !== null && quoted !== '';
   }
 
   /**

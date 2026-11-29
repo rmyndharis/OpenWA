@@ -249,6 +249,8 @@ describe.each([
   });
 
   afterEach(() => {
+    // What a test leaves kept would be retried on its timer after the test, against the next one's spies.
+    projector.forgetSession('s1');
     process.env = { ...env };
   });
 

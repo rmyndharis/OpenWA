@@ -27,7 +27,7 @@ import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuthService } from './auth.service';
 import { createLogger } from '../../common/services/logger.service';
-import { apiKeyDeniedCapabilities } from './api-key-permissions';
+import { enforcedDeniedCapabilities } from './api-key-permissions';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -127,7 +127,7 @@ export class BrowserSessionController {
       role: apiKey.role,
       engineType: this.engineFactory.getCurrentEngine(),
       scoped: (apiKey.allowedSessions?.length ?? 0) > 0,
-      deniedPermissions: apiKeyDeniedCapabilities(apiKey),
+      deniedPermissions: enforcedDeniedCapabilities(apiKey),
       apiKeyId: apiKey.id,
     };
   }
@@ -152,7 +152,7 @@ export class BrowserSessionController {
       role: apiKey.role,
       engineType: this.engineFactory.getCurrentEngine(),
       scoped: (apiKey.allowedSessions?.length ?? 0) > 0,
-      deniedPermissions: apiKeyDeniedCapabilities(apiKey),
+      deniedPermissions: enforcedDeniedCapabilities(apiKey),
       apiKeyId: apiKey.id,
     };
   }

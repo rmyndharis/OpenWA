@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RecoveryQueue, isDatabaseUnavailable } from '../../common/utils/recovery-queue';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { WebhookService } from '../webhook/webhook.service';
 import {
   KeptChatPurge,
@@ -36,6 +38,7 @@ import {
 } from 'typeorm';
 import { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
 import { setTimeout } from 'node:timers/promises';
+import { randomUUID } from 'node:crypto';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ACTIVE_STATUSES, Session, SessionStatus } from './entities/session.entity';
 import { STOP_MOVES, type SessionRowWrite } from './session-row-park';
@@ -91,6 +94,24 @@ const SESSION_START_RETRY_DELAY_MS = 2_000;
 
 /** How often a stop writes its record again when the row changed under its writes and no peer holds it. */
 const KEEP_DOWN_PASSES = 5;
+
+/** The chat purges run so far, numbering each one's deletions (HookExecuteOptions.burstId). */
+let chatPurges = 0;
+
+/** A batch of the rows a chat purge removed, as the recovery journal keeps it until each row's deletion is handed over. */
+interface KeptDeletions {
+  /** The session. */
+  s: string;
+  /** The rows, by the four columns the purge reads. */
+  r: Array<Pick<Message, 'id' | 'waMessageId' | 'chatId' | 'sessionId'>>;
+}
+
+/** The batch a journal entry holds, or undefined for one that holds none. */
+function restoredDeletions(value: unknown): KeptDeletions | undefined {
+  const v = value as { s?: unknown; r?: unknown } | null;
+  if (typeof v?.s !== 'string' || !Array.isArray(v.r)) return undefined;
+  return v.r.every(row => typeof (row as { id?: unknown } | null)?.id === 'string') ? (v as KeptDeletions) : undefined;
+}
 
 /** The lifecycle requests that answer a retryable 503 when the database does not answer before they act, with what each does. */
 const LIFECYCLE_DONE = {
@@ -244,6 +265,13 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // refused is kept there and runs once it answers.
     @Optional()
     private readonly webhookService?: WebhookService,
+    // The process's one recovery journal (WebhookOutboxModule), where a chat purge keeps the deletions it has not handed
+    // to every plugin yet (see keptDeletions).
+    @Optional()
+    private readonly journal?: RecoveryJournal,
+    // Settles once the boot restore of the plugins is over; what the journal kept of those deletions waits for it.
+    @Optional()
+    private readonly pluginLoader?: PluginLoaderService,
   ) {
     this.engineRegistry.onRetire(id => this.chatListings.drop(id));
     this.recovery = this.webhookService?.recoveryQueue?.();
@@ -254,6 +282,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         return p ? new KeptChatPurge(key, p.sessionId, p.chatId, p.cutoff, p.since, this.purgeSteps) : undefined;
       },
     });
+    this.journal?.snapshot('deletion', () => this.keptDeletions.entries());
   }
 
   private readonly recovery?: RecoveryQueue;
@@ -261,7 +290,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   private readonly purgeSteps: ChatPurgeSteps = {
     purge: async record => {
       await this.purgeStoredChatOnce(record.sessionId, record.chatId, new Date(record.cutoff));
-      return true;
+      // Rows refused before the clear may still be kept, to land in a later pass: it runs again after them.
+      return !this.insertsKept(record.sessionId);
     },
     released: (record, reason) => {
       if (!reason) return;
@@ -340,6 +370,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // Renewal runs regardless of auto-start: a session started through the API later is claimed the
     // same way and must keep its lease alive.
     this.ownership?.startHeartbeat();
+    // What the journal kept of the deletions the last process had not handed over goes out once the boot restore of
+    // the plugins is over, with the hooks of every plugin it brought back registered; one it could not bring back
+    // misses it.
+    void (this.pluginLoader?.whenRestored() ?? Promise.resolve()).then(() => this.handOverKept());
 
     if (!resolveFeatureFlags(this.configService).autoStartSessions) {
       // Off by default for multi-replica safety, and silent otherwise: a restart leaves linked sessions
@@ -496,6 +530,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     this.shuttingDown = true;
     this.watchdog.stop();
     this.ownership?.stopHeartbeat();
+    // No batch of a purge leaves the journal from here on (see handedOver): what it holds waits for the next start.
+    this.journal?.noteKept(this.journal.count('deletion'), "cleared chats' deletions not yet handed to plugins");
     // Reconnect timers + engine teardown belong to the lifecycle owner. Run before waiting on the
     // detached auto-start: a launch it has in flight already registered its engine, so this destroys
     // it and the run unwinds. Waiting first would let a stalled init (an unreachable WhatsApp Web, a
@@ -2023,33 +2059,42 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   /**
    * Remove the stored rows of a chat the engine just cleared or deleted, under every id form of the
    * same chat (the GET messages filter's rules), and emit `message:deleted` per row so search
-   * providers drop them. The FTS index follows through its delete trigger, archived media through
-   * the orphan sweep. Runs only after the engine succeeded; a failure here is logged, not thrown:
-   * WhatsApp already applied the change, and repeating the call finishes the purge.
+   * providers drop them, one at a time after this returns (see purgeEmissions). The FTS index
+   * follows through its delete trigger, archived media through the orphan sweep. Runs only after
+   * the engine succeeded; a failure here is logged, not thrown: WhatsApp already applied the
+   * change, and repeating the call finishes the purge.
    *
    * Only rows stored before the second `cutoff` (taken before the engine call) falls in go: a busy
    * chat keeps receiving messages while the batches run, and those arrived after the clear and still
    * exist on WhatsApp. The bound stops short of that second because SQLite stores createdAt as whole
    * seconds and compares it as text against a millisecond parameter, so a row stored later in the
-   * same second would match. A pre-clear row from that second stays until a repeat call.
+   * same second would match. A pre-clear row from that second stays until a repeat call. A row the
+   * database refused is stored later with the time it arrived, so the purge is kept while such rows of
+   * the session are, and runs again after them.
    */
   private async purgeStoredChat(sessionId: string, chatId: string, cutoff: Date): Promise<void> {
     try {
       await this.purgeStoredChatOnce(sessionId, chatId, cutoff);
+      // Rows of the session the database refused are kept to be inserted later, each stamped with when it arrived: the
+      // purge runs again after them (its lane comes after theirs), so those that arrived before the clear go too.
+      if (this.recovery && this.insertsKept(sessionId)) {
+        this.logger.warn('Keeping the removal of a cleared chat until the messages kept from before it are stored', {
+          sessionId,
+          chatId,
+          action: 'chat_purge_kept',
+        });
+        this.keepPurge(sessionId, chatId, cutoff);
+      }
     } catch (error) {
       // Kept rather than only logged: bounded by its cutoff, it removes nothing stored since when it runs late.
       if (this.recovery && isDatabaseUnavailable(error)) {
-        const key = chatPurgeKey(sessionId, chatId);
         this.logger.warn('Keeping the removal of a cleared chat the database refused, to run it once it answers', {
           sessionId,
           chatId,
           error: error instanceof Error ? error.message : String(error),
           action: 'chat_purge_kept',
         });
-        this.recovery.park(
-          key,
-          new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps),
-        );
+        this.keepPurge(sessionId, chatId, cutoff);
         return;
       }
       this.logger.error(
@@ -2060,6 +2105,38 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     }
   }
 
+  private keepPurge(sessionId: string, chatId: string, cutoff: Date): void {
+    const key = chatPurgeKey(sessionId, chatId);
+    this.recovery!.park(key, new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps));
+  }
+
+  /** Whether a record of the session kept by the recovery queue still has rows of `messages` to insert. */
+  private insertsKept(sessionId: string): boolean {
+    return (['send', 'receive', 'history'] as const).some(lane =>
+      [...(this.recovery?.records(lane) ?? [])].some(
+        record => record.sessionId === sessionId && record.insertsMessages?.() === true,
+      ),
+    );
+  }
+
+  /**
+   * Per session, the chain that emits `message:deleted` for the rows its chat purges removed, one at a time, each
+   * waiting for room among a sandboxed plugin's waiting deletions (see HookExecuteOptions.waitForRoom): a chat of any
+   * size reaches every plugin that keeps up, at the pace of the slowest of them, and none holds all of its deletions
+   * at once. No request waits for it, and it is removed once drained. What it has not handed over is kept in the
+   * recovery journal (see keptDeletions), so a restart or a crash hands it over once the boot restore of the plugins is
+   * over.
+   */
+  private readonly purgeEmissions = new Map<string, Promise<void>>();
+
+  /**
+   * The batches the chains still hand over, by their key in the recovery journal, which keeps each from its delete until
+   * every row of it is handed over (each plugin's dispatch of it ended: see handedOver), and lists them from here when it
+   * writes the file again. A batch handed over in part when the process stopped is handed over again whole at the next
+   * start, so a plugin can get a row's deletion twice.
+   */
+  private readonly keptDeletions = new Map<string, KeptDeletions>();
+
   /** One run of a chat purge (see purgeStoredChat); throws when the database fails. */
   private async purgeStoredChatOnce(sessionId: string, chatId: string, cutoff: Date): Promise<void> {
     const BATCH = 500;
@@ -2069,6 +2146,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       lidsForPhone: phone => this.lidMappingStore.findLidsForPhone(phone),
     });
     const chatIds = [...new Set([chatId, ...expanded])];
+    const burstId = ++chatPurges;
     for (;;) {
       const rows = await this.messageRepository.find({
         where: { sessionId, chatId: In(chatIds), createdAt: LessThanOrEqual(bound) },
@@ -2077,13 +2155,110 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       });
       if (rows.length === 0) return;
       await this.messageRepository.delete({ id: In(rows.map(row => row.id)) });
-      for (const message of rows) {
-        void this.hookManager
-          .execute('message:deleted', { sessionId, message }, { sessionId, source: 'SessionService' })
-          .catch(() => undefined);
-      }
+      const removed = rows.map(row => ({
+        id: row.id,
+        waMessageId: row.waMessageId,
+        chatId: row.chatId,
+        sessionId: row.sessionId,
+      }));
+      this.emitPurged(sessionId, removed, burstId, this.keepDeletions(sessionId, removed));
       if (rows.length < BATCH) return;
     }
+  }
+
+  /** Keep a batch in the journal until its rows are handed over (see keptDeletions); its key, none without a journal. */
+  private keepDeletions(sessionId: string, rows: KeptDeletions['r']): string | undefined {
+    if (!this.journal) return undefined;
+    const key = randomUUID();
+    const batch = { s: sessionId, r: rows };
+    // Listed before the write, so a compaction the write starts keeps it.
+    this.keptDeletions.set(key, batch);
+    this.journal.put('deletion', key, batch);
+    return key;
+  }
+
+  /** Hand the batches the journal kept from the last process to their sessions' chains, in the order they were kept. */
+  private handOverKept(): void {
+    const journal = this.journal;
+    if (!journal) return;
+    // One clear of its own, so no plugin's budget runs from a clear of this process.
+    const burstId = ++chatPurges;
+    for (const [key, value] of journal.take('deletion')) {
+      const batch = restoredDeletions(value);
+      if (!batch) {
+        journal.del('deletion', key);
+        continue;
+      }
+      this.keptDeletions.set(key, batch);
+      this.emitPurged(batch.s, batch.r, burstId, key);
+    }
+  }
+
+  /**
+   * Append the rows a purge removed to the session's chain (see purgeEmissions), each carrying the number of its purge
+   * (HookExecuteOptions.burstId), so each plugin gets its budget anew from the first of them that reaches it, whatever
+   * of an earlier clear waits. The chain moves on once a row joined each plugin's waiting deletions; the batch kept
+   * under `key` leaves the journal only once each plugin's dispatch of each of its rows ended (see handedOver).
+   */
+  private emitPurged(
+    sessionId: string,
+    rows: Array<Pick<Message, 'id' | 'waMessageId' | 'chatId' | 'sessionId'>>,
+    burstId: number,
+    key?: string,
+  ): void {
+    const chain: Promise<void> = (this.purgeEmissions.get(sessionId) ?? Promise.resolve())
+      .then(async () => {
+        // For a kept batch, how many plugin dispatches of its rows have not ended, and whether every row went out: a
+        // count, not the dispatches, so what a plugin answered is not held until the batch's slowest row ends.
+        const batch = key === undefined ? undefined : { pending: 0, queued: false };
+        const settle = (): void => {
+          if (key !== undefined && batch?.queued && batch.pending === 0) this.handedOver(key);
+        };
+        const ended = (): void => {
+          if (batch) batch.pending--;
+          settle();
+        };
+        const tracked =
+          batch === undefined
+            ? {}
+            : {
+                onDispatch: (dispatch: Promise<unknown>) => {
+                  batch.pending++;
+                  void dispatch.then(ended, ended);
+                },
+              };
+        for (const message of rows) {
+          // Stopping, the plugins go away and answer at once: a batch the journal holds waits for the next start.
+          if (key !== undefined && this.stopping && this.journal?.has('deletion', key)) return;
+          await this.hookManager
+            .execute(
+              'message:deleted',
+              { sessionId, message },
+              { sessionId, source: 'SessionService', waitForRoom: true, burstId, ...tracked },
+            )
+            .catch(() => undefined);
+        }
+        if (batch) {
+          batch.queued = true;
+          settle();
+        }
+      })
+      .finally(() => {
+        // A later purge may have appended to it meanwhile; that tail stays until it drains in turn.
+        if (this.purgeEmissions.get(sessionId) === chain) this.purgeEmissions.delete(sessionId);
+      });
+    this.purgeEmissions.set(sessionId, chain);
+  }
+
+  /**
+   * Let a kept batch leave the journal once each plugin's dispatch of each of its rows ended (the worker's result, the
+   * hook budget, or a refusal; an in-process handler, or a plugin a row skipped, ended with its call). Not when the
+   * gateway began stopping first: its teardown ends what the plugins still had waiting without running it.
+   */
+  private handedOver(key: string): void {
+    if (this.stopping) return;
+    this.keptDeletions.delete(key);
+    this.journal?.del('deletion', key);
   }
 
   async sendChatState(id: string, chatId: string, state: ChatState): Promise<void> {

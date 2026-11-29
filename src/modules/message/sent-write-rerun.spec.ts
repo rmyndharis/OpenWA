@@ -25,6 +25,7 @@ import { MessageService } from './message.service';
 import { SendPacingService } from './send-pacing.service';
 import { computeSendPacingConfig } from './send-pacing.config';
 import { PendingMessageReaperService } from './pending-message-reaper.service';
+import { waitUntil } from '../../../test/helpers/wait-until';
 
 /**
  * WhatsApp accepted a send, and the database then refused the write that records it as sent. That write is kept and
@@ -41,6 +42,8 @@ const BYTES = 'QkFTRTY0UEFZTE9BRA==';
 const PHONE = '628111@c.us';
 const LID = '484848484848@lid';
 const unavailable = () => Object.assign(new Error('SQLITE_IOERR: disk I/O error'), { code: 'SQLITE_IOERR' });
+// What a PostgreSQL client reports when the connection drops after the server committed the write.
+const dropped = () => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
 
 describe('the SENT write of a send the database refused', () => {
   let ds: DataSource;
@@ -55,6 +58,8 @@ describe('the SENT write of a send the database refused', () => {
   let whileAnswering: (() => Promise<void>) | undefined;
   /** SENT writes (the guarded update of a single send, the insert of a bulk item) that fail before one lands. */
   let sentWriteFails: number;
+  /** Guarded SENT writes of a single send that land, then report the connection lost. */
+  let sentWriteLandsThenFails: number;
 
   const echo = () =>
     messages.insert({
@@ -140,6 +145,7 @@ describe('the SENT write of a send the database refused', () => {
     echoInside = true;
     whileAnswering = undefined;
     sentWriteFails = 0;
+    sentWriteLandsThenFails = 0;
     queues = [];
     journalDir = mkdtempSync(join(tmpdir(), 'sent-write-rerun-'));
     ds = new DataSource({
@@ -163,11 +169,17 @@ describe('the SENT write of a send the database refused', () => {
     } as unknown as IWhatsAppEngine);
     const update = messages.update.bind(messages);
     jest.spyOn(messages, 'update').mockImplementation(async (where, patch) => {
-      if (sentWriteFails > 0 && (where as { status?: string }).status === MessageStatus.PENDING) {
+      const guarded = (where as { status?: string }).status === MessageStatus.PENDING;
+      if (sentWriteFails > 0 && guarded) {
         sentWriteFails--;
         throw unavailable();
       }
-      return update(where, patch);
+      const result = await update(where, patch);
+      if (sentWriteLandsThenFails > 0 && guarded) {
+        sentWriteLandsThenFails--;
+        throw dropped();
+      }
+      return result;
     });
     const save = messages.save.bind(messages) as (entity: Message, options?: object) => Promise<Message>;
     jest.spyOn(messages, 'save').mockImplementation((async (entity: Message, options?: object) => {
@@ -235,6 +247,57 @@ describe('the SENT write of a send the database refused', () => {
     await second.queue.flush();
 
     expect(await rows()).toEqual([{ waMessageId: ID, status: 'sent', bytes: true, reactions: undefined }]);
+  });
+
+  it('leaves a row a receipt advanced as it is, when its SENT write had landed before reporting an error', async () => {
+    const { queue, projector, sender } = start();
+    echoInside = false;
+    sentWriteLandsThenFails = 1;
+    const persisted: string[] = [];
+    hooks.register('spec', 'message:persisted', ctx => {
+      persisted.push((ctx.data as { message: Message }).message.status);
+      return Promise.resolve({ continue: true });
+    });
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+    expect(queue.get('send', `s1:${ID}`)).toBeDefined();
+
+    // The row holds the id already, so the receipt that comes before the queue's pass advances it.
+    projector.handleMessageAck('s1', engines.get('s1')!, ID, 'delivered', PHONE);
+    await waitUntil(async () => (await rows())[0]?.status === MessageStatus.DELIVERED, 3_000);
+    expect(await rows()).toEqual([{ waMessageId: ID, status: 'delivered', bytes: true, reactions: undefined }]);
+    await queue.flush();
+
+    expect(await rows()).toEqual([{ waMessageId: ID, status: 'delivered', bytes: true, reactions: undefined }]);
+    // The send's try that landed announced nothing: the row is announced as it stands.
+    await waitUntil(() => persisted.length === 2, 3_000);
+    expect(persisted).toEqual(['pending', 'delivered']);
+  });
+
+  it("marks SENT a row another node's reaper failed while its SENT write was kept", async () => {
+    const { queue, sender } = start();
+    echoInside = false;
+    sentWriteFails = 1;
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+    // That node's reaper knows nothing of the write this one keeps.
+    await sweep(new PendingMessageReaperService(messages, hooks));
+    expect(await rows()).toEqual([{ waMessageId: null, status: 'failed', bytes: false, reactions: undefined }]);
+
+    await queue.flush();
+
+    expect(await rows()).toEqual([{ waMessageId: ID, status: 'sent', bytes: false, reactions: undefined }]);
+  });
+
+  it('holds a revoke with no actor until the SENT write lands, and clears the row then', async () => {
+    const { queue, projector, sender } = start();
+    echoInside = false;
+    sentWriteFails = 1;
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+
+    // whatsapp-web.js reports a revoke with no actor.
+    await projector.recordRevoke('s1', ID, undefined, true);
+    await queue.flush();
+
+    expect(await messages.findOneByOrFail({ sessionId: 's1' })).toMatchObject({ waMessageId: ID, type: 'revoked' });
   });
 
   it('holds a change naming the message until the SENT write lands, rather than reading no row', async () => {
@@ -345,6 +408,18 @@ describe('the SENT write of a send the database refused', () => {
     expect(await rows()).toEqual([{ waMessageId: null, status: 'pending', bytes: true, reactions: undefined }]);
   });
 
+  it('counts a kept bulk item as rows still to insert, and a single send kept for its SENT write as none', async () => {
+    const { queue, sender } = start();
+    echoInside = false;
+    sentWriteFails = 2;
+    await sender.sendImage('s1', { chatId: PHONE, base64: BYTES, mimetype: 'image/jpeg' });
+    const item = { waMessageId: 'BULK-1', chatId: PHONE, type: 'text', status: MessageStatus.SENT };
+    await expect(sender.saveOutgoingMessage('s1', item)).rejects.toThrow('SQLITE_IOERR');
+
+    expect(queue.get('send', `s1:${ID}`)?.insertsMessages?.()).toBe(false);
+    expect(queue.get('send', 's1:BULK-1')?.insertsMessages?.()).toBe(true);
+  });
+
   it('inserts a bulk item again once the database answers', async () => {
     const { queue, sender } = start();
     sentWriteFails = 1;
@@ -363,6 +438,25 @@ describe('the SENT write of a send the database refused', () => {
     await queue.flush();
 
     expect(await rows()).toEqual([{ waMessageId: ID, status: 'sent', bytes: true, reactions: undefined }]);
+  });
+
+  it('stamps a bulk item inserted again with the time it was kept, so it lists before a later message of its chat', async () => {
+    const { queue, sender, service } = start();
+    sentWriteFails = 1;
+    // Kept a few seconds before the next message of the chat is stored: the clock is shifted, never frozen.
+    const realNow = Date.now.bind(Date);
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => realNow() - 5_000);
+    const item = { chatId: PHONE, type: 'text', status: MessageStatus.SENT, timestamp: 1_786_000_000 };
+    await expect(sender.saveOutgoingMessage('s1', { ...item, waMessageId: ID, body: 'first' })).rejects.toThrow(
+      'SQLITE_IOERR',
+    );
+    clock.mockRestore();
+    await sender.saveOutgoingMessage('s1', { ...item, waMessageId: 'BULK-2', body: 'second' });
+
+    await queue.flush();
+
+    const { messages: listed } = await service.getMessages('s1');
+    expect(listed.map(row => row.waMessageId)).toEqual(['BULK-2', ID]);
   });
 
   // whatsapp-web.js reads the id of a send and of its echo the same way: when one cannot be read, neither can the

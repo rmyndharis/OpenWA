@@ -330,6 +330,9 @@ type OpenTable = (
   rows: number,
 ) => Promise<AsyncGenerator<unknown[], void, undefined> | undefined>;
 
+/** Whether a row read raw from one of the tables is one an unlinked account left, which a backup leaves out. */
+type UnlinkedRowHider = (table: string, row: Record<string, unknown>) => boolean;
+
 /** What an export learns while its tables are written, reported after them. */
 interface ExportSummary {
   /** Rows written per table so far. */
@@ -621,6 +624,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     let unsent: string;
     let complete = false;
 
+    // What the Baileys stores hide of an unlinked account's rows is fixed with the snapshot: a kept clear that lands
+    // during the download deletes them from the live tables only, and lifts the hiding. Asked on both sides of the
+    // open, since a WAL reader takes its snapshot within the call, and a copy or a PostgreSQL one only by its end.
+    const hiddenAtCall = this.unlinkedRowHider();
     // Held as soon as it opens, so a stop waiting for the open finds it to close.
     const opening = openExportSnapshot(
       this.dataDataSource,
@@ -628,11 +635,13 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     ).then(opened => (this.openSnapshot = opened));
     this.openingSnapshot = opening;
     const snapshot = await opening;
+    const hiddenAtOpen = this.unlinkedRowHider();
+    const hidden: UnlinkedRowHider = (table, row) => hiddenAtCall(table, row) || hiddenAtOpen(table, row);
     try {
       try {
         // A PostgreSQL open does not watch the stop: one that ends after it sends nothing.
         this.stopping.signal.throwIfAborted();
-        unsent = yield* this.writeTables(snapshot, includePluginSecrets, summary, signal);
+        unsent = yield* this.writeTables(snapshot, includePluginSecrets, summary, signal, hidden);
         complete = true;
       } catch (error) {
         // A stop closed the snapshot before the first byte, so the stop is what the request is told.
@@ -673,6 +682,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     includePluginSecrets: boolean,
     summary: ExportSummary,
     signal: AbortSignal | undefined,
+    hidden: UnlinkedRowHider,
   ): AsyncGenerator<string, string, undefined> {
     // The tables below may legitimately not exist yet (created by migrations an older DB has not run).
     // Only a GENUINE missing-table error (isMissingTableError) may be tolerated; anything else (lock,
@@ -743,7 +753,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         signal?.throwIfAborted();
         entry.afterRead?.(rows as never[], exportContext);
         const restorable = entry.sessionFk ? await this.rowsOfArchivedSessions(snapshot, rows) : rows;
-        for (const row of this.withoutUnlinkedRows(entry, restorable)) {
+        for (const row of restorable) {
+          if (hidden(entry.table, row as Record<string, unknown>)) continue;
           unsent += `${summary.counts[entry.key]++ === 0 ? '' : ','}${JSON.stringify(row)}`;
           if (unsent.length >= EXPORT_WRITE_CHUNK_CHARS) {
             summary.started = true;
@@ -759,16 +770,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
   /**
    * The rows an unlinked account left in the Baileys stores while its kept clear waits are hidden from every read, and
-   * from a backup too: restored, they would hand that account's messages and chat flags to the next one.
+   * from a backup too: restored, they would hand that account's messages and chat flags to the next one. Judged by the
+   * clears kept when this is called.
    */
-  private withoutUnlinkedRows<R>(entry: AnyExportTable, rows: R[]): R[] {
-    const store =
-      entry.table === 'baileys_stored_messages'
-        ? this.baileysMessageStore
-        : entry.table === 'chat_states'
-          ? this.chatStateStore
-          : undefined;
-    return store ? rows.filter(row => !store.hidesRaw(row as Record<string, unknown>)) : rows;
+  private unlinkedRowHider(): UnlinkedRowHider {
+    const messages = this.baileysMessageStore?.rawRowHider();
+    const chats = this.chatStateStore?.rawRowHider();
+    return (table, row) =>
+      table === 'baileys_stored_messages' ? messages?.(row) === true : table === 'chat_states' && chats?.(row) === true;
   }
 
   /**

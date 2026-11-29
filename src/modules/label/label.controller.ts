@@ -66,7 +66,8 @@ export class LabelController {
   }
 
   @ChatScoped('filtered')
-  @Capability(ApiKeyCapability.LABELS_READ)
+  // Each row carries the chat's last message, as the session chat list does, so the route needs what that list needs.
+  @Capability(ApiKeyCapability.LABELS_READ, ApiKeyCapability.CHATS_READ, ApiKeyCapability.MESSAGES_READ)
   @Get(':labelId/chats')
   @ApiOperation({
     summary: 'Get every chat carrying a label',

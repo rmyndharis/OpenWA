@@ -178,6 +178,8 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
   });
 
   afterEach(async () => {
+    // What a test leaves kept would be retried on its timer during a later test, against that test's clock and spies.
+    projector.forgetSession(sessionId);
     outage = 'off';
     await delivery.onModuleDestroy();
     await reconciler.onModuleDestroy();
@@ -878,6 +880,25 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
         expect.objectContaining({ messageId: 'S-2', reason: 'shutdown', action: 'message_change_lost' }),
       );
       expect(heldOnThisNode('S-2')).toBe(false);
+    });
+  });
+
+  describe('a revoke of a message whose row is kept to be written', () => {
+    // whatsapp-web.js reports a revoke with no actor (handleMessageRevoked passes no source); Baileys names one.
+    it.each([
+      ['with no actor', undefined],
+      ['with an actor', { kind: 'revoke', chatId: CHAT, fromMe: false }],
+    ] as const)('waits for the row, and clears it once it is stored (%s)', async (_label, source) => {
+      outage = 'on';
+      await projector.handleInboundMessage(sessionId, engine, message('W-1'))?.settled;
+      outage = 'off';
+      expect(await rowOf('W-1')).toBeNull();
+
+      await projector.recordRevoke(sessionId, 'W-1', source, true);
+      expect(keptFor('W-1')).toBe(true);
+      await recover();
+
+      expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
     });
   });
 

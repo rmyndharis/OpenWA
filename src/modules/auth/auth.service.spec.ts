@@ -421,6 +421,21 @@ describe('AuthService', () => {
       expect(evictApiKey).toHaveBeenCalledWith('uuid-1', 'authorization_changed');
     });
 
+    // The stored name blocked every capability; the list set again blocks one.
+    it('evicts active WebSocket sockets when a blocked name this release does not know is set again', async () => {
+      const evictApiKey = jest.fn();
+      jest
+        .spyOn((service as unknown as { moduleRef: { get: (...a: unknown[]) => unknown } }).moduleRef, 'get')
+        .mockReturnValue({ evictApiKey });
+      setupKeys([
+        createMockApiKey({ id: 'uuid-1', deniedPermissions: [ApiKeyCapability.MESSAGES_READ, 'future:cap' as never] }),
+      ]);
+
+      await service.update('uuid-1', { deniedPermissions: [ApiKeyCapability.MESSAGES_READ] });
+
+      expect(evictApiKey).toHaveBeenCalledWith('uuid-1', 'authorization_changed');
+    });
+
     it('does not evict on a benign (name-only) update', async () => {
       const evictApiKey = jest.fn();
       jest

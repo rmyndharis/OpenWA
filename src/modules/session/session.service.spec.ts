@@ -83,7 +83,12 @@ import { MessageProjector } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
-import { RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import { RecoveryQueue, recoveryQueueOptions, type RecoveryRecord } from '../../common/utils/recovery-queue';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { KeptHistory, ReceivedRow } from './received-row';
 import { KeptChatPurge, journalChatPurge, restoredChatPurge, type ChatPurgeSteps } from './chat-purge-record';
 import { HookManager } from '../../core/hooks';
 import { StatusStoreService } from '../status-store/status-store.service';
@@ -9655,6 +9660,33 @@ describe('SessionService', () => {
       }));
     const deletedHooks = (): unknown[][] =>
       ((hookManager.execute as jest.Mock).mock.calls as unknown[][]).filter(([e]) => e === 'message:deleted');
+    const deletedIds = (): string[] =>
+      deletedHooks().map(([, data]) => (data as { message: { id: string } }).message.id);
+    /** Per session, the chain that still fires the message:deleted of the rows its purges removed. */
+    const emissions = (): Map<string, Promise<void>> =>
+      (service as unknown as { purgeEmissions: Map<string, Promise<void>> }).purgeEmissions;
+    const emitted = (): Promise<unknown> => Promise.all([...emissions().values()]);
+    /** Holds every message:deleted fired: `fired(n)` waits until n were, `release(i)` lets the i-th settle. */
+    const holdDeleted = () => {
+      const held: Array<() => void> = [];
+      const waits: Array<{ n: number; resolve: () => void }> = [];
+      (hookManager.execute as jest.Mock).mockImplementation((event: string, data: unknown) =>
+        event !== 'message:deleted'
+          ? Promise.resolve({ continue: true, data })
+          : new Promise(resolve => {
+              held.push(() => resolve({ continue: true, data }));
+              for (const wait of waits.filter(w => held.length >= w.n)) {
+                waits.splice(waits.indexOf(wait), 1);
+                wait.resolve();
+              }
+            }),
+      );
+      return {
+        fired: (n: number): Promise<void> =>
+          held.length >= n ? Promise.resolve() : new Promise(resolve => waits.push({ n, resolve })),
+        release: (i: number): void => held[i](),
+      };
+    };
 
     beforeEach(async () => {
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
@@ -9680,6 +9712,7 @@ describe('SessionService', () => {
         createdAt: LessThanOrEqual(expect.any(Date)),
       });
       expect(messageRepository.delete).toHaveBeenCalledWith({ id: In(['row-0', 'row-1']) });
+      await emitted();
       expect(deletedHooks()).toEqual([
         ['message:deleted', { sessionId: 'sess-uuid-1', message: rows(1)[0] }, expect.anything()],
         ['message:deleted', { sessionId: 'sess-uuid-1', message: rows(1, 1)[0] }, expect.anything()],
@@ -9762,6 +9795,88 @@ describe('SessionService', () => {
         expect((await messages.find()).map(row => row.waMessageId)).toEqual(['after']);
       });
 
+      describe('with rows of its session the database refused before the clear, kept to be inserted', () => {
+        const at = (time: string): number => Date.parse(`2026-09-29T${time}.000Z`);
+        const store = (waMessageId: string, createdAt: number): Promise<unknown> =>
+          messages.insert({
+            sessionId: 'sess-uuid-1',
+            chatId: '123@c.us',
+            from: 'a',
+            to: 'b',
+            waMessageId,
+            createdAt: new Date(createdAt),
+          });
+        const released = (): undefined => undefined;
+        /** A received message's row, kept with the time it arrived, as the projector keeps one. */
+        const received = (id: string, since: number): RecoveryRecord => {
+          const kept = new ReceivedRow(`sess-uuid-1:${id}`, 'sess-uuid-1', { waMessageId: id }, 'incoming', since, {
+            store: row => store(id, row.since).then(() => true),
+            released,
+          });
+          recovery.park(kept.key, kept);
+          return kept;
+        };
+        const kinds: Array<[string, () => void]> = [
+          ['received message', () => received('kept', at('13:38:00'))],
+          [
+            'history batch',
+            () => {
+              const synced = { id: 'kept', chatId: '123@c.us', timestamp: at('13:30:00') / 1000 } as IncomingMessage;
+              const batch = new KeptHistory('sess-uuid-1:history:1', 'sess-uuid-1', [synced], at('13:38:00'), {
+                store: () => store('kept', synced.timestamp * 1000).then(() => true),
+                released,
+              });
+              recovery.park(batch.key, batch);
+            },
+          ],
+          [
+            'bulk item, whose first insert fails for a reason of its own,',
+            () => {
+              let refused = true;
+              recovery.park('sess-uuid-1:kept', {
+                lane: 'send',
+                sessionId: 'sess-uuid-1',
+                since: at('13:38:00'),
+                bytes: () => 1,
+                ageCapped: () => true,
+                insertsMessages: () => true,
+                retry: () => {
+                  if (!refused) return store('kept', at('13:38:00')).then(() => true);
+                  refused = false;
+                  return Promise.reject(new Error('CHECK constraint failed'));
+                },
+                lost: released,
+              });
+            },
+          ],
+        ];
+
+        it.each(kinds)(
+          'runs again once the kept %s is stored, sparing a message stored after the clear',
+          async (_kind, keep) => {
+            await messages.clear();
+            Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+            jest.useFakeTimers({
+              now: at('13:39:01') + 500,
+              doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+            });
+            keep();
+
+            // The database answers the clear's own removal, which finds the kept row not stored yet.
+            await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+            expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+            await store('after', at('13:39:30'));
+            jest.setSystemTime(at('13:41:00'));
+            for (let pass = 0; pass < 3 && recovery.get('purge', 'sess-uuid-1:purge:123@c.us'); pass++) {
+              await recovery.flush();
+            }
+
+            expect((await messages.find()).map(row => row.waMessageId)).toEqual(['after']);
+            expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+          },
+        );
+      });
+
       it('runs a removal kept while the database was away up to the clear, sparing a message stored since', async () => {
         await messages.clear();
         const seed = async (waMessageId: string, createdAt: string): Promise<void> => {
@@ -9797,7 +9912,93 @@ describe('SessionService', () => {
 
       expect(messageRepository.find).toHaveBeenCalledTimes(2);
       expect(messageRepository.delete).toHaveBeenCalledTimes(2);
+      await emitted();
       expect(deletedHooks()).toHaveLength(503);
+      // One clear, whatever its batches: every deletion carries the same number.
+      const numbers = new Set(deletedHooks().map(([, , options]) => (options as { burstId?: number }).burstId));
+      expect([...numbers]).toEqual([expect.any(Number)]);
+    });
+
+    it('answers before the message:deleted of the removed rows settle, and fires them one at a time in order', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(3));
+
+      await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+      await deleted.fired(1);
+      // The next one waits until the plugins took this one.
+      expect(deletedHooks()).toHaveLength(1);
+      const chain = emissions().get('sess-uuid-1');
+      deleted.release(0);
+      await deleted.fired(2);
+      expect(deletedHooks()).toHaveLength(2);
+      deleted.release(1);
+      await deleted.fired(3);
+      deleted.release(2);
+      await chain;
+
+      // Each deletion carries the number of its clear, so each plugin gets its budget anew from the first to reach it.
+      const burstId = (deletedHooks()[0][2] as { burstId?: number }).burstId;
+      expect(burstId).toEqual(expect.any(Number));
+      expect(deletedHooks()).toEqual(
+        rows(3).map(message => [
+          'message:deleted',
+          { sessionId: 'sess-uuid-1', message },
+          { sessionId: 'sess-uuid-1', source: 'SessionService', waitForRoom: true, burstId },
+        ]),
+      );
+      // Drained, the chain is gone.
+      expect(emissions().has('sess-uuid-1')).toBe(false);
+    });
+
+    it('fires the rows of a purge that comes while another of the session still fires after them', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock)
+        .mockResolvedValueOnce(rows(1, 0))
+        .mockResolvedValueOnce(rows(1, 1))
+        .mockResolvedValueOnce(rows(1, 2));
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+      await deleted.fired(1);
+      await service.deleteChat('sess-uuid-1', '123@c.us');
+      deleted.release(0);
+      await deleted.fired(2);
+
+      // The first purge's part of the chain is over; a third purge still waits behind the second.
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(deletedIds()).toEqual(['row-0', 'row-1']);
+      deleted.release(1);
+      await deleted.fired(3);
+      deleted.release(2);
+      await emitted();
+
+      expect(deletedIds()).toEqual(['row-0', 'row-1', 'row-2']);
+      expect(emissions().has('sess-uuid-1')).toBe(false);
+      // Three purges, three clears: each with a number of its own.
+      const numbers = deletedHooks().map(([, , options]) => (options as { burstId?: number }).burstId);
+      expect(numbers).toEqual([expect.any(Number), expect.any(Number), expect.any(Number)]);
+      expect(new Set(numbers).size).toBe(3);
+    });
+
+    it('fires the rows of a removal kept until the database answered the same way, after its replay returns', async () => {
+      const deleted = holdDeleted();
+      (messageRepository.find as jest.Mock)
+        .mockRejectedValueOnce(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }))
+        .mockResolvedValueOnce(rows(2));
+      await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+      expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+
+      await recovery.flush();
+      await deleted.fired(1);
+      expect(deletedHooks()).toHaveLength(1);
+      const chain = emissions().get('sess-uuid-1');
+      deleted.release(0);
+      await deleted.fired(2);
+      deleted.release(1);
+      await chain;
+
+      expect(deletedIds()).toEqual(['row-0', 'row-1']);
+      expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+      expect(emissions().has('sess-uuid-1')).toBe(false);
     });
 
     it('keeps the stored rows when the engine declines or fails', async () => {
@@ -9894,6 +10095,226 @@ describe('SessionService', () => {
         'db down',
         expect.objectContaining({ action: 'chat_local_purge_failed' }),
       );
+    });
+
+    describe('kept in the recovery journal until handed to the plugins', () => {
+      let dir: string;
+      let path: string;
+
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'purge-journal-'));
+        path = join(dir, 'recovery-journal.jsonl');
+      });
+
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      /** The batches the file keeps for the next start, the last line of each key winning as when it loads. */
+      const kept = (): unknown[] => {
+        const batches = new Map<string, unknown>();
+        for (const line of (existsSync(path) ? readFileSync(path, 'utf8') : '').split('\n').filter(Boolean)) {
+          const { l, k, v } = JSON.parse(line) as { l: string; k: string; v?: unknown };
+          if (l !== 'deletion') continue;
+          if (v === undefined) batches.delete(k);
+          else batches.set(k, v);
+        }
+        return [...batches.values()];
+      };
+
+      /** A session service over the mocks above, as the app builds it: with the journal, a drain flag and the loader. */
+      const boot = (
+        journal: RecoveryJournal,
+        { draining = () => false, restored }: { draining?: () => boolean; restored?: Promise<void> } = {},
+      ): SessionService =>
+        new SessionService(
+          repository as never,
+          messageRepository as never,
+          dataSource as never,
+          registry,
+          { start: jest.fn(), stop: jest.fn() } as never,
+          new SessionErrorStore(),
+          new SessionRestrictionStore(),
+          {} as never,
+          hookManager as never,
+          lifecycle,
+          lidMappingStore as never,
+          configService as never,
+          undefined,
+          { isShuttingDown: draining } as never,
+          webhookService as never,
+          journal,
+          (restored ? { whenRestored: () => restored } : undefined) as never,
+        );
+      const chainsOf = (owner: SessionService): Promise<unknown> =>
+        Promise.all([...(owner as unknown as { purgeEmissions: Map<string, Promise<void>> }).purgeEmissions.values()]);
+      const answerAtOnce = (): void => {
+        (hookManager.execute as jest.Mock).mockImplementation((_e: string, data: unknown) =>
+          Promise.resolve({ continue: true, data }),
+        );
+      };
+
+      it('keeps each batch from its delete until every row of it is handed over, through a compaction', async () => {
+        const journal = new RecoveryJournal(path);
+        const owner = boot(journal);
+        const deleted = holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(1, 500));
+
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+
+        // Both batches are kept once their rows are gone, each with the four columns of its rows and its session.
+        const batches = [
+          { s: 'sess-uuid-1', r: rows(500) },
+          { s: 'sess-uuid-1', r: rows(1, 500) },
+        ];
+        expect(kept()).toEqual(batches);
+        // Once the file grew well past what is kept it is written again with only that: the batches still are.
+        journal.put('copy', 'large', 'x'.repeat(2 * 1024 * 1024));
+        journal.del('copy', 'large');
+        journal.put('copy', 'small', 1);
+        expect(readFileSync(path, 'utf8')).not.toContain('large');
+        expect(kept()).toEqual(batches);
+
+        for (let i = 0; i < 500; i++) {
+          await deleted.fired(i + 1);
+          deleted.release(i);
+        }
+        await deleted.fired(501);
+        // The first batch is handed over whole and leaves; the second, its row held, stays.
+        expect(kept()).toEqual([batches[1]]);
+        deleted.release(500);
+        await chainsOf(owner);
+
+        expect(kept()).toEqual([]);
+        expect(readFileSync(path, 'utf8')).toBe('');
+        journal.close();
+      });
+
+      it('leaves what a stop cuts short to the next start, which hands it over whole once the plugins are back', async () => {
+        let draining = false;
+        const journal = new RecoveryJournal(path);
+        const first = boot(journal, { draining: () => draining });
+        const deleted = holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(3));
+        await first.clearChatMessages('sess-uuid-1', '123@c.us');
+        await deleted.fired(1);
+        deleted.release(0);
+        await deleted.fired(2);
+        const clear = (deletedHooks()[0][2] as { burstId: number }).burstId;
+
+        // The stop begins with the second row in flight; from then on the plugins answer at once, as once torn down.
+        draining = true;
+        answerAtOnce();
+        deleted.release(1);
+        await chainsOf(first);
+        expect(deletedIds()).toEqual(['row-0', 'row-1']);
+        expect(kept()).toEqual([{ s: 'sess-uuid-1', r: rows(3) }]);
+        journal.close();
+
+        // The next start, over the same file, with the session deleted meanwhile.
+        (hookManager.execute as jest.Mock).mockClear();
+        (repository.findOne as jest.Mock).mockResolvedValue(null);
+        let restore!: () => void;
+        const second = boot(new RecoveryJournal(path), { restored: new Promise<void>(resolve => (restore = resolve)) });
+        const replayed = holdDeleted();
+        second.onApplicationBootstrap();
+        await new Promise(resolve => setImmediate(resolve));
+        // Nothing reaches the plugins before the boot restore brought them back.
+        expect(deletedHooks()).toEqual([]);
+
+        restore();
+        for (let i = 0; i < 3; i++) {
+          await replayed.fired(i + 1);
+          expect(kept()).toHaveLength(1);
+          replayed.release(i);
+        }
+        await chainsOf(second);
+
+        // The whole batch, the row handed over before the stop included, under a clear number of its own, each told
+        // when a sandboxed plugin is done with it.
+        const burstId = (deletedHooks()[0][2] as { burstId: number }).burstId;
+        expect(burstId).toEqual(expect.any(Number));
+        expect(burstId).not.toBe(clear);
+        expect(deletedHooks()).toEqual(
+          rows(3).map(message => [
+            'message:deleted',
+            { sessionId: 'sess-uuid-1', message },
+            {
+              sessionId: 'sess-uuid-1',
+              source: 'SessionService',
+              waitForRoom: true,
+              burstId,
+              onDispatch: expect.any(Function) as unknown,
+            },
+          ]),
+        );
+        expect(readFileSync(path, 'utf8')).toBe('');
+      });
+
+      it('hands the kept batches over in the order each session kept them, and lets go of an entry holding none', async () => {
+        const row = (id: string, sessionId: string) => ({ id, waMessageId: `wa-${id}`, chatId: '123@c.us', sessionId });
+        const entries: Array<[string, unknown]> = [
+          ['one', { s: 'sess-a', r: [row('a0', 'sess-a'), row('a1', 'sess-a')] }],
+          ['no rows', { s: 'sess-a' }],
+          ['two', { s: 'sess-b', r: [row('b0', 'sess-b')] }],
+          ['three', { s: 'sess-a', r: [row('a2', 'sess-a')] }],
+          ['no row id', { s: 'sess-b', r: [{ waMessageId: 'wa-b1' }] }],
+        ];
+        writeFileSync(path, entries.map(([k, v]) => `${JSON.stringify({ l: 'deletion', k, v })}\n`).join(''));
+        let restore!: () => void;
+        const owner = boot(new RecoveryJournal(path), { restored: new Promise<void>(resolve => (restore = resolve)) });
+        const replayed = holdDeleted();
+        owner.onApplicationBootstrap();
+        restore();
+        for (let i = 0; i < 4; i++) {
+          await replayed.fired(i + 1);
+          replayed.release(i);
+        }
+        await chainsOf(owner);
+
+        const of = (sessionId: string): string[] =>
+          deletedHooks()
+            .filter(([, data]) => (data as { sessionId: string }).sessionId === sessionId)
+            .map(([, data]) => (data as { message: { id: string } }).message.id);
+        expect(of('sess-a')).toEqual(['a0', 'a1', 'a2']);
+        expect(of('sess-b')).toEqual(['b0']);
+        expect(deletedHooks()).toHaveLength(4);
+        expect(readFileSync(path, 'utf8')).toBe('');
+      });
+
+      it('says at a stop how many batches it leaves in the journal for the next start', async () => {
+        const journal = new RecoveryJournal(path);
+        const owner = boot(journal);
+        holdDeleted();
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(1, 500));
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+        const warn = jest.spyOn(LoggerService.prototype, 'warn');
+
+        await owner.onModuleDestroy();
+
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("cleared chats' deletions not yet handed to plugins"),
+          expect.objectContaining({ action: 'recovery_journal_kept', records: 2 }),
+        );
+        expect(kept()).toHaveLength(2);
+        warn.mockRestore();
+        journal.close();
+      });
+
+      it('hands every deletion over from memory when the journal cannot be written, a stop included', async () => {
+        // A directory where the file should be: nothing can be written there, as on a full or read-only volume.
+        mkdirSync(path);
+        const journal = new RecoveryJournal(path);
+        const put = jest.spyOn(journal, 'put');
+        const owner = boot(journal, { draining: () => true });
+        (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(500)).mockResolvedValueOnce(rows(3, 500));
+
+        await owner.deleteChat('sess-uuid-1', '123@c.us');
+        await chainsOf(owner);
+
+        expect(put.mock.results.map(result => result.value as unknown)).toEqual([false, false]);
+        expect(deletedIds()).toEqual(rows(503).map(row => row.id));
+      });
     });
   });
 
