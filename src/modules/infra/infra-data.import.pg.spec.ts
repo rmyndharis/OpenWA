@@ -4,10 +4,11 @@ import 'reflect-metadata';
 import { randomBytes, randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { InfraDataController } from './infra-data.controller';
-import { InfraDataService } from './infra-data.service';
+import { InfraDataService, type InfraExportDataResult } from './infra-data.service';
+import { readExport } from '../../../test/helpers/read-export';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
-import { Message } from '../message/entities/message.entity';
+import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
@@ -119,7 +120,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         }),
       );
     }
-    const dump = await controller.exportData();
+    const dump = await controller.exportData().then(readExport);
     const onlyKept = {
       tables: {
         ...dump.tables,
@@ -140,7 +141,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       { lid: '111', phone: '628111', sessionId: null, isReported: true },
       { lid: '222', phone: '628222', sessionId: null, isReported: false },
     ]);
-    const dump = await controller.exportData();
+    const dump = await controller.exportData().then(readExport);
     await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await mappings.findOneBy({ lid: '111' })).toMatchObject({ isReported: true });
     expect(await mappings.findOneBy({ lid: '222' })).toMatchObject({ isReported: false });
@@ -154,7 +155,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
   it('restores the deletion mark of a chat state', async () => {
     const states = ds.getRepository(ChatState);
     await states.insert([{ sessionId: 's1', chatId: '628111@s.whatsapp.net', deletedAt: 1790000000000 }]);
-    const dump = await controller.exportData();
+    const dump = await controller.exportData().then(readExport);
     await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await states.findOneBy({ chatId: '628111@s.whatsapp.net' })).toMatchObject({ deletedAt: 1790000000000 });
   });
@@ -164,7 +165,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
   // messages stands in for a table that has grown large: with the pool's timeout lowered below it, the
   // import only completes when it lifts the timeout for its own transaction.
   it('completes a restore whose clears outlast the runtime statement timeout', async () => {
-    const dump = await controller.exportData();
+    const dump = await controller.exportData().then(readExport);
     const strict = await new DataSource({
       type: 'postgres',
       host: process.env.DATABASE_HOST || 'localhost',
@@ -177,25 +178,28 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       entities: ds.options.entities,
       synchronize: false,
     }).initialize();
-    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
-    const strictController = new InfraDataController(
-      new InfraDataService(cfg as never, strict, undefined, undefined, undefined),
-    );
-    await admin.query(
-      `CREATE FUNCTION "${schema}".slow_messages_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NULL; END $$`,
-    );
-    await admin.query(
-      `CREATE TRIGGER slow_messages_delete BEFORE DELETE ON "${schema}".messages FOR EACH STATEMENT EXECUTE FUNCTION "${schema}".slow_messages_delete()`,
-    );
     try {
+      const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+      const strictController = new InfraDataController(
+        new InfraDataService(cfg as never, strict, undefined, undefined, undefined),
+      );
+      await admin.query(
+        `CREATE FUNCTION "${schema}".slow_messages_delete() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.6); RETURN NULL; END $$`,
+      );
+      await admin.query(
+        `CREATE TRIGGER slow_messages_delete BEFORE DELETE ON "${schema}".messages FOR EACH STATEMENT EXECUTE FUNCTION "${schema}".slow_messages_delete()`,
+      );
       // Guard the guard: the lowered timeout does cancel the slow clear outside the import's transaction.
       await expect(strict.query('DELETE FROM messages')).rejects.toThrow(/statement timeout/);
 
       await expect(strictController.importData(dump as never)).resolves.toMatchObject({ imported: true });
     } finally {
-      await admin.query(`DROP TRIGGER IF EXISTS slow_messages_delete ON "${schema}".messages`);
-      await admin.query(`DROP FUNCTION IF EXISTS "${schema}".slow_messages_delete()`);
-      await strict.destroy();
+      try {
+        await admin.query(`DROP TRIGGER IF EXISTS slow_messages_delete ON "${schema}".messages`);
+        await admin.query(`DROP FUNCTION IF EXISTS "${schema}".slow_messages_delete()`);
+      } finally {
+        await strict.destroy();
+      }
     }
   });
 
@@ -215,7 +219,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
           config: {},
         }),
       );
-      const dump = await controller.exportData();
+      const dump = await controller.exportData().then(readExport);
       const withoutRemoved = {
         tables: {
           ...dump.tables,
@@ -241,57 +245,140 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         entities: ds.options.entities,
         synchronize: false,
       }).initialize();
-      const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
-      const service = new InfraDataService(cfg as never, single, undefined, undefined, undefined);
-      // The write is let go once the import reads the sessions it removes, so it asks the pool for its client
-      // after the import has begun.
-      let reading!: () => void;
-      const read = new Promise<void>(resolve => (reading = resolve));
-      let letGo!: () => void;
-      const go = new Promise<void>(resolve => (letGo = resolve));
-      const realCreate = single.createQueryRunner.bind(single);
-      jest.spyOn(single, 'createQueryRunner').mockImplementation((...args: Parameters<typeof realCreate>) => {
-        const runner = realCreate(...args);
-        const query = runner.query.bind(runner);
-        runner.query = ((...queryArgs: Parameters<typeof query>) => {
-          if (/^SELECT id FROM sessions/.test(queryArgs[0])) reading();
-          return query(...queryArgs);
-        }) as typeof runner.query;
-        return runner;
-      });
-      const scope = captureSessionWrites(single, removed);
-      const writing = scope.write(async () => {
-        await go;
-        await single
-          .getRepository(Message)
-          .insert({ sessionId: removed, chatId: '10000000001@c.us', from: 'me', to: '10000000001@c.us', body: 'm' });
-      });
-
-      const importing = service.importData(withoutRemoved as never);
-      await read;
-      letGo();
-      const outcome = await Promise.race([
-        importing.then(result => result.imported),
-        new Promise(resolve => setTimeout(() => resolve('still waiting after 8 s'), 8_000)),
-      ]);
+      let letGo: (() => void) | undefined;
+      let scope: ReturnType<typeof captureSessionWrites> | undefined;
+      let writing: Promise<void> | undefined;
+      let importing: Promise<{ imported: boolean }> | undefined;
+      let outcome: unknown;
       try {
+        const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+        const service = new InfraDataService(cfg as never, single, undefined, undefined, undefined);
+        // The write is let go once the import reads the sessions it removes, so it asks the pool for its client
+        // after the import has begun.
+        let reading!: () => void;
+        const read = new Promise<void>(resolve => (reading = resolve));
+        const go = new Promise<void>(resolve => (letGo = resolve));
+        const realCreate = single.createQueryRunner.bind(single);
+        jest.spyOn(single, 'createQueryRunner').mockImplementation((...args: Parameters<typeof realCreate>) => {
+          const runner = realCreate(...args);
+          const query = runner.query.bind(runner);
+          runner.query = ((...queryArgs: Parameters<typeof query>) => {
+            if (/^SELECT id FROM sessions/.test(queryArgs[0])) reading();
+            return query(...queryArgs);
+          }) as typeof runner.query;
+          return runner;
+        });
+        scope = captureSessionWrites(single, removed);
+        writing = scope.write(async () => {
+          await go;
+          await single
+            .getRepository(Message)
+            .insert({ sessionId: removed, chatId: '10000000001@c.us', from: 'me', to: '10000000001@c.us', body: 'm' });
+        });
+
+        importing = service.importData(withoutRemoved as never);
+        await read;
+        letGo?.();
+        outcome = await Promise.race([
+          importing.then(result => result.imported),
+          new Promise(resolve => setTimeout(() => resolve('still waiting after 8 s'), 8_000)),
+        ]);
         expect(outcome).toBe(true);
         await expect(writing).resolves.toBeUndefined();
         expect(await sessions.countBy({ id: removed })).toBe(0);
         expect(await ds.getRepository(Message).countBy({ sessionId: removed })).toBe(0);
       } finally {
         jest.restoreAllMocks();
-        scope.close();
-        // Only when the import is stuck: cut its connection so the pool can close.
-        if (outcome !== true) {
-          await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1', [
-            applicationName,
-          ]);
+        letGo?.();
+        scope?.close();
+        try {
+          // Only when the import is stuck or aborted mid-run: cut its connection so the pool can close.
+          if (outcome !== true) {
+            await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1', [
+              applicationName,
+            ]);
+          }
+          const pending: Promise<unknown>[] = [];
+          if (importing) pending.push(importing);
+          if (writing) pending.push(writing);
+          await Promise.allSettled(pending);
+        } finally {
+          await single.destroy();
         }
-        await Promise.allSettled([importing, writing]);
-        await single.destroy();
       }
     },
     30_000,
   );
+
+  it('exports tables larger than one read through cursors, as they were when the export started', async () => {
+    const sessions = ds.getRepository(Session);
+    const sessionId = randomUUID();
+    await sessions.save(
+      sessions.create({
+        id: sessionId,
+        name: `session-${sessionId.slice(0, 8)}`,
+        status: SessionStatus.DISCONNECTED,
+        phone: null,
+        pushName: null,
+        config: {},
+        proxyUrl: null,
+        proxyType: null,
+        connectedAt: null,
+        lastActiveAt: null,
+      }),
+    );
+    const messages = ds.getRepository(Message);
+    const ids = Array.from({ length: 1300 }, () => randomUUID());
+    for (let from = 0; from < ids.length; from += 500) {
+      await messages.insert(
+        ids.slice(from, from + 500).map((id, i) =>
+          messages.create({
+            id,
+            sessionId,
+            waMessageId: `WA-${id}`,
+            chatId: 'c1@s.whatsapp.net',
+            from: 'a@s.whatsapp.net',
+            to: 'b@s.whatsapp.net',
+            body: 'x'.repeat(200),
+            type: 'text',
+            direction: MessageDirection.INCOMING,
+            timestamp: 1_700_000_000 + from + i,
+            // Every other row carries a payload, which the budget below drops.
+            metadata: ((from + i) % 2 ? { media: { mimetype: 'image/jpeg', data: 'QUJD' } } : null) as never,
+            status: MessageStatus.DELIVERED,
+          }),
+        ) as never[],
+      );
+    }
+    const mappings = ds.getRepository(LidMapping);
+    const lids = Array.from({ length: 1300 }, (_, i) => `${sessionId.slice(0, 8)}${i}`);
+    for (let from = 0; from < lids.length; from += 500) {
+      await mappings.insert(lids.slice(from, from + 500).map(lid => mappings.create({ lid, phone: null, sessionId })));
+    }
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const previous = process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+    process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = '0';
+    let document: string;
+    try {
+      const pieces = new InfraDataService(cfg as never, ds).exportData();
+      const first = await pieces.next();
+      // Committed while the snapshot is held and most of the table is still unread.
+      await messages.delete({ sessionId });
+      document = String(first.value);
+      for await (const piece of pieces) document += piece;
+    } finally {
+      if (previous === undefined) delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+      else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = previous;
+    }
+
+    const dump = JSON.parse(document) as InfraExportDataResult;
+    const exported = dump.tables.messages.filter(row => row.sessionId === sessionId);
+    expect(exported.map(row => row.id)).toEqual(ids);
+    expect(
+      exported.filter(row => typeof row.metadata === 'string' && row.metadata.includes('"omitted":true')),
+    ).toHaveLength(650);
+    expect(dump.tables.lidMappings.filter(row => row.sessionId === sessionId).map(row => row.lid)).toEqual(lids);
+    expect(dump.counts.messages).toBe(dump.tables.messages.length);
+    expect(await messages.count({ where: { sessionId } })).toBe(0);
+  });
 });

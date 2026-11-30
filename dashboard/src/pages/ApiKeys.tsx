@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef, type RefObject } from 'react';
+import { useState, useEffect, useMemo, useRef, useContext, useCallback, type RefObject } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import {
   useTable,
@@ -20,8 +20,9 @@ import {
   AlertTriangle,
   AlertCircle,
   Pencil,
+  Search,
 } from 'lucide-react';
-import type { ApiKey } from '../services/api';
+import { API_KEY_CAPABILITIES, type ApiKey, type ApiKeyCapability } from '../services/api';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import {
   useApiKeysQuery,
@@ -35,6 +36,8 @@ import { PageHeader } from '../components/PageHeader';
 import { Modal } from '../components/Modal';
 import { SessionScopePicker } from '../components/SessionScopePicker';
 import { useToast } from '../hooks/useToast';
+import { RoleContext, useDeniedPermissions } from '../hooks/useRole';
+import { getActiveApiKeyId } from '../utils/authLifecycle';
 import { copyToClipboard } from '../utils/clipboard';
 import { captionLength } from '../utils/bulkMedia';
 import {
@@ -56,20 +59,31 @@ import './ApiKeys.css';
 
 const roleNames = ['admin', 'operator', 'viewer'] as const;
 
-const emptyKeyForm = { name: '', role: 'operator', allowedSessions: [] as string[], ips: '', chats: '', expires: '' };
+const CAPABILITY_GROUPS = Object.entries(
+  API_KEY_CAPABILITIES.reduce<Record<string, ApiKeyCapability[]>>((groups, capability) => {
+    const namespace = capability.split(':', 1)[0];
+    (groups[namespace] ??= []).push(capability);
+    return groups;
+  }, {}),
+);
+
+const emptyKeyForm = {
+  name: '',
+  role: 'operator',
+  allowedSessions: [] as string[],
+  ips: '',
+  chats: '',
+  deniedPermissions: [] as ApiKeyCapability[],
+  expires: '',
+};
+
+const keyFormWithInheritedPermissions = (permissions: readonly ApiKeyCapability[]) => ({
+  ...emptyKeyForm,
+  deniedPermissions: [...permissions],
+});
 
 // What the gateway lists for the key seeded from API_MASTER_KEY: its first characters are secret, so none is shown.
 const MASTER_KEY_PREFIX = '(master key)';
-
-// The key this dashboard signed in with: the list only carries each key's prefix, which is the first
-// 12 characters of the raw key. The key seeded from API_MASTER_KEY lists a fixed marker instead, so it is the
-// one that no other key's prefix matches.
-function isSignedInKey(apiKey: ApiKey, keys: ApiKey[]): boolean {
-  const signedIn = sessionStorage.getItem('openwa_api_key');
-  if (!signedIn || !apiKey.keyPrefix) return false;
-  if (apiKey.keyPrefix !== MASTER_KEY_PREFIX) return signedIn.startsWith(apiKey.keyPrefix);
-  return !keys.some(other => other.id !== apiKey.id && !!other.keyPrefix && signedIn.startsWith(other.keyPrefix));
-}
 
 // The first IP or chat line the gateway would refuse, so the form can name it instead of the bare
 // "Bad Request" a production gateway answers with. On an edit, a list left as stored is not sent (see
@@ -114,29 +128,150 @@ function KeyLimitFields({
   role,
   ips,
   chats,
+  deniedPermissions,
+  unknownPermissions = [],
   expires,
   errors,
   onChange,
   disabled,
+  lockedPermissions = [],
+  lockAllCapabilities = false,
   expiresRef,
 }: {
   idPrefix: string;
   role: string;
   ips: string;
   chats: string;
+  deniedPermissions: ApiKeyCapability[];
+  /** Stored names this release does not know, which block the key from everything until the list is replaced. */
+  unknownPermissions?: readonly string[];
   expires: string;
   errors: LimitErrors;
-  onChange: (patch: { ips?: string; chats?: string; expires?: string }) => void;
+  onChange: (patch: { ips?: string; chats?: string; deniedPermissions?: ApiKeyCapability[]; expires?: string }) => void;
   disabled?: boolean;
+  lockedPermissions?: readonly ApiKeyCapability[];
+  lockAllCapabilities?: boolean;
   expiresRef: RefObject<HTMLInputElement | null>;
 }) {
   const { t } = useTranslation();
   // A datetime-local with a blank segment reports value '', like an empty field, so only badInput says
   // there are leftover segments to clear.
   const [partialExpiry, setPartialExpiry] = useState(false);
+  const [capabilityExpanded, setCapabilityExpanded] = useState(() => deniedPermissions.length > 0);
+  const [capabilityQuery, setCapabilityQuery] = useState('');
+  const normalizedCapabilityQuery = capabilityQuery.trim().toLocaleLowerCase();
+  const matchingCapabilities = normalizedCapabilityQuery
+    ? API_KEY_CAPABILITIES.filter(capability => capability.toLocaleLowerCase().includes(normalizedCapabilityQuery))
+    : [];
+  const renderCapability = (capability: ApiKeyCapability) => (
+    <label
+      key={capability}
+      className="permission-option"
+      title={lockedPermissions.includes(capability) ? t('apiKeys.capabilities.inherited') : undefined}
+    >
+      <input
+        type="checkbox"
+        checked={deniedPermissions.includes(capability)}
+        disabled={disabled || lockAllCapabilities || lockedPermissions.includes(capability)}
+        onChange={() =>
+          onChange({
+            deniedPermissions: deniedPermissions.includes(capability)
+              ? deniedPermissions.filter(entry => entry !== capability)
+              : [...deniedPermissions, capability],
+          })
+        }
+      />
+      <code>{capability}</code>
+    </label>
+  );
+  const setCapabilityGroup = (capabilities: ApiKeyCapability[], blocked: boolean) => {
+    const group = new Set(capabilities);
+    onChange({
+      deniedPermissions: blocked
+        ? API_KEY_CAPABILITIES.filter(capability => group.has(capability) || deniedPermissions.includes(capability))
+        : deniedPermissions.filter(capability => !group.has(capability) || lockedPermissions.includes(capability)),
+    });
+  };
   const lidHintId = normalizeChatScope(chats).some(entry => /@lid$/i.test(entry)) ? `${idPrefix}-chats-lid` : undefined;
   return (
     <>
+      <div className="access-scope-field key-permissions-field">
+        <span className="access-scope-label">
+          {t('apiKeys.capabilities.accessLabel')} ({t('common.optional')})
+        </span>
+        {unknownPermissions.length > 0 && (
+          <span className="key-field-hint" role="note">
+            {t('apiKeys.capabilities.unknownStored', { names: unknownPermissions.join(', ') })}
+          </span>
+        )}
+        <details
+          className="access-scope-picker key-permissions"
+          open={capabilityExpanded}
+          onToggle={event => setCapabilityExpanded(event.currentTarget.open)}
+        >
+          <summary className="access-scope-summary">
+            <span>{t('apiKeys.capabilities.label')}</span>
+            <span className="access-scope-count">
+              {t('apiKeys.restrictions.capabilities', { count: deniedPermissions.length })}
+            </span>
+          </summary>
+          <div className="access-scope-content">
+            <div className="permission-toolbar">
+              <span className="key-field-hint">{t('apiKeys.capabilities.hint')}</span>
+              <label className="permission-search">
+                <Search size={14} aria-hidden="true" />
+                <input
+                  type="search"
+                  value={capabilityQuery}
+                  disabled={disabled}
+                  aria-label={`${t('common.search')} ${t('apiKeys.capabilities.label')}`}
+                  placeholder={t('common.search')}
+                  onChange={event => setCapabilityQuery(event.target.value)}
+                />
+              </label>
+            </div>
+            {(lockAllCapabilities || lockedPermissions.length > 0) && (
+              <span className="key-field-hint" role="note">
+                {t(lockAllCapabilities ? 'apiKeys.capabilities.selfLocked' : 'apiKeys.capabilities.inherited')}
+              </span>
+            )}
+            {normalizedCapabilityQuery ? (
+              <div className="permission-options permission-search-results">
+                {matchingCapabilities.map(renderCapability)}
+              </div>
+            ) : (
+              <div className="permission-groups">
+                {CAPABILITY_GROUPS.map(([namespace, capabilities]) => {
+                  const blockedCount = capabilities.filter(capability => deniedPermissions.includes(capability)).length;
+                  return (
+                    <details key={namespace} className="permission-group">
+                      <summary>
+                        <code>{namespace}</code>
+                        <span>{t('apiKeys.restrictions.capabilities', { count: blockedCount })}</span>
+                      </summary>
+                      <div className="permission-group-content">
+                        <button
+                          type="button"
+                          className="permission-group-action"
+                          disabled={disabled || lockAllCapabilities}
+                          onClick={() => setCapabilityGroup(capabilities, blockedCount !== capabilities.length)}
+                        >
+                          {t(
+                            blockedCount === capabilities.length
+                              ? 'apiKeys.capabilities.clearAll'
+                              : 'apiKeys.capabilities.blockAll',
+                          )}
+                        </button>
+                        <div className="permission-options">{capabilities.map(renderCapability)}</div>
+                      </div>
+                    </details>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </details>
+      </div>
       <label htmlFor={`${idPrefix}-ips`}>{t('apiKeys.ips.label')}</label>
       <textarea
         id={`${idPrefix}-ips`}
@@ -243,7 +378,9 @@ export function ApiKeys() {
   const toast = useToast();
   useDocumentTitle(t('apiKeys.title'));
   const { data: apiKeys = [], isLoading: loading, error: apiKeysError } = useApiKeysQuery();
-  const { data: sessions = [] } = useSessionsQuery();
+  // The session list names the scoped sessions and feeds the picker; a key blocked from sessions:read is not sent it.
+  const sessionsReadable = !useDeniedPermissions().includes('sessions:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, sessionsReadable);
   const createMutation = useCreateApiKeyMutation();
   const updateMutation = useUpdateApiKeyMutation();
   const deleteMutation = useDeleteApiKeyMutation();
@@ -258,6 +395,16 @@ export function ApiKeys() {
     null,
   );
 
+  const confirmKey = confirmAction ? apiKeys.find(key => key.id === confirmAction.id) : undefined;
+  const roleContext = useContext(RoleContext);
+  const actorDeniedPermissions = roleContext?.deniedPermissions;
+  const inheritedDeniedPermissions = useMemo(
+    () => API_KEY_CAPABILITIES.filter(capability => actorDeniedPermissions?.includes(capability)),
+    [actorDeniedPermissions],
+  );
+  const signedInApiKeyId = roleContext?.apiKeyId !== undefined ? roleContext.apiKeyId : getActiveApiKeyId();
+  const isSignedInKey = (apiKey: ApiKey): boolean => Boolean(signedInApiKeyId && apiKey.id === signedInApiKeyId);
+
   const windowWidth = useWindowSize();
   const isMobile = windowWidth <= 768;
   const isSmall = windowWidth < 640;
@@ -270,7 +417,7 @@ export function ApiKeys() {
   const closeCreateModal = () => {
     setShowModal(false);
     setCreatedKey(null);
-    setNewKey(emptyKeyForm);
+    setNewKey(keyFormWithInheritedPermissions(inheritedDeniedPermissions));
     // The answer holds the plaintext key too; drop it with the dialog.
     createMutation.reset();
   };
@@ -297,10 +444,11 @@ export function ApiKeys() {
         ...(scoped ? { allowedSessions: newKey.allowedSessions } : {}),
         ...(allowedIps.length > 0 ? { allowedIps } : {}),
         ...(allowedChats.length > 0 ? { allowedChats } : {}),
+        ...(newKey.deniedPermissions.length > 0 ? { deniedPermissions: newKey.deniedPermissions } : {}),
         ...(newKey.expires ? { expiresAt: new Date(newKey.expires).toISOString() } : {}),
       });
       setCreatedKey(created.apiKey || null);
-      setNewKey(emptyKeyForm);
+      setNewKey(keyFormWithInheritedPermissions(inheritedDeniedPermissions));
     } catch (err) {
       console.error('Failed to create:', err);
       toast.error(t('apiKeys.createBtn'), err instanceof Error ? err.message : t('common.unknownError'));
@@ -309,11 +457,14 @@ export function ApiKeys() {
 
   const editVisit = useRef<object | null>(null);
 
-  const openEdit = (apiKey: ApiKey) => {
+  const openEdit = useCallback((apiKey: ApiKey) => {
     editVisit.current = {};
     setEditingKey(apiKey);
+    // The draft keeps the stored list as it is, names this picker does not list included, so a save that leaves the
+    // picker alone sends no list (see apiKeyPatch) and the gateway keeps blocking everything for them. A change to the
+    // picker drops them (see the edit form's onChange): the save then sends the checked names in their place.
     setEditDraft(apiKeyDraft(apiKey));
-  };
+  }, []);
 
   const closeEdit = () => {
     editVisit.current = null;
@@ -393,7 +544,7 @@ export function ApiKeys() {
     if (await copyToClipboard(text)) {
       setCopied(id);
       setTimeout(() => setCopied(null), 2000);
-    }
+    } else toast.error(t('common.copyFailed'));
   };
 
   const columns = useMemo(
@@ -409,7 +560,8 @@ export function ApiKeys() {
           // The list carries only the prefix: the full key exists once, in the post-creation modal.
           cell: info => (
             <span className="key-cell">
-              <code>{info.getValue()}****</code>
+              {/* The bootstrap key seeded from API_MASTER_KEY carries a marker, not a prefix: nothing to mask. */}
+              <code>{info.getValue() === MASTER_KEY_PREFIX ? info.getValue() : `${info.getValue()}****`}</code>
             </span>
           ),
         }),
@@ -440,8 +592,15 @@ export function ApiKeys() {
           id: 'restrictions',
           header: () => t('apiKeys.columns.restrictions'),
           cell: info => {
-            const { allowedIps, allowedChats, expiresAt } = info.row.original;
+            const { allowedIps, allowedChats, deniedPermissions, expiresAt } = info.row.original;
             const badges = [];
+            if (deniedPermissions?.length) {
+              badges.push(
+                <span key="capabilities" className="restriction-badge" title={deniedPermissions.join('\n')}>
+                  {t('apiKeys.restrictions.capabilities', { count: deniedPermissions.length })}
+                </span>,
+              );
+            }
             if (allowedIps?.length) {
               badges.push(
                 <span key="ips" className="restriction-badge" title={allowedIps.join('\n')}>
@@ -503,11 +662,13 @@ export function ApiKeys() {
               <span className="actions-cell">
                 {/* No per-row copy: the full key only exists once (post-creation modal); the row
                     only has the prefix, so a copy button here could only copy a useless fragment. */}
-                {apiKey.isActive && (
-                  <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
-                    <Pencil size={16} />
-                  </button>
-                )}
+                {/* A restricted key may change only keys that block everything it blocks; the API refuses the rest. */}
+                {apiKey.isActive &&
+                  inheritedDeniedPermissions.every(capability => apiKey.deniedPermissions?.includes(capability)) && (
+                    <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
+                      <Pencil size={16} />
+                    </button>
+                  )}
                 {apiKey.isActive && (
                   <button
                     className="icon-btn"
@@ -529,7 +690,7 @@ export function ApiKeys() {
           },
         }),
       ]),
-    [t, sessions],
+    [t, sessions, openEdit, inheritedDeniedPermissions],
   );
 
   const table = useTable({
@@ -557,7 +718,13 @@ export function ApiKeys() {
         title={t('apiKeys.title')}
         subtitle={t('apiKeys.subtitle')}
         actions={
-          <button className="btn-primary" onClick={() => setShowModal(true)}>
+          <button
+            className="btn-primary"
+            onClick={() => {
+              setNewKey(keyFormWithInheritedPermissions(inheritedDeniedPermissions));
+              setShowModal(true);
+            }}
+          >
             <Plus size={18} />
             {t('apiKeys.createBtn')}
           </button>
@@ -606,7 +773,7 @@ export function ApiKeys() {
                   style={{
                     flex: 1,
                     padding: '0.75rem',
-                    background: 'var(--bg-secondary)',
+                    background: 'var(--bg-light)',
                     borderRadius: '6px',
                     wordBreak: 'break-all',
                   }}
@@ -672,10 +839,12 @@ export function ApiKeys() {
                 role={newKey.role}
                 ips={newKey.ips}
                 chats={newKey.chats}
+                deniedPermissions={newKey.deniedPermissions}
                 expires={newKey.expires}
                 errors={newErrors}
                 onChange={patch => setNewKey(prev => ({ ...prev, ...patch }))}
                 disabled={createMutation.isPending}
+                lockedPermissions={inheritedDeniedPermissions}
                 expiresRef={newExpiresRef}
               />
             </>
@@ -703,7 +872,7 @@ export function ApiKeys() {
           <p className="session-scope-edit-name">
             <strong>{editingKey.name}</strong>
           </p>
-          {isSignedInKey(editingKey, apiKeys) && (
+          {isSignedInKey(editingKey) && (
             <p className="key-signed-in-warning" role="note">
               <AlertTriangle size={16} />
               {t('apiKeys.edit.signedIn')}
@@ -735,10 +904,21 @@ export function ApiKeys() {
             role={editDraft.role}
             ips={editDraft.ips}
             chats={editDraft.chats}
+            deniedPermissions={editDraft.deniedPermissions}
+            unknownPermissions={editingKey.deniedPermissions?.filter(name => !API_KEY_CAPABILITIES.includes(name))}
             expires={editDraft.expires}
             errors={editErrors ?? { ip: null, chat: null, chatCount: null }}
-            onChange={patch => setEditDraft(prev => (prev ? { ...prev, ...patch } : prev))}
+            onChange={patch =>
+              setEditDraft(prev => {
+                if (!prev) return prev;
+                // A change to the picker saves the names it lists, in place of any it does not (see openEdit).
+                const deniedPermissions = patch.deniedPermissions?.filter(name => API_KEY_CAPABILITIES.includes(name));
+                return { ...prev, ...patch, ...(deniedPermissions && { deniedPermissions }) };
+              })
+            }
             disabled={updateMutation.isPending}
+            lockedPermissions={inheritedDeniedPermissions}
+            lockAllCapabilities={isSignedInKey(editingKey) && inheritedDeniedPermissions.length > 0}
             expiresRef={editExpiresRef}
           />
         </Modal>
@@ -806,6 +986,16 @@ export function ApiKeys() {
               </div>
             ))}
           </div>
+          <details className="capabilities-reference">
+            <summary>{t('apiKeys.capabilities.label')}</summary>
+            <div className="permissions-list">
+              {API_KEY_CAPABILITIES.map(capability => (
+                <div key={capability} className="perm-item">
+                  <code>{capability}</code>
+                </div>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
 
@@ -835,15 +1025,20 @@ export function ApiKeys() {
               i18nKey={
                 confirmAction.type === 'delete' ? 'apiKeys.confirm.deleteMessage' : 'apiKeys.confirm.revokeMessage'
               }
-              values={{ name: confirmAction.name }}
-              components={{ strong: <strong /> }}
-              // The key's name is free text. Without escaping, a name carrying markup became elements of the
-              // message: a styled tag handed React a string for `style`, which throws and took the whole page
-              // down. Escaped on interpolation and unescaped for display, it stays the text it was typed as.
-              tOptions={{ interpolation: { escapeValue: true } }}
-              shouldUnescape
+              // The key's name is free text, so it is a child of the message and not a value interpolated into it:
+              // as a value it was interpolated a second time (a name that held braces came back inside itself) and,
+              // unescaped, markup in it became elements of the message. As a child it is always the text it was
+              // typed as.
+              components={{ name: <strong>{confirmAction.name}</strong> }}
             />
           </p>
+          {/* Revoking or deleting the key this dashboard is signed in with ends the session at its next request. */}
+          {confirmKey && isSignedInKey(confirmKey) && (
+            <p className="key-signed-in-warning" role="note">
+              <AlertTriangle size={16} />
+              {t('apiKeys.confirm.signedIn')}
+            </p>
+          )}
         </Modal>
       )}
     </div>

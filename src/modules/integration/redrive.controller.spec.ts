@@ -49,7 +49,7 @@ describe('RedriveController session-scope fence', () => {
 
     await controller.redriveInstance('chatwoot', 'acct1', scopedKey);
 
-    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', 'sess-1');
+    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', 'sess-1', { redriven: 0 });
   });
 
   it('answers 404 when a scoped key redrives an out-of-scope instance (and never dispatches)', async () => {
@@ -109,7 +109,7 @@ describe('RedriveController session-scope fence', () => {
 
     await controller.redriveInstance('chatwoot', 'acct1', { allowedSessions: null } as unknown as ApiKey);
 
-    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', 'sess-2');
+    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', 'sess-2', { redriven: 0 });
   });
 
   it('passes null for an instance bound to all sessions', async () => {
@@ -117,7 +117,7 @@ describe('RedriveController session-scope fence', () => {
 
     await controller.redriveInstance('chatwoot', 'acct1', { allowedSessions: null } as unknown as ApiKey);
 
-    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', null);
+    expect(redrive.redriveInstance).toHaveBeenCalledWith('chatwoot', 'acct1', null, { redriven: 0 });
   });
 
   it('audits a successful redrive with its outcome counts (a redrive can cause real sends)', async () => {
@@ -182,14 +182,18 @@ describe('RedriveController after an instance was rebound', () => {
             : null,
         );
       }),
-      update: jest.fn((where: { id: string }, patch: Partial<Row>) => {
-        Object.assign(rows.find(row => row.id === where.id) ?? {}, patch);
-        return Promise.resolve();
+      // A conditional write, as the claim is: it takes the row only while it still matches.
+      update: jest.fn((where: { id: string; redriven?: boolean }, patch: Partial<Row>) => {
+        const row = rows.find(
+          row => row.id === where.id && (where.redriven === undefined || row.redriven === where.redriven),
+        );
+        if (row) Object.assign(row, patch);
+        return Promise.resolve({ affected: row ? 1 : 0 });
       }),
       count: jest.fn(() => Promise.resolve(rows.filter(row => !row.redriven).length)),
       increment: jest.fn(),
     };
-    const events = { update: jest.fn().mockResolvedValue(undefined) };
+    const events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
     const enqueue = jest
       .fn<Promise<{ outcome: string }>, [{ deliveryId: string; sessionId?: string }]>()
       .mockResolvedValue({
@@ -228,5 +232,57 @@ describe('RedriveController after an instance was rebound', () => {
 
     expect(result.redriven).toBe(2);
     expect(enqueue.mock.calls.map(call => call[0].deliveryId).sort()).toEqual(['d-all', 'd-star']);
+  });
+});
+
+// A redrive can re-send deliveries, and so trigger real sends, and then fail on a later row's database write.
+describe('RedriveController and a batch that fails part way', () => {
+  it('audits the deliveries it re-sent before the failure, with the error, and still fails', async () => {
+    const ingress = { headers: {}, query: {}, body: '{}', rawBody: '{}' };
+    const rows = ['f1', 'f2'].map(id => ({
+      id,
+      pluginId: 'p',
+      instanceId: 'i',
+      deliveryId: `d-${id}`,
+      attempts: 1,
+      payload: { route: 'r', ingress },
+    }));
+    const repo = {
+      find: jest.fn().mockResolvedValue(rows.map(({ id }) => ({ id }))),
+      findOneBy: jest.fn((criteria: { id: string } | Array<{ id: string }>) =>
+        Promise.resolve(rows.find(row => row.id === (Array.isArray(criteria) ? criteria[0] : criteria).id) ?? null),
+      ),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      count: jest.fn().mockResolvedValue(1),
+      increment: jest.fn(),
+    };
+    const locked = new Error('SQLITE_BUSY: database is locked');
+    // f1 is held, goes out and drops its event payload; the database then locks, refusing the hold of f2.
+    const events = {
+      update: jest
+        .fn()
+        .mockResolvedValueOnce({ affected: 1 })
+        .mockResolvedValueOnce({ affected: 1 })
+        .mockRejectedValueOnce(locked),
+    };
+    const enqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const audit = { logInfo: jest.fn() };
+    const controller = new RedriveController(
+      new RedriveService(repo as never, events as never, { enqueue } as unknown as IngressEnqueueService),
+      {
+        resolve: jest.fn().mockResolvedValue({ sessionScope: null, enabled: true }),
+      } as unknown as PluginInstanceService,
+      audit as unknown as AuditService,
+    );
+
+    await expect(controller.redriveInstance('p', 'i', { allowedSessions: null } as unknown as ApiKey)).rejects.toBe(
+      locked,
+    );
+
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledTimes(1);
+    expect(audit.logInfo).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_REDRIVEN, {
+      metadata: { pluginId: 'p', instanceId: 'i', redriven: 1, error: 'SQLITE_BUSY: database is locked' },
+    });
   });
 });

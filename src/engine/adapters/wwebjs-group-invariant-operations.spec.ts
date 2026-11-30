@@ -2,6 +2,8 @@ import { BadRequestException } from '@nestjs/common';
 import * as wwebjs from 'whatsapp-web.js';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { readChatModels } from './wwebjs-chats';
+import { readInviteCodeInPage } from './wwebjs-groups';
+import { pinInPage } from './wwebjs-page-writes';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
@@ -58,7 +60,8 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
         expect(arg).toEqual([GROUP]);
         return Promise.resolve([localGroupModel]);
       }
-      return Promise.resolve(undefined);
+      // The page has no job to read the invite code with, so the library's own call (spied above) answers.
+      return Promise.resolve(fn === readInviteCodeInPage ? 'missing' : undefined);
     });
 
     const adapter = readyAdapter({ getChatById, pupPage: { evaluate } });
@@ -163,8 +166,11 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
       },
     ]);
     const getChatById = jest.fn().mockRejectedValue(INVARIANT);
+    // The page answers a pin as a build whose sender still takes positional arguments does: the library's own call.
     const evaluate = jest.fn((fn: unknown) =>
-      fn === readChatModels ? Promise.resolve([localGroupModel]) : Promise.resolve(undefined),
+      fn === readChatModels
+        ? Promise.resolve([localGroupModel])
+        : Promise.resolve(fn === pinInPage ? 'legacy' : undefined),
     );
 
     const adapter = readyAdapter({ getChatById, pupPage: { evaluate } });
@@ -176,8 +182,11 @@ describe('WhatsAppWebJsAdapter group operations when groupMetadata.update hits i
 
     await expect(adapter.replyToMessage(GROUP, 'M1', 'ack')).resolves.toEqual({ id: 'M2', timestamp: 1700000002 });
     await expect(adapter.reactToMessage(GROUP, 'M1', '👍')).resolves.toBeUndefined();
-    await expect(adapter.editMessage(GROUP, 'M1', 'edited')).resolves.toEqual({ id: 'M1', timestamp: 1700000001 });
-    await expect(adapter.deleteMessage(GROUP, 'M1', true)).resolves.toBe('M1');
+    await expect(adapter.editMessage(GROUP, 'M1', 'edited')).resolves.toMatchObject({
+      id: 'M1',
+      timestamp: 1700000001,
+    });
+    await expect(adapter.deleteMessage(GROUP, 'M1', true)).resolves.toMatchObject({ id: 'M1' });
     await expect(adapter.pinMessage(GROUP, 'M1', 86400)).resolves.toBeUndefined();
     expect(react).toHaveBeenCalledWith('👍');
     expect(edit).toHaveBeenCalledWith('edited');

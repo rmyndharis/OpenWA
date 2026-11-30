@@ -16,6 +16,7 @@ import { SessionRestrictionStore } from './session-restriction-store.service';
 import { PresenceStore } from './presence-store.service';
 import { SessionController } from './session.controller';
 import { WebhookModule } from '../webhook/webhook.module';
+import { WebhookOutboxModule } from '../webhook/webhook-outbox.module';
 import { StatusStoreModule } from '../status-store/status-store.module';
 import { ChatMediaModule } from '../chat-media/chat-media.module';
 import { AutomationModule } from '../automation/automation.module';
@@ -27,6 +28,8 @@ import { PLUGIN_SESSION_PORT } from '../../core/plugins/plugin-host-ports';
   imports: [
     TypeOrmModule.forFeature([Session, Message], 'data'),
     WebhookModule,
+    // The process's one recovery journal, where a chat purge keeps the deletions it has not handed to the plugins yet.
+    WebhookOutboxModule,
     StatusStoreModule,
     ChatMediaModule,
     AutomationModule,

@@ -1,7 +1,7 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { WebhookService } from './webhook.service';
-import { WebhookRedriveResult, WebhookRedriveService } from './webhook-redrive.service';
+import { WebhookRedriveResult, WebhookRedriveService, emptyWebhookRedriveResult } from './webhook-redrive.service';
 import {
   WebhookResponseDto,
   WebhookDeliveryFailureDto,
@@ -9,7 +9,8 @@ import {
   WebhookRedriveResultDto,
 } from './dto';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
-import { RequireRole, CurrentApiKey } from '../auth/decorators/auth.decorators';
+import { Capability, RequireRole, CurrentApiKey } from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
@@ -23,6 +24,7 @@ export class WebhooksListController {
     private readonly audit: AuditService,
   ) {}
 
+  @Capability(ApiKeyCapability.WEBHOOKS_READ)
   @Get('delivery-failures')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'List failed or unsent webhook deliveries, most recent first' })
@@ -65,6 +67,7 @@ export class WebhooksListController {
   // Replaying lost deliveries sends real events to receivers, so it is ADMIN-gated like the listing
   // and the integration redrive. The body's sessionId bypasses the guard's route-param fence, so the
   // service scopes every row to the calling key's allowedSessions itself.
+  @Capability(ApiKeyCapability.WEBHOOKS_WRITE)
   @Post('delivery-failures/redrive')
   @RequireRole(ApiKeyRole.ADMIN)
   @HttpCode(HttpStatus.OK)
@@ -84,23 +87,26 @@ export class WebhooksListController {
     @Body() dto: RedriveWebhookDeliveriesDto,
     @CurrentApiKey() apiKey?: ApiKey,
   ): Promise<WebhookRedriveResult> {
-    const result = await this.redriveService.redrive(dto, apiKey?.allowedSessions);
-    // A redrive sends real events, so every batch is audited with its counts (no payload content).
-    void this.audit.logInfo(AuditAction.WEBHOOK_DELIVERIES_REDRIVEN, {
-      apiKey,
-      sessionId: dto.sessionId,
-      metadata: {
-        webhookId: dto.webhookId,
-        ids: dto.ids?.length,
-        redriven: result.redriven,
-        failed: result.failed,
-        skipped: result.skipped,
-        remaining: result.remaining,
-      },
+    // A redrive sends real events, so every batch is audited with its counts (no payload content): one that fails part
+    // way with what it sent before, and the error.
+    const progress = emptyWebhookRedriveResult();
+    const record = (counts: Record<string, unknown>): void =>
+      void this.audit.logInfo(AuditAction.WEBHOOK_DELIVERIES_REDRIVEN, {
+        apiKey,
+        sessionId: dto.sessionId,
+        metadata: { webhookId: dto.webhookId, ids: dto.ids?.length, ...counts },
+      });
+    const result = await this.redriveService.redrive(dto, apiKey?.allowedSessions, progress).catch((error: unknown) => {
+      const { delivered, enqueued, failed, skipped } = progress;
+      const message = error instanceof Error ? error.message : String(error);
+      record({ redriven: delivered + enqueued, failed, skipped, error: message });
+      throw error;
     });
+    record({ redriven: result.redriven, failed: result.failed, skipped: result.skipped, remaining: result.remaining });
     return result;
   }
 
+  @Capability(ApiKeyCapability.WEBHOOKS_READ)
   @Get()
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'List webhooks visible to the calling key (scoped to its allowed sessions)' })

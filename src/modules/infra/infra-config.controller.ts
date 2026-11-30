@@ -14,7 +14,13 @@ import {
 import { ApiTags, ApiOperation, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { InfraConfigResponseDto, InfraConfigSaveResponseDto, InfraRestartResponseDto } from './dto/infra-response.dto';
 import { RestartDto } from './dto/restart.dto';
-import { RequireRole, RequireUnscopedKey } from '../auth/decorators/auth.decorators';
+import {
+  Capability,
+  RequireRole,
+  RequireUnrestrictedKey,
+  RequireUnscopedKey,
+} from '../auth/decorators/auth.decorators';
+import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { writeSecretFile } from '../../common/utils/secret-file';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -90,6 +96,10 @@ interface SavedConfigResponse {
 // Errors of replacing the overlay by rename that the in-place write v0.25.0 used can still get past.
 const IN_PLACE_FALLBACK_CODES = ['EBUSY', 'EXDEV', 'EACCES', 'EPERM', 'EROFS'];
 
+// generatedEnvPath() relative to the working directory, as the success answer gives it. A constant, so naming it in
+// the answer to a failed save cannot itself fail (the working directory may be the fault).
+const OVERLAY_PATH = path.join('data', '.env.generated');
+
 interface RestartResult {
   message: string;
   restarting: boolean;
@@ -128,6 +138,7 @@ export class InfraConfigController {
     private readonly auditService?: AuditService,
   ) {}
 
+  @Capability(ApiKeyCapability.INFRA_READ)
   @Get('config')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Read the effective infrastructure configuration for the dashboard form' })
@@ -195,6 +206,9 @@ export class InfraConfigController {
     };
   }
 
+  // These settings decide where messages, queued webhook jobs and media are stored, so no restricted key may change them.
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Put('config')
   @RequireRole(ApiKeyRole.ADMIN)
   @ApiOperation({ summary: 'Save infrastructure configuration to .env file' })
@@ -212,6 +226,9 @@ export class InfraConfigController {
   })
   @ApiBody({ description: 'Configuration to save', type: SaveConfigDto })
   saveConfig(@Body() config: SaveConfigDto): { message: string; saved: boolean; envPath: string; profiles: string[] } {
+    // True only while the overlay is being written: a failure before that point (reading the saved overlay, the
+    // engine list) must not claim the file could not be written.
+    let writing = false;
     try {
       const profiles: string[] = [];
 
@@ -239,7 +256,9 @@ export class InfraConfigController {
       this.assertBootValidates(existing, merged);
       this.assertStorageRootWritable(updates, merged);
       this.bootOverlay ??= existing;
+      writing = true;
       this.persistGeneratedEnv(envPath, merged);
+      writing = false;
       this.auditConfigSaved(config, profiles);
 
       return this.buildSaveResponse(envPath, profiles);
@@ -252,8 +271,17 @@ export class InfraConfigController {
       if (error instanceof HttpException) {
         throw error;
       }
+      // The text of a failed write names the file it was asked to open by absolute path, or by the target of a
+      // symlinked overlay, which is the host layout the success answer withholds. The answer carries the overlay
+      // relative to the working directory and the error code; the log keeps the whole error. A failure before the
+      // write says only that the save failed.
+      this.logger.error('Failed to save configuration', error);
+      const code = (error as { code?: unknown } | null | undefined)?.code;
       return {
-        message: `Failed to save configuration: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        message: writing
+          ? `Failed to save configuration: ${OVERLAY_PATH} could not be written${typeof code === 'string' ? ` (${code})` : ''}. ` +
+            'The server log has the cause.'
+          : 'Failed to save configuration. The server log has the cause.',
         saved: false,
         envPath: '',
         profiles: [],
@@ -512,6 +540,8 @@ export class InfraConfigController {
     };
   }
 
+  @Capability(ApiKeyCapability.INFRA_WRITE)
+  @RequireUnrestrictedKey()
   @Post('restart')
   @HttpCode(HttpStatus.OK)
   @RequireRole(ApiKeyRole.ADMIN)
@@ -685,7 +715,7 @@ export class InfraConfigController {
     void this.shutdownService.shutdown();
 
     // Calculate estimated time - base 15s + additional for each service (increased for reliability).
-    // A typical healthy value, not a bound: ShutdownService force-exits teardown 67s after the grace.
+    // A typical healthy value, not a bound: ShutdownService force-exits teardown 82s after the grace.
     let estimatedTime = 15;
     if (profiles.includes('postgres')) estimatedTime += 20;
     if (profiles.includes('redis')) estimatedTime += 13;

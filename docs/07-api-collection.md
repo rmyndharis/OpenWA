@@ -112,7 +112,7 @@ proxy **must be a real, reachable host**; an unreachable value silently blocks t
 (no QR is ever delivered): on whatsapp-web.js `POST /api/sessions/:sessionId/start` returns `504`
 after ~30s; on Baileys the start succeeds and the session keeps retrying.
 
-Setting `proxyUrl` requires an unscoped ADMIN key; any other key gets `403`.
+Setting `proxyUrl` requires an unscoped ADMIN key not blocked from `sessions:proxy`; any other key gets `403`.
 
 ```bash
 curl -X POST "$BASE/api/sessions" \
@@ -1563,7 +1563,8 @@ curl "$BASE/api/plugins/chat-flow" \
 #### GET /api/plugins/:id/config-ui
 
 Fetch a plugin's sandboxed config-UI HTML. The dashboard renders it in an opaque-origin iframe,
-uses a `postMessage` bridge for config, and retains any schema form as a fallback.
+uses a `postMessage` bridge for config, shows this editor alone in place of the generated schema form, and shows an
+error when the bridge does not initialize within 5 s.
 
 ```bash
 curl "$BASE/api/plugins/chat-flow/config-ui" \

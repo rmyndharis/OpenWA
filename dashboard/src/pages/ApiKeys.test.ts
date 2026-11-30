@@ -33,11 +33,14 @@ let updateBodies: Record<string, unknown>[] = [];
 let updateStatus = 200;
 let updateGate: Promise<void> | undefined;
 const updatePaths: string[] = [];
+// Every path the page asked for, in order.
+const requested: string[] = [];
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
+    requested.push(path);
     if (path === '/api/sessions') return Promise.resolve(jsonResponse([]));
     if (init?.method === 'POST' && path === '/api/auth/api-keys') {
       createBody = JSON.parse(String(init.body));
@@ -66,6 +69,7 @@ function installFetchStub(): void {
 let rtl: typeof import('@testing-library/react');
 let ApiKeys: (typeof import('./ApiKeys.tsx'))['ApiKeys'];
 let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
+let RoleContext: (typeof import('../hooks/useRole.tsx'))['RoleContext'];
 let queryClient: QueryClient | undefined;
 
 before(async () => {
@@ -76,6 +80,7 @@ before(async () => {
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ ToastProvider } = await import('../components/Toast.tsx'));
+  ({ RoleContext } = await import('../hooks/useRole.tsx'));
   ({ ApiKeys } = await import('./ApiKeys.tsx'));
 });
 
@@ -91,18 +96,39 @@ afterEach(() => {
   updateStatus = 200;
   updateGate = undefined;
   updatePaths.length = 0;
-  window.sessionStorage.removeItem('openwa_api_key');
+  requested.length = 0;
+  window.sessionStorage.removeItem('openwa_api_key_id');
 });
 
-function renderApiKeys(): void {
+function renderApiKeys(deniedPermissions: readonly string[] = []): void {
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
-  rtl.render(
-    createElement(
-      QueryClientProvider,
-      { client: queryClient },
-      createElement(ToastProvider, null, createElement(ApiKeys)),
-    ),
-  );
+  const page = createElement(ApiKeys);
+  const content =
+    deniedPermissions.length === 0
+      ? page
+      : createElement(
+          RoleContext.Provider,
+          {
+            value: {
+              role: 'admin',
+              setRole: () => undefined,
+              isAdmin: true,
+              isOperator: false,
+              isViewer: false,
+              canWrite: true,
+              deniedPermissions,
+              setDeniedPermissions: () => undefined,
+              engineType: 'baileys',
+              setEngineType: () => undefined,
+              scoped: false,
+              setScoped: () => undefined,
+              apiKeyId: 'actor-key',
+              setApiKeyId: () => undefined,
+            },
+          },
+          page,
+        );
+  rtl.render(createElement(QueryClientProvider, { client: queryClient }, createElement(ToastProvider, null, content)));
 }
 
 test('a key row shows its prefix masked and offers no show/hide toggle', async () => {
@@ -150,12 +176,89 @@ test('a failed read shows the error instead of the empty state', async () => {
   assert.ok(!rtl.screen.queryByText('No API keys created'), 'a failed read rendered as an empty list');
 });
 
-async function openCreate(): Promise<HTMLButtonElement> {
-  renderApiKeys();
+async function openCreate(deniedPermissions: readonly string[] = []): Promise<HTMLButtonElement> {
+  renderApiKeys(deniedPermissions);
   await rtl.screen.findByText('owa_k1ab****');
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Create API Key' }));
   return rtl.screen.getByRole<HTMLButtonElement>('button', { name: 'Create' });
 }
+
+test('a created key inherits blocked capabilities from the signed-in key and cannot clear them', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const create = await openCreate(['messages:read']);
+  const picker = screen.getByRole('dialog').querySelector<HTMLDetailsElement>('.key-permissions');
+  assert.ok(picker);
+  fireEvent.click(picker.querySelector('summary') as HTMLElement);
+  fireEvent.change(screen.getByLabelText('Search Blocked capabilities'), { target: { value: 'messages:read' } });
+  const inherited = screen.getByRole<HTMLInputElement>('checkbox', { name: 'messages:read' });
+  assert.equal(inherited.checked, true);
+  assert.equal(inherited.disabled, true);
+  screen.getByText('Restrictions inherited from your current API key cannot be removed.');
+
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'inherited-key' } });
+  fireEvent.click(create);
+  await waitFor(() => assert.ok(createBody));
+  assert.deepEqual(createBody, {
+    name: 'inherited-key',
+    role: 'operator',
+    allowedSessions: [],
+    deniedPermissions: ['messages:read'],
+  });
+});
+
+test('blocked capabilities stay compact, can be searched, and are submitted', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  const create = await openCreate();
+  const dialog = screen.getByRole('dialog');
+  within(dialog).getByText('Session access (optional)');
+  within(dialog).getByText('Permission access (optional)');
+  const sessionPicker = dialog.querySelector<HTMLDetailsElement>('.session-scope-picker');
+  assert.ok(sessionPicker);
+  assert.equal(sessionPicker.open, false, 'an unrestricted session picker should start collapsed');
+  fireEvent.click(sessionPicker.querySelector('summary') as HTMLElement);
+  assert.equal(sessionPicker.open, true, 'the session picker did not expand');
+  fireEvent.click(sessionPicker.querySelector('summary') as HTMLElement);
+  assert.equal(sessionPicker.open, false, 'the session picker did not collapse');
+
+  const capabilityPicker = dialog.querySelector<HTMLDetailsElement>('.key-permissions');
+  assert.ok(capabilityPicker);
+  assert.equal(capabilityPicker.open, false, 'an empty capability picker should start collapsed');
+  fireEvent.click(capabilityPicker.querySelector('summary') as HTMLElement);
+  assert.equal(capabilityPicker.open, true, 'the capability picker did not expand');
+  const groups = dialog.querySelectorAll<HTMLDetailsElement>('.permission-group');
+  assert.ok(groups.length > 1, 'capabilities were not grouped');
+  assert.ok(
+    [...groups].every(group => !group.open),
+    'capability groups should start collapsed',
+  );
+  fireEvent.click(groups[0].querySelector('summary') as HTMLElement);
+  const blockAll = within(groups[0]).getByRole('button', { name: 'Block all' });
+  fireEvent.click(blockAll);
+  assert.ok(
+    within(groups[0])
+      .getAllByRole<HTMLInputElement>('checkbox')
+      .every(checkbox => checkbox.checked),
+    'Block all did not select the whole group',
+  );
+  fireEvent.click(within(groups[0]).getByRole('button', { name: 'Clear all' }));
+
+  fireEvent.change(screen.getByLabelText('Search Blocked capabilities'), { target: { value: 'messages:send' } });
+  const blocked = screen.getByRole<HTMLInputElement>('checkbox', { name: 'messages:send' });
+  fireEvent.click(blocked);
+  fireEvent.click(capabilityPicker.querySelector('summary') as HTMLElement);
+  assert.equal(capabilityPicker.open, false, 'the capability picker did not collapse');
+  assert.equal(blocked.checked, true, 'collapsing the picker cleared the selected capability');
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'send-only' } });
+  fireEvent.click(create);
+
+  await waitFor(() => assert.ok(createBody));
+  assert.deepEqual(createBody, {
+    name: 'send-only',
+    role: 'operator',
+    allowedSessions: [],
+    deniedPermissions: ['messages:send'],
+  });
+});
 
 test('a create sends the IP allow-list, chats and expiry only when filled in', async () => {
   const { screen, fireEvent, waitFor } = rtl;
@@ -398,6 +501,18 @@ test('an active admin key can be edited; a revoked key cannot', async () => {
   rtl.screen.getByLabelText('Allowed IP addresses (optional)');
 });
 
+test('a restricted signed-in key offers Edit only on keys that block everything it blocks', async () => {
+  keyList = [
+    { ...billingBot, deniedPermissions: ['messages:read', 'messages:send'] },
+    { ...billingBot, id: 'key-2', name: 'ops', keyPrefix: 'owa_k1cd', deniedPermissions: [] },
+  ];
+  renderApiKeys(['messages:read']);
+  await rtl.screen.findByText('owa_k1cd****');
+  const rows = Array.from(document.querySelectorAll('tbody tr'));
+  assert.equal(rows[0].querySelectorAll('[title="Edit access"]').length, 1);
+  assert.equal(rows[1].querySelectorAll('[title="Edit access"]').length, 0);
+});
+
 async function openEdit(key: Record<string, unknown>): Promise<HTMLButtonElement> {
   keyList = [key];
   renderApiKeys();
@@ -417,6 +532,54 @@ test('saving an untouched key sends nothing, even with an expiry and lists set',
   rtl.fireEvent.click(save);
   await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('button', { name: 'Save' }) === null, true));
   assert.deepEqual(updateBodies, []);
+});
+
+// The gateway blocks a key from everything while its stored list holds a name this release does not know. Only a change
+// to the picker replaces that list (with the names it shows); any other edit leaves it, and the block, as stored.
+test('a key whose stored list holds an unknown name keeps it through an edit that leaves the picker alone', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  for (const deniedPermissions of [['messages:read', 'messages:future'], ['messages:future']]) {
+    const save = await openEdit({ ...billingBot, deniedPermissions });
+    fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), { target: { value: '10.0.0.1' } });
+    fireEvent.click(save);
+    await waitFor(() => assert.equal(updateBodies.length, 1));
+    assert.deepEqual(updateBodies[0], { allowedIps: ['10.0.0.1'] }, `stored ${deniedPermissions.join(', ')}`);
+    rtl.cleanup();
+    queryClient?.clear();
+    updateBodies = [];
+  }
+});
+
+test('the edit dialog names the stored names this release does not know, and only for such a key', async () => {
+  const { screen } = rtl;
+  await openEdit({ ...billingBot, deniedPermissions: ['messages:read', 'messages:future'] });
+  const note = screen.getByText(/messages:future/, { selector: '[role="note"]' });
+  assert.match(note.textContent ?? '', /blocked from everything/);
+  rtl.cleanup();
+  queryClient?.clear();
+
+  await openEdit({ ...billingBot, deniedPermissions: ['messages:read'] });
+  assert.equal(screen.queryByText(/blocked from everything/) === null, true, 'a known list was called unknown');
+});
+
+test('a change to the picker replaces a stored list holding an unknown name with the names it shows', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, deniedPermissions: ['messages:read', 'messages:future'] });
+  fireEvent.click(screen.getByRole('checkbox', { name: 'messages:send' }));
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { deniedPermissions: ['messages:read', 'messages:send'] });
+});
+
+test('a key whose stored names are all unknown is cleared by a change to the picker', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, deniedPermissions: ['messages:future'] });
+  const box = screen.getByRole('checkbox', { name: 'messages:send' });
+  fireEvent.click(box);
+  fireEvent.click(box);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { deniedPermissions: [] });
 });
 
 test('an edit sends only what changed', async () => {
@@ -532,17 +695,17 @@ test('a refused update keeps the editor open and shows the reason', async () => 
 });
 
 test('editing the key the dashboard is signed in with warns before saving', async () => {
-  window.sessionStorage.setItem('openwa_api_key', 'owa_k1abXXXXYYYYZZZZ');
+  window.sessionStorage.setItem('openwa_api_key_id', billingBot.id);
   await openEdit(billingBot);
   rtl.screen.getByText(/This dashboard is signed in with this key/);
   rtl.cleanup();
-  window.sessionStorage.setItem('openwa_api_key', 'owa_k1zzXXXXYYYYZZZZ');
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-other');
   await openEdit(billingBot);
   assert.equal(rtl.screen.queryByText(/This dashboard is signed in with this key/) === null, true);
 });
 
-// The key seeded from API_MASTER_KEY lists a fixed marker, not its own first characters, so the row of the key the
-// dashboard signed in with is the one that no other prefix matches.
+// The key seeded from API_MASTER_KEY lists a fixed marker instead of a prefix; matching by the
+// session's non-secret apiKeyId identifies it unambiguously without storing any raw key.
 const masterKey = {
   ...billingBot,
   id: 'key-master',
@@ -563,7 +726,7 @@ async function openEditOf(list: Record<string, unknown>[], name: string): Promis
 const signedInNote = () => rtl.screen.queryByText(/This dashboard is signed in with this key/);
 
 test('editing the key seeded from API_MASTER_KEY warns when the dashboard is signed in with it', async () => {
-  window.sessionStorage.setItem('openwa_api_key', 'Acme-Prod-Gateway-Master-2026-Q4!');
+  window.sessionStorage.setItem('openwa_api_key_id', masterKey.id);
   await openEditOf([masterKey, billingBot], 'Default Admin Key');
   assert.notEqual(signedInNote(), null);
   rtl.cleanup();
@@ -571,14 +734,8 @@ test('editing the key seeded from API_MASTER_KEY warns when the dashboard is sig
   assert.equal(signedInNote(), null);
 });
 
-test('the warning also finds a seeded key that looks like a generated one', async () => {
-  window.sessionStorage.setItem('openwa_api_key', `owa_k1_${'ab12'.repeat(16)}`);
-  await openEditOf([masterKey, billingBot], 'Default Admin Key');
-  assert.notEqual(signedInNote(), null);
-});
-
 test('editing the key seeded from API_MASTER_KEY does not warn when the dashboard is signed in with another key', async () => {
-  window.sessionStorage.setItem('openwa_api_key', 'owa_k1abXXXXYYYYZZZZ');
+  window.sessionStorage.setItem('openwa_api_key_id', billingBot.id);
   await openEditOf([masterKey, billingBot], 'Default Admin Key');
   assert.equal(signedInNote(), null);
   rtl.cleanup();
@@ -872,4 +1029,19 @@ test('a refused delayed key update keeps the draft available for retry and cance
   assert.deepEqual(updateBodies, [{ role: 'viewer' }]);
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   assert.equal(screen.queryByRole('dialog') === null, true);
+});
+
+// The session picker of the key forms reads GET /sessions, which a key blocking sessions:read is refused.
+test('an admin blocked from sessions:read is not sent the session list', async () => {
+  // The same admin blocking something else reads it.
+  renderApiKeys(['messages:send']);
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(requested.includes('/api/sessions'), 'the session list was not requested');
+  rtl.cleanup();
+  requested.length = 0;
+
+  renderApiKeys(['sessions:read']);
+  // The session read starts in the same commit as the key list's, which the row has waited for.
+  await rtl.screen.findByText('billing-bot');
+  assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });

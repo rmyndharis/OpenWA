@@ -174,6 +174,8 @@ row), and the SDK major by the check applied to a manifest that declares `ingres
 | `provides` / `requires` | —        | Features this plugin provides / depends on                                                                                                                                                                                                                                                           |
 | `i18n`                  | —        | Localized dashboard text per locale (dashboard-only; a `configUi` editor receives it through the localized `schema`)                                                                                                                                                                                 |
 
+A manifest's `ingress` declaration is checked wherever a package is read. An install or an update answers `400` for one the host would refuse at load (a route that skips the signature while `ALLOW_UNSIGNED_INGRESS` is off, an unsupported `sdkVersion` major, a missing `webhook:ingress` permission) before anything is written and before an update stops the running plugin.
+
 Schema defaults are seeded into stored config when a plugin is loaded. A stored value remains unchanged across updates and restarts, even if a later version changes that field's default. Plugin authors should document required value changes for existing installations; operators must save those values explicitly. The current default applies only when the field has no stored value.
 
 **The `configUi` bridge.** The editor is injected as `srcdoc` into a `sandbox="allow-scripts"` iframe, so
@@ -204,7 +206,22 @@ host.
 
 A `configSchema` field may set `secret: true` (e.g. an API key): the value is masked on read and
 preserved on an unchanged write. A write keeps the stored value for the mask and for an empty string, and
-removes it for an explicit `null`. A per-session override and an integration instance's own config are
+removes it for an explicit `null`. In a list of rows with a secret column, a masked row is matched to its
+stored row by its other fields, so rows can be reordered, added and removed, and a stored secret is saved on one
+row at most. A row whose other fields were edited, with its mask untouched, keeps the secret of the stored row at
+its position only in a save of the same length in which no row has moved. A row counts as moved when none of the
+stored rows it can be, going by its other fields alone, sits at its position, whether its own secret is masked,
+typed over, cleared or left out. Removing a row ahead of a kept row and adding another moves the kept row, and so
+does reordering rows. In such a save, and in any save of another length, the payload cannot say which stored
+secret the edited row replaces, so it is saved without one and the secret is entered again.
+Rows that differ only by their secret cannot be told apart. While every one of them is still in the save they keep
+their secrets in order. When one was removed or edited, a row takes the secret of the stored row at its position
+only if that row is one of them and no row has moved. A row that has the fields of a stored row never takes the
+secret of a stored row with other fields, and when several rows carry the fields of a single stored row, its
+secret stays with the row at its position, or else the first. The generated form in the dashboard has no control
+to reorder rows, so only an API client, or a plugin's own config editor that reorders rows, sends the reordering
+form of this save.
+A per-session override and an integration instance's own config are
 overlaid on the base config, secret fields included, so a stored secret reaches every override that does
 not replace it. The exception is an override or instance that points a `net.allowConfigHosts` key at
 another origin than the layer beneath: it does not inherit that layer's secret fields (a list that holds
@@ -354,6 +371,7 @@ export interface PluginEngineReadCapability {
   getContacts(sessionId: string): Promise<...>;
   getContactById(sessionId: string, contactId: string): Promise<...>;
   checkNumberExists(sessionId: string, phone: string): Promise<...>;
+  // `name` is '' for a Baileys privacy-id chat with no name of its own; `phone`, when present, is the number to show.
   getChats(sessionId: string): Promise<...>;
   // Recent messages for a chat, both directions, oldest first (history backfill). `limit` is clamped host-side to 1-100.
   getChatHistory(sessionId: string, chatId: string, limit?: number, includeMedia?: boolean): Promise<...>;
@@ -403,9 +421,11 @@ export interface PluginStorage {
 }
 ```
 
-Writes accept keys of at most 184 UTF-8 bytes, keeping their encoded filenames within the 255-byte filesystem limit. A longer key is rejected with a validation error before any file is written.
+Writes accept keys of at most 184 UTF-8 bytes, keeping their encoded filenames within the 255-byte filesystem limit. A longer key is rejected with a validation error before any file is written. A key that holds a lone UTF-16 surrogate (half of an emoji, left by cutting text with `slice`) is refused as an unsafe key: `set` and `delete` reject it and `get` answers `null`, because UTF-8 has no form for it and every such key at one place would name the same file.
 
 A key that is spelled like another key's encoded filename (`key-Zm9v` for `foo`) is not read as a legacy key, so it neither returns nor deletes that other key's value. `list()` returns only keys that `get` and `delete` accept.
+
+A plugin's own `manifest.json` and `package.json` are never legacy keys: not under the keys `manifest` and `package` (or `./manifest`) on any filesystem, and, where the filesystem reports file identities, not under any other spelling that reaches the same file (`Manifest` on a case-insensitive filesystem): `get` answers `null` and `delete` leaves the file. Every other legacy key reads and deletes as before.
 
 ## 19.5 Hook System
 
@@ -444,7 +464,26 @@ the operator's own history. For the same reason the gateway only keeps a returne
 events while it is still a message (an object with a string `id` and `chatId`): `data: null`, a
 primitive or `{}` is logged and skipped, and the chain carries on with the last message it held, so an
 earlier handler's rewrite (a redaction) still applies. `webhook:before` treats a result without a
-plain-object `payload` the same way.
+plain-object `payload` the same way. A returned message that leaves out `from`, `to`, `fromMe`,
+`timestamp`, `type`, `author`, `isGroup`, `kind`, `isLidSender` or `ephemeralDuration`, or returns it as
+`null` or in another type than the gateway reports it in (an object for `from`, a string for `fromMe`),
+keeps the gateway's value for it, so a redaction may return only `id`, `chatId` and the new `body`. When
+it names another `chatId` as well, the `isGroup` and `kind` it leaves out are those of that chat instead.
+A value of the right type stays as returned, an empty string, `false` and `0` included (the way to blank
+one of these fields), and content it leaves out, such as `media`, stays out. A handler that changes the
+message it was handed instead of returning one is held to the same rule, `id` and `chatId` included.
+Damaging that message (removing its `id`, say) does not bring back what an earlier handler removed: the
+gateway goes on with the message as the chain left it, never with the one that arrived.
+
+A message a handler filed under another `chatId`, `fromMe` or `author` keeps taking the changes made to it
+where it lives: a revoke, edit, reaction or receipt that names the chat, side and author the engine
+reported reaches its row, and one that names the chat the handler chose never does, so a handler cannot
+widen who may change a message. A delete or edit through the API is judged by the chat the engine reports
+it found the message in: to change a message filed under another contact's chat, name the chat the
+engine reported (the one `message:received` or `message:sent` was handed), since the engine looks the
+message up there. A row a handler moved before the gateway kept the engine's chat is judged by the chat
+it is filed under; a whatsapp-web.js one whose id and `from` or `to` name the engine's chat takes
+changes naming that chat too (see [14 - Migration Guide](./14-migration-guide.md#known-upgrade-hazards)).
 
 On a **pre-action** event it is a veto, because the action has not been taken yet: `false` on
 `message:sending` blocks the send (the caller gets a `400`), and on `webhook:before` it cancels that one
@@ -559,7 +598,7 @@ Chains for different messages run concurrently, so a handler can see one chat's 
 The gateway still stores and emits each chat's messages in arrival order: the `message:received` and
 `message:sent` chains run concurrently, but the row insert, the websocket event, `message:persisted` and
 the start of webhook dispatch wait for every earlier message of the same chat. A slow handler therefore
-delays that chat's later messages, by at most its 5 s hook timeout (`SANDBOX_HOOK_TIMEOUT_MS`) for a
+delays that chat's later messages, by at most its 5 s hook timeout (`SANDBOX_HOOK_TIMEOUT_MS`, fixed, not a setting) for a
 sandboxed plugin. On PostgreSQL a chat's `message:received` and `message:sent` chains also start in
 arrival order, for the messages the engine admitted: inbound messages, sends composed on the phone and
 every whatsapp-web.js echo. The echo of a Baileys API send is not admitted, so its `message:sent` chain
@@ -860,16 +899,39 @@ tier automatically. Key properties:
 
 - Each worker has a heap cap (`maxOldGenerationSizeMb`, default **256 MB**) — an OOM terminates the
   worker, not the host.
-- A sandboxed hook handler has a **5 s** time budget (`SANDBOX_HOOK_TIMEOUT_MS`); on timeout the host
+- A sandboxed hook handler has a **5 s** time budget (`SANDBOX_HOOK_TIMEOUT_MS`, fixed, not a setting); on timeout the host
   resolves `{ continue: true }` (fail-open), so each sandboxed subscriber delays the hook chain by at most
-  5 s per event. The same fail-open value drains in-flight hooks if the worker crashes. The timeout is
+  5 s per event, but for a chat clear's deletions, which wait for room while the plugin's handlers keep
+  returning (docs/30). The same fail-open value drains in-flight hooks if the worker crashes. The timeout is
   logged at most once per event per minute and shows as the last hook error in plugin health.
-- A sandboxed **webhook** handler (`ctx.registerWebhook`) has a **5 s** inline budget (`INGRESS_DISPATCH_TIMEOUT_MS`), which is the budget of every dispatch without the queue, replays included. Queued dispatch gets `SIMULATE_TYPING_MAX_MS` plus 5 s, capped at 25 s (10 s by default). The host
+- A sandboxed **webhook** handler (`ctx.registerWebhook`) has a **5 s** inline budget (`INGRESS_DISPATCH_TIMEOUT_MS`, fixed, not a setting), which is the budget of every dispatch without the queue, replays included. Queued dispatch gets `SIMULATE_TYPING_MAX_MS` plus 5 s, capped at 25 s (10 s by default). The host
   cannot cancel a handler that overruns it: the delivery is retried while the first run still lands, so a handler must key
-  its side effects on `req.deliveryId` (with a hash of `req.rawBody` on a route that sets `dedupBodyMismatchAsNew`) and hand slow work to a background task (docs/25, section 25.7).
+  its side effects on `req.deliveryId` (with a hash of `req.rawBody` on a route that sets `dedupBodyMismatchAsNew`) and hand slow work to a background task (docs/25, section 25.7). A `ctx` call the handler is still awaiting when the budget runs out rejects with a thrown `Error`, though a send it started may still be delivered, and a call made after that is refused.
 - After a hook, webhook or search dispatch times out, the host pings the worker. A worker whose event
   loop is blocked (a synchronous loop) cannot answer within 5 s, so it is terminated and the plugin is
   set to `ERROR`, as on a crash; a slow async handler answers and is left running.
+- The worker bounds the log lines and the capability calls it posts to the host, so a loop that never yields cannot
+  flood the host's one thread with either: `ctx.logger.*` lines are limited to **198 per 10 s** (the rest are
+  dropped inside the worker, with a note at the first drop and a count with the first line after the window ends;
+  the two notes bring a window to the **200** messages per 10 s that the host's log relay admits as a backstop. The
+  relay keeps windows of its own, opened when the plugin is enabled and not when the worker's opens, so a burst
+  that straddles a boundary of the relay's window can still lose lines, or a note, there, and the relay then logs
+  how many it dropped), and at most **64** capability calls are unanswered at once (twice the 32 concurrent calls
+  the host runs). A call made while 64 are waiting is held in the worker and posted, in the order it was made, as
+  each reply frees a slot, so a `Promise.all` over a long list of calls is answered in full. It is refused with a
+  thrown `Error` only when **10,000** calls are already held, which only a loop that never yields reaches. The
+  host's own bound of 32 calls in flight is unchanged: a slow verb past it is refused there. A held call made in a hook
+  handler keeps the hook chain of its dispatch only while the handler runs, so a held send (`ctx.messages.sendText`,
+  `ctx.messages.reply`, `ctx.conversations.send`) still waiting after its handler has returned is refused with the
+  thrown `Error`, as a call past the bound was before calls were held: posted then, it would fire the hooks of the send
+  outside the re-entrancy guard and dispatch the handler again (a loop of more than 64 sends nobody awaits). Any other
+  held call is posted as usual, and a handler that awaits its calls is still running when they are posted, so it loses
+  none. A plugin that logs at an ordinary rate never reaches the log limit, and one that awaits its calls one after
+  another never has a call held. Registration is deduplicated but not counted: `ctx.registerWebhook` tells the host
+  about a route once, `ctx.registerSearchProvider` once, and `ctx.registerHook` about an event once, then again only for
+  a handler whose priority is lower than every earlier one for that event (the host runs the plugin's handlers for an
+  event from one entry, at the lowest priority asked for). A loop that registers new route names or ever lower
+  priorities posts on every pass, and the worker leaves that to the plugin's own code.
 - Lifecycle methods (`load`/`onLoad`/`onEnable`/`onDisable`) and `healthCheck` are bounded by a **30 s**
   / **5 s** timeout respectively, so a wedged plugin can't hang an ADMIN enable/disable or the health endpoint.
 - The worker gets a **minimal allowlisted env** (`NODE_ENV`, `NODE_EXTRA_CA_CERTS`, `TZ`) — host secrets

@@ -52,12 +52,14 @@ const pollWhileReadable = (interval?: number) =>
     : (query: { state: { error: (Error & { status?: number }) | null } }) =>
         query.state.error?.status === 403 ? false : interval;
 
-export function useSessionsQuery(refetchInterval?: number) {
+// `enabled` is false for a page that reads the list only for a picker, when the key is blocked from sessions:read.
+export function useSessionsQuery(refetchInterval?: number, enabled = true) {
   return useQuery({
     queryKey: queryKeys.sessions,
     queryFn: sessionApi.list,
     staleTime: 30_000,
     refetchInterval: pollWhileReadable(refetchInterval),
+    enabled,
   });
 }
 

@@ -66,9 +66,12 @@ describe('DockerService.getRunningBuiltinServices', () => {
 describe('DockerService.buildDockerOptions', () => {
   let service: DockerService;
   const originalDockerHost = process.env.DOCKER_HOST;
+  const originalAllowLocal = process.env.DOCKER_ALLOW_LOCAL_SOCKET;
 
   beforeEach(() => {
     service = new DockerService();
+    delete process.env.DOCKER_HOST;
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
   });
 
   afterEach(() => {
@@ -76,6 +79,11 @@ describe('DockerService.buildDockerOptions', () => {
       delete process.env.DOCKER_HOST;
     } else {
       process.env.DOCKER_HOST = originalDockerHost;
+    }
+    if (originalAllowLocal === undefined) {
+      delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    } else {
+      process.env.DOCKER_ALLOW_LOCAL_SOCKET = originalAllowLocal;
     }
   });
 
@@ -88,18 +96,36 @@ describe('DockerService.buildDockerOptions', () => {
     });
   });
 
-  it('falls back to unix socket when DOCKER_HOST is not set', () => {
-    delete process.env.DOCKER_HOST;
+  it('returns null by default when DOCKER_HOST is unset and local socket fallback is not opted in', () => {
+    expect(service.buildDockerOptions()).toBeNull();
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'false';
+    expect(service.buildDockerOptions()).toBeNull();
+  });
+
+  it('returns null for unix:// DOCKER_HOST unless DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
+    process.env.DOCKER_HOST = 'unix:///run/docker.sock';
+    expect(service.buildDockerOptions()).toBeNull();
+  });
+
+  it('allows default /var/run/docker.sock fallback only when DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     expect(service.buildDockerOptions()).toEqual({
       socketPath: '/var/run/docker.sock',
     });
   });
 
-  it('falls back to unix socket for unsupported DOCKER_HOST schemes', () => {
+  it('allows explicit unix:// socket paths when DOCKER_ALLOW_LOCAL_SOCKET=true', () => {
     process.env.DOCKER_HOST = 'unix:///run/docker.sock';
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     expect(service.buildDockerOptions()).toEqual({
-      socketPath: '/var/run/docker.sock',
+      socketPath: '/run/docker.sock',
     });
+  });
+
+  it('returns null for unsupported DOCKER_HOST schemes even when local socket is enabled', () => {
+    process.env.DOCKER_HOST = 'ssh://root@remote-host';
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
+    expect(service.buildDockerOptions()).toBeNull();
   });
 });
 
@@ -209,6 +235,7 @@ describe('DockerService.onModuleInit', () => {
   // so no real socket is ever touched.
   const ENV_KEYS = [
     'DOCKER_HOST',
+    'DOCKER_ALLOW_LOCAL_SOCKET',
     'REDIS_BUILTIN',
     'POSTGRES_BUILTIN',
     'MINIO_BUILTIN',
@@ -239,6 +266,7 @@ describe('DockerService.onModuleInit', () => {
       savedEnv[k] = process.env[k];
       delete process.env[k];
     }
+    process.env.DOCKER_HOST = 'tcp://docker-proxy:2375';
   });
 
   afterEach(() => {
@@ -250,7 +278,21 @@ describe('DockerService.onModuleInit', () => {
     DockerMock.mockReset();
   });
 
-  it('does not throw when the Docker socket is absent — orchestration is disabled and bootstrap is skipped', async () => {
+  it('disables Docker without touching dockerode or retrying when neither DOCKER_HOST nor local socket opt-in is set', async () => {
+    delete process.env.DOCKER_HOST;
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    const service = new DockerService();
+
+    await expect(service.onModuleInit()).resolves.toBeUndefined();
+    expect(DockerMock).not.toHaveBeenCalled();
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(DockerMock).not.toHaveBeenCalled();
+  });
+
+  it('does not throw when the Docker socket is absent (opted-in local socket) - orchestration is disabled and bootstrap is skipped', async () => {
+    delete process.env.DOCKER_HOST;
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     DockerMock.mockImplementation(() => ({
       ping: jest.fn().mockRejectedValue(new Error('connect ENOENT /var/run/docker.sock')),
     }));
@@ -348,8 +390,17 @@ describe('DockerService.onModuleInit', () => {
 
 describe('prestartBuiltinDatabase', () => {
   const builtin = { DATABASE_TYPE: 'postgres', POSTGRES_BUILTIN: 'true' };
+  const origDockerHost = process.env.DOCKER_HOST;
 
-  afterEach(() => DockerMock.mockReset());
+  beforeEach(() => {
+    process.env.DOCKER_HOST = 'tcp://docker-proxy:2375';
+  });
+
+  afterEach(() => {
+    if (origDockerHost === undefined) delete process.env.DOCKER_HOST;
+    else process.env.DOCKER_HOST = origDockerHost;
+    DockerMock.mockReset();
+  });
 
   it('starts a stopped built-in postgres container through a real DockerService', async () => {
     const container = {
@@ -422,19 +473,31 @@ describe('prestartBuiltinDatabase', () => {
 
 describe('DockerService.isDockerAvailable', () => {
   const originalDockerHost = process.env.DOCKER_HOST;
+  const originalAllowLocal = process.env.DOCKER_ALLOW_LOCAL_SOCKET;
 
   afterEach(() => {
     if (originalDockerHost === undefined) delete process.env.DOCKER_HOST;
     else process.env.DOCKER_HOST = originalDockerHost;
+    if (originalAllowLocal === undefined) delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    else process.env.DOCKER_ALLOW_LOCAL_SOCKET = originalAllowLocal;
     DockerMock.mockReset();
   });
 
   it('returns the live availability flag', () => {
     delete process.env.DOCKER_HOST; // no re-probe: the flag is reported as-is
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
     const service = new DockerService();
     expect(service.isDockerAvailable()).toBe(false);
     Object.assign(service as unknown as Record<string, unknown>, { isAvailable: true });
     expect(service.isDockerAvailable()).toBe(true);
+  });
+
+  it('does not trigger background re-probes for unix:// DOCKER_HOST when local socket access is disabled', () => {
+    process.env.DOCKER_HOST = 'unix:///var/run/docker.sock';
+    delete process.env.DOCKER_ALLOW_LOCAL_SOCKET;
+    const service = new DockerService();
+    expect(service.isDockerAvailable()).toBe(false);
+    expect(DockerMock).not.toHaveBeenCalled();
   });
 
   it('re-probes once in the background when DOCKER_HOST is set and the first probe failed', async () => {
@@ -741,6 +804,38 @@ describe('DockerService image drift warning', () => {
     return { service, warn };
   };
 
+  // The bundled Redis got its memory ceiling in its command, so a retained container goes without it.
+  it('warns when a retained container runs another command than this release gives it', async () => {
+    const OLD_CMD = [
+      'sh',
+      '-c',
+      'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory-policy noeviction',
+    ];
+    const retainedRedis = (cmd: string[]) => ({
+      inspect: jest.fn().mockResolvedValue({
+        Name: '/openwa-redis',
+        State: { Running: true },
+        Config: { Image: 'redis:7-alpine', Cmd: cmd },
+      }),
+      start: jest.fn().mockResolvedValue(undefined),
+    });
+    const { service, warn } = setup(retainedRedis(OLD_CMD));
+
+    await expect(service.startService('cache')).resolves.toBe(true);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const message = String((warn.mock.calls[0] as unknown[])[0]);
+    expect(message).toContain('openwa-redis');
+    expect(message).toContain('docker rm -f openwa-redis');
+    expect(message).not.toContain('redis-server');
+
+    const spec = (service as unknown as { getContainerSpec(p: string): { cmd: string[] } }).getContainerSpec('redis');
+    warn.mockClear();
+    jest.spyOn(service, 'getContainerByService').mockResolvedValue(retainedRedis(spec.cmd) as never);
+    await expect(service.startService('cache')).resolves.toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
   it('warns when a stopped retained container runs an older image, and still starts it', async () => {
     const container = retained(false, OLD_IMAGE);
     const { service, warn } = setup(container);
@@ -794,6 +889,56 @@ describe('DockerService image drift warning', () => {
     const bare = setup(retained(false));
     await expect(bare.service.startService('storage')).resolves.toBe(true);
     expect(bare.warn).not.toHaveBeenCalled();
+  });
+
+  // A container Docker Compose created belongs to the compose file: `docker rm -f` plus an OpenWA restart would recreate
+  // it outside Compose, under the container_name the next `docker compose up` needs, and its command is the file's.
+  describe('for a container Docker Compose created', () => {
+    const composed = (name: string, config: Record<string, unknown>, service: string) => ({
+      inspect: jest.fn().mockResolvedValue({
+        Name: `/${name}`,
+        State: { Running: true },
+        Config: {
+          ...config,
+          Labels: {
+            'com.docker.compose.project': 'openwa',
+            'com.docker.compose.service': service,
+            'com.openwa.builtin': 'true',
+          },
+        },
+      }),
+      start: jest.fn().mockResolvedValue(undefined),
+    });
+
+    it('compares no command, which the compose file sets', async () => {
+      const probe = setup(null);
+      // The memory ceiling raised next to a raised mem_limit, as the compose file invites.
+      const raised = [
+        'sh',
+        '-c',
+        'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory 768mb --maxmemory-policy noeviction',
+      ];
+      const { service, warn } = setup(
+        composed('openwa-redis', { Image: pinOf(probe.service, 'redis'), Cmd: raised }, 'redis'),
+      );
+
+      await expect(service.startService('cache')).resolves.toBe(true);
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("gives Compose's way out for an image that differs from the pin", async () => {
+      const { service, warn } = setup(composed('openwa-minio', { Image: OLD_IMAGE }, 'minio'));
+
+      await expect(service.startService('storage')).resolves.toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const message = String((warn.mock.calls[0] as unknown[])[0]);
+      expect(message).toContain(OLD_IMAGE);
+      expect(message).toContain(pinOf(service, 'minio'));
+      expect(message).toContain('docker-compose.yml');
+      expect(message).toContain('docker compose up -d --force-recreate minio');
+      expect(message).not.toContain('docker rm -f');
+      expect(message).not.toContain('restart OpenWA');
+    });
   });
 
   it('warns on the createService name-fallback branch too', async () => {
@@ -917,6 +1062,7 @@ describe('DockerService.orchestrateProfiles', () => {
 describe('DockerService availability recovery', () => {
   const keys = [
     'DOCKER_HOST',
+    'DOCKER_ALLOW_LOCAL_SOCKET',
     'DATABASE_TYPE',
     'STORAGE_TYPE',
     'REDIS_ENABLED',
@@ -1019,6 +1165,7 @@ describe('DockerService availability recovery', () => {
 
   it('recovers a previously reachable local socket after its inventory fails', async () => {
     delete process.env.DOCKER_HOST;
+    process.env.DOCKER_ALLOW_LOCAL_SOCKET = 'true';
     process.env.POSTGRES_BUILTIN = 'false';
     process.env.REDIS_BUILTIN = 'false';
     process.env.MINIO_BUILTIN = 'false';
@@ -1158,4 +1305,130 @@ describe('DockerService existing container inspection deadlines', () => {
       await expect(work).resolves.toBe(false);
     },
   );
+});
+
+describe('DockerService service-label lookup and call timeouts', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it('createService(postgres) finds an existing container labeled com.openwa.service=database', async () => {
+    const start = jest.fn().mockResolvedValue(undefined);
+    const getContainer = jest.fn().mockReturnValue({
+      inspect: jest.fn().mockResolvedValue({ State: { Running: false } }),
+      start,
+    });
+    const listContainers = jest.fn().mockResolvedValue([{ Id: 'pg-custom-1', Names: ['/custom-pg-name'] }]);
+    const service = new DockerService();
+    Object.assign(service as unknown as Record<string, unknown>, {
+      docker: { listContainers, getContainer },
+      isAvailable: true,
+    });
+
+    await expect(service.createService('postgres')).resolves.toBe(true);
+    expect(listContainers).toHaveBeenCalledWith({
+      all: true,
+      filters: { label: ['com.openwa.service=database'] },
+      abortSignal: expect.any(AbortSignal) as unknown,
+    });
+    expect(getContainer).toHaveBeenCalledWith('pg-custom-1');
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds stalled pull, createVolume, createContainer, start, and stop calls cleanly', async () => {
+    jest.useFakeTimers();
+
+    const makeHung = () => new Promise<never>(() => undefined);
+
+    // 1. Stalled pull
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      (service as unknown as { pullTimeoutMs?: number }).pullTimeoutMs = 50;
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: { followProgress: jest.fn() },
+          getImage: () => ({
+            inspect: jest.fn().mockRejectedValue(Object.assign(new Error('404'), { statusCode: 404 })),
+          }),
+          pull: (_img: string, cb: (err: Error | null, stream: unknown) => void) => cb(null, { destroy: jest.fn() }),
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(60);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 2. Stalled createVolume times out cleanly and proceeds to createContainer + start
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      const start = jest.fn().mockResolvedValue(undefined);
+      const createContainer = jest.fn().mockResolvedValue({ start });
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: {},
+          getImage: () => ({ inspect: jest.fn().mockResolvedValue({ Id: 'sha256:abc' }) }),
+          createVolume: jest.fn().mockImplementation(makeHung),
+          createContainer,
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(true);
+      expect(createContainer).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+    }
+
+    // 3. Stalled createContainer
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      Object.assign(service as unknown as Record<string, unknown>, {
+        docker: {
+          modem: {},
+          getImage: () => ({ inspect: jest.fn().mockResolvedValue({ Id: 'sha256:abc' }) }),
+          createVolume: jest.fn().mockResolvedValue({}),
+          createContainer: jest.fn().mockImplementation(makeHung),
+        },
+        isAvailable: true,
+      });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(null);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 4. Stalled container.start()
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      const container = { inspect: jest.fn().mockResolvedValue({ State: { Running: false } }), start: makeHung };
+      Object.assign(service as unknown as Record<string, unknown>, { docker: {}, isAvailable: true });
+      jest.spyOn(service, 'getContainerByService').mockResolvedValue(container as never);
+      const p = service.createService('redis');
+      await jest.advanceTimersByTimeAsync(40);
+      await expect(p).resolves.toBe(false);
+    }
+
+    // 5. Stalled container.stop()
+    {
+      const service = new DockerService();
+      service.callTimeoutMs = 30;
+      (service as unknown as { stopTimeoutMs?: number }).stopTimeoutMs = 45;
+      const container = { inspect: jest.fn().mockResolvedValue({ State: { Running: true } }), stop: makeHung };
+      Object.assign(service as unknown as Record<string, unknown>, { docker: {}, isAvailable: true });
+      jest
+        .spyOn(service as unknown as { findContainerByService: () => unknown }, 'findContainerByService')
+        .mockResolvedValue(container as never);
+      const p = service.stopService('cache');
+      await jest.advanceTimersByTimeAsync(50);
+      await expect(p).resolves.toBe(false);
+    }
+  });
 });

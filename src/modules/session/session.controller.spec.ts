@@ -146,6 +146,34 @@ describe('SessionController: session proxy writes are ADMIN only', () => {
 
     expect(sessionService.create).toHaveBeenCalledTimes(2);
   });
+
+  // PATCH :sessionId/proxy and PATCH :sessionId/config refuse a key blocked from them; creating a session must not
+  // set what they guard.
+  const blocking = (role: ApiKeyRole, ...deniedPermissions: string[]) =>
+    ({ id: 'k', role, deniedPermissions }) as unknown as ApiKey;
+
+  it.each([
+    ['proxyUrl', ApiKeyRole.ADMIN, 'sessions:proxy', { proxyUrl: 'http://proxy.internal:8080' }],
+    ['proxyType', ApiKeyRole.ADMIN, 'sessions:proxy', { proxyType: 'http' as const }],
+    ['config', ApiKeyRole.ADMIN, 'sessions:config', { config: { autoRejectCalls: true } }],
+    ['config', ApiKeyRole.OPERATOR, 'sessions:config', { config: { reconnectBaseDelay: 12345 } }],
+  ])('POST /sessions with %s from an %s key blocked from %s is refused', async (_, role, capability, fields) => {
+    await expect(controller.create({ name: 'blocked', ...fields }, blocking(role, capability))).rejects.toMatchObject({
+      status: 403,
+      message: `API key is blocked from this capability (${capability})`,
+    });
+    expect(sessionService.create).not.toHaveBeenCalled();
+  });
+
+  it('POST /sessions creates for a key blocked from both without either field, and for one without the blocks', async () => {
+    await controller.create({ name: 'plain' }, blocking(ApiKeyRole.ADMIN, 'sessions:proxy', 'sessions:config'));
+    await controller.create(
+      { name: 'with-both', proxyUrl: 'http://proxy.internal:8080', config: { autoRejectCalls: true } },
+      blocking(ApiKeyRole.ADMIN, 'messages:send'),
+    );
+
+    expect(sessionService.create).toHaveBeenCalledTimes(2);
+  });
 });
 
 // POST /sessions/:sessionId/logout audits SESSION_LOGGED_OUT only after the service resolves — an
@@ -431,6 +459,50 @@ describe('SessionController findAll name filter', () => {
     await expect(controller.findAll(apiKey, undefined, undefined, name)).rejects.toBeInstanceOf(BadRequestException);
     expect(sessionService.findAll).not.toHaveBeenCalled();
   });
+
+  it('passes DB-fetched leaseClockNow into engineLoaded for findAll and findOne', async () => {
+    const dbNow = new Date('2026-11-22T12:00:00.000Z');
+    const row: Session = {
+      id: 'sess-uuid-1',
+      name: 'peer-bot',
+      status: SessionStatus.READY,
+      phone: '628111',
+      pushName: 'Peer Bot',
+      config: {},
+      proxyUrl: null,
+      proxyType: null,
+      connectedAt: null,
+      lastActiveAt: null,
+      nodeId: 'peer-node',
+      claimedAt: null,
+      nodeUrl: 'http://peer:2785',
+      leaseExpiresAt: new Date(dbNow.getTime() + 60_000),
+      desiredState: null,
+      createdAt: dbNow,
+      updatedAt: dbNow,
+    };
+    const svc = {
+      findAll: jest.fn().mockResolvedValue([row]),
+      findOne: jest.fn().mockResolvedValue(row),
+      leaseClockNow: jest.fn().mockResolvedValue(dbNow),
+      engineLoaded: jest.fn().mockReturnValue(true),
+    };
+    const ctrl = new SessionControllerClass(
+      svc as unknown as SessionService,
+      { logInfo: jest.fn() } as unknown as AuditService,
+      new ChatScopeService(),
+    );
+
+    const list = await ctrl.findAll(apiKey);
+    expect(list[0].engineLoaded).toBe(true);
+    expect(svc.leaseClockNow).toHaveBeenCalledTimes(1);
+    expect(svc.engineLoaded).toHaveBeenCalledWith(row, dbNow);
+
+    const one = await ctrl.findOne('sess-uuid-1');
+    expect(one.engineLoaded).toBe(true);
+    expect(svc.leaseClockNow).toHaveBeenCalledTimes(2);
+    expect(svc.engineLoaded).toHaveBeenLastCalledWith(row, dbNow);
+  });
 });
 
 // GET /sessions/stats/overview names no :sessionId, so the guard has nothing to scope it against and the
@@ -457,22 +529,34 @@ describe('SessionController getStats scope', () => {
     );
   });
 
-  it("hands the key's allowedSessions to the service and returns its answer", async () => {
-    const apiKey = { allowedSessions: ['sess-uuid-1', 'sess-uuid-2'] } as unknown as ApiKey;
+  it("hands the key's allowedSessions to the service and omits memoryUsage for scoped or non-admin callers", async () => {
+    const apiKey = {
+      role: ApiKeyRole.ADMIN,
+      allowedSessions: ['sess-uuid-1', 'sess-uuid-2'],
+    } as unknown as ApiKey;
 
     await expect(controller.getStats(apiKey)).resolves.toBe(stats);
 
     expect(sessionService.getStats).toHaveBeenCalledTimes(1);
-    expect(sessionService.getStats).toHaveBeenCalledWith(['sess-uuid-1', 'sess-uuid-2']);
+    expect(sessionService.getStats).toHaveBeenCalledWith(['sess-uuid-1', 'sess-uuid-2'], {
+      includeMemoryUsage: false,
+    });
   });
 
-  it('hands over no scope for a key without an allowlist, or for no key', async () => {
-    await controller.getStats({ allowedSessions: null } as unknown as ApiKey);
+  it('includes memoryUsage only for an unscoped ADMIN key', async () => {
+    await controller.getStats({ role: ApiKeyRole.ADMIN, allowedSessions: null } as unknown as ApiKey);
+    await controller.getStats({ role: ApiKeyRole.ADMIN, allowedSessions: [] } as unknown as ApiKey);
+    await controller.getStats({ role: ApiKeyRole.OPERATOR, allowedSessions: null } as unknown as ApiKey);
+    await controller.getStats({ role: ApiKeyRole.VIEWER, allowedSessions: null } as unknown as ApiKey);
     await controller.getStats(undefined);
 
-    // null, undefined and [] all mean "every session" to the service; any list would narrow the totals.
-    const scopes = sessionService.getStats.mock.calls.map((call: unknown[]) => call[0] ?? []);
-    expect(scopes).toEqual([[], []]);
+    expect(sessionService.getStats.mock.calls).toEqual([
+      [null, { includeMemoryUsage: true }],
+      [[], { includeMemoryUsage: true }],
+      [null, { includeMemoryUsage: false }],
+      [null, { includeMemoryUsage: false }],
+      [undefined, { includeMemoryUsage: false }],
+    ]);
   });
 });
 
@@ -622,7 +706,13 @@ describe('SessionController: chat actions map the request to the service', () =>
 // config patch is only meaningful next to the state it merged into.
 describe('SessionController: delete, QR and config routes write their record', () => {
   const ID = 'sess-uuid-1';
-  let sessionService: { findOneForDelete: jest.Mock; delete: jest.Mock; getQRCode: jest.Mock; updateConfig: jest.Mock };
+  let sessionService: {
+    findOneForDelete: jest.Mock;
+    delete: jest.Mock;
+    getQRCode: jest.Mock;
+    claimQrAudit: jest.Mock;
+    updateConfig: jest.Mock;
+  };
   let auditService: { logInfo: jest.Mock };
   let controller: SessionController;
 
@@ -631,6 +721,7 @@ describe('SessionController: delete, QR and config routes write their record', (
       findOneForDelete: jest.fn().mockResolvedValue({ id: ID, name: 'my-bot' }),
       delete: jest.fn().mockResolvedValue(undefined),
       getQRCode: jest.fn(),
+      claimQrAudit: jest.fn().mockReturnValue(true),
       updateConfig: jest.fn(),
     };
     auditService = { logInfo: jest.fn().mockResolvedValue(undefined) };
@@ -671,6 +762,17 @@ describe('SessionController: delete, QR and config routes write their record', (
 
     expect(auditService.logInfo).toHaveBeenCalledTimes(1);
     expect(auditService.logInfo).toHaveBeenCalledWith(AuditAction.SESSION_QR_GENERATED, { sessionId: ID });
+    expect(sessionService.claimQrAudit).toHaveBeenCalledWith(ID, qr.qrCode, expect.any(String));
+  });
+
+  it('getQRCode returns a code already recorded without recording it again', async () => {
+    const qr = { qrCode: 'data:image/png;base64,AAAA', status: SessionStatus.QR_READY };
+    sessionService.getQRCode.mockResolvedValue(qr);
+    sessionService.claimQrAudit.mockReturnValue(false);
+
+    await expect(controller.getQRCode(ID)).resolves.toBe(qr);
+
+    expect(auditService.logInfo).not.toHaveBeenCalled();
   });
 
   it('getQRCode forwards the not-ready 400 verbatim and records nothing', async () => {
@@ -719,6 +821,12 @@ describe('SessionController — proxy() response contract', () => {
       auditService as unknown as AuditService,
       new ChatScopeService(),
     );
+  });
+
+  it('getProxy restricts reads to unscoped ADMIN keys matching updateProxy', () => {
+    const handler = Object.getOwnPropertyDescriptor(SessionControllerClass.prototype, 'getProxy')!.value as object;
+    expect(Reflect.getMetadata(REQUIRED_ROLE_KEY, handler)).toBe(ApiKeyRole.ADMIN);
+    expect(Reflect.getMetadata(UNSCOPED_KEY, handler)).toBe(true);
   });
 
   it('getProxy returns the masked projection without proxyUrl', async () => {

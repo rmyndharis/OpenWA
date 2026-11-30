@@ -6,6 +6,7 @@ import {
   dropUnexpressibleOperations,
   ERROR_RESPONSE_SCHEMA,
   exemptPublicOperations,
+  PUBLIC_OPERATIONS,
   PUBLIC_PATHS,
   METRICS_BEARER_SCHEME,
 } from './swagger.config';
@@ -65,6 +66,7 @@ describe('exemptPublicOperations', () => {
       info: { title: 't', version: '0' },
       paths: {
         '/api/health': { get: {}, post: {} },
+        '/api/auth/session': { post: {}, get: {}, delete: {} },
         '/api/sessions': { get: {} },
       },
       components: {},
@@ -76,6 +78,14 @@ describe('exemptPublicOperations', () => {
 
     expect(doc.paths['/api/health'].get?.security).toEqual([]);
     expect(doc.paths['/api/health'].post?.security).toEqual([]);
+  });
+
+  it('clears security only on listed public operations while keeping sibling auth methods protected', () => {
+    const doc = exemptPublicOperations(fixtureDoc());
+
+    expect(doc.paths['/api/auth/session'].delete?.security).toEqual([]);
+    expect(doc.paths['/api/auth/session'].post?.security).toBeUndefined();
+    expect(doc.paths['/api/auth/session'].get?.security).toBeUndefined();
   });
 
   it('leaves non-public paths untouched (they inherit the global requirement)', () => {
@@ -122,7 +132,7 @@ describe('documentErrorResponses', () => {
     expect(Object.keys(responses)).toEqual(['201', '401', '403', '404']);
     expect(responses['403'].description).toBe(
       "Session-scoped keys cannot create sessions. Also returned when the API key's role, session or chat scope, " +
-        'or IP allow-list does not allow this operation.',
+        'capability blocklist, or IP allow-list does not allow this operation.',
     );
     for (const status of ['401', '403', '404']) expect(responses[status].content).toEqual(ref);
     expect(responses['201']).toEqual({ description: 'Created' });
@@ -141,7 +151,7 @@ describe('documentErrorResponses', () => {
     doc.paths['/api/sessions'].get = { responses: { '200': { description: 'ok' } } };
     const twice = documentErrorResponses(documentErrorResponses(doc));
     expect((twice.paths['/api/sessions'].get!.responses['403'] as { description: string }).description).toBe(
-      "The API key's role, session or chat scope, or IP allow-list does not allow this operation",
+      "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
     );
   });
 
@@ -169,7 +179,9 @@ describe('documentErrorResponses', () => {
     expect(after.paths['/api/metrics']).toEqual(before.paths['/api/metrics']);
   });
 
-  it('keeps 401 for a dead key and names the IP allow-list under 403, as the auth guard answers', () => {
+  // The guard also refuses a key whose capability blocklist blocks the route's capability (or holds a name it cannot
+  // read), so the documented 403 names it beside the role, the scopes and the IP allow-list.
+  it('keeps 401 for a dead key and names the blocklist and the IP allow-list under 403, as the auth guard answers', () => {
     const doc = fixtureDoc();
     doc.paths['/api/sessions'].get = { responses: { '200': { description: 'ok' } } };
     const responses = documentErrorResponses(doc).paths['/api/sessions'].get!.responses as Record<
@@ -177,6 +189,7 @@ describe('documentErrorResponses', () => {
       { description: string }
     >;
     expect(responses['401'].description).toBe('The API key is missing, unknown, revoked, or expired');
+    expect(responses['403'].description).toMatch(/capability blocklist/);
     expect(responses['403'].description).toMatch(/IP allow-list/);
   });
 
@@ -212,6 +225,7 @@ describe('documentErrorResponses', () => {
 // requirement) rather than a PUBLIC_PATHS security: [] exemption.
 describe('PUBLIC_PATHS drift guard', () => {
   const EXPECTED_PUBLIC_CONTROLLERS = [
+    'src/modules/auth/browser-session.controller.ts',
     'src/modules/health/health.controller.ts',
     'src/modules/infra/infra-status.controller.ts',
     'src/modules/integration/ingress.controller.ts',
@@ -256,6 +270,7 @@ describe('PUBLIC_PATHS drift guard', () => {
         '/api/ingress/{pluginId}/{instanceId}/{path}',
       ].sort(),
     );
+    expect(PUBLIC_OPERATIONS).toEqual([{ path: '/api/auth/session', method: 'delete' }]);
   });
 });
 

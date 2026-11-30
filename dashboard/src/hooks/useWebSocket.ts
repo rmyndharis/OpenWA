@@ -1,7 +1,9 @@
-import { useEffect, useRef, useCallback, useState } from 'react';
+import { useEffect, useRef, useCallback, useState, useContext } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { API_ORIGIN } from '../services/api';
 import { resolveSocketUrl, warnIfInsecureHttpUrl } from '../utils/urlSecurity';
+import { getActiveApiKeyId } from '../utils/authLifecycle';
+import { RoleContext } from './useRole';
 
 interface SessionStatusEvent {
   sessionId: string;
@@ -161,13 +163,20 @@ interface Subscription {
 const subscriptionKey = ({ sessionId, events }: Subscription) => `${sessionId}\n${events.join(',')}`;
 
 export function useWebSocket(events: WebSocketEvents = {}) {
+  const roleContext = useContext(RoleContext);
+  const hasContextApiKeyId = roleContext?.apiKeyId !== undefined;
+  const contextApiKeyId = roleContext?.apiKeyId ?? null;
+  const eventsDenied = roleContext?.deniedPermissions?.includes('events:read') ?? false;
+  const sessionEpoch = roleContext?.sessionEpoch ?? 0;
+  const lastSessionEpochRef = useRef(sessionEpoch);
   const socketRef = useRef<Socket | null>(null);
   const [isConnected, setIsConnected] = useState(false);
   // True when the connection is dead until the user retries: Socket.IO either exhausted its
   // reconnection attempts, or the server itself closed the socket (rate limit, auth rejection,
   // key eviction — a server-initiated close sets skipReconnect, so no auto-reconnect runs and
   // `reconnect_failed` never fires). Lets the UI show a "connection lost" indicator + a manual
-  // retry instead of silently going stale.
+  // retry instead of silently going stale. A key that blocks events:read is reported the same way
+  // (see the return): it is never given a socket, so nothing it holds is kept current.
   const [connectionFailed, setConnectionFailed] = useState(false);
   // Bumped every time connect() creates a NEW socket instance. The envelope-handler effect below
   // captures socketRef.current when it runs; without this epoch in its deps, a manual reconnect()
@@ -192,7 +201,8 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   const lastRequestId = useRef(0);
   // Bumped when a subscribe that ends a retry's gap is joined, sent by the retry or again by the page, once for the
   // subscribes sent since the last bump: what its room pushed meanwhile is gone, so the page reads again what it holds,
-  // as after a reconnect.
+  // as after a reconnect. Also bumped by a retry while the feed is withheld (events:read blocked), which has no socket
+  // to dial: nothing was pushed since the page last read, so reading again is what a retry can do.
   const [rejoins, setRejoins] = useState(0);
   const rejoinNoted = useRef(false);
   // Retries dropped by leaving their session before they joined, until the page subscribes them again.
@@ -328,12 +338,12 @@ export function useWebSocket(events: WebSocketEvents = {}) {
 
   const connect = useCallback(() => {
     if (socketRef.current?.connected) return;
+    if (eventsDenied) return;
 
-    // Get API key from sessionStorage (same as api.ts)
-    const apiKey = sessionStorage.getItem('openwa_api_key');
+    const activeActorId = hasContextApiKeyId ? contextApiKeyId : getActiveApiKeyId();
 
-    if (!apiKey) {
-      console.warn('[WebSocket] No API key found, skipping connection');
+    if (!activeActorId) {
+      console.warn('[WebSocket] No active session found, skipping connection');
       return;
     }
 
@@ -344,14 +354,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       reconnection: true,
       reconnectionAttempts: 5,
       reconnectionDelay: 1000,
-      // Send the key via `auth` (and a header for proxies). NOT via `query` — a key in the
-      // handshake URL leaks into access logs / Referer. The gateway reads auth first.
-      auth: {
-        apiKey,
-      },
-      extraHeaders: {
-        'X-API-Key': apiKey,
-      },
+      withCredentials: true,
     });
 
     socketRef.current.on('connect', () => {
@@ -368,7 +371,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       // A server-initiated close (handshake rate limit, auth rejection, key eviction) sets
       // Socket.IO's skipReconnect: no auto-reconnect runs, so `reconnect_failed` never fires
       // and without this the tab would silently stop receiving events. Surface the same
-      // recoverable failure state — the banner's manual retry opens a fresh socket, which
+      // recoverable failure state: the banner's manual retry opens a fresh socket, which
       // skipReconnect does not block.
       if (reason === 'io server disconnect') {
         setConnectionFailed(true);
@@ -384,17 +387,21 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       console.warn('[WebSocket] Reconnection failed after max attempts');
       setConnectionFailed(true);
     });
-  }, [clearSubscribeRetry, noteSubscribeAnswer]);
+  }, [hasContextApiKeyId, contextApiKeyId, eventsDenied, clearSubscribeRetry, noteSubscribeAnswer]);
 
   // Manual retry after the socket permanently gave up: tear down the dead socket and reconnect.
   const reconnect = useCallback(() => {
+    if (eventsDenied) {
+      setRejoins(count => count + 1);
+      return;
+    }
     setConnectionFailed(false);
     if (socketRef.current) {
       socketRef.current.disconnect();
       socketRef.current = null;
     }
     connect();
-  }, [connect]);
+  }, [connect, eventsDenied]);
 
   useEffect(() => {
     connect();
@@ -407,6 +414,14 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       }
     };
   }, [connect, clearSubscribeRetry]);
+
+  // Reconnect when another tab rotates the browser session cookie (even under the same apiKeyId),
+  // recovering sockets that received an `io server disconnect` eviction.
+  useEffect(() => {
+    if (lastSessionEpochRef.current === sessionEpoch) return;
+    lastSessionEpochRef.current = sessionEpoch;
+    reconnect();
+  }, [sessionEpoch, reconnect]);
 
   // Register the single envelope handler and fan out to the typed callbacks.
   useEffect(() => {
@@ -520,5 +535,12 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     // above detaches the handler from the dead instance first.
   }, [events, socketEpoch]);
 
-  return { isConnected, connectionFailed, reconnect, subscribe, unsubscribe, rejoins };
+  return {
+    isConnected,
+    connectionFailed: connectionFailed || eventsDenied,
+    reconnect,
+    subscribe,
+    unsubscribe,
+    rejoins,
+  };
 }

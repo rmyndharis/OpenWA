@@ -1,16 +1,28 @@
-import { useState, useEffect, useCallback, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { lazyWithRetry as lazy } from './utils/lazyWithRetry';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { Layout } from './components/Layout';
 import { ToastProvider } from './components/Toast';
 import { NumberCheckProvider } from './components/NumberCheckProvider';
 import { useRole } from './hooks/useRole';
 import { RoleProvider } from './components/RoleProvider';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { API_BASE_URL } from './services/api';
-import { clearActorState, isUserRole, resolveStartupValidation } from './utils/authLifecycle';
+import { authApi } from './services/api';
+import type { LoginSessionResult } from './pages/Login';
+import {
+  broadcastAuthEvent,
+  clearActorState,
+  clearLegacyApiKeyStorage,
+  clearSessionMetadata,
+  getActiveApiKeyId,
+  isUserRole,
+  resolveStartupValidation,
+  subscribeAuthEvents,
+} from './utils/authLifecycle';
+import { canAccessDashboardPage, type DashboardPagePath } from './utils/dashboardAccess';
 import './App.css';
 
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })));
@@ -37,75 +49,178 @@ const queryClient = new QueryClient({
 });
 
 function AppContent() {
-  // Capture the key ONCE at mount. Read live per render, the null→key transition when
-  // handleLogin stores a fresh key would re-fire the startup re-validation effect below and
-  // double the /auth/validate request on every sign-in — the effect is for genuine page
-  // refreshes with a saved key only.
-  const [savedKey] = useState(() => sessionStorage.getItem('openwa_api_key'));
-  const [isAuthenticated, setIsAuthenticated] = useState(!!savedKey);
-  const [, setApiKey] = useState(savedKey || '');
-  const { setRole, role, setEngineType, setScoped, scoped } = useRole();
+  const { t } = useTranslation();
+  // Clear any legacy plaintext API key left in sessionStorage by older builds, and read the
+  // non-secret session actor id once at mount so we know whether to render optimistically while
+  // GET /auth/session hydrates live state from the HttpOnly browser session cookie.
+  const [hadSavedSession] = useState(() => {
+    clearLegacyApiKeyStorage();
+    return Boolean(getActiveApiKeyId());
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState(hadSavedSession);
+  const [hydratingSession, setHydratingSession] = useState(!hadSavedSession);
+  const authGenRef = useRef(0);
+  const {
+    setRole,
+    role,
+    setEngineType,
+    setScoped,
+    scoped,
+    setApiKeyId,
+    apiKeyId,
+    bumpSessionEpoch,
+    deniedPermissions = [],
+    setDeniedPermissions,
+  } = useRole();
+  const actorRef = useRef({ apiKeyId, role, scoped, deniedPermissions: [...deniedPermissions] });
+  useEffect(() => {
+    actorRef.current = { apiKeyId, role, scoped, deniedPermissions: [...deniedPermissions] };
+  }, [apiKeyId, role, scoped, deniedPermissions]);
 
-  const handleLogin = (key: string, validatedRole?: string, engineType?: string, scoped = false) => {
-    setApiKey(key);
-    sessionStorage.setItem('openwa_api_key', key);
-
-    // The login page's validate response already carried the role, so no second /auth/validate
-    // round-trip is needed here. An absent or unrecognized role falls back to viewer, the
-    // least-privileged default.
-    setRole(isUserRole(validatedRole) ? validatedRole : 'viewer');
-    setEngineType(engineType ?? null);
-    setScoped(scoped);
-
-    setIsAuthenticated(true);
-  };
-
-  const handleLogout = useCallback(() => {
-    setApiKey('');
+  const clearLocalSession = useCallback(() => {
+    actorRef.current = { apiKeyId: null, role: null, scoped: false, deniedPermissions: [] };
     setIsAuthenticated(false);
+    setHydratingSession(false);
     setRole(null);
     setEngineType(null);
     setScoped(false);
-    sessionStorage.removeItem('openwa_api_key');
+    setApiKeyId?.(null);
+    setDeniedPermissions?.([]);
+    clearSessionMetadata();
     // Wipe the React Query cache too: it is keyed by resource, not actor, so without a full
-    // clear a logout → login in the same tab with a different key/scope shows the previous
+    // clear a logout -> login in the same tab with a different key/scope shows the previous
     // actor's sessions/messages/apiKeys/audit rows.
     clearActorState(queryClient);
-  }, [setRole, setEngineType, setScoped]);
+  }, [setRole, setEngineType, setScoped, setApiKeyId, setDeniedPermissions]);
 
-  // Re-validate and refresh the role on mount if already authenticated
+  const handleLogin = useCallback(
+    (session: LoginSessionResult) => {
+      authGenRef.current += 1;
+      clearLegacyApiKeyStorage();
+      const effectiveApiKeyId = session.apiKeyId ?? 'session';
+      const nextRole = isUserRole(session.role) ? session.role : 'viewer';
+      const nextScoped = session.scoped === true;
+      const nextDeniedPermissions = session.deniedPermissions ?? [];
+      actorRef.current = {
+        apiKeyId: effectiveApiKeyId,
+        role: nextRole,
+        scoped: nextScoped,
+        deniedPermissions: nextDeniedPermissions,
+      };
+      // The login page's POST /auth/session response already carried the role, scope, engine, and
+      // apiKeyId, so no second round-trip is needed. An absent or unrecognized role falls back to
+      // viewer, the least-privileged default.
+      setRole(nextRole);
+      setEngineType(session.engineType ?? null);
+      setScoped(nextScoped);
+      setApiKeyId?.(effectiveApiKeyId);
+      setDeniedPermissions?.(nextDeniedPermissions);
+      setHydratingSession(false);
+      setIsAuthenticated(true);
+      broadcastAuthEvent({ type: 'login', apiKeyId: effectiveApiKeyId });
+    },
+    [setRole, setEngineType, setScoped, setApiKeyId, setDeniedPermissions],
+  );
+
+  const handleLogout = useCallback(() => {
+    authGenRef.current += 1;
+    clearLocalSession();
+    broadcastAuthEvent({ type: 'logout' });
+    void authApi.deleteSession().catch(() => undefined);
+  }, [clearLocalSession]);
+
+  const hydrateFromServer = useCallback(
+    (clearOnFailure: boolean, refreshSocket = false) => {
+      const gen = ++authGenRef.current;
+
+      authApi
+        .getSession()
+        .then(async res => {
+          const decision = resolveStartupValidation(res.status, await res.json().catch(() => null));
+          // Ignore stale answers if the user already logged in or logged out while hydration was in flight.
+          if (authGenRef.current !== gen) return;
+          if (decision.action === 'logout') {
+            if (clearOnFailure) {
+              clearLocalSession();
+            } else {
+              setHydratingSession(false);
+            }
+          } else if (decision.action === 'role') {
+            const prevActor = actorRef.current;
+            const nextApiKeyId = decision.apiKeyId ?? getActiveApiKeyId() ?? 'session';
+            const nextDeniedPermissions = decision.deniedPermissions ?? [];
+            const hadPriorActor = prevActor.apiKeyId !== null || prevActor.role !== null;
+            const actorChanged =
+              hadPriorActor &&
+              ((prevActor.apiKeyId !== null && prevActor.apiKeyId !== nextApiKeyId) ||
+                (prevActor.role !== null && prevActor.role !== decision.role) ||
+                prevActor.scoped !== decision.scoped ||
+                JSON.stringify(prevActor.deniedPermissions) !== JSON.stringify(nextDeniedPermissions));
+            if (actorChanged) {
+              clearActorState(queryClient);
+            }
+            actorRef.current = {
+              apiKeyId: nextApiKeyId,
+              role: decision.role,
+              scoped: decision.scoped,
+              deniedPermissions: nextDeniedPermissions,
+            };
+            setRole(decision.role);
+            setScoped(decision.scoped);
+            setDeniedPermissions?.(nextDeniedPermissions);
+            if (decision.engineType) setEngineType(decision.engineType);
+            if (decision.apiKeyId) setApiKeyId?.(decision.apiKeyId);
+            else if (!getActiveApiKeyId()) setApiKeyId?.('session');
+            setHydratingSession(false);
+            setIsAuthenticated(true);
+            if (refreshSocket) bumpSessionEpoch?.();
+          } else {
+            setHydratingSession(false);
+          }
+        })
+        .catch(() => {
+          if (authGenRef.current !== gen) return;
+          // Network failure (API unreachable): keep an already-hydrated session so a transient outage
+          // at page reload doesn't eject the user, while an unauthenticated tab falls through to Login.
+          setHydratingSession(false);
+        });
+    },
+    [setRole, setEngineType, setScoped, setApiKeyId, setDeniedPermissions, bumpSessionEpoch, clearLocalSession],
+  );
+
+  // Hydrate and refresh the active browser session once at mount (covers both page reload and a
+  // newly opened tab sharing the browser's HttpOnly session cookie).
   useEffect(() => {
-    if (!savedKey) return;
+    hydrateFromServer(hadSavedSession);
+  }, [hadSavedSession, hydrateFromServer]);
 
-    fetch(`${API_BASE_URL}/auth/validate`, {
-      method: 'POST',
-      headers: { 'X-API-Key': savedKey },
-    })
-      .then(async res => {
-        const decision = resolveStartupValidation(res.status, await res.json().catch(() => null));
-        // Nothing cancels this request on logout. If the user has since signed out, or back in with
-        // another key, the answer is about a key no longer in use: applying it would hand the new
-        // session the old key's role, or log it out over the old key's 401.
-        if (sessionStorage.getItem('openwa_api_key') !== savedKey) return;
-        if (decision.action === 'logout') {
-          handleLogout();
-        } else if (decision.action === 'role') {
-          setRole(decision.role);
-          setScoped(decision.scoped);
-          if (decision.engineType) setEngineType(decision.engineType);
-        }
-      })
-      .catch(() => {
-        // Network failure (API unreachable): keep the cached role so a transient outage at
-        // page load doesn't eject the user — an explicit 401/403 above still logs out.
-      });
-  }, [savedKey, setRole, setEngineType, setScoped, handleLogout]);
+  // Keep sibling tabs aligned on secret-free logout/login broadcasts (never sending secrets).
+  useEffect(() => {
+    return subscribeAuthEvents(event => {
+      if (event.type === 'logout') {
+        authGenRef.current += 1;
+        clearLocalSession();
+        return;
+      }
+      if (event.type === 'login') {
+        // Always clear local state and re-hydrate even when apiKeyId matches, because
+        // POST /api/auth/session rotates and revokes the prior cookie session.
+        clearLocalSession();
+        setHydratingSession(true);
+        hydrateFromServer(true, true);
+      }
+    });
+  }, [clearLocalSession, hydrateFromServer]);
 
   const loadingFallback = (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
       <Loader2 className="animate-spin" size={32} />
     </div>
   );
+
+  if (hydratingSession) {
+    return loadingFallback;
+  }
 
   if (!isAuthenticated) {
     return (
@@ -115,26 +230,57 @@ function AppContent() {
     );
   }
 
+  const canAccessPage = (path: DashboardPagePath) => canAccessDashboardPage(path, deniedPermissions);
+  const candidateLandingPages: Array<{ path: DashboardPagePath; adminOnly?: boolean; unscopedOnly?: boolean }> = [
+    { path: '/' },
+    { path: '/sessions' },
+    { path: '/chats' },
+    { path: '/number-checker' },
+    { path: '/webhooks' },
+    { path: '/templates' },
+    { path: '/api-keys', adminOnly: true, unscopedOnly: true },
+    { path: '/message-tester' },
+    { path: '/infrastructure', adminOnly: true, unscopedOnly: true },
+    { path: '/plugins', adminOnly: true, unscopedOnly: true },
+    { path: '/logs', adminOnly: true },
+  ];
+  const landingPath = candidateLandingPages.find(
+    page => (!page.adminOnly || role === 'admin') && (!page.unscopedOnly || !scoped) && canAccessPage(page.path),
+  )?.path;
+  const refusedPageFallback = landingPath ? (
+    <Navigate to={landingPath} replace />
+  ) : (
+    <div className="page-container" role="alert">
+      {t('common.noDashboardAccess')}
+    </div>
+  );
+
   return (
-    <ToastProvider>
+    <ToastProvider key={apiKeyId ?? 'session'}>
       {/* Above the routes, so a bulk Number Checker run survives leaving its page; a logout unmounts it. */}
       <NumberCheckProvider>
         <BrowserRouter>
           <Suspense fallback={loadingFallback}>
             <Routes>
               <Route path="/" element={<Layout onLogout={handleLogout} userRole={role} />}>
-                <Route index element={<Dashboard />} />
-                <Route path="sessions" element={<Sessions />} />
-                <Route path="chats" element={<Chats />} />
-                <Route path="number-checker" element={<NumberChecker />} />
-                <Route path="webhooks" element={<Webhooks />} />
-                <Route path="templates" element={<Templates />} />
-                {role === 'admin' && !scoped && <Route path="api-keys" element={<ApiKeys />} />}
-                {role === 'admin' && <Route path="logs" element={<Logs />} />}
-                <Route path="message-tester" element={<MessageTester />} />
-                {role === 'admin' && !scoped && <Route path="infrastructure" element={<Infrastructure />} />}
-                {role === 'admin' && !scoped && <Route path="plugins" element={<Plugins />} />}
-                <Route path="*" element={<Navigate to="/" replace />} />
+                <Route index element={canAccessPage('/') ? <Dashboard /> : refusedPageFallback} />
+                {canAccessPage('/sessions') && <Route path="sessions" element={<Sessions />} />}
+                {canAccessPage('/chats') && <Route path="chats" element={<Chats />} />}
+                {canAccessPage('/number-checker') && <Route path="number-checker" element={<NumberChecker />} />}
+                {canAccessPage('/webhooks') && <Route path="webhooks" element={<Webhooks />} />}
+                {canAccessPage('/templates') && <Route path="templates" element={<Templates />} />}
+                {role === 'admin' && !scoped && canAccessPage('/api-keys') && (
+                  <Route path="api-keys" element={<ApiKeys />} />
+                )}
+                {role === 'admin' && canAccessPage('/logs') && <Route path="logs" element={<Logs />} />}
+                {canAccessPage('/message-tester') && <Route path="message-tester" element={<MessageTester />} />}
+                {role === 'admin' && !scoped && canAccessPage('/infrastructure') && (
+                  <Route path="infrastructure" element={<Infrastructure />} />
+                )}
+                {role === 'admin' && !scoped && canAccessPage('/plugins') && (
+                  <Route path="plugins" element={<Plugins />} />
+                )}
+                <Route path="*" element={refusedPageFallback} />
               </Route>
             </Routes>
           </Suspense>

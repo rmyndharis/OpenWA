@@ -40,15 +40,17 @@ env:
 secretEnv:
   API_MASTER_KEY: ""
 
-# Note: a sha256 of the rendered Secret is published as a pod annotation so that changing
-# secretEnv restarts the pod — without it the new value would never reach the running
-# container. Pod annotations are readable by anyone with `get pods`, which is a wider set
+# Note: by default a sha256 of the rendered Secret is published as a pod annotation so that
+# changing secretEnv restarts the pod (without it the new value would never reach the running
+# container). Pod annotations are readable by anyone with `get pods`, which is a wider set
 # than `get secrets` under a common RBAC split, so someone who can list Pods can confirm a
 # guessed value offline. Uninteresting for a high-entropy API_MASTER_KEY; worth knowing
-# before adding something like DATABASE_PASSWORD here. Use existingSecret below to keep the
-# value out of the chart entirely — the trade is that the chart can no longer detect changes
-# to it, so restarts become `kubectl rollout restart`.
-#
+# before adding something like DATABASE_PASSWORD here. Set secretChecksumAnnotation: false to
+# omit the checksum/secret annotation (roll pods manually with `kubectl rollout restart` after
+# changing secretEnv), or use existingSecret below to keep the value out of the chart entirely
+# (setting existingSecret also omits checksum/secret).
+secretChecksumAnnotation: true
+
 # Name of an existing, operator-managed Secret to load via envFrom instead of the
 # chart-managed one. When set, secretEnv is ignored and no Secret is created.
 existingSecret: ""
@@ -78,13 +80,15 @@ resources:
     cpu: 1000m
 
 # Matches docker-compose stop_grace_period. Sized for the worst case (QUEUE_ENABLED, Redis, a plugin
-# enabled), where the bounded teardown stages add up to 63s: drain 3 + ingress reconciler 5 + engines
-# 10 (in parallel, whatever the session count) + auto-start wait 5 + webhook drain 5 + worker close 10
-# + producer queue close 2 for each of two queues + usage flush 5 + plugin phase 10 + three Redis quits
-# 2 each. The process force-exits 67s after the drain and 5s before this deadline. Raising
-# SHUTDOWN_DELAY_MS or WEBHOOK_SHUTDOWN_DRAIN_MS moves that exit later by the same amount, so raise
-# this by the same amount too.
-terminationGracePeriodSeconds: 75
+# enabled), where the bounded teardown stages add up to 76s: drain 3 + ingress reconciler 5 + engines
+# 10 (in parallel, whatever the session count) + kept message changes 1 + auto-start wait 5 + bulk
+# batch drain 5 + maintenance prune/index waits 4 + storage fallback sync drain 1 + webhook drain 5 +
+# worker close 10 + producer queue close 2 for each of two queues + usage flush 5 + plugin phase 10 +
+# four Redis quits 2 each. The
+# process force-exits 82s after the drain and 5s before this deadline. Raising SHUTDOWN_DELAY_MS or
+# WEBHOOK_SHUTDOWN_DRAIN_MS moves that exit later by the same amount, so raise this by the same
+# amount too.
+terminationGracePeriodSeconds: 90
 
 # Boot budget of the kubelet startupProbe on /api/health/live: the container is restarted after
 # periodSeconds x (failureThreshold - 1) = 5s x 59 = 295s without an answer. The first boot after an

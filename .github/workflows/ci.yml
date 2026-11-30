@@ -136,21 +136,27 @@ jobs:
         run: cd dashboard && npm ci
 
       - name: Security audit (dashboard)
-        # A plain `npm audit` has no unavailable handling: when npm's audit endpoint cannot answer,
-        # this step fails even though the root audit above skips, so the job still goes red and the
-        # `build` job that needs it does not run. A re-run clears a transient outage.
-        run: cd dashboard && npm audit --audit-level=high
+        # The same gate and allowlist as the root, read for this tree. It requires the audit: when
+        # npm's audit endpoint cannot answer, this step fails even though the root audit above skips,
+        # so the job still goes red and the `build` job that needs it does not run. A re-run clears a
+        # transient outage.
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd dashboard && node ../scripts/check-audit.mjs
 
       # The JavaScript SDK is the third tree. Its published package has no runtime dependencies, so
-      # what this catches is its build and test toolchain, which otherwise went unscanned. `npm audit`
-      # reads the lockfile alone, so the tree is not installed here.
+      # what this catches is its build and test toolchain, which otherwise went unscanned. `npm audit`,
+      # which the gate runs, reads the lockfile alone, so the tree is not installed here. Required for
+      # the same reason as the dashboard step.
       - name: Security audit (JavaScript SDK)
-        run: cd sdk/javascript && npm audit --audit-level=high
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd sdk/javascript && node ../../scripts/check-audit.mjs
 
   test:
     name: Test
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Real Redis for the queue-on and throttler-redis e2e suites (test/queue-on.e2e-spec.ts,
     # test/throttler-redis.e2e-spec.ts); the rest of the e2e family boots QUEUE_ENABLED=false and never
     # connects. Mirrors the test-postgres job's service pattern; the image pin matches docker-compose.yml.
@@ -262,8 +268,8 @@ jobs:
       # idempotency-key trim casts a varchar session id against a uuid), and that a schema-scoped backup
       # of a schema another role owns loads into an empty database. The PostgreSQL-specific suites
       # self-skip unless DATABASE_TYPE=postgres. Session lifetime, two-node delete, failed takeover start, lid mapping
-      # ownership, chat-media retention marker, message edit re-emission, foreign-chat receipt, API-send
-      # sender, own-sender search, the lid mapping report-source migration, merged-ack status and the
+      # ownership, chat-media retention marker, message edit re-emission, foreign-chat receipt, the claim
+      # of an API send delivered to another chat, API-send sender, own-sender search, the lid mapping report-source migration, merged-ack status and the
       # two adapters' lid mapping writes run against SQLite in the default test job and against the
       # postgres:16 service here. test-lane-partition.spec.ts fails when a spec that switches on
       # DATABASE_TYPE is missing from the run line below.
@@ -277,7 +283,7 @@ jobs:
         # spec's own two-migrator race is in-file (Promise.all) and unaffected by runInBand. The
         # synchronize spec additionally CREATEs and DROPs a scratch database of its own, which is
         # only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts
+        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -326,6 +332,11 @@ jobs:
       - name: Run dashboard unit tests
         timeout-minutes: 10
         run: cd dashboard && npm run test:unit
+
+      # Gate the coverage runner script so coverage-specific exclusions and concurrency stay working.
+      - name: Run dashboard unit tests with coverage
+        timeout-minutes: 10
+        run: cd dashboard && npm run test:cov
 
   # The repo ships several host-level shell smoke scripts (scripts/smoke-test-*.sh, plus
   # scripts/backup.sh / scripts/restore.sh exercised by smoke-test-backup-restore.sh). None of them
@@ -466,7 +477,7 @@ jobs:
 
       - name: Login to GitHub Container Registry
         if: github.event_name == 'push'
-        uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
