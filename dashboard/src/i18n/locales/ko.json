@@ -221,6 +221,12 @@
     "today": "오늘",
     "switchSession": "세션 전환",
     "searchMessages": "메시지 검색",
+    "alerts": {
+      "toggle": "이 세션의 새 메시지 알림",
+      "blocked": "이 사이트의 알림이 차단되어 있어 소리만 재생됩니다. 누가 보냈는지 보려면 브라우저의 사이트 설정에서 알림을 허용하세요.",
+      "unsupported": "이 브라우저는 알림을 표시할 수 없어 소리만 재생됩니다.",
+      "insecure": "브라우저 알림은 대시보드를 HTTPS 또는 localhost에서 열어야 표시되므로 소리만 재생됩니다."
+    },
     "clearSearch": "검색 지우기",
     "filters": {
       "label": "채팅 필터",

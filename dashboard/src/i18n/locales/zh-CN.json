@@ -221,6 +221,12 @@
     "today": "今天",
     "switchSession": "切换会话",
     "searchMessages": "搜索消息",
+    "alerts": {
+      "toggle": "此会话的新消息提醒",
+      "blocked": "此网站的通知已被屏蔽，因此只会播放提示音。请在浏览器的网站设置中允许通知，以查看是谁发来的消息。",
+      "unsupported": "此浏览器无法显示通知，因此只会播放提示音。",
+      "insecure": "浏览器通知需要通过 HTTPS 或在 localhost 上打开仪表盘，因此只会播放提示音。"
+    },
     "clearSearch": "清除搜索",
     "filters": {
       "label": "筛选聊天",
