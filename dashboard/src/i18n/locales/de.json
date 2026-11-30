@@ -221,6 +221,12 @@
     "today": "Heute",
     "switchSession": "Sitzung wechseln",
     "searchMessages": "Nachrichten durchsuchen",
+    "alerts": {
+      "toggle": "Hinweise bei neuen Nachrichten für diese Sitzung",
+      "blocked": "Benachrichtigungen sind für diese Website blockiert, daher ertönt nur der Ton. Erlaube sie in den Website-Einstellungen des Browsers, um zu sehen, wer geschrieben hat.",
+      "unsupported": "Dieser Browser kann keine Benachrichtigungen anzeigen, daher ertönt nur der Ton.",
+      "insecure": "Browser-Benachrichtigungen brauchen das Dashboard über HTTPS oder auf localhost, daher ertönt nur der Ton."
+    },
     "clearSearch": "Suche leeren",
     "filters": {
       "label": "Chats filtern",

@@ -226,6 +226,12 @@
     "today": "Aujourd'hui",
     "switchSession": "Changer de session",
     "searchMessages": "Rechercher des messages",
+    "alerts": {
+      "toggle": "Alertes de nouveaux messages pour cette session",
+      "blocked": "Les notifications sont bloquées pour ce site : seul le son est joué. Autorisez-les dans les paramètres du site du navigateur pour voir qui a écrit.",
+      "unsupported": "Ce navigateur ne peut pas afficher de notifications : seul le son est joué.",
+      "insecure": "Les notifications du navigateur exigent le tableau de bord en HTTPS ou sur localhost : seul le son est joué."
+    },
     "clearSearch": "Effacer la recherche",
     "filters": {
       "label": "Filtrer les discussions",

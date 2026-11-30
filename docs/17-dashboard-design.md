@@ -155,7 +155,7 @@ mounted for any admin key.
                      on scroll-up; per-chat menu (pin, mute, archive, mark unread, block, leave
                      group, clear, delete) [operator]; contact info
                      panel and group info dialog; new chat / new group [operator]; read-only
-                     channel feed on whatsapp-web.js)
+                     channel feed on whatsapp-web.js; opt-in new-message alerts)
 /number-checker    → Number Checker (single and bulk check of whether numbers are on WhatsApp) [operator]
 /webhooks          → Webhooks (per-session webhook endpoints)
 /templates         → Message Templates
@@ -169,9 +169,10 @@ mounted for any admin key.
 
 > There is **no Settings page** and no `/sessions/:id`, `/sessions/:id/chat`, or `/webhooks/:id`
 > route. Theme (light/dark/system) is a one-click toggle in the sidebar footer (`Layout.tsx`),
-> persisted client-side by the `useTheme` hook. The button that collapses the sidebar to its icon rail
-> sits in the sidebar header, beside the logo, and under the logo once collapsed; its panel icon is
-> mirrored for right-to-left languages.
+> persisted client-side by the `useTheme` hook. New-message alerts are turned on and off per session
+> from the bell button in the Chats sidebar header and persisted the same way (see §17.6). The button that
+> collapses the sidebar to its icon rail sits in the sidebar header, beside the logo, and under the
+> logo once collapsed; its panel icon is mirrored for right-to-left languages.
 
 ## 17.3 Wireframes
 
@@ -755,6 +756,36 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   return { isConnected, connectionFailed, reconnect, subscribe, unsubscribe };
 }
 ```
+
+**New-message alerts.** The Chats page can announce a new incoming message with a short tone and a
+browser notification. They are off by default and turned on per session with the bell button in the
+chat list's header (`aria-pressed`), which is kept per session in this browser in `localStorage`
+under `openwa_message_alerts` (a JSON array of session ids that are on) and followed by the
+browser's other dashboard tabs. A stored value of `on` is the previous global flag and is treated as
+every session on, until a session is written, which then stores only the listed sessions that stay
+on (a session not yet listed at that moment goes off). Notification permission is asked for only
+from that press; a browser that cannot show notifications, or a site they are blocked for, keeps the
+tone, and the press says why in a toast. A dashboard opened over plain http on a LAN or VPN address
+is not a secure context, where browsers withhold notifications (and the Web Locks API below): the
+press says they need HTTPS or `localhost` and asks for nothing, and the tone, which Web Audio plays
+in any context, still sounds. The decision is `utils/messageAlerts.ts` (`shouldAlert`), fed from the
+page's `message.received` handler. The page subscribes to `message.received` of every enabled
+session, including one not being viewed, so those messages are considered while the Chats page is
+open. Mute and title use the chat list on screen for the session being viewed, or the last list
+loaded for another session (fetched in the background when alerts stay on after a reload); a
+message that arrives before that list is held is announced without the mute check. Not announced:
+the account's own messages (`fromMe`), a deleted message, a status or channel post, one dated more
+than five minutes before it arrived (a catch-up after a gap), one in a chat that list shows as
+muted, the open chat of the session on screen while the page is visible and has the focus, a
+session whose alerts are off, and a message id already announced. Edits, reactions, acks and
+history are other events and never alert. The notification is titled as the list titles the chat,
+shows the text (cut at 120 characters) or the message type for media, and is tagged per session and
+chat, so a later one for the chat replaces it; a click focuses the window and opens the chat,
+switching to its session when another is selected. The tone is two notes generated with Web Audio,
+so nothing is fetched and the gateway CSP needs no change; it stays silent until the browser lets
+the page play sound. Where the Web Locks API is available, one tab claims each message, so several
+open tabs alert once. Chrome on Android shows no notification (it requires a service worker, which
+the dashboard does not register).
 
 ## 17.7 Theme Configuration
 

@@ -221,6 +221,12 @@
     "today": "Hari ini",
     "switchSession": "Ganti sesi",
     "searchMessages": "Cari pesan",
+    "alerts": {
+      "toggle": "Peringatan pesan baru untuk sesi ini",
+      "blocked": "Notifikasi diblokir untuk situs ini, jadi hanya suara yang diputar. Izinkan di pengaturan situs pada browser untuk melihat siapa yang menulis.",
+      "unsupported": "Browser ini tidak dapat menampilkan notifikasi, jadi hanya suara yang diputar.",
+      "insecure": "Notifikasi browser memerlukan dasbor melalui HTTPS atau di localhost, jadi hanya suara yang diputar."
+    },
     "clearSearch": "Hapus pencarian",
     "filters": {
       "label": "Filter obrolan",

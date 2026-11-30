@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: a data import and the takeover of a lapsed node's session could deadlock and fail either one. No such session is taken over while an import replaces the database now: a stop or delete of it answers `503`, a start does too unless the import ends while it still waits, and the takeover sweep tries again.
 - Data export: an export that prepares for more than 20 s sends a space first, so a later failure cuts the connection instead of answering with a status. The 60-minute limit cuts it too: `503` `EXPORT_TIMED_OUT` is gone.
 
+### Added
+
+- Dashboard: the Chats page can announce a new incoming message with a short tone and a browser notification showing the chat and a preview of the message; a click on it opens the chat, switching session if it came from another. Off by default and turned on per session with the bell button in the chat list's header, which asks for notification permission and is kept per browser; a previous global on flag is treated as on for every session until a session is written. Notifications need the dashboard over HTTPS or on localhost, and elsewhere only the tone plays. Enabled sessions are announced even while another session is on screen, and not the account's own messages, muted chats, the chat open while the page has the focus, or edits, reactions and late deliveries.
+
 ### Fixed
 
 - SQLite: statistics, search, message lists, media downloads, batch status and the chat list after a restart read message rows on a worker thread, where the dashboard's statistics over a large history on a slow disk held the whole gateway for minutes.

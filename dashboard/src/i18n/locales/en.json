@@ -221,6 +221,12 @@
     "today": "Today",
     "switchSession": "Switch session",
     "searchMessages": "Search messages",
+    "alerts": {
+      "toggle": "New message alerts for this session",
+      "blocked": "Notifications are blocked for this site, so only the sound plays. Allow them in the browser's site settings to see who wrote.",
+      "unsupported": "This browser cannot show notifications, so only the sound plays.",
+      "insecure": "Browser notifications need the dashboard over HTTPS or on localhost, so only the sound plays."
+    },
     "clearSearch": "Clear search",
     "filters": {
       "label": "Filter chats",
