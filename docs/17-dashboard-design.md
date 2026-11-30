@@ -61,11 +61,51 @@ backed by `localStorage` — there is no Zustand store.
    originals, which are 6:1 or better on the dark surfaces, and lightens error to `#f77b7b`, which
    clears 4.65:1 on the 20 percent error tint over Slate 800, because the original measures 3.89:1
    on Slate 800 (`#1e293b`), the dark card surface.
+   Text fields, selects and textareas draw their border at rest in `--control-border`, not in the card
+   hairline `--border` (1.23:1 on white): it is 3:1 or better (SC 1.4.11) on every surface a field is
+   drawn on or filled with, in the light theme and in both dark paths, and the box around a search
+   field or a custom select takes it too. `dashboard/src/field-border-contrast.test.ts` fails the build
+   when a field rule goes back to the hairline. Focus, hover and error keep their own borders: a
+   focused field also draws a 1px ring in `--focus-ring` in front of its glow (an error field rings
+   in `--error`), and a hover is never fainter than the border at rest.
+   `dashboard/src/field-focus-hover.test.ts` fails the build when a field focus rule paints the focus
+   border without the ring, or a field hover rule paints a border fainter than the one at rest.
+   Both read the focus rules that exist, so `dashboard/src/field-focus-cues.test.ts` lists every rule
+   that draws a focus cue and fails the build when one is deleted or a new one is not listed.
+   Forced colors (a Windows contrast theme) drop fills and shadows and replace colors, which would
+   leave a focus ring, a selected state, a filled button's shape and a switch undrawn. Each is
+   restated as an outline or a border in a `@media (forced-colors: active)` block at the end of the
+   stylesheet that holds it, in system colors, so the user's palette stays in charge.
+   `dashboard/src/forced-colors.test.ts` fails the build when a stylesheet gains a ring box, a
+   selected state, a filled button or a switch without its block.
    Known gap: the exclusive button groups report `aria-pressed` without arrow-key roving focus. Every
    page has a render test, but only Infrastructure's resolves the caption references
    against a real DOM; elsewhere they are checked structurally. Treat the claim as directional, not
    certified.
 5. **Dark mode** - Support for light/dark themes
+
+Arabic and Hebrew mirror the layout, and text that a person typed or that a contact or a plugin author wrote
+(names, template bodies, found messages, plugin descriptions) takes its direction from its own characters
+(`unicode-bidi: plaintext`), so a Latin line keeps its full stop in an Arabic page and an Arabic line in an English
+one. The property aligns the text by that direction too, so a box that its container would stretch is as wide as its
+text (`width: fit-content`) and the text stays at the edge the page puts it. The fields it is typed into are covered
+by one global rule in `index.css`, not a list: every textarea and every input with no type or of type text or search,
+which an Arabic page keeps at the right edge. Url, email, tel, number and password fields are not typed text and keep
+their direction. Ids, phone numbers and URLs stay on `<bdi dir="ltr">`. `dashboard/src/user-text-direction.test.ts`
+fails the build when one of the element rules is dropped, when an input or textarea in the markup is of a type that
+rule does not cover or that the test has not classified, and when a stylesheet gives a field another `unicode-bidi`.
+
+The audit log table gives each of its six columns a floor and shares the rest, so it fits a laptop window from about
+1100px beside the open sidebar; a session, key or address that is still too long ends in an ellipsis and keeps its
+whole value in the cell's title. Between 769px and that width the table scrolls sideways, and from 768px down it
+becomes cards. The API keys table, which needs between about 1180px and 1500px depending on the keys and the
+language, pins its row actions to the inline end of its container, so they stay in reach at any width; the Last used
+column scrolls into view beside them.
+
+The sidebar is 260px at any text size. A label that the browser's text size makes too long for its row (cut at the row's
+edge from about 120% in Spanish, French and Portuguese, 130% in Turkish, 140% in Italian and German, and 150% in
+English) ends in an ellipsis where the row would have cut it, and its link or button carries the whole text in its
+title; at the default size no label is shortened.
 
 ## 17.2 Information Architecture
 
@@ -398,8 +438,8 @@ most with a colocated CSS file. Seven top-level components ship none: `ErrorBoun
 via `style={{...}}`, `GithubIcon` carries no styling beyond `fill="currentColor"`, `Modal` reuses the
 global `.modal-*` rules from `index.css`, `GroupPicker` and `SessionScopePicker` are styled by the
 one page that uses each (`pages/MessageTester.css`, `pages/ApiKeys.css`), and `RoleProvider` and
-`NumberCheckProvider` render no DOM. Nothing under `chats/` ships its own stylesheet either: those
-components take their classes from `pages/Chats.css`, and `MediaLightbox` adds the
+`NumberCheckProvider` render no DOM. Under `chats/` only `RoomSearch` ships its own stylesheet: the
+other components take their classes from `pages/Chats.css`, and `MediaLightbox` adds the
 `yet-another-react-lightbox` vendor CSS. There is no design-system package to pull from.
 
 | Component                    | File                                 | Responsibility                                                                                                                         |
@@ -432,8 +472,32 @@ description and participants), `ChatDialogs` (mute and save-contact dialogs), `C
 `message.received` as top-level `buttons` and are also stored in message `metadata.buttons` so a
 reload can re-render them. Clicking still requires the prompt to be in the engine store; an evicted
 prompt 404s. A read-only key sees the choices disabled and gets no reply, react or delete actions,
-the same as the disabled composer, no message search, no New chat button, and of a chat's actions
-only its contact or group info.
+the same as the disabled composer, no message search in the sidebar or in a chat, no New chat
+button, and of a chat's actions only its contact or group info.
+
+`RoomSearch` is the search inside the open chat. A button in the room header puts a search bar in
+the header's place: text asks `GET /search` for that chat's stored messages, optionally within one
+day, and a day with no text jumps to the first message the thread draws for it. It scrolls only to
+messages the thread has loaded. For a hit or a day older than those the bar stays open with its
+results and says that scrolling up in the chat loads older messages; nothing is paged
+automatically. Escape or the bar's Back button closes it, and so does opening another chat. Show
+more, here and in the sidebar's message search, adds the next page under the hits already listed,
+which stay where the reader is, with the loading line or the failure under them.
+
+`ChatComposer` is the message field with its attachment, emoji and reply panels. The field is
+multi-line and grows with its draft up to five lines: Enter sends, Shift+Enter breaks the line. A
+draft that is one word starting with `/` opens a picker of the session's templates whose name
+matches it (`utils/templateSlash.ts`), for a key that can write and with no file staged. Enter, the
+Send button or a click puts the highlighted template's text in the field, to be edited and sent
+like any other message; Escape or the picker's close button leaves the draft to be sent as typed,
+and a send the gateway refuses gives the draft back with the picker still closed for it.
+A template with placeholders such as `{{name}}` is not sent exactly as inserted, and the composer
+says the placeholders are to be filled in for as long as one of them is left in the draft. A thread
+at its bottom stays there when the composer under it changes height, and a thread the page scrolled
+to a search hit stays on that message. A button that closes with the focus on it (an emoji of the
+panel, the remove button of a staged file, the close button of the reply banner) hands the focus to
+the message field, except after a tap, which would raise a phone's keyboard; Escape on an emoji does
+the same, and so does starting a reply from the menu of a message.
 
 The message thread is paged. `useChatMessages` is a `useInfiniteQuery` whose cursor is the number
 of DB rows fetched so far, not the length of the rendered list — the thread also carries engine
@@ -505,13 +569,21 @@ Three pages keep a server list in local state instead of the query cache:
 
 ### API client — raw payloads, no `{ data }` envelope
 
-The client lives in `src/services/api.ts`. A single `request<T>()` helper attaches the `X-API-Key`
-header from `sessionStorage`, then returns **the parsed JSON body as-is** — the backend sends the
+The browser never keeps the API key. Sign-in (`authApi.createSession`) sends it once, as `X-API-Key`,
+to `POST /api/auth/session`, which answers with the `openwa_session` cookie (`HttpOnly; SameSite=Strict`,
+backed by `browser_sessions` in `main.sqlite`); `sessionStorage` keeps only the key's non-secret id,
+role, scope and engine. On load the dashboard re-validates with `GET /api/auth/session`, and sign-out
+calls `DELETE /api/auth/session`.
+
+The client lives in `src/services/api.ts`. A single `request<T>()` helper sends every call with
+`credentials: 'include'`, so the browser attaches the cookie, and with the header
+`X-Requested-With: OpenWA-Dashboard`, which the API requires on a cookie request other than `GET`,
+`HEAD` or `OPTIONS`. It then returns **the parsed JSON body as-is** — the backend sends the
 raw handler payload, so `request<Session[]>('/sessions')` resolves to a bare `Session[]`, not
 `{ data: Session[] }`. (A `204 No Content` resolves to `undefined`; a `401`, or a `403` because the
-key's `allowedIps` refuse this client, clears the stored key and redirects to login, but only when the
-stored key is the one the request carried: a late answer for a key since replaced fails like any other
-error, and a keyless request answered after sign-out stays silent. Any other `403` leaves the key in
+key's `allowedIps` refuse this client, clears the session metadata and redirects to login, but only when
+the stored key id is the one active when the request was sent: a late answer after another sign-in fails
+like any other error, and one answered after sign-out stays silent. Any other `403` leaves the session in
 place.) Endpoints are grouped into typed namespaces — `sessionApi`, `webhookApi`,
 `templateApi`, `apiKeyApi`, `auditApi`, `messageApi`, `infraApi`, `pluginsApi`, `statsApi`, ...
 
@@ -520,18 +592,18 @@ place.) Endpoints are grouped into typed namespaces — `sessionApi`, `webhookAp
 export const API_BASE_URL = `${(import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')}/api`;
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const apiKey = sessionStorage.getItem('openwa_api_key');
+  const sentActorId = getActiveApiKeyId(); // non-secret key id, compared when a 401 comes back
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     ...options,
+    credentials: 'include', // the browser attaches the HttpOnly openwa_session cookie
     headers: {
       'Content-Type': 'application/json',
-      ...(apiKey ? { 'X-API-Key': apiKey } : {}),
+      'X-Requested-With': 'OpenWA-Dashboard',
       ...options.headers,
     },
   });
   if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(error.message || `HTTP ${response.status}`);
+    return handleErrorResponse<T>(response, sentActorId); // throws, or signs out on 401
   }
   if (response.status === 204) return undefined as T;
   return response.json(); // ← the raw payload, no unwrapping
@@ -598,8 +670,12 @@ Real-time updates use **socket.io** (`socket.io-client`), not a raw browser `Web
   that of `VITE_WS_URL` when set, else that of `VITE_API_URL` (so a split-origin build reaches the
   API), else `window.location.origin`. A path or trailing slash on either variable is dropped, and a
   value with no scheme (`host:port`) is dialled on the page's protocol.
-- **API key via the socket.io `auth` payload (and an `X-API-Key` header for proxies), deliberately
-  _not_ in the query string** — a key in the handshake URL would leak into access logs / `Referer`.
+- **The session cookie, not a key.** The socket opens with `withCredentials: true`, so its handshake
+  carries the `openwa_session` cookie; the gateway accepts a cookie handshake only from the API's own
+  origin or one listed explicitly in `CORS_ORIGINS`. With no active key id in `sessionStorage` (signed
+  out) the hook does not connect. Other clients authenticate with the socket.io `auth` payload
+  (`auth.apiKey`) or an `X-API-Key` header, never the query string, where a key would leak into access
+  logs and `Referer`.
 - **Reconnection is socket.io's built-in mechanism** — `reconnectionAttempts: 5`,
   `reconnectionDelay: 1000` — not a hand-rolled `setTimeout(connect, 3000)`. When all attempts are
   exhausted the manager fires `reconnect_failed`; the hook surfaces that as `connectionFailed` so the
@@ -614,6 +690,7 @@ Real-time updates use **socket.io** (`socket.io-client`), not a raw browser `Web
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { API_ORIGIN } from '../services/api';
+import { getActiveApiKeyId } from '../utils/authLifecycle';
 import { resolveSocketUrl } from '../utils/urlSecurity';
 
 // The origin of VITE_WS_URL, else of VITE_API_URL, else the page origin.
@@ -632,15 +709,13 @@ export function useWebSocket(events: WebSocketEvents = {}) {
 
   const connect = useCallback(() => {
     if (socketRef.current?.connected) return;
-    const apiKey = sessionStorage.getItem('openwa_api_key');
-    if (!apiKey) return;
+    if (!getActiveApiKeyId()) return; // signed out: no session cookie to send
 
     socketRef.current = io(`${SOCKET_URL}/events`, {
       reconnection: true,
       reconnectionAttempts: 5,
       reconnectionDelay: 1000,
-      auth: { apiKey }, // key in the handshake auth, NOT the URL
-      extraHeaders: { 'X-API-Key': apiKey }, // header copy for proxies
+      withCredentials: true, // the handshake carries the HttpOnly openwa_session cookie
     });
 
     socketRef.current.on('connect', () => {
@@ -732,7 +807,9 @@ per-page `React.lazy` imports in `App.tsx`. The build-time version (`__APP_VERSI
 via `define` from the **root** `package.json` — the file a release bumps — resolved relative to the
 config file rather than `process.cwd()`, because the dashboard is normally built from inside
 `dashboard/`, where a cwd-relative read picks up the release-untouched `dashboard/package.json`
-instead. `APP_VERSION` in the environment still overrides it.
+instead. `APP_VERSION` in the environment still overrides it. The one build option is
+`assetsInlineLimit`, which keeps a `.woff2` as a file: the gateway's CSP allows fonts from its own
+origin only (`font-src 'self'`), so a font Vite inlined as a `data:` URI would be refused.
 
 ```typescript
 // vite.config.ts
@@ -748,6 +825,8 @@ const { version: pkgVersion } = JSON.parse(readFileSync(new URL('../package.json
 export default defineConfig({
   plugins: [react()],
   appType: 'spa', // SPA fallback for client-side routing
+  // Fonts stay files: a small subset inlined as a data: URI is blocked by the gateway CSP (font-src 'self').
+  build: { assetsInlineLimit: file => (file.endsWith('.woff2') ? false : undefined) },
   define: {
     __APP_VERSION__: JSON.stringify(process.env.APP_VERSION || pkgVersion),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
@@ -792,9 +871,11 @@ How it fits together:
 In development the build is absent, so serve-static stays inert and the Vite dev server (port
 `2886`, see above) handles the UI with HMR while proxying `/api` + `/socket.io` to the API.
 
-**Split-origin hosting is still supported.** Same-origin serving is the default, not a lock-in: to
-host the dashboard separately (a CDN, an object store, or its own container), build it with the API
-origin baked in and deploy `dashboard/dist` wherever you like:
+**Split-origin hosting is still supported, on the same site as the API.** Same-origin serving is the
+default, not a lock-in: to host the dashboard separately (a CDN, an object store, or its own
+container), build it with the API origin baked in and serve `dashboard/dist` from an origin on the
+same site as the API, that is the same registrable domain (another subdomain or port is fine), such as
+`https://dash.example.com` for this build:
 
 ```bash
 VITE_API_URL=https://api.example.com npm run build   # in dashboard/
@@ -802,8 +883,14 @@ VITE_API_URL=https://api.example.com npm run build   # in dashboard/
 
 `dashboard/src/services/api.ts` reads `VITE_API_URL` and calls that origin instead of same-origin
 `/api`. The realtime socket follows the same origin unless `VITE_WS_URL` overrides it. Set
-`SERVE_DASHBOARD=false` on the API so it stops serving its own copy. Remember to add the dashboard's
-origin to `CORS_ORIGINS` on the API.
+`SERVE_DASHBOARD=false` on the API so it stops serving its own copy. Add the dashboard's origin to
+`CORS_ORIGINS` on the API as an explicit entry: CORS credentials and the cookie origin checks honour
+only explicit entries, never `*`, so without one the API refuses the dashboard's cookie requests other
+than `GET`, `HEAD` or `OPTIONS` and its socket handshakes. The sign-in cookie is set by the API's
+host, without a `Domain` attribute, and is `HttpOnly; SameSite=Strict`. A dashboard on another site
+than the API (another registrable domain) cannot keep a session: sign-in answers `200`, but the
+browser neither stores nor sends a `SameSite=Strict` cookie across sites, so the next request answers
+`401` and the dashboard returns to the login form.
 
 For TLS or public exposure of the default single-port setup, terminate at your own reverse proxy
 (nginx, Caddy, a cloud load balancer, or a k8s Ingress) in front of the API; see

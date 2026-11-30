@@ -1,3 +1,4 @@
+import { MessageDirection } from '../message/entities/message.entity';
 // SSRF protection is now ON by default; resolve any host to a public IP so existing
 // dispatch/create tests stay offline. Literal-IP tests (8.8.8.8 / 127.0.0.1) bypass lookup.
 jest.mock('dns/promises', () => ({
@@ -21,6 +22,7 @@ import { NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fetch as undiciFetch } from 'undici';
 import { WebhookService } from './webhook.service';
+import * as webhookModule from './webhook.service';
 import { WebhookOutboxService } from './webhook-outbox.service';
 import { WebhookDeliveryService } from './webhook-delivery.service';
 import { buildDeliveryHeaders } from './utils/deliver-once';
@@ -78,6 +80,8 @@ describe('WebhookService', () => {
       find: jest.fn().mockResolvedValue([]),
       delete: jest.fn().mockResolvedValue({ affected: 0 }),
       update: jest.fn().mockResolvedValue({ affected: 0 }),
+      // The dialect the batched prunes ask for.
+      manager: { connection: { options: { type: 'better-sqlite3' } } } as never,
     };
 
     sessionRepository = {
@@ -122,7 +126,11 @@ describe('WebhookService', () => {
         { provide: getRepositoryToken(WebhookDeliveryFailure, 'data'), useValue: failureRepository },
         {
           provide: WebhookOutboxService,
-          useValue: { open: jest.fn().mockResolvedValue(undefined), close: jest.fn().mockResolvedValue(undefined) },
+          useValue: {
+            open: jest.fn().mockResolvedValue(undefined),
+            close: jest.fn().mockResolvedValue(undefined),
+            isMessageHeld: jest.fn().mockReturnValue(false),
+          },
         },
         { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
         { provide: ConfigService, useValue: configService },
@@ -405,6 +413,16 @@ describe('WebhookService', () => {
       expect(repository.save).not.toHaveBeenCalled();
     });
 
+    it('clears the secret for a null as it does for an empty string', async () => {
+      const webhook = createMockWebhook();
+      (repository.findOne as jest.Mock).mockResolvedValue(webhook);
+      (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+
+      await service.update('sess-1', 'wh-uuid-1', { secret: null as unknown as string });
+
+      expect(repository.update).toHaveBeenCalledWith({ id: 'wh-uuid-1', sessionId: 'sess-1' }, { secret: null });
+    });
+
     it('answers 404 instead of re-creating a webhook deleted while the update was in flight', async () => {
       const webhook = createMockWebhook();
       (repository.findOne as jest.Mock).mockResolvedValue(webhook);
@@ -462,14 +480,17 @@ describe('WebhookService', () => {
   // ── delete ────────────────────────────────────────────────────────
 
   describe('delete', () => {
-    it('should remove the webhook', async () => {
+    it('should remove the webhook and drop its delivery failure tracking', async () => {
+      const delivery = testingModule.get<WebhookDeliveryService>(WebhookDeliveryService);
+      const forget = jest.spyOn(delivery, 'forgetWebhook');
       const webhook = createMockWebhook();
       (repository.findOne as jest.Mock).mockResolvedValue(webhook);
       (repository.remove as jest.Mock).mockResolvedValue(webhook);
 
       await service.delete('sess-1', 'wh-uuid-1');
 
-      expect(repository.remove).toHaveBeenCalledWith(webhook);
+      expect(repository.remove).toHaveBeenCalledWith(webhook, { transaction: false });
+      expect(forget).toHaveBeenCalledWith('wh-uuid-1');
     });
   });
 
@@ -497,10 +518,24 @@ describe('WebhookService', () => {
   describe('delivery-failure retention', () => {
     afterEach(() => service.onModuleDestroy());
 
+    // The ids are read with the age condition (and, for a payload, the column that still holds one), then
+    // removed or cleared by id.
+    const readWhere = (call: number) =>
+      ((failureRepository.find as jest.Mock).mock.calls[call] as [{ where: Record<string, FindOperator<Date>> }])[0]
+        .where;
+
     it('pruneDeliveryFailures deletes rows older than the retention window and returns the count', async () => {
+      (failureRepository.find as jest.Mock).mockResolvedValueOnce([{ id: 'f1' }, { id: 'f2' }, { id: 'f3' }]);
       (failureRepository.delete as jest.Mock).mockResolvedValue({ affected: 3 });
+      const before = Date.now();
+
       await expect(service.pruneDeliveryFailures(90)).resolves.toBe(3);
+
       expect(failureRepository.delete).toHaveBeenCalledTimes(1);
+      expect(failureRepository.delete).toHaveBeenCalledWith(['f1', 'f2', 'f3']);
+      expect(readWhere(0).createdAt.type).toBe('lessThan');
+      const cutoff = readWhere(0).createdAt.value.getTime();
+      expect(Math.abs(cutoff - (before - 90 * 24 * 3600_000))).toBeLessThanOrEqual(2 * 3600_000 + 1000);
     });
 
     it('onModuleInit skips scheduling when WEBHOOK_FAILURE_RETENTION_DAYS <= 0 (retention disabled)', () => {
@@ -515,11 +550,15 @@ describe('WebhookService', () => {
       }
     });
 
-    it('onModuleInit prunes once at startup when retention is enabled', () => {
+    it('onModuleInit prunes once at startup when retention is enabled', async () => {
       const prev = process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
       process.env.WEBHOOK_FAILURE_RETENTION_DAYS = '30';
+      (failureRepository.find as jest.Mock).mockImplementation(({ where }: { where: { payload?: unknown } }) =>
+        Promise.resolve('payload' in where ? [] : [{ id: 'f1' }]),
+      );
       try {
         service.onModuleInit();
+        await new Promise(resolve => setImmediate(resolve));
         expect(failureRepository.delete).toHaveBeenCalledTimes(1);
       } finally {
         if (prev === undefined) delete process.env.WEBHOOK_FAILURE_RETENTION_DAYS;
@@ -528,16 +567,14 @@ describe('WebhookService', () => {
     });
 
     it('pruneDeliveryFailurePayloads clears expired payloads and keeps the rows', async () => {
+      (failureRepository.find as jest.Mock).mockResolvedValueOnce([{ id: 'f1' }, { id: 'f2' }]);
       (failureRepository.update as jest.Mock).mockResolvedValue({ affected: 2 });
       const before = Date.now();
 
       await expect(service.pruneDeliveryFailurePayloads(72)).resolves.toBe(2);
 
-      const [where, patch] = (failureRepository.update as jest.Mock).mock.calls[0] as [
-        { payload: FindOperator<unknown>; createdAt: FindOperator<Date> },
-        Record<string, unknown>,
-      ];
-      expect(patch).toEqual({ payload: null });
+      expect(failureRepository.update).toHaveBeenCalledWith(['f1', 'f2'], { payload: null });
+      const where = readWhere(0) as unknown as { payload: FindOperator<unknown>; createdAt: FindOperator<Date> };
       expect(where.payload.type).toBe('not');
       expect(where.createdAt.type).toBe('lessThan');
       const cutoff = where.createdAt.value.getTime();
@@ -546,31 +583,42 @@ describe('WebhookService', () => {
       expect(failureRepository.delete).not.toHaveBeenCalled();
     });
 
-    it('with payload retention off, startup clears leftover payloads once and schedules nothing', () => {
+    // One row holding a payload for the clear to find, whatever else it is asked for.
+    const withPayloadToClear = (): void => {
+      (failureRepository.find as jest.Mock).mockImplementation(({ where }: { where: { payload?: unknown } }) =>
+        Promise.resolve('payload' in where ? [{ id: 'f1' }] : []),
+      );
+    };
+
+    it('with payload retention off, startup clears leftover payloads once and schedules nothing', async () => {
+      withPayloadToClear();
       jest.useFakeTimers();
       try {
         service.onModuleInit();
+        await jest.advanceTimersByTimeAsync(0);
         expect(failureRepository.update).toHaveBeenCalledTimes(1);
-        jest.advanceTimersByTime(2 * 60 * 60 * 1000);
+        await jest.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
         expect(failureRepository.update).toHaveBeenCalledTimes(1);
       } finally {
-        service.onModuleDestroy();
+        await service.onModuleDestroy();
         jest.useRealTimers();
       }
     });
 
-    it('with payload retention on, expired payloads are cleared at startup and then hourly', () => {
+    it('with payload retention on, expired payloads are cleared at startup and then hourly', async () => {
       (configService.get as jest.Mock).mockImplementation(<T>(key: string, def?: T) =>
         key === 'webhook.failurePayloadRetentionHours' ? 24 : def,
       );
+      withPayloadToClear();
       jest.useFakeTimers();
       try {
         service.onModuleInit();
+        await jest.advanceTimersByTimeAsync(0);
         expect(failureRepository.update).toHaveBeenCalledTimes(1);
-        jest.advanceTimersByTime(60 * 60 * 1000);
+        await jest.advanceTimersByTimeAsync(60 * 60 * 1000);
         expect(failureRepository.update).toHaveBeenCalledTimes(2);
       } finally {
-        service.onModuleDestroy();
+        await service.onModuleDestroy();
         jest.useRealTimers();
       }
     });
@@ -583,10 +631,11 @@ describe('WebhookService', () => {
       const delivery = testingModule.get<WebhookDeliveryService>(WebhookDeliveryService);
       const dispatchSpy = jest.spyOn(delivery, 'dispatch').mockResolvedValue(undefined);
 
-      await service.dispatch('sess-1', 'message.received', { x: 1 });
+      const engineRef = { chatId: '628111@c.us', direction: MessageDirection.INCOMING };
+      await service.dispatch('sess-1', 'message.received', { x: 1 }, { engineRef });
 
       expect(dispatchSpy).toHaveBeenCalledTimes(1);
-      expect(dispatchSpy).toHaveBeenCalledWith('sess-1', 'message.received', { x: 1 });
+      expect(dispatchSpy).toHaveBeenCalledWith('sess-1', 'message.received', { x: 1 }, { engineRef });
       expect(repository.find).not.toHaveBeenCalled(); // the engine, not the facade, loads webhooks
     });
 
@@ -840,6 +889,94 @@ describe('WebhookService.create beside other writes on one connection', () => {
         steps,
         status: SessionStatus.FAILED,
       });
+    }
+  });
+});
+
+describe('WebhookService.delete beside other writes on one connection', () => {
+  it('does not roll back a concurrent sibling write when remove fails after the write', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Session, Webhook],
+      synchronize: true,
+    }).initialize();
+    try {
+      const sessions = ds.getRepository(Session);
+      await sessions.save({ id: 'sessA', name: 'sessA', status: SessionStatus.READY, config: {} });
+      await sessions.save({ id: 'sessB', name: 'sessB', status: SessionStatus.READY, config: {} });
+      const svc = new WebhookService(ds.getRepository(Webhook), {} as never, sessions, new ConfigService({}), {
+        invalidateOptInSubscriptions: jest.fn(),
+        forgetWebhook: jest.fn(),
+      } as never);
+      const created = await svc.create('sessA', { url: 'https://example.com/webhook' });
+
+      let beside = Promise.resolve();
+      ds.subscribers.push({
+        listenTo: () => Webhook,
+        beforeRemove: () => {
+          beside = (async () => {
+            await sessions.update('sessB', { status: SessionStatus.FAILED });
+          })();
+          throw new Error('abort webhook remove');
+        },
+      });
+
+      await expect(svc.delete('sessA', created.id)).rejects.toThrow('abort webhook remove');
+      await beside;
+      expect((await sessions.findOneByOrFail({ id: 'sessB' })).status).toBe(SessionStatus.FAILED);
+    } finally {
+      await ds.destroy();
+    }
+  });
+});
+
+describe('WebhookService prune shutdown drain and guarded intervals', () => {
+  it('exports WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS = 1_000 and boundedly waits for in-flight prunes in onModuleDestroy without stacking ticks', async () => {
+    expect((webhookModule as Record<string, unknown>).WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS).toBe(1_000);
+
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    let releasePrune!: () => void;
+    const gate = new Promise<void>(resolve => (releasePrune = resolve));
+    let pruneCalls = 0;
+    const failureRepo = {
+      createQueryBuilder: jest.fn(),
+      find: jest.fn(),
+    };
+    const svc = new WebhookService(
+      { find: jest.fn(), createQueryBuilder: jest.fn() } as never,
+      failureRepo as never,
+      { exists: jest.fn() } as never,
+      new ConfigService({ webhook: { failureRetentionDays: 30, payloadRetentionDays: 7 } }),
+      {} as never,
+    );
+    jest.spyOn(svc, 'pruneDeliveryFailures').mockImplementation(async () => {
+      pruneCalls++;
+      await gate;
+      return 0;
+    });
+
+    try {
+      svc.onModuleInit();
+      expect(pruneCalls).toBe(1);
+
+      // Next daily tick while the first prune is still running must be skipped by startGuardedInterval.
+      await jest.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      expect(pruneCalls).toBe(1);
+
+      let destroyed = false;
+      const destroyP = Promise.resolve(svc.onModuleDestroy()).then(() => {
+        destroyed = true;
+      });
+      await Promise.resolve();
+      expect(destroyed).toBe(false);
+
+      releasePrune();
+      await destroyP;
+      expect(destroyed).toBe(true);
+    } finally {
+      releasePrune();
+      jest.useRealTimers();
     }
   });
 });

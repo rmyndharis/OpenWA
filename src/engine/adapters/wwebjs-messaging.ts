@@ -18,6 +18,7 @@ import { MessageWithReactions, SerializedWid, readWid } from '../types/whatsapp-
 import { BadRequestException, NotImplementedException } from '@nestjs/common';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import {
   SERIALIZED_MESSAGE_ID,
@@ -35,18 +36,31 @@ import {
   ingestMediaBudgetBytes,
   isMediaDownloadEnabled,
 } from './inbound-media-cap';
-import { buildIncomingMessageBase, mapContactFields } from './message-mapper';
+import { buildIncomingMessageBase, mapContactFields, wwebjsBody } from './message-mapper';
 import { buildVCard } from './vcard';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineNotSentError, markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
 import { RecipientLookupUnansweredError } from '../../common/errors/engine-page.error';
-import { type WwebjsEngineHost, requireClient, withPage } from './wwebjs-host';
-import { PAGE_RELOADING_MESSAGE, isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
+import {
+  type WwebjsEngineHost,
+  endsPageRead,
+  navigationsSeen,
+  requireClient,
+  rethrowIfNavigation,
+  throwIfNavigatedSince,
+  withPageWrite,
+} from './wwebjs-host';
+import { type EvaluatePage, type PinAnswer, pinInPage, settleWriteStatus } from './wwebjs-page-writes';
+import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwebjs-lifecycle';
 import { recoverGroupChatById } from './wwebjs-chats';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
+
+/** Upper bound on the per-session resolved-recipient LRU cache ({@link WwebjsMessaging}). */
+export const RESOLVED_SEND_IDS_MAX = 5000;
 
 /**
  * Map a whatsapp-web.js MessageAck integer to the neutral DeliveryStatus.
@@ -118,7 +132,8 @@ export interface PageMediaDownload {
  * WhatsApp serves, and upstream base64-encodes and ships whatever it decrypts, so an understated
  * `fileLength` brought an arbitrarily large string over the protocol into Node. An over-cap payload
  * comes back with its size and no data. `undefined` and `null` keep upstream's meaning: no usable
- * media.
+ * media. whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
+ * (`WWebJS.resolveMediaBlob`); this keeps the decrypt, which is what lets it measure before encoding.
  */
 export async function downloadMediaInPage(args: {
   msgId: string;
@@ -266,6 +281,15 @@ export function isQuoteUnresolvedError(err: unknown): boolean {
   return err instanceof Error && err.message.includes('Could not get the quoted message');
 }
 
+/** What fluent-ffmpeg throws when the ffmpeg of this host cannot run: not found, not startable, killed, no webp muxer. */
+const FFMPEG_UNUSABLE =
+  /^(?:Cannot find ffmpeg$|spawn .+ E[A-Z]+$|ffmpeg was killed with signal |Output formats? .+ not available$)/;
+/** What fluent-ffmpeg throws when ffmpeg ran and refused: it exited with an error, or the declared type is no format it reads. */
+const FFMPEG_REFUSED = /^(?:ffmpeg exited with code \d+|Input formats? .+ not available$)/;
+/** ffmpeg's own words when its build takes none of the options whatsapp-web.js passes, or cannot open its output. */
+const FFMPEG_OWN_OPTIONS =
+  /Unrecognized option|Error splitting the argument list|Unknown encoder|Error opening output file/;
+
 /**
  * Build a MessageMedia from a MediaInput (URL → fetched, base64/Buffer → wrapped).
  *
@@ -332,9 +356,9 @@ export async function toMessageMedia(
  * Build the `MessageResult` for a send from whatever whatsapp-web.js hands back.
  *
  * `client.sendMessage()` can RESOLVE with `undefined` instead of throwing, and it collapses two
- * opposite outcomes into that one value (`Client.js:1558`): the chat could not be resolved so nothing
- * was sent (`if (!chat) return null`, `Client.js:1539`), or the message went out and only its id could
- * not be read back (`Msg.get` miss, `Injected/Utils.js:585`). Nothing here can tell those apart, so an
+ * opposite outcomes into that one value (the end of `Client.sendMessage`): the chat could not be resolved so nothing
+ * was sent (`if (!chat) return null` in `Client.sendMessage`), or the message went out and only its id could
+ * not be read back (`Msg.get` miss, `WWebJS.sendMessage` in `Injected/Utils.js`). Nothing here can tell those apart, so an
  * absent message is reported as a failed send: a false negative is visible and retryable, while
  * claiming delivery for a message that never left is not recoverable. wwebjs's own typings hide the
  * case entirely — `index.d.ts` declares `Promise<Message>`, so `strict` never flagged these reads.
@@ -387,6 +411,38 @@ function ensureSendable(chatId: string, shape: 'reply' | 'location' | 'contact c
 }
 
 /**
+ * What a send answers 409 when WhatsApp Web reloaded its page after a first attempt had run. The attempt may have
+ * left the page, so unlike the reload refusal of a request that sent nothing, it does not say to send it again.
+ */
+export const PAGE_RELOADED_DURING_SEND_MESSAGE =
+  'WhatsApp Web reloaded its page while the message was being sent, and it may or may not have been sent. ' +
+  'Check the chat before sending it again.';
+
+/**
+ * A not-ready refusal as a send answers it once an attempt has run. The reload refusal carries a `code` and
+ * `retryAfterSeconds` that tell a client to ask again, which is right only for a request that sent nothing, so here
+ * it becomes a plain not-ready 409 that says the message may have been sent. Any other refusal is returned as it is.
+ */
+function afterAttempt<T>(error: T): T | EngineNotReadyError {
+  return error instanceof EnginePageReloadingError ? new EngineNotReadyError(PAGE_RELOADED_DURING_SEND_MESSAGE) : error;
+}
+
+/**
+ * Throw `answer` as the plain not-ready 409 of an attempt that a page reload cut short, and return for any other
+ * failure. The attempt may have left the page, so the answer says the outcome is unknown instead of telling the
+ * client to ask again (markOutcomeUnknown: a keyed send keeps its `Idempotency-Key`, a paced one its admission), and
+ * as a 4xx it does not feed the send breaker, which a reload says nothing about. `since` is {@link navigationsSeen}
+ * where the attempt started. A failure counts as the reload as `rethrowIfNavigation` (./wwebjs-host) reads it: the
+ * navigation text, or any other failure of a call a navigation was stamped during, but not a dead page, an error this
+ * application built or a failure captured inside the page.
+ */
+export function throwIfCutByReload(host: WwebjsEngineHost, error: unknown, since: number, answer: string): void {
+  if (isNavigationError(error, navigationsSeen(host) !== since) && !host.isPageTransportError(error)) {
+    throw markOutcomeUnknown(new EngineNotReadyError(answer));
+  }
+}
+
+/**
  * Messaging operations extracted from WhatsAppWebJsAdapter: the send paths (with the @c.us -> @lid
  * resolution cache), reactions, history, delete and edit. The adapter keeps the public methods as
  * thin forwarders and injects the shared host surface (./wwebjs-host) via closures, so the delegate
@@ -415,18 +471,19 @@ export class WwebjsMessaging {
   /**
    * The readiness check after a send attempt has run: its 409 does not prove the first attempt stayed off the wire,
    * so it carries markOutcomeUnknown, and a paced send keeps its admission as a keyed send keeps its `Idempotency-Key`.
+   * A page that is reloading answers what {@link afterAttempt} makes of its refusal.
    */
   private ensureReadyAfterAttempt(): void {
     try {
       this.host.ensureReady();
     } catch (error) {
-      throw markOutcomeUnknown(error);
+      throw markOutcomeUnknown(afterAttempt(error));
     }
   }
 
-  /** See {@link withPage} for what a dead page answers here. */
+  /** The reads of this delegate: {@link withPageWrite} says what a dead page and an expired timeout answer. */
   private withPage<T>(context: string, op: () => Promise<T>): Promise<T> {
-    return withPage(this.host, context, op);
+    return withPageWrite(this.host, context, op);
   }
 
   /**
@@ -436,13 +493,16 @@ export class WwebjsMessaging {
    * rethrows unchanged. Not for the send itself, whose failure leaves the outcome unknown.
    */
   private async readBeforeSend<T>(context: string, read: () => Promise<T>): Promise<T> {
+    const since = navigationsSeen(this.host);
     try {
       return await read();
     } catch (error) {
       this.host.reportIfPageTransportError(error, context);
       this.ensureReadyToSend();
-      // A reload that cut the read short is the retryable 409 every other call gets for it, and nothing was sent.
-      if (isNavigationError(error)) throw markNothingSent(new EngineNotReadyError(PAGE_RELOADING_MESSAGE));
+      // A reload that cut the read short, by what the failure says or by a navigation stamped while it ran, is the
+      // retryable 409 every other call gets for it, and nothing was sent.
+      if (isNavigationError(error, navigationsSeen(this.host) !== since) && !this.host.isPageTransportError(error))
+        throw markNothingSent(new EnginePageReloadingError());
       if (isProtocolTimeout(error))
         throw new EngineNotSentError(`WhatsApp Web did not answer the ${context} read in time`);
       throw error;
@@ -455,8 +515,8 @@ export class WwebjsMessaging {
   // confirmed resolution keeps ordinary sends from re-probing on each message (#580). A `@lid` is
   // stable; a stale entry (a contact that migrates mid-session) self-heals via the retry in
   // `sendResolved`.
-  // Unbounded Map, bounded in practice by distinct recipients per session; add an LRU only if a
-  // session ever addresses a truly unbounded set of fresh numbers.
+  // LRU-bounded at RESOLVED_SEND_IDS_MAX entries so a long-lived session addressing fresh numbers
+  // cannot grow memory without bound; evicting an entry also drops it from `unreportedLids`.
   private readonly resolvedSendIds = new Map<string, string>();
   // The `<phone>@c.us` keys of the cache above whose `@lid` the mapping store has not taken (its write failed):
   // the next send reports the pair again, so a failed write costs one more write, not a fresh probe.
@@ -489,13 +549,16 @@ export class WwebjsMessaging {
     const chatId = toNeutralJid(recipient);
     const cached = this.resolvedSendIds.get(chatId);
     if (cached) {
+      // Touch recency so active recipients stay in the cache.
+      this.resolvedSendIds.delete(chatId);
+      this.resolvedSendIds.set(chatId, cached);
       if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached);
       return { id: cached, answered: true };
     }
     try {
       const wid = await this.host.getNumberId(chatId);
       if (wid) {
-        this.resolvedSendIds.set(chatId, wid);
+        this.rememberResolvedSendId(chatId, wid);
         if (wid.endsWith('@lid')) this.reportLid(chatId, wid);
         return { id: wid, answered: true };
       }
@@ -506,14 +569,40 @@ export class WwebjsMessaging {
   }
 
   /**
+   * `result`, naming the id the send was handed (`handedTo`, see sendResolved) when it is not the one the caller
+   * wrote, as the chat the message went to (`engineChatId`) and the one its row is filed under (`resolvedChatId`):
+   * the number WhatsApp holds the recipient under when it holds it under other digits, or the contact's `@lid`
+   * when the lookup answered only that. WhatsApp did not pair the digits written with the lid, and once another
+   * source reports the phone it holds for it, a row under them would be in no thread of the contact. Read from the
+   * send itself, not from the lookup memory, which another send to the same number may have changed since.
+   */
+  private resolvedResult(chatId: string, handedTo: string | undefined, result: MessageResult): MessageResult {
+    if (!handedTo) return result;
+    const engineChatId = toNeutralJid(handedTo);
+    return engineChatId === toNeutralJid(chatId) ? result : { ...result, resolvedChatId: engineChatId, engineChatId };
+  }
+
+  private rememberResolvedSendId(chatId: string, wid: string): void {
+    this.resolvedSendIds.delete(chatId);
+    this.resolvedSendIds.set(chatId, wid);
+    while (this.resolvedSendIds.size > RESOLVED_SEND_IDS_MAX) {
+      const oldest = this.resolvedSendIds.keys().next().value;
+      if (oldest === undefined) break;
+      this.resolvedSendIds.delete(oldest);
+      this.unreportedLids.delete(oldest);
+    }
+  }
+
+  /**
    * The answer to a `No LID for user` send whose re-resolution did not answer. The gateway learned nothing
    * about the recipient, so it is not reported unreachable: a reload that cut the lookup short is the
-   * retryable 409 the lookup raised, and anything else is what it was, WhatsApp Web refusing the send in the
-   * page. That is an engine error with an unproven outcome (500), so a keyed send keeps its key taken, but one
-   * the send breaker does not count: it says nothing about the account.
+   * not-ready 409 of a send after an attempt ({@link afterAttempt}), and anything else is what it was,
+   * WhatsApp Web refusing the send in the page. That is an engine error with an unproven outcome (500), so
+   * a keyed send keeps its key taken, but one the send breaker does not count: it says nothing about the
+   * account.
    */
   private unansweredLookup(chatId: string, sendError: Error, failure: unknown): Error {
-    if (failure instanceof EngineNotReadyError) return markOutcomeUnknown(failure);
+    if (failure instanceof EngineNotReadyError) return markOutcomeUnknown(afterAttempt(failure));
     this.host.logger.warn('Could not re-resolve a recipient after "No LID for user": the lookup did not answer', {
       sessionId: this.host.config.sessionId,
       chatId,
@@ -530,14 +619,23 @@ export class WwebjsMessaging {
    * `@c.us` and `@lid` rows on a pure whatsapp-web.js deployment (#583 R3). Fire-and-forget: resolution (and
    * the send) must never block/fail on the write. A write the store reports failed (it resolves false, or
    * rejects) is marked for the next send, unless a newer resolution has replaced this one meanwhile.
+   *
+   * WhatsApp said these digits reach the lid, not that they are the phone it holds for it: a lid already reported
+   * with other digits (the number as WhatsApp holds it, by another source) keeps them, so a send to another
+   * spelling does not take the lid's chat away from a key scoped to that number.
    */
   private reportLid(chatId: string, wid: string): void {
+    const store = this.host.config.lidMappingStore;
+    if (!store) return;
     const failed = (): void => {
       if (this.resolvedSendIds.get(chatId) === wid) this.unreportedLids.add(chatId);
     };
-    void this.host.config.lidMappingStore
-      ?.remember(userPart(wid), userPart(chatId), this.host.config.sessionId)
-      ?.then(stored => {
+    const phone = userPart(chatId);
+    void Promise.resolve(store.findPhoneForLid?.(wid))
+      .then(reported =>
+        reported && reported !== phone ? true : store.remember(userPart(wid), phone, this.host.config.sessionId),
+      )
+      .then(stored => {
         if (stored === false) failed();
       }, failed);
   }
@@ -545,8 +643,8 @@ export class WwebjsMessaging {
   /**
    * The send options that attach a quote, or nothing at all when the caller asked for none.
    *
-   * `ignoreQuoteErrors` defaults to TRUE in the library (documented at Client.js:1383, applied at
-   * :1480): with it left alone an id whatsapp-web.js cannot resolve sends the message ANYWAY,
+   * `ignoreQuoteErrors` defaults to TRUE in the library (documented and applied in
+   * `Client.sendMessage`): with it left alone an id whatsapp-web.js cannot resolve sends the message ANYWAY,
    * unquoted, and reports success. A caller who asked for a reply and received a loose message has
    * no signal that anything went wrong, so this opts out and lets the failure surface.
    *
@@ -574,7 +672,8 @@ export class WwebjsMessaging {
    * The answers given once the first attempt failed with `No LID for user` (a not-ready 409, the unreachable
    * recipient, a quote the retry cannot resolve) carry markOutcomeUnknown: the page can throw after the message is
    * on the wire, so none of them proves the message stayed off it. An answer given before that attempt still
-   * carries markNothingSent.
+   * carries markNothingSent. An attempt that a page reload cut short, the first or the retry, answers
+   * {@link PAGE_RELOADED_DURING_SEND_MESSAGE} the same way (see {@link throwIfCutByReload}).
    *
    * `quotedMessageId` gets the same treatment for the same reason. Opting out of `ignoreQuoteErrors`
    * makes an id the page cannot resolve throw, but it throws a bare Error, and two things follow from
@@ -589,6 +688,7 @@ export class WwebjsMessaging {
     chatId: string,
     send: (to: string) => Promise<T>,
     quotedMessageId?: string,
+    handed?: { to?: string },
   ): Promise<T> {
     if (quotedMessageId) ensureSendable(chatId, 'reply');
     const to = await this.resolveSendId(chatId);
@@ -596,12 +696,17 @@ export class WwebjsMessaging {
     // unresolved id. The reply and forward legs send through the Message's own client, which the host's
     // readiness check on getClient never sees, so a send must not leave for a closing page from here.
     this.ensureReadyToSend();
+    const since = navigationsSeen(this.host);
+    if (handed) handed.to = to;
     try {
       return await send(to);
     } catch (err) {
       // A transport-level failure means the page/browser is gone — report it as a death signal.
       // No-op for ordinary send errors; the retry/throw behavior below is unchanged.
       this.host.reportIfPageTransportError(err, 'sendMessage');
+      // A reload that cut the attempt comes first: the page it opened holds neither the quoted message nor the id
+      // mapping, so what failed on it is not the quote or the stale id it reads as, and the message may be out.
+      throwIfCutByReload(this.host, err, since, PAGE_RELOADED_DURING_SEND_MESSAGE);
       // Before the LID branch: an unresolvable quote is neither stale-id nor transport, and
       // re-resolving the recipient would not make the quoted message appear. The page refuses it before
       // it builds the message, and this is the first attempt, so nothing was sent.
@@ -631,11 +736,14 @@ export class WwebjsMessaging {
         staleId: to,
         freshId: fresh,
       });
+      const retrySince = navigationsSeen(this.host);
+      if (handed) handed.to = fresh;
       try {
         return await send(fresh);
       } catch (retryErr) {
         // The page can die during the retry as well; report it exactly as the first attempt does.
         this.host.reportIfPageTransportError(retryErr, 'sendMessage');
+        throwIfCutByReload(this.host, retryErr, retrySince, PAGE_RELOADED_DURING_SEND_MESSAGE);
         // Same remap as the first attempt. Re-resolving the RECIPIENT says nothing about the quoted
         // message, so a send that reaches the page on the fresh id and only then fails on the quote
         // is the same caller fault — without this it would be a 500 on the retry where the identical
@@ -664,10 +772,10 @@ export class WwebjsMessaging {
     // that form (neutralMentions). Omit the options object entirely when none are given to keep today's send behavior.
     //
     // Only an explicit `false` is forwarded. whatsapp-web.js reads the flag as
-    // `linkPreview === false ? undefined : true` (Client.js:1458), so passing `true` is identical to
+    // `linkPreview === false ? undefined : true` (in Client.sendMessage), so passing `true` is identical to
     // passing nothing — sending it anyway would add an options object to every plain send for no
     // change in behaviour.
-    // whatsapp-web.js takes a BOOLEAN only (index.d.ts:1547) — there is no way to hand it title,
+    // whatsapp-web.js takes a BOOLEAN only (index.d.ts) — there is no way to hand it title,
     // description or a thumbnail. Silently dropping the caller's preview would send a message that
     // looks nothing like what they asked for, so it refuses instead.
     if (options?.customPreview) {
@@ -682,6 +790,7 @@ export class WwebjsMessaging {
     if (mentions?.length) sendOptions.mentions = neutralMentions(mentions);
     if (options?.linkPreview === false) sendOptions.linkPreview = false;
 
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
       to =>
@@ -689,8 +798,9 @@ export class WwebjsMessaging {
           ? this.client().sendMessage(to, text, sendOptions)
           : this.client().sendMessage(to, text),
       options?.quotedMessageId,
+      handed,
     );
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
   }
 
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
@@ -739,6 +849,7 @@ export class WwebjsMessaging {
     if (extraOptions?.sendMediaAsDocument && !messageMedia.filename) {
       messageMedia.filename = 'file';
     }
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
       to =>
@@ -751,12 +862,13 @@ export class WwebjsMessaging {
           ...this.quoteOptions(media.quotedMessageId),
         }),
       media.quotedMessageId,
+      handed,
     ).catch((error: unknown) => {
       noteVideoLoadTimeout(this.host, error, messageMedia.mimetype);
       throw error;
     });
 
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
   }
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
@@ -770,12 +882,14 @@ export class WwebjsMessaging {
       name: location.description || '',
       address: location.address || '',
     });
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
       to => this.client().sendMessage(to, loc, this.quoteOptions(location.quotedMessageId)),
       location.quotedMessageId,
+      handed,
     );
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
   }
 
   async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
@@ -785,6 +899,7 @@ export class WwebjsMessaging {
     // can't inject extra vCard fields — the previous inline build interpolated raw values.
     const vcard = buildVCard(contact);
 
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
       to =>
@@ -793,15 +908,16 @@ export class WwebjsMessaging {
           ...this.quoteOptions(contact.quotedMessageId),
         }),
       contact.quotedMessageId,
+      handed,
     );
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
   }
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     this.ensureReadyToSend();
     // Sticker has its own send path (sendMediaAsSticker), not the sendMediaMessage funnel, but it
     // hits the same channel crash: for a channel wwjs drops the sticker form and runs processMediaData
-    // with sendToChannel, which still ends at msg.avParams() (Utils.js:518). Guard it too (#673).
+    // with sendToChannel, which still ends at msg.avParams() (in `WWebJS.sendMessage`). Guard it too (#673).
     this.host.ensureNotChannelRecipient(chatId);
     ensureSendable(chatId, 'sticker');
     // Keep the fetched content-type for a remote URL: here the mimetype selects the conversion, and
@@ -819,19 +935,61 @@ export class WwebjsMessaging {
       );
     }
 
+    // The library converts a video with the ffmpeg of this host, inside sendMessage and before it calls the page.
+    // It exports nothing to run that apart from the send, so a failure of it is told by what it throws. A retry
+    // after "No LID for user" follows an attempt that reached the page, so it proves nothing about the message.
+    let attempts = 0;
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
-      to =>
-        this.client().sendMessage(to, messageMedia, {
-          sendMediaAsSticker: true,
-          ...this.quoteOptions(media.quotedMessageId),
-          // Same options bag every other media send uses, so the library tags a sticker exactly as it
-          // tags an image. Omitted when empty to leave an untagged sticker call unchanged.
-          ...(media.mentions?.length ? { mentions: neutralMentions(media.mentions) } : {}),
-        }),
+      to => {
+        const retry = attempts++ > 0;
+        return this.client()
+          .sendMessage(to, messageMedia, {
+            sendMediaAsSticker: true,
+            ...this.quoteOptions(media.quotedMessageId),
+            // Same options bag every other media send uses, so the library tags a sticker exactly as it
+            // tags an image. Omitted when empty to leave an untagged sticker call unchanged.
+            ...(media.mentions?.length ? { mentions: neutralMentions(media.mentions) } : {}),
+          })
+          .catch((error: unknown) => {
+            const conversion = this.videoStickerConversionFailure(error);
+            if (!conversion) throw error;
+            throw retry ? markOutcomeUnknown(conversion) : markNothingSent(conversion);
+          });
+      },
       media.quotedMessageId,
+      handed,
     );
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
+  }
+
+  /**
+   * What a failed ffmpeg conversion of a video sticker answers, or `undefined` for an error that is not one. The
+   * conversion runs before whatsapp-web.js calls the page, so its failure says nothing about the account or the message
+   * and must not count toward the send breaker. ffmpeg refusing the video (corrupt, an unsupported codec, a declared
+   * type it has no format for) is the caller's 400. A host with no ffmpeg, one that cannot start it, or one whose build
+   * takes none of the options the library passes (an ffmpeg that no longer reads `-vsync`) is a 503, and the reason
+   * goes to the log. The match is on the text of fluent-ffmpeg and of ffmpeg, so a host fault worded differently
+   * answers 400 until its words are added here.
+   */
+  private videoStickerConversionFailure(error: unknown): Error | undefined {
+    // Read the message by shape: an error that Node's own child_process raised can come from another realm.
+    const message = (error as { message?: unknown } | null | undefined)?.message;
+    if (typeof message !== 'string') return undefined;
+    const refused = FFMPEG_REFUSED.test(message);
+    if (!refused && !FFMPEG_UNUSABLE.test(message)) return undefined;
+    if (refused && !FFMPEG_OWN_OPTIONS.test(message)) {
+      return new BadRequestException(`The video could not be converted to a sticker: ${message.slice(0, 300)}`);
+    }
+    this.host.logger.warn('ffmpeg could not convert a video sticker on this host', {
+      sessionId: this.host.config.sessionId,
+      reason: message.slice(0, 500),
+    });
+    return new EngineNotSentError(
+      'The ffmpeg of this host could not convert the video to a sticker, so nothing was sent. The reason is in the ' +
+        'gateway log; a video sticker needs a working ffmpeg on the host.',
+    );
   }
 
   async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
@@ -848,6 +1006,7 @@ export class WwebjsMessaging {
     // allowMultipleAnswers.
     type PollSendOptions = ConstructorParameters<typeof Poll>[2];
     const pollOptions = { allowMultipleAnswers: poll.allowMultipleAnswers === true } as PollSendOptions;
+    const handed: { to?: string } = {};
     const msg = await this.sendResolved(
       chatId,
       to =>
@@ -857,8 +1016,9 @@ export class WwebjsMessaging {
           this.quoteOptions(poll.quotedMessageId),
         ),
       poll.quotedMessageId,
+      handed,
     );
-    return toMessageResult(msg);
+    return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
   }
 
   async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
@@ -866,20 +1026,12 @@ export class WwebjsMessaging {
     ensureSendable(chatId, 'reply');
     try {
       // Find the message to quote
-      const chat = await this.readBeforeSend('replyToMessage', () =>
-        this.client()
-          .getChatById(chatId)
-          .catch(error => recoverGroupChatById(this.host, 'replyToMessage', chatId, error)),
-      );
-      if (!chat) {
-        throw markNothingSent(new MessageNotFoundError(quotedMsgId, chatId));
-      }
-      const messages = await this.readBeforeSend('replyToMessage', () => chat.fetchMessages({ limit: 100 }));
-      const quotedMsg = messages.find(m => m.id._serialized === quotedMsgId);
-
-      if (!quotedMsg) {
-        throw markNothingSent(new MessageNotFoundError(quotedMsgId));
-      }
+      const quotedMsg = await this.readBeforeSend('replyToMessage', () =>
+        this.findInFetchWindow(chatId, quotedMsgId, () => this.ensureReadyToSend()),
+      ).catch((error: unknown) => {
+        if (error instanceof MessageNotFoundError) markNothingSent(error);
+        throw error;
+      });
 
       // Reply's send leg hits the same `No LID for user` path as a normal send for a migrated contact,
       // so route it through sendResolved (resolve @c.us->@lid, cache, self-heal). reply(content, chatId)
@@ -888,12 +1040,17 @@ export class WwebjsMessaging {
       // tags participants exactly as a plain one does. The options argument is omitted entirely when
       // no tags were asked for, keeping an ordinary reply's call shape untouched (same rule as the
       // send path).
-      const msg = await this.sendResolved(chatId, to =>
-        mentions?.length
-          ? quotedMsg.reply(text, to, { mentions: neutralMentions(mentions) })
-          : quotedMsg.reply(text, to),
+      const handed: { to?: string } = {};
+      const msg = await this.sendResolved(
+        chatId,
+        to =>
+          mentions?.length
+            ? quotedMsg.reply(text, to, { mentions: neutralMentions(mentions) })
+            : quotedMsg.reply(text, to),
+        undefined,
+        handed,
       );
-      return toMessageResult(msg);
+      return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
     } catch (error) {
       this.host.reportIfPageTransportError(error, 'replyToMessage');
       throw error;
@@ -903,20 +1060,12 @@ export class WwebjsMessaging {
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
     this.ensureReadyToSend();
     try {
-      const chat = await this.readBeforeSend('forwardMessage', () =>
-        this.client()
-          .getChatById(fromChatId)
-          .catch(error => recoverGroupChatById(this.host, 'forwardMessage', fromChatId, error)),
-      );
-      if (!chat) {
-        throw markNothingSent(new MessageNotFoundError(messageId, fromChatId));
-      }
-      const messages = await this.readBeforeSend('forwardMessage', () => chat.fetchMessages({ limit: 100 }));
-      const msgToForward = messages.find(m => m.id._serialized === messageId);
-
-      if (!msgToForward) {
-        throw markNothingSent(new MessageNotFoundError(messageId));
-      }
+      const msgToForward = await this.readBeforeSend('forwardMessage', () =>
+        this.findInFetchWindow(fromChatId, messageId, () => this.ensureReadyToSend()),
+      ).catch((error: unknown) => {
+        if (error instanceof MessageNotFoundError) markNothingSent(error);
+        throw error;
+      });
 
       // The forward's send leg fails with `No LID for user` for a LID-migrated destination, so resolve
       // it (and self-heal a stale mapping) via sendResolved. Capture the id actually sent to so the
@@ -950,7 +1099,7 @@ export class WwebjsMessaging {
         // The read above is a page round trip a teardown can land in. Its failure only leaves the copy
         // unidentified, unless it shows the page is gone, which this check then refuses. Before the first
         // attempt nothing was forwarded, so that refusal frees a keyed send's key; a retry's may follow a copy.
-        if (attempted) this.host.ensureReady();
+        if (attempted) this.ensureReadyAfterAttempt();
         else this.ensureReadyToSend();
         attempted = true;
         return msgToForward.forward(to);
@@ -975,7 +1124,7 @@ export class WwebjsMessaging {
           const forwarded = fresh.filter(m => m.isForwarded);
           const sent = fresh.length === 1 ? fresh[0] : forwarded.length === 1 ? forwarded[0] : undefined;
           if (sent) {
-            return toMessageResult(sent);
+            return this.resolvedResult(toChatId, resolvedTo, toMessageResult(sent));
           }
         }
       } catch (error) {
@@ -984,7 +1133,7 @@ export class WwebjsMessaging {
         this.host.reportIfPageTransportError(error, 'forwardMessage');
         this.host.logger.warn(`Forward succeeded but recovering the sent message id failed: ${String(error)}`);
       }
-      return { id: '', timestamp: Math.floor(Date.now() / 1000) };
+      return this.resolvedResult(toChatId, resolvedTo, { id: '', timestamp: Math.floor(Date.now() / 1000) });
     } catch (error) {
       this.host.reportIfPageTransportError(error, 'forwardMessage');
       throw error;
@@ -1005,26 +1154,11 @@ export class WwebjsMessaging {
 
   async reactToMessage(chatId: string, messageId: string, emoji: string): Promise<void> {
     this.host.ensureReady();
-    await this.withPage('reactToMessage', async () => {
+    await withPageWrite(this.host, 'reactToMessage', async () => {
       // NOTE: do NOT resolve chatId to @lid here — whatsapp-web.js reacts using the found message's own
       // id, not this chatId, so LID-resolving the lookup gives no send benefit and would miss a message
       // stored under the pre-migration @c.us chat (#583).
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'reactToMessage', chatId, error));
-      // getChatById RESOLVES undefined for an unknown chat (wwebjs does not throw); guard it so the
-      // caller gets the 404 editMessage returns rather than a TypeError surfacing as an opaque 500.
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      // The message acts through the client that read it, which the host's check on getClient never sees
-      // again: a teardown that landed in the lookup is the retryable 409, not a write on a closing page.
-      this.host.ensureReady();
+      const message = await this.findInFetchWindow(chatId, messageId);
       await (message as MessageWithReactions).react(emoji);
     });
     this.host.logger.debug('Reacted to message', { messageId, emoji: emoji || '(removed)' });
@@ -1033,17 +1167,7 @@ export class WwebjsMessaging {
   async getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
     this.host.ensureReady();
     const reactions = await this.withPage('getMessageReactions', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'getMessageReactions', chatId, error));
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
+      const message = await this.findInFetchWindow(chatId, messageId);
       const msgWithReactions = message as MessageWithReactions;
       return msgWithReactions.hasReaction ? msgWithReactions.getReactions() : [];
     });
@@ -1137,6 +1261,8 @@ export class WwebjsMessaging {
     signal?: AbortSignal,
   ): Promise<IncomingMessage[]> {
     this.host.ensureReady();
+    // A reload while the page is walked fails every later lookup: the read answers the 409, not a list without them.
+    const since = navigationsSeen(this.host);
     // Chat.fetchMessages only caps the page when `limit > 0` (Chat.js), so a 0/negative/NaN limit fails
     // OPEN and returns every loaded message. Substitute the default, as getChannelMessages does.
     const safeLimit = Number.isFinite(limit) && limit >= 1 ? Math.trunc(limit) : 50;
@@ -1219,6 +1345,11 @@ export class WwebjsMessaging {
           const contact = await msg.getContact();
           if (contact) resolved = mapContactFields(contact, process.env.WEBHOOK_CONTACT_DETAILS === 'true');
         } catch (error) {
+          rethrowIfNavigation(this.host, error, since);
+          if (this.host.isPageTransportError(error)) {
+            this.host.reportIfPageTransportError(error, 'getChatHistory');
+            throw new EngineTransportError('Transport died during getChatHistory');
+          }
           this.host.logger.warn(
             `Failed to resolve contact for history message ${msg.id._serialized}: ${String(error)}`,
           );
@@ -1245,8 +1376,13 @@ export class WwebjsMessaging {
       if (msg.hasQuotedMsg) {
         try {
           const quoted = await msg.getQuotedMessage();
-          out.quotedMessage = { id: quoted.id._serialized, body: quoted.body };
+          out.quotedMessage = { id: quoted.id._serialized, body: wwebjsBody(quoted) };
         } catch (error) {
+          rethrowIfNavigation(this.host, error, since);
+          if (this.host.isPageTransportError(error)) {
+            this.host.reportIfPageTransportError(error, 'getChatHistory');
+            throw new EngineTransportError('Transport died during getChatHistory');
+          }
           this.host.logger.warn(`Failed to resolve quoted message for ${msg.id._serialized}: ${String(error)}`);
         }
       }
@@ -1257,7 +1393,9 @@ export class WwebjsMessaging {
           try {
             // Same pre-gate + limiter as live media: a large historical blob shouldn't bloat the
             // response/heap. Callers (the status seed) can tighten the cap below the global default.
-            const capped = await this.host.capInboundMediaFor(msg, mediaMaxBytes);
+            const capped = await this.host.capInboundMediaFor(msg, mediaMaxBytes, undefined, error =>
+              endsPageRead(this.host, error, since),
+            );
             if (capped) {
               out.media = capped;
               // Only an inlined payload spends budget; an omitted marker carries no base64.
@@ -1266,6 +1404,11 @@ export class WwebjsMessaging {
               }
             }
           } catch (error) {
+            rethrowIfNavigation(this.host, error, since);
+            if (this.host.isPageTransportError(error)) {
+              this.host.reportIfPageTransportError(error, 'getChatHistory');
+              throw new EngineTransportError('Transport died during getChatHistory');
+            }
             this.host.logger.warn(`Failed to download media for ${msg.id._serialized}: ${String(error)}`);
           }
         }
@@ -1275,14 +1418,19 @@ export class WwebjsMessaging {
     return results;
   }
 
-  async deleteMessage(chatId: string, messageId: string, forEveryone: boolean = true): Promise<string | void> {
+  async deleteMessage(
+    chatId: string,
+    messageId: string,
+    forEveryone: boolean = true,
+  ): Promise<{ id?: string; engineChatId: string }> {
     this.host.ensureReady();
     // NOTE: do NOT resolve chatId to @lid here — delete operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup gives no benefit and would miss a message stored under
     // the pre-migration @c.us chat (#583).
     // The message is found by its serialized id or by the bare key id, but its row is keyed by the serialized one,
-    // which is what the caller needs to clear the stored copy.
-    const deleted = await this.withPage('deleteMessage', async () => {
+    // which is what the caller needs to clear the stored copy, with the chat it is stored under (as the inbound
+    // mapper derives it).
+    const deleted = await withPageWrite(this.host, 'deleteMessage', async () => {
       const chat = await this.client()
         .getChatById(chatId)
         .catch(error => recoverGroupChatById(this.host, 'deleteMessage', chatId, error));
@@ -1296,7 +1444,7 @@ export class WwebjsMessaging {
       }
       this.host.ensureReady();
       await message.delete(forEveryone);
-      return readWid(message.id);
+      return { id: readWid(message.id), engineChatId: message.fromMe ? message.to : message.from };
     });
     this.host.logger.debug('Deleted message', { chatId, messageId, forEveryone });
     return deleted;
@@ -1308,7 +1456,7 @@ export class WwebjsMessaging {
     // NOTE: do NOT resolve chatId to @lid here - edit operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup would miss a message stored under the pre-migration
     // @c.us chat (#583).
-    const edited = await this.withPage('editMessage', async () => {
+    const edited = await withPageWrite(this.host, 'editMessage', async () => {
       const chat = await this.client()
         .getChatById(chatId)
         .catch(error => recoverGroupChatById(this.host, 'editMessage', chatId, error));
@@ -1323,9 +1471,12 @@ export class WwebjsMessaging {
       this.host.ensureReady();
       // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
       // drops whatever the original carried. Options omitted entirely when none were asked for.
-      return mentions?.length ? message.edit(body, { mentions: neutralMentions(mentions) }) : message.edit(body);
+      const result = await (mentions?.length
+        ? message.edit(body, { mentions: neutralMentions(mentions) })
+        : message.edit(body));
+      return { result, engineChatId: message.fromMe ? message.to : message.from };
     });
-    if (!edited) {
+    if (!edited.result) {
       // wwebjs RESOLVES null (instead of throwing) when the page-side edit is refused — only the
       // account's own text messages are editable; surface the refusal, not a phantom success.
       throw new EngineRefusedError(
@@ -1333,7 +1484,7 @@ export class WwebjsMessaging {
       );
     }
     this.host.logger.debug('Edited message', { chatId, messageId });
-    return toMessageResult(edited);
+    return { ...toMessageResult(edited.result), engineChatId: edited.engineChatId };
   }
 
   /**
@@ -1347,7 +1498,11 @@ export class WwebjsMessaging {
    * Readiness is checked again before the message is returned: it acts through the client that read it, so
    * a teardown that landed in the lookup would otherwise reach a closing page.
    */
-  private async findInFetchWindow(chatId: string, messageId: string): Promise<Message> {
+  private async findInFetchWindow(
+    chatId: string,
+    messageId: string,
+    ensureReady: () => void = () => this.host.ensureReady(),
+  ): Promise<Message> {
     const chat = await this.client()
       .getChatById(chatId)
       .catch(error => recoverGroupChatById(this.host, 'findInFetchWindow', chatId, error));
@@ -1357,7 +1512,7 @@ export class WwebjsMessaging {
     const messages = await chat.fetchMessages({ limit: 100 });
     const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
     if (!message) throw new MessageNotFoundError(messageId, chatId);
-    this.host.ensureReady();
+    ensureReady();
     return message;
   }
 
@@ -1366,7 +1521,7 @@ export class WwebjsMessaging {
     // Same 100-message window as pin/react/delete, so a poll older than that is unreachable and
     // reported as not-found rather than as a failed vote.
     try {
-      await this.withPage('votePoll', async () => {
+      await withPageWrite(this.host, 'votePoll', async () => {
         const message = await this.findInFetchWindow(chatId, pollMessageId);
         // vote() matches option TEXTS exactly and silently drops the ones that match nothing. When
         // none match it sends an empty selection, the same as `options: []`, which CLEARS the vote
@@ -1393,7 +1548,7 @@ export class WwebjsMessaging {
       });
     } catch (error) {
       // vote() throws a BARE STRING (not an Error) when the target is not a poll creation message
-      // (Message.js:1010). Left alone that surfaces as an opaque 500; it is a client mistake, so
+      // (Message.js). Left alone that surfaces as an opaque 500; it is a client mistake, so
       // map it to a 400. Anything that is a real Error is a genuine engine fault and propagates.
       if (typeof error === 'string') {
         throw new BadRequestException(`Message ${pollMessageId} is not a poll: ${error}`);
@@ -1403,16 +1558,56 @@ export class WwebjsMessaging {
     this.host.logger.debug('Voted on poll', { chatId, pollMessageId, options: options.length });
   }
 
+  /**
+   * Pin or unpin a message in the 100-message window, through the page's own sender (see {@link pinInPage}): the
+   * library's `pin` and `unpin` call it with positional arguments, which only the builds before the sender took an
+   * options object answer. A build whose sender still takes them is the library's own call, as it always was.
+   */
+  private pinThroughPage(op: 'pinMessage' | 'unpinMessage', chatId: string, messageId: string, durationSeconds = 0) {
+    const pin = op === 'pinMessage';
+    return withPageWrite(this.host, op, async (): Promise<PinAnswer> => {
+      const since = navigationsSeen(this.host);
+      const message = await this.findInFetchWindow(chatId, messageId);
+      const { pupPage } = this.client() as unknown as { pupPage: EvaluatePage };
+      const answer = await pupPage.evaluate(pinInPage, message.id._serialized, pin, durationSeconds);
+      // A document a reload has just opened has no sender either: that is the retryable 409, not a build without one.
+      if (answer === 'missing') throwIfNavigatedSince(this.host, since);
+      if (answer !== 'legacy') return answer;
+      return pin ? message.pin(durationSeconds) : message.unpin();
+    });
+  }
+
+  /**
+   * Settle a pin or an unpin that the page answered with a status and not a verdict: the read it makes in front of the
+   * send was answered with one (a rate limit, a timeout or a server error is the retryable 503, any other status a
+   * refusal), or it refused a chat with a contact the account blocked before it sent anything. Returns for any other
+   * answer.
+   */
+  private settlePinStatus(op: 'pin' | 'unpin', messageId: string, answer: PinAnswer): void {
+    if (typeof answer !== 'object') return;
+    settleWriteStatus(
+      answer.status,
+      {
+        request: `the ${op} of message ${messageId}`,
+        nothing: 'changed nothing',
+        refused: (status, local) =>
+          `the ${op} of message ${messageId} was rejected (${
+            local ? 'the chat is with a contact this account blocked, nothing was sent' : `WhatsApp answered ${status}`
+          })`,
+      },
+      answer.local,
+    );
+  }
+
   async pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void> {
     this.host.ensureReady();
-    // The page-side helper returns false rather than throwing for every refusal — a non-number
-    // duration, a message it cannot resolve, or a send WhatsApp rejected (Injected/Utils.js:1670).
-    // Surface that as a refusal instead of reporting a pin that never happened.
-    const pinned = await this.withPage('pinMessage', async () => {
-      const message = await this.findInFetchWindow(chatId, messageId);
-      return message.pin(durationSeconds);
-    });
-    if (!pinned) {
+    // The sender answers false for every refusal: a message it cannot resolve, a duration it has no option for, or a
+    // send WhatsApp did not take. Surface that as a refusal instead of reporting a pin that never happened.
+    const pinned = await this.pinThroughPage('pinMessage', chatId, messageId, durationSeconds);
+    // Nothing was sent: the build has no sender this adapter can call.
+    if (pinned === 'missing') throw new EngineNotSupportedError('pinMessage(no compatible pin sender on this build)');
+    this.settlePinStatus('pin', messageId, pinned);
+    if (pinned !== true) {
       throw new EngineRefusedError(
         `the pin of message ${messageId} was rejected — in a group only admins may pin, and the duration must be 24h, 7d or 30d`,
       );
@@ -1423,9 +1618,9 @@ export class WwebjsMessaging {
   async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {
     this.host.ensureReady();
     // Both resolve void, and the page-side helper silently does nothing when canStarMsg() refuses
-    // the message (Message.js:672-712). There is no signal to map, so a star that WhatsApp declined
+    // the message (Message.js). There is no signal to map, so a star that WhatsApp declined
     // is indistinguishable from one it accepted — documented rather than faked into a refusal.
-    await this.withPage('starMessage', async () => {
+    await withPageWrite(this.host, 'starMessage', async () => {
       const message = await this.findInFetchWindow(chatId, messageId);
       await (star ? message.star() : message.unstar());
     });
@@ -1434,13 +1629,12 @@ export class WwebjsMessaging {
 
   async unpinMessage(chatId: string, messageId: string): Promise<void> {
     this.host.ensureReady();
-    // unpin() passes duration 0 itself, so the injected non-number guard cannot bite here; a false
-    // return means WhatsApp refused the unpin (e.g. not an admin).
-    const unpinned = await this.withPage('unpinMessage', async () => {
-      const message = await this.findInFetchWindow(chatId, messageId);
-      return message.unpin();
-    });
-    if (!unpinned) {
+    // A false answer means WhatsApp did not take the unpin (e.g. not an admin).
+    const unpinned = await this.pinThroughPage('unpinMessage', chatId, messageId);
+    if (unpinned === 'missing')
+      throw new EngineNotSupportedError('unpinMessage(no compatible pin sender on this build)');
+    this.settlePinStatus('unpin', messageId, unpinned);
+    if (unpinned !== true) {
       throw new EngineRefusedError(`the unpin of message ${messageId} was rejected — in a group only admins may unpin`);
     }
     this.host.logger.debug('Unpinned message', { chatId, messageId });

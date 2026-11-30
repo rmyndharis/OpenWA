@@ -15,10 +15,17 @@ services:
       # Pinned in git, not left to the Portainer Stack Env: OpenWA's Redis ACL user may use DB 0 only, and
       # the cache otherwise selects DB 1 (NOPERM), which shows Redis "Disconnected" on the dashboard.
       - REDIS_CACHE_DB=0
+      # Upstream cap on one MCP tool result (our upstream PR #2100); the gateway's own cap stays until verified.
+      - MCP_MAX_RESULT_BYTES=100000
     depends_on: !override
       docker-proxy:
         condition: service_started
         required: false
+
+  # Upstream v0.33 put docker-proxy behind a compose profile; production needs it running (the watchdog reads
+  # logs and restarts sessions through it), so the profile is cleared here.
+  docker-proxy:
+    profiles: !reset []
 
   mcp-oauth-gateway:
     build: !reset null

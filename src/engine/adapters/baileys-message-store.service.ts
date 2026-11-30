@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, LessThanOrEqual, Repository } from 'typeorm';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { WAMessage } from '@whiskeysockets/baileys';
 import { BaileysStoredMessage } from './baileys-stored-message.entity';
@@ -42,6 +42,9 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
    * for it covers them too.
    */
   private readonly pendingWrites = new Map<string, Promise<void>>();
+  /** Amortizes enforceLimit() checks under sustained write throughput (counts writes since last trim per session). */
+  private static readonly ENFORCE_INTERVAL_WRITES = 100;
+  private readonly writesSinceTrim = new Map<string, number>();
   /** One write chain per stored message, so a put and a later update of the same id land in call order. */
   private readonly writes = new KeyedMutationQueue();
 
@@ -57,12 +60,13 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     private readonly repo: Repository<BaileysStoredMessage>,
   ) {}
 
-  put(sessionId: string, msg: WAMessage): Promise<void> {
+  /** Store a message; `createdAt` dates a copy written back later as when it was first written (now by default). */
+  put(sessionId: string, msg: WAMessage, createdAt = new Date()): Promise<void> {
     const waMessageId = msg.key?.id;
     if (!waMessageId) {
       return Promise.resolve();
     }
-    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg));
+    return this.track(sessionId, waMessageId, () => this.write(sessionId, waMessageId, msg, createdAt));
   }
 
   /**
@@ -128,7 +132,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     return write;
   }
 
-  private async write(sessionId: string, waMessageId: string, msg: WAMessage): Promise<void> {
+  private async write(sessionId: string, waMessageId: string, msg: WAMessage, createdAt: Date): Promise<void> {
     const { BufferJSON } = await this.loadLib();
     const serializedMessage = JSON.stringify(msg, BufferJSON.replacer);
     // Idempotent: the same message arrives from the send return AND the messages.upsert echo.
@@ -138,10 +142,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     // string-compares '…:11' < '…:11.000' = TRUE, causing every same-second row to be over-evicted
     // and the store to be wiped to ~0.
     try {
-      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt: new Date() }, [
-        'sessionId',
-        'waMessageId',
-      ]);
+      await this.repo.upsert({ sessionId, waMessageId, serializedMessage, createdAt }, ['sessionId', 'waMessageId']);
     } catch (err) {
       if (isMissingParentSessionError(err)) {
         // Orphaned adapter: the sessions row was deleted/recreated (reconnect churn) while this
@@ -159,7 +160,16 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
       }
       throw err; // a genuine persistence failure — let the adapter's catch surface it
     }
-    await this.enforceLimit(sessionId);
+    const limit = positiveIntFromEnv('BAILEYS_MESSAGE_STORE_LIMIT', 5000);
+    const prevWrites = this.writesSinceTrim.get(sessionId);
+    const interval = Math.min(BaileysMessageStoreService.ENFORCE_INTERVAL_WRITES, Math.max(1, Math.floor(limit / 2)));
+    const nextWrites = (prevWrites ?? 0) + 1;
+    if (prevWrites === undefined || nextWrites >= interval) {
+      this.writesSinceTrim.set(sessionId, 0);
+      await this.enforceLimit(sessionId, limit);
+    } else {
+      this.writesSinceTrim.set(sessionId, nextWrites);
+    }
   }
 
   async getMessage(sessionId: string, messageId: string): Promise<WAMessage | null> {
@@ -172,7 +182,7 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
 
   private async readStored(sessionId: string, messageId: string): Promise<WAMessage | null> {
     const row = await this.repo.findOne({ where: { sessionId, waMessageId: messageId } });
-    if (!row) {
+    if (!row || !this.visible(row)) {
       return null;
     }
     const { BufferJSON } = await this.loadLib();
@@ -187,7 +197,9 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
       return [];
     }
     await Promise.all(ids.map(id => this.settled(sessionId, id)));
-    const rows = await this.repo.find({ where: { sessionId, waMessageId: In(ids) } });
+    const rows = (await this.repo.find({ where: { sessionId, waMessageId: In(ids) } })).filter(row =>
+      this.visible(row),
+    );
     if (rows.length === 0) {
       return [];
     }
@@ -200,7 +212,13 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     await this.pendingWrites.get(`${sessionId}:${messageId}`)?.catch(() => undefined);
   }
 
-  async clearSession(sessionId: string): Promise<void> {
+  /**
+   * Delete a session's rows, or (`before`, an unlink) those written up to that time: the rows of the next account to
+   * link the session stay when the delete runs again later, once a database that refused it answers. Until it lands,
+   * those rows read as absent, so the next account is handed none of them.
+   */
+  async clearSession(sessionId: string, before?: Date): Promise<void> {
+    if (before) this.hideUpTo(sessionId, before);
     // A write already in flight would recreate its row after the delete. Its failure is the writer's to report.
     const prefix = `${sessionId}:`;
     await Promise.all(
@@ -208,12 +226,50 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
         .filter(([key]) => key.startsWith(prefix))
         .map(([, write]) => write.catch(() => undefined)),
     );
-    await this.repo.delete({ sessionId });
+    this.writesSinceTrim.delete(sessionId);
+    await this.repo.delete(before ? { sessionId, createdAt: LessThanOrEqual(before) } : { sessionId });
+    // Compared by time: the clear kept for later hands over a Date of its own.
+    if (!before || this.clearedUpTo.get(sessionId)?.getTime() === before.getTime()) this.clearedUpTo.delete(sessionId);
+  }
+
+  /** Read a session's rows written up to `upTo` as absent, until clearSession deletes them (an unlink kept for later). */
+  hideUpTo(sessionId: string, upTo: Date): void {
+    const hidden = this.clearedUpTo.get(sessionId);
+    if (!hidden || hidden < upTo) this.clearedUpTo.set(sessionId, upTo);
+  }
+
+  /**
+   * Whether a row read raw from the table (a backup) is one an unlinked account left, by the clears kept when this is
+   * called: a backup asks as its snapshot is taken, so a clear that lands during the download, which deletes from the
+   * live table only, does not let through the rows the snapshot still holds. Its stamp is read as the ORM reads it for
+   * an entity, so it compares as the reads of this store do.
+   */
+  rawRowHider(): (row: { sessionId?: unknown; createdAt?: unknown }) => boolean {
+    const clearedUpTo = new Map(this.clearedUpTo);
+    return row => {
+      const hidden = typeof row.sessionId === 'string' ? clearedUpTo.get(row.sessionId) : undefined;
+      if (!hidden) return false;
+      const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
+      const stamp: unknown = column
+        ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
+        : row.createdAt;
+      return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+    };
+  }
+
+  // Up to when an unlinked account's rows read as absent, by session, until clearSession deletes them.
+  private readonly clearedUpTo = new Map<string, Date>();
+
+  private visible(row: BaileysStoredMessage): boolean {
+    const hidden = this.clearedUpTo.get(row.sessionId);
+    return !hidden || new Date(row.createdAt).getTime() > hidden.getTime();
   }
 
   /** Per-session row cap: keep the newest N, delete the rest. Deterministic via (createdAt, id). */
-  private async enforceLimit(sessionId: string): Promise<void> {
-    const limit = positiveIntFromEnv('BAILEYS_MESSAGE_STORE_LIMIT', 5000);
+  private async enforceLimit(
+    sessionId: string,
+    limit = positiveIntFromEnv('BAILEYS_MESSAGE_STORE_LIMIT', 5000),
+  ): Promise<void> {
     const cutoff = await this.repo.find({
       where: { sessionId },
       order: { createdAt: 'DESC', id: 'DESC' },

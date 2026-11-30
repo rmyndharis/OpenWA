@@ -9,6 +9,11 @@ export enum AuditAction {
   API_KEY_DELETED = 'api_key_deleted',
   API_KEY_AUTH_FAILED = 'api_key_auth_failed',
 
+  // Dashboard browser sessions: a cookie minted from an API key, and a logout or replacement that
+  // revoked a live one. The key and client recorded here are the only trail of where a cookie came from.
+  BROWSER_SESSION_CREATED = 'browser_session_created',
+  BROWSER_SESSION_ENDED = 'browser_session_ended',
+
   // Rate-limit enforcement (sampled: at most one row per subject+kind per minute — see
   // EventsGateway — so enforcing a limit never becomes an audit-write flood of its own).
   RATE_LIMIT_EXCEEDED = 'rate_limit_exceeded',
@@ -57,6 +62,7 @@ export enum AuditAction {
 
   // Webhook events
   WEBHOOK_CREATED = 'webhook_created',
+  WEBHOOK_UPDATED = 'webhook_updated',
   WEBHOOK_DELETED = 'webhook_deleted',
   WEBHOOK_TRIGGERED = 'webhook_triggered',
   WEBHOOK_FAILED = 'webhook_failed',
@@ -99,21 +105,21 @@ export class AuditLog {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
 
-  @Index()
+  @Index('IDX_audit_logs_action')
   @Column({ type: 'varchar', length: 50 })
   action!: AuditAction;
 
   @Column({ type: 'varchar', length: 10, default: AuditSeverity.INFO })
   severity!: AuditSeverity;
 
-  @Index()
+  @Index('IDX_audit_logs_apiKeyId')
   @Column({ type: 'varchar', length: 36, nullable: true })
   apiKeyId!: string | null;
 
   @Column({ type: 'varchar', length: 100, nullable: true })
   apiKeyName!: string | null;
 
-  @Index()
+  @Index('IDX_audit_logs_sessionId')
   @Column({ type: 'varchar', length: 36, nullable: true })
   sessionId!: string | null;
 
@@ -143,7 +149,7 @@ export class AuditLog {
   @Column({ type: 'text', nullable: true })
   errorMessage!: string | null;
 
-  @Index()
+  @Index('IDX_audit_logs_createdAt')
   @CreateDateColumn()
   createdAt!: Date;
 }

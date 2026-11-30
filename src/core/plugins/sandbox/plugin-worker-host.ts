@@ -1,9 +1,14 @@
+import { randomUUID } from 'crypto';
+import { deserialize, serialize } from 'v8';
 import {
   PluginWorkerChannel,
   PluginLifecycleMethod,
   WorkerToHostMessage,
   SandboxStaticContext,
+  SandboxDispatchContext,
   PluginLogLevel,
+  SEND_CAP_VERBS,
+  SANDBOX_MAX_INFLIGHT_CAPS,
 } from './protocol';
 import type { SearchQuery, SearchResults } from '../../../modules/search/search.types';
 import { createLogger } from '../../../common/services/logger.service';
@@ -19,9 +24,8 @@ const logger = createLogger('PluginWorkerHost');
  * SEND_CAP_TIMEOUT_FACTOR × the base budget (see withCapTimeout), so the timeout stays a "wedged
  * call" signal instead of firing inside normal execution. The in-flight bound is unchanged.
  */
-const SEND_CAP_VERBS: ReadonlySet<string> = new Set(['messages.sendText', 'messages.reply', 'conversation.send']);
-
-/** Send-verb budget as a multiple of capTimeoutMs (default 30s → 120s: the 30s media download + upload headroom). */
+// The budget of a send verb (SEND_CAP_VERBS) as a multiple of capTimeoutMs (default 30s → 120s: the 30s media download +
+// upload headroom).
 const SEND_CAP_TIMEOUT_FACTOR = 4;
 
 /** Longest worker-reported error kept for an exit message and the plugin's status. */
@@ -47,6 +51,136 @@ function workerText(value: unknown): string {
  */
 const MAX_LATE_HOOK_CLAIMS = 32;
 
+/**
+ * Hook events the gateway fires for every message it stores or removes: a backlog stored at reconnect, or a cleared
+ * chat, brings hundreds. They reach the worker at most SANDBOX_PACED_HOOK_LANES at a time, those of one stored row in
+ * the order they came (see pacedHookLane), so the capability calls of a handler that mirrors each (an outside index)
+ * stay within the host's bound instead of being refused. No caller reads their result, and the bridge holds the hook
+ * chain for one only while it waits for room (see HookDispatchOptions.waitForRoom), never for its handler.
+ */
+export const PACED_HOOK_EVENTS: ReadonlySet<string> = new Set(['message:persisted', 'message:deleted']);
+
+/**
+ * How many dispatches of each paced event (see PACED_HOOK_EVENTS) one plugin may have waiting for their turn, the two
+ * events counted apart, and those whose emitter waits for room (the chat purge) apart again, so they never take the
+ * room of the others; SANDBOX_MAX_QUEUED_HOOK_BYTES bounds what they hold. A wedged handler keeps its turn until the
+ * turn's ceiling (see PluginWorkerHost.startTurn), so messages arriving faster would otherwise pile up for good; past
+ * either bound, one is refused with an error, which the bridge logs and shows in the plugin's health, unless its
+ * emitter waits for room: the chat purge does, handing its deletions over one at a time as room is made, and waits on
+ * while the plugin's handlers keep returning (see PluginWorkerHost.pacedMovedAt); one whose handlers returned nothing
+ * for a whole budget is wedged, and costs the purge one wait, not one per row.
+ */
+export const SANDBOX_MAX_QUEUED_HOOKS = 10000;
+
+/**
+ * The serialized bytes (payload and config) of the dispatches one plugin may have waiting for their turn, per tally of
+ * SANDBOX_MAX_QUEUED_HOOKS: 64 MiB, the recovery queue's budget. A stored row can carry its media inline, up to
+ * MEDIA_DOWNLOAD_MAX_BYTES, and an echo merge's deletion the whole dropped row. One that would take its tally's total
+ * past it is refused like one past SANDBOX_MAX_QUEUED_HOOKS, unless none of that tally is waiting, so a single larger
+ * row still goes.
+ */
+export const SANDBOX_MAX_QUEUED_HOOK_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Paced hook dispatches one plugin runs at once, each lane a chain of its own: half the capability calls the host runs
+ * for it at once, so a handler making up to two calls at a time stays within SANDBOX_MAX_INFLIGHT_CAPS.
+ */
+export const SANDBOX_PACED_HOOK_LANES = SANDBOX_MAX_INFLIGHT_CAPS / 2;
+
+/**
+ * The lane of a paced dispatch: a stable hash (FNV-1a) of its session and the id of the stored row it names, so the
+ * events of one row run in the order they were fired. One that names no row goes to lane 0.
+ */
+export function pacedHookLane(sessionId: string | undefined, data: unknown): number {
+  const id = (data as { message?: { id?: unknown } | null } | null | undefined)?.message?.id;
+  if (typeof id !== 'string') return 0;
+  const key = `${sessionId ?? ''}:${id}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 0x01000193);
+  return (hash >>> 0) % SANDBOX_PACED_HOOK_LANES;
+}
+
+/**
+ * The tally a paced dispatch waits in (see SANDBOX_MAX_QUEUED_HOOKS): its event's, or for one whose emitter waits for
+ * room, a tally of its own beside it.
+ */
+function pacedTally(event: string, waitForRoom?: boolean): string {
+  return waitForRoom ? `${event}, waiting for room` : event;
+}
+
+/** The dispatches of one tally waiting for their turn, and those still waiting for room to join them. */
+interface PacedWaiting {
+  count: number;
+  bytes: number;
+  // Oldest first; each lets its dispatch in and answers true when it fits (see PluginWorkerHost.dispatchHook).
+  roomWaiters: Array<() => boolean>;
+}
+
+/** Why one more dispatch of `bytes` serialized bytes finds no room among the waiting ones of its tally, if so. */
+function pacedFull(waiting: PacedWaiting, bytes: number): string | undefined {
+  if (waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
+    return `too many queued notifications (limit ${SANDBOX_MAX_QUEUED_HOOKS})`;
+  }
+  if (waiting.bytes > 0 && waiting.bytes + bytes > SANDBOX_MAX_QUEUED_HOOK_BYTES) {
+    return `queued notifications past ${SANDBOX_MAX_QUEUED_HOOK_BYTES} bytes`;
+  }
+  return undefined;
+}
+
+/** Bounded cache sizing for per-dispatch deterministic send deduplication across webhook retries. */
+const WEBHOOK_SEND_DEDUP_MAX = 1024;
+const WEBHOOK_SEND_DEDUP_TTL_MS = 15 * 60 * 1000;
+const MAX_NET_SCOPE_CACHE = 4096;
+
+interface HookDispatchOptions {
+  event: string;
+  data: unknown;
+  source: string;
+  sessionId?: string;
+  config?: Record<string, unknown>;
+  // Events already in flight on the host's hook chain when this dispatch fires (the caller's
+  // ancestors); forwarded so a capability call the handler makes is guarded against all of them.
+  inFlight?: string[];
+  failClosed?: boolean;
+  timeoutMs: number;
+  onTimeout?: () => void;
+  // A paced event only: wait up to timeoutMs for room among the waiting ones of its event instead of being refused past
+  // their bounds. onQueued is called once it has joined them, whether it waited or not.
+  waitForRoom?: boolean;
+  onQueued?: () => void;
+  // The burst a dispatch that waits for room belongs to (a chat clear), different for each burst of its session: the
+  // first of a burst to reach this host starts that burst's budget (see pacedMovedAt).
+  burstId?: number;
+}
+
+interface ActiveCapEntry {
+  controller: AbortController;
+  // Teardown: the worker is gone, so the call is dropped and nothing is posted.
+  cancel?: (reason: Error) => void;
+  // Out of time while the worker lives: the call is answered with `reason`, as at its own timeout.
+  expire?: (reason: Error) => void;
+}
+
+interface InFlightDispatchEntry {
+  context: SandboxDispatchContext;
+  hookEvent?: string;
+  inFlight?: string[];
+  kind: 'hook' | 'webhook';
+  deadlineAt?: number;
+  // Webhook: ends the dispatch as timed out (504) and answers its in-flight calls with the dispatch timeout.
+  timeOut?: () => void;
+  deliveryKey?: string;
+  sendSeq: number;
+  activeCaps: Set<ActiveCapEntry>;
+}
+
+interface WebhookSendDedupEntry {
+  expiresAt: number;
+  hasResolved: boolean;
+  value?: unknown;
+  pending?: Promise<unknown>;
+}
+
 /** Worker replies that finish a host request; one arriving during a liveness probe restarts its window. */
 const PROGRESS_KINDS: ReadonlySet<WorkerToHostMessage['kind']> = new Set([
   'lifecycle-result',
@@ -55,6 +189,14 @@ const PROGRESS_KINDS: ReadonlySet<WorkerToHostMessage['kind']> = new Set([
   'health-result',
   'search-result',
 ]);
+
+/** Host-side capability dispatcher invoked for worker-initiated `cap` requests. */
+export type CapabilityDispatcher = (
+  verb: string,
+  args: unknown[],
+  dispatchContext?: SandboxDispatchContext,
+  signal?: AbortSignal,
+) => Promise<unknown>;
 
 /**
  * Host-side driver for a single untrusted plugin running in a worker. Owns the request/response
@@ -81,6 +223,8 @@ export class PluginWorkerHost {
     {
       resolve: (result: { continue: boolean; data?: unknown; error?: string }) => void;
       timer: ReturnType<typeof setTimeout>;
+      // A paced dispatch: its result, on time or late, is the plugin moving (see pacedMovedAt).
+      paced?: boolean;
     }
   >();
   private readonly webhookPending = new Map<
@@ -107,17 +251,44 @@ export class PluginWorkerHost {
       timer: ReturnType<typeof setTimeout>;
     }
   >();
-  // Hook events (each dispatch's event plus its host-side ancestors) currently dispatched to the worker
-  // and not yet settled, as a multiset. A capability call names the chain of the dispatch it came from;
-  // this set bounds that claim, so a worker can never mark an event in flight that the host did not
-  // actually dispatch to it (HookManager's AsyncLocalStorage guard does not span the IPC boundary).
-  private readonly inFlightHookEvents = new Map<string, number>();
   // Dispatches that timed out host-side while their handler may still be running in the worker, oldest
   // first, each with the release of the in-flight claim it still holds. See holdLateClaim.
   private readonly lateHookClaims = new Map<number, () => void>();
+  // The turn of the last paced hook dispatch of each lane (see pacedHookLane): the next one of that lane starts once
+  // it has ended. The ends of the turns still running (see startTurn), and per tally (see pacedTally) the dispatches
+  // waiting for their turn (see SANDBOX_MAX_QUEUED_HOOKS, SANDBOX_MAX_QUEUED_HOOK_BYTES) and those waiting for room.
+  private readonly pacedHooks: Array<Promise<unknown>> = Array.from({ length: SANDBOX_PACED_HOOK_LANES }, () =>
+    Promise.resolve(),
+  );
+  private readonly pacedTurns = new Set<() => void>();
+  private readonly pacedWaiting = new Map<string, PacedWaiting>(
+    [...PACED_HOOK_EVENTS]
+      .flatMap(event => [pacedTally(event), pacedTally(event, true)])
+      .map(tally => [tally, { count: 0, bytes: 0, roomWaiters: [] }]),
+  );
+  // When a result of a paced dispatch, of either event or tally, last came back from the worker, when the plugin last
+  // took up paced work with none of it running or waiting, and per clear (its session and burstId) when the first
+  // deletion of it reached this host, most recent last (see pacedMovedAt).
+  private pacedResultAt = 0;
+  private pacedIdleAt = 0;
+  private readonly pacedClearStarts = new Map<string, number>();
+  // Host-authoritative session/instance context and in-flight hook event chain for active hook
+  // and webhook dispatches, keyed by a host-generated dispatchId. Looked up when a worker issues a
+  // capability call so the host never trusts worker-supplied session, instance, or hook claims.
+  private readonly inFlightDispatches = new Map<string, InFlightDispatchEntry>();
+  // Bounded deterministic send-outcome cache keyed per webhook delivery & send ordinal (or explicit caller key)
+  // so BullMQ retries never replay duplicate outbound sends when a previous attempt already sent or is still running.
+  private readonly webhookSendDedups = new Map<string, WebhookSendDedupEntry>();
+  // Active capability calls; cancelled (signal aborted + timeout timer cleared) on terminate() or exit.
+  private readonly activeCaps = new Set<ActiveCapEntry>();
+  // Host-minted opaque tokens mapping concrete hook sessionIds for floated off-dispatch net.fetch calls.
+  private readonly sessionToNetScopeId = new Map<string, string>();
+  private readonly netScopeIdToSession = new Map<string, string>();
 
   // Worker-initiated capability calls currently running host-side, bounded by maxInFlightCaps.
   private inFlightCaps = 0;
+  // Capability calls that timed out host-side whose underlying promise has not yet settled.
+  private unsettledTimedOutCaps = 0;
   // True once terminate() is called, so onExit can tell a deliberate kill (disable/enable-failure) from an
   // unexpected worker crash — only the latter is logged as a warning.
   private terminated = false;
@@ -127,12 +298,16 @@ export class PluginWorkerHost {
   // The liveness probe in flight, if any, and whether onUnresponsive has already fired (it fires once).
   private probe?: { id: number; timer: ReturnType<typeof setTimeout> };
   private unresponsiveReported = false;
+  // Timestamp of the last worker response proving its event loop turned (ready, pong, or dispatch result).
+  private lastWorkerActivityAt = Date.now();
+  // Optional periodic idle liveness check started once load() resolves ready; cleared on exit/terminate.
+  private idleLivenessTimer?: ReturnType<typeof setInterval>;
 
   constructor(
     private readonly channel: PluginWorkerChannel,
     // Runs a worker-initiated capability call host-side (validating permission + session scope before
     // the real verb). Absent => the worker has no capabilities (e.g. before the bridge is wired).
-    private readonly capDispatcher?: (verb: string, args: unknown[]) => Promise<unknown>,
+    private readonly capDispatcher?: CapabilityDispatcher,
     // Called when the worker subscribes a handler to an event, so the host can register a shim with
     // the hook manager that dispatches into the worker.
     private readonly onHookSubscribe?: (event: string, priority?: number) => void,
@@ -160,30 +335,44 @@ export class PluginWorkerHost {
     private readonly onExit?: (code: number, intentional: boolean, reason?: string) => void,
     // Host-side budget for ONE capability call. A worker whose calls hang would otherwise hold its
     // in-flight slots forever (self-DoS once maxInFlightCaps are all wedged). On timeout the worker gets
-    // an error cap-result and the slot frees; the underlying host-side work is NOT cancelled (see
-    // withCapTimeout). Absent/undefined => no per-call timeout (legacy behavior).
+    // an error cap-result, the call's AbortSignal is aborted, and the slot frees (while unsettled late
+    // promises remain bounded). Absent/undefined => no per-call timeout (legacy behavior).
     private readonly capTimeoutMs?: number,
-    // After a hook/webhook/search dispatch times out, the host pings the worker and waits this long for
-    // the pong the bootstrap sends before any plugin code runs. A full window with neither the pong nor
-    // any other dispatch result means the worker's event loop is blocked (a slow async handler still
-    // answers), and onUnresponsive is called once so the caller can terminate it. Either absent => no
-    // probing (legacy behavior).
+    // After a hook/webhook/search/health timeout (or idle interval), the host pings the worker and waits
+    // this long for the pong the bootstrap sends before any plugin code runs. A full window with neither
+    // the pong nor any other dispatch result means the worker's event loop is blocked (a slow async handler
+    // still answers), and onUnresponsive is called once so the caller can terminate it. Either absent =>
+    // no probing (legacy behavior).
     private readonly livenessTimeoutMs?: number,
     private readonly onUnresponsive?: () => void,
+    // Optional interval (ms) for periodic idle liveness probing once load() reports ready. Defaults to 0
+    // (disabled) so unit tests remain deterministic; production passes 30_000 ms.
+    private readonly livenessIntervalMs = 0,
   ) {
     this.channel.onMessage(message => this.handleMessage(message));
     this.channel.onExit(code => this.handleExit(code));
   }
 
-  private incInFlightHook(event: string): void {
-    this.inFlightHookEvents.set(event, (this.inFlightHookEvents.get(event) ?? 0) + 1);
-  }
-
-  private decInFlightHook(event: string): void {
-    const count = this.inFlightHookEvents.get(event);
-    if (count === undefined) return;
-    if (count <= 1) this.inFlightHookEvents.delete(event);
-    else this.inFlightHookEvents.set(event, count - 1);
+  private getOrCreateNetScopeId(sessionId: string): string {
+    const existing = this.sessionToNetScopeId.get(sessionId);
+    if (existing !== undefined) {
+      this.sessionToNetScopeId.delete(sessionId);
+      this.sessionToNetScopeId.set(sessionId, existing);
+      this.netScopeIdToSession.delete(existing);
+      this.netScopeIdToSession.set(existing, sessionId);
+      return existing;
+    }
+    while (this.sessionToNetScopeId.size >= MAX_NET_SCOPE_CACHE) {
+      const oldestSession = this.sessionToNetScopeId.keys().next().value;
+      if (oldestSession === undefined) break;
+      const oldestToken = this.sessionToNetScopeId.get(oldestSession);
+      this.sessionToNetScopeId.delete(oldestSession);
+      if (oldestToken !== undefined) this.netScopeIdToSession.delete(oldestToken);
+    }
+    const token = randomUUID();
+    this.sessionToNetScopeId.set(sessionId, token);
+    this.netScopeIdToSession.set(token, sessionId);
+    return token;
   }
 
   /**
@@ -191,35 +380,173 @@ export class PluginWorkerHost {
    * worker's handler is slow or wedged, this resolves `{ continue: true }` so the host's hook chain
    * is never stalled by an untrusted plugin (and `onTimeout` flags it for the caller). When the worker
    * reports that one of its handlers threw, the resolved `error` carries the first failure so the
-   * caller can surface it — the chain still fails open.
+   * caller can surface it — the chain still fails open. A paced event (see PACED_HOOK_EVENTS) is serialized
+   * as fired, and only that copy waits for the earlier ones of its lane (see pacedHookLane); one past
+   * SANDBOX_MAX_QUEUED_HOOKS or SANDBOX_MAX_QUEUED_HOOK_BYTES of its tally (see pacedTally) waiting is refused, unless
+   * it waits for room (waitForRoom): it is let in where a waiting one of its tally has its turn, and waits on while the
+   * plugin keeps moving for its clear (see pacedMovedAt), refused only once its timeoutMs pass with no move, or at
+   * once when there was none for that long before. Its timeout runs from when it is dispatched and answers the caller,
+   * while the lane waits until the handler is done (see startTurn).
    */
-  dispatchHook(options: {
-    event: string;
-    data: unknown;
-    source: string;
-    sessionId?: string;
-    config?: Record<string, unknown>;
-    // Events already in flight on the host's hook chain when this dispatch fires (the caller's
-    // ancestors); forwarded so a capability call the handler makes is guarded against all of them.
-    inFlight?: string[];
-    timeoutMs: number;
-    onTimeout?: () => void;
-  }): Promise<{ continue: boolean; data?: unknown; error?: string }> {
+  dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
+    const waiting = this.pacedWaiting.get(pacedTally(options.event, options.waitForRoom));
+    if (!waiting) return this.dispatchHookNow(options);
+    // The waiting closures keep `queued` and the serialized copy, never the emitter's object or a config built for it.
+    const { data: fired, config, waitForRoom, onQueued, burstId, ...queued } = options;
+    // The clear it belongs to, kept per session so that a clear of another session never moves its time.
+    const clear = burstId === undefined ? undefined : `${options.sessionId ?? ''}\0${burstId}`;
+    if (clear !== undefined && !this.pacedClearStarts.has(clear)) {
+      // The first deletion of its clear to reach this plugin, however the plugin joined the clear (two clears of one
+      // session running at once each keep their own): that clear's budget starts here, whatever waits before it.
+      // Bounded like the sessions of getOrCreateNetScopeId, the oldest dropped first.
+      this.pacedClearStarts.set(clear, Date.now());
+      if (this.pacedClearStarts.size > MAX_NET_SCOPE_CACHE) {
+        this.pacedClearStarts.delete(this.pacedClearStarts.keys().next().value!);
+      }
+    }
+    // Taken up with none of its paced work running or waiting: nothing of what comes next could have been answered yet,
+    // as when a clear it already received resumes after a pause longer than the budget (its database stalled).
+    if (this.pacedTurns.size === 0 && [...this.pacedWaiting.values()].every(tally => tally.count === 0)) {
+      this.pacedIdleAt = Date.now();
+    }
+    if (!waitForRoom && waiting.count >= SANDBOX_MAX_QUEUED_HOOKS) {
+      return Promise.resolve({ continue: true, error: `hook dispatch refused: ${pacedFull(waiting, 0)}` });
+    }
+    const lane = pacedHookLane(options.sessionId, fired);
+    let payload: Buffer | undefined;
+    try {
+      // Posted when its turn comes: serialized now, as posting would copy it, since an emitter may change it meanwhile
+      // (a failed send drops the media bytes of the row it announced as PENDING); one that cannot be is refused here.
+      payload = serialize({ data: fired, config });
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const bytes = payload.length;
+    const enqueue = (): Promise<{ continue: boolean; data?: unknown; error?: string }> => {
+      waiting.count++;
+      waiting.bytes += bytes;
+      let endTurn!: () => void;
+      const turn = new Promise<void>(resolve => (endTurn = resolve));
+      const dispatched = this.pacedHooks[lane].then(() => {
+        waiting.count--;
+        waiting.bytes -= bytes;
+        // The room this makes goes to those waiting for it, oldest first, each one that fits.
+        waiting.roomWaiters = waiting.roomWaiters.filter(letIn => !letIn());
+        // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
+        const copy = deserialize(payload!) as Pick<HookDispatchOptions, 'data' | 'config'>;
+        payload = undefined; // posted from here on: the copy is not kept either
+        return this.dispatchHookNow({ ...queued, ...copy }, endTurn);
+      });
+      void dispatched.catch(() => endTurn()); // a dispatch that failed holds no lane
+      this.pacedHooks[lane] = turn;
+      onQueued?.();
+      return dispatched;
+    };
+    const full = pacedFull(waiting, bytes);
+    if (full === undefined) return enqueue();
+    if (!waitForRoom) return Promise.resolve({ continue: true, error: `hook dispatch refused: ${full}` });
+    // Not moving for a whole budget: a wedged plugin, and a wait would only hold the emitter.
+    if (Date.now() - this.pacedMovedAt(clear) >= queued.timeoutMs) {
+      return Promise.resolve({
+        continue: true,
+        error: `hook dispatch refused: ${full} and the plugin returned nothing in ${queued.timeoutMs}ms`,
+      });
+    }
+    return new Promise(resolve => {
+      const since = Date.now();
+      let timer: ReturnType<typeof setTimeout>;
+      // Once its budget passed, it waits on until a whole budget passes with the plugin not moving.
+      const expire = (): void => {
+        const left = this.pacedMovedAt(clear) + queued.timeoutMs - Date.now();
+        if (left > 0) {
+          timer = setTimeout(expire, left);
+          return;
+        }
+        waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== letIn);
+        const reason = pacedFull(waiting, bytes);
+        resolve({ continue: true, error: `hook dispatch refused: ${reason} after waiting ${Date.now() - since}ms` });
+      };
+      timer = setTimeout(expire, queued.timeoutMs);
+      // Let in where the room is made, before another waiter can take it.
+      const letIn = (): boolean => {
+        if (pacedFull(waiting, bytes) !== undefined) return false;
+        clearTimeout(timer);
+        resolve(enqueue());
+        return true;
+      };
+      waiting.roomWaiters.push(letIn);
+    });
+  }
+
+  /**
+   * When the plugin last moved for a deletion of `clear` waiting for room: the latest of the first deletion of that
+   * clear to reach this host (see HookDispatchOptions.burstId), which covers a plugin idle before it, one that joined it
+   * mid-way (loaded, activated for the session) and a clear behind an earlier one, a paced dispatch's result coming
+   * back from the worker, on time or late, which covers a plugin that keeps working, and the plugin taking up paced work
+   * with none running or waiting, which covers a clear it already received resuming after a pause. A clear in another
+   * session moves nothing here, nor does a turn a given-back late claim or the ceiling starts: no result came back, and
+   * a plugin with a handler still running is not taking up work after none.
+   */
+  private pacedMovedAt(clear: string | undefined): number {
+    const started = clear === undefined ? 0 : (this.pacedClearStarts.get(clear) ?? 0);
+    return Math.max(this.pacedResultAt, this.pacedIdleAt, started);
+  }
+
+  /**
+   * Start the turn of a paced dispatch about to be posted. It ends once, through the returned function, when the
+   * dispatch is over (the worker's result, a late one included, or its late claim given back), at once when the worker
+   * exits or is terminated, or at a ceiling: the longest one capability call may wait on the host, so a handler that
+   * never returns holds its lane no longer than its calls are counted. No ceiling without a capability timeout.
+   */
+  private startTurn(onEnd: () => void): () => void {
+    let ceiling: ReturnType<typeof setTimeout> | undefined;
+    const end = (): void => {
+      if (!this.pacedTurns.delete(end)) return;
+      clearTimeout(ceiling);
+      onEnd();
+    };
+    this.pacedTurns.add(end);
+    if (this.capTimeoutMs !== undefined) ceiling = setTimeout(end, this.capTimeoutMs * SEND_CAP_TIMEOUT_FACTOR);
+    return end;
+  }
+
+  private dispatchHookNow(
+    options: HookDispatchOptions,
+    // The end of a paced dispatch's turn, which can come after its result was resolved (see startTurn).
+    endTurn?: () => void,
+  ): Promise<{ continue: boolean; data?: unknown; error?: string }> {
     // Fail fast on a dead worker: a post-crash dispatchHook (the hook shim still holds the stale host
     // reference) would otherwise post to the dead worker and stall the chain for the full timeout before
-    // resolving. The fail-open { continue: true } matches what the per-call timeout + the in-flight
-    // crash-drain already produce.
-    if (this.dead) return Promise.resolve({ continue: true });
+    // resolving. Populating `error` lets fail-closed callers reject the send while fail-open callers continue.
+    if (this.dead || this.terminated) {
+      endTurn?.();
+      return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
+    }
+    // Read here and posted below, outside every closure: a pending dispatch keeps only onTimeout and timeoutMs, never
+    // the posted payload (the caller's result comes from the worker's hook-result).
+    const { event, data, sessionId, source, config, failClosed, onTimeout, timeoutMs } = options;
     const id = this.nextId++;
-    const inFlight = [...new Set([...(options.inFlight ?? []), options.event])];
-    for (const event of inFlight) this.incInFlightHook(event);
-    return new Promise(resolve => {
+    const dispatchId = randomUUID();
+    const netScopeId = sessionId && sessionId !== '*' ? this.getOrCreateNetScopeId(sessionId) : undefined;
+    const inFlight = [...new Set([...(options.inFlight ?? []), event])];
+    this.inFlightDispatches.set(dispatchId, {
+      context: { sessionId },
+      hookEvent: event,
+      inFlight,
+      kind: 'hook',
+      sendSeq: 0,
+      activeCaps: new Set(),
+    });
+    let fail!: (error: unknown) => void;
+    const pending = new Promise<{ continue: boolean; data?: unknown; error?: string }>((resolve, reject) => {
       let released = false;
+      const turn = endTurn && this.startTurn(endTurn);
       const release = (): void => {
         if (released) return;
         released = true;
         this.lateHookClaims.delete(id);
-        for (const event of inFlight) this.decInFlightHook(event);
+        this.inFlightDispatches.delete(dispatchId);
+        turn?.();
       };
       // settle gives the in-flight claim back on every exit path that ends the dispatch (the worker's
       // result, a late one included, or the crash drain) since it is what the hookPending entry's resolve
@@ -229,27 +556,41 @@ export class PluginWorkerHost {
         resolve(result);
       };
       const timer = setTimeout(() => {
-        options.onTimeout?.();
+        onTimeout?.();
         this.probeLiveness();
         // The chain moves on without this plugin, but its handler is still running in the worker, and
-        // a capability call it makes from here on still names this dispatch. Dropping the claim now
-        // would let that call run outside the re-entrancy guard, re-fire the event and dispatch the
-        // same slow handler again, one more send every timeout for as long as the plugin stays enabled.
-        resolve({ continue: true });
+        // a capability call it makes from here on still names this dispatch. Retain both the in-flight
+        // re-entrancy claim and the dispatch context until the late result arrives, eviction past
+        // MAX_LATE_HOOK_CLAIMS, or worker exit.
+        resolve({ continue: true, error: `hook timed out after ${timeoutMs}ms` });
         this.holdLateClaim(id, release);
-      }, options.timeoutMs);
-      this.hookPending.set(id, { resolve: settle, timer });
+      }, timeoutMs);
+      this.hookPending.set(id, { resolve: settle, timer, paced: endTurn !== undefined });
+      fail = error => {
+        clearTimeout(timer);
+        this.hookPending.delete(id);
+        release();
+        reject(error instanceof Error ? error : new Error(String(error)));
+      };
+    });
+    try {
       this.channel.postMessage({
         kind: 'hook',
         id,
-        event: options.event,
-        data: options.data,
-        sessionId: options.sessionId,
-        source: options.source,
-        config: options.config,
+        dispatchId,
+        ...(netScopeId ? { netScopeId } : {}),
+        event,
+        data,
+        sessionId,
+        source,
+        config,
         inFlight,
+        ...(failClosed ? { failClosed: true } : {}),
       });
-    });
+    } catch (error) {
+      fail(error);
+    }
+    return pending;
   }
 
   /**
@@ -282,6 +623,7 @@ export class PluginWorkerHost {
     rawBody: string;
     verified: boolean;
     deliveryId: string;
+    dedupKey?: string;
     sessionId?: string;
     config?: Record<string, unknown>;
     timeoutMs: number;
@@ -291,29 +633,70 @@ export class PluginWorkerHost {
     // dispatchWebhook returns immediately instead of waiting the full timeout for a worker that's gone.
     if (this.dead) return Promise.resolve({ ok: false, status: 502 });
     const id = this.nextId++;
-    return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        this.webhookPending.delete(id);
+    const dispatchId = randomUUID();
+    const effectiveDedupId = options.dedupKey ?? options.deliveryId;
+    const deliveryKey = effectiveDedupId ? `${options.instanceId}:${options.route}:${effectiveDedupId}` : undefined;
+    const dispatchEntry: InFlightDispatchEntry = {
+      context: { sessionId: options.sessionId, instanceId: options.instanceId },
+      kind: 'webhook',
+      deadlineAt: Date.now() + options.timeoutMs,
+      deliveryKey,
+      sendSeq: 0,
+      activeCaps: new Set(),
+    };
+    this.inFlightDispatches.set(dispatchId, dispatchEntry);
+    return new Promise((resolve, reject) => {
+      const settle = (result: {
+        status: number;
+        headers?: Record<string, string>;
+        body?: string;
+        ok: boolean;
+        error?: string;
+      }): void => {
+        this.inFlightDispatches.delete(dispatchId);
+        resolve(result);
+      };
+      // Run by the dispatch timer, and by the timer of a call the deadline ends, whichever comes due first: the
+      // plugin and the delivery then report this timeout however the two timers are ordered.
+      const timeOut = (): void => {
+        // Each call is answered: a call left without a reply keeps its place among the worker's unanswered
+        // calls for good.
+        const timeoutReason = new Error(`webhook dispatch timed out after ${options.timeoutMs}ms`);
+        for (const cap of dispatchEntry.activeCaps) cap.expire?.(timeoutReason);
+        dispatchEntry.activeCaps.clear();
+        if (!this.webhookPending.delete(id)) return; // the handler already answered, or the worker exited
+        clearTimeout(timer);
+        this.inFlightDispatches.delete(dispatchId);
         options.onTimeout?.();
         this.probeLiveness();
         resolve({ ok: false, status: 504 }); // the ingress job retries or dead-letters the delivery
-      }, options.timeoutMs);
-      this.webhookPending.set(id, { resolve, timer });
-      this.channel.postMessage({
-        kind: 'webhook',
-        id,
-        instanceId: options.instanceId,
-        route: options.route,
-        method: options.method,
-        headers: options.headers,
-        query: options.query,
-        body: options.body,
-        rawBody: options.rawBody,
-        verified: options.verified,
-        deliveryId: options.deliveryId,
-        sessionId: options.sessionId,
-        config: options.config,
-      });
+      };
+      dispatchEntry.timeOut = timeOut;
+      const timer = setTimeout(timeOut, options.timeoutMs);
+      this.webhookPending.set(id, { resolve: settle, timer });
+      try {
+        this.channel.postMessage({
+          kind: 'webhook',
+          id,
+          dispatchId,
+          instanceId: options.instanceId,
+          route: options.route,
+          method: options.method,
+          headers: options.headers,
+          query: options.query,
+          body: options.body,
+          rawBody: options.rawBody,
+          verified: options.verified,
+          deliveryId: options.deliveryId,
+          sessionId: options.sessionId,
+          config: options.config,
+        });
+      } catch (error) {
+        clearTimeout(timer);
+        this.webhookPending.delete(id);
+        this.inFlightDispatches.delete(dispatchId);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -404,6 +787,7 @@ export class PluginWorkerHost {
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         this.healthPending.delete(id);
+        this.probeLiveness();
         resolve({ healthy: false, message: 'health check timed out' });
       }, timeoutMs);
       this.healthPending.set(id, { resolve, timer });
@@ -447,9 +831,56 @@ export class PluginWorkerHost {
     this.probe = { id, timer };
   }
 
+  private startIdleLivenessMonitor(): void {
+    if (
+      this.idleLivenessTimer ||
+      this.livenessIntervalMs <= 0 ||
+      this.livenessTimeoutMs === undefined ||
+      !this.onUnresponsive ||
+      this.dead ||
+      this.terminated
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      if (this.dead || this.terminated || this.unresponsiveReported) {
+        this.stopIdleLivenessMonitor();
+        return;
+      }
+      if (this.probe) return;
+      if (Date.now() - this.lastWorkerActivityAt >= this.livenessIntervalMs) {
+        this.probeLiveness();
+      }
+    }, this.livenessIntervalMs);
+    timer.unref?.();
+    this.idleLivenessTimer = timer;
+  }
+
+  private stopIdleLivenessMonitor(): void {
+    if (this.idleLivenessTimer) {
+      clearInterval(this.idleLivenessTimer);
+      this.idleLivenessTimer = undefined;
+    }
+  }
+
+  private abortActiveCaps(reason: Error): void {
+    const entries = [...this.activeCaps];
+    this.activeCaps.clear();
+    for (const entry of entries) {
+      if (!entry.controller.signal.aborted) entry.controller.abort(reason);
+      entry.cancel?.(reason);
+    }
+  }
+
   /** Tear the worker down. */
   terminate(): Promise<void> {
     this.terminated = true;
+    for (const end of [...this.pacedTurns]) end();
+    this.stopIdleLivenessMonitor();
+    this.abortActiveCaps(new Error('plugin worker terminated'));
+    this.inFlightDispatches.clear();
+    this.sessionToNetScopeId.clear();
+    this.netScopeIdToSession.clear();
     return this.channel.terminate();
   }
 
@@ -470,10 +901,14 @@ export class PluginWorkerHost {
   private routeMessage(message: WorkerToHostMessage): void {
     // Only answers to host requests count as progress: a synchronous loop can still post log, cap or
     // subscribe messages, but it cannot finish a dispatch.
+    if (message.kind === 'ready' || message.kind === 'pong' || PROGRESS_KINDS.has(message.kind)) {
+      this.lastWorkerActivityAt = Date.now();
+    }
     if (this.probe && PROGRESS_KINDS.has(message.kind)) this.armProbe(this.probe.id);
     switch (message.kind) {
       case 'ready':
         this.ready = true;
+        this.startIdleLivenessMonitor();
         this.drain(this.readyWaiters, w => {
           if (w.timer) clearTimeout(w.timer);
           w.resolve();
@@ -513,11 +948,19 @@ export class PluginWorkerHost {
       case 'hook-result': {
         const waiter = this.hookPending.get(message.id);
         if (!waiter) return;
+        if (waiter.paced) this.pacedResultAt = Date.now();
         this.hookPending.delete(message.id);
         clearTimeout(waiter.timer);
+        if (typeof message.continue !== 'boolean') {
+          waiter.resolve({ continue: true, error: 'malformed hook-result: continue must be a boolean' });
+          break;
+        }
         const result: { continue: boolean; data?: unknown; error?: string } = { continue: message.continue };
         if (message.data !== undefined) result.data = message.data;
-        if (message.error !== undefined) result.error = workerText(message.error);
+        if (message.error !== undefined) {
+          const formatted = workerText(message.error);
+          result.error = formatted.trim().length > 0 ? formatted : 'sandbox hook failed';
+        }
         waiter.resolve(result);
         break;
       }
@@ -569,6 +1012,7 @@ export class PluginWorkerHost {
   }
 
   private async handleCapRequest(message: Extract<WorkerToHostMessage, { kind: 'cap' }>): Promise<void> {
+    if (this.dead || this.terminated) return;
     if (typeof message.verb !== 'string') {
       this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: NON_STRING_WORKER_VALUE });
       return;
@@ -582,80 +1026,267 @@ export class PluginWorkerHost {
       });
       return;
     }
-    if (!this.capDispatcher) {
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: 'no capability dispatcher' });
-      return;
-    }
-    this.inFlightCaps++;
-    try {
-      const dispatcher = this.capDispatcher;
-      const run = (): Promise<unknown> => dispatcher(message.verb, message.args);
-      // Run inside the in-flight hook context of the dispatch whose handler issued this call, so a
-      // capability that re-fires that event is short-circuited by HookManager's re-entrancy guard
-      // (which otherwise can't see across the IPC boundary). Only that causal chain is guarded: a call
-      // from an ingress handler or a timer carries none, and must still run every plugin's hooks
-      // (a moderation veto on message:sending included) even while another dispatch is pending. The
-      // worker's claim is untrusted, so only events this host has dispatched to it and not yet settled
-      // are honoured. A worker can still echo a pending event from outside that handler, but that grants
-      // nothing a genuinely re-entrant call from inside the pending handler would not.
-      const claimed: unknown[] = Array.isArray(message.inFlight) ? message.inFlight : [];
-      const inFlight = claimed.filter((e): e is string => typeof e === 'string' && this.inFlightHookEvents.has(e));
-      const work = this.runWithHookGuard && inFlight.length > 0 ? this.runWithHookGuard(inFlight, run) : run();
-      const result = await this.withCapTimeout(message.verb, work);
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
-    } catch (error) {
+    if (
+      this.maxInFlightCaps !== undefined &&
+      this.inFlightCaps + this.unsettledTimedOutCaps >= this.maxInFlightCaps * 2
+    ) {
       this.channel.postMessage({
         kind: 'cap-result',
         id: message.id,
         ok: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
       });
+      return;
+    }
+    if (!this.capDispatcher) {
+      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: 'no capability dispatcher' });
+      return;
+    }
+    let dispatchEntry: InFlightDispatchEntry | undefined;
+    let dispatchContext: SandboxDispatchContext | undefined;
+    if (message.dispatchId !== undefined) {
+      if (typeof message.dispatchId !== 'string' || !this.inFlightDispatches.has(message.dispatchId)) {
+        this.channel.postMessage({
+          kind: 'cap-result',
+          id: message.id,
+          ok: false,
+          error: 'capability call rejected: unknown or expired dispatch context',
+        });
+        return;
+      }
+      dispatchEntry = this.inFlightDispatches.get(message.dispatchId);
+      dispatchContext = dispatchEntry?.context;
+    } else if (message.verb === 'net.fetch' && message.netScopeId !== undefined) {
+      if (typeof message.netScopeId !== 'string' || !this.netScopeIdToSession.has(message.netScopeId)) {
+        this.channel.postMessage({
+          kind: 'cap-result',
+          id: message.id,
+          ok: false,
+          error: 'capability call rejected: unknown or expired net scope context',
+        });
+        return;
+      }
+      dispatchContext = { sessionId: this.netScopeIdToSession.get(message.netScopeId)! };
+    }
+    const controller = new AbortController();
+    let cancelledByTeardown = false;
+    const capEntry: ActiveCapEntry = {
+      controller,
+      cancel: () => {
+        cancelledByTeardown = true;
+      },
+    };
+    this.activeCaps.add(capEntry);
+    dispatchEntry?.activeCaps.add(capEntry);
+    this.inFlightCaps++;
+    try {
+      const dispatcher = this.capDispatcher;
+      const run = (): Promise<unknown> => dispatcher(message.verb, message.args, dispatchContext, controller.signal);
+      // Always derive guardedEvents strictly from the host-recorded dispatch entry. Calls without
+      // a valid host-issued dispatchId (timers, lifecycle, or an untrusted worker stripping
+      // dispatchId) carry no hook guard so a worker can never spoof inFlight claims across dispatches.
+      const guardedEvents = dispatchEntry?.inFlight ? [...dispatchEntry.inFlight] : [];
+      const execute = (): Promise<unknown> =>
+        this.runWithHookGuard && guardedEvents.length > 0 ? this.runWithHookGuard(guardedEvents, run) : run();
+      const work =
+        dispatchEntry?.kind === 'webhook' && SEND_CAP_VERBS.has(message.verb)
+          ? this.runWebhookSendWithDedup(dispatchEntry, message.dispatchId!, message.verb, message.args, execute)
+          : execute();
+      const result = await this.withCapTimeout(
+        message.verb,
+        work,
+        capEntry,
+        () => {
+          cancelledByTeardown = true;
+        },
+        dispatchEntry?.kind === 'webhook' ? dispatchEntry : undefined,
+      );
+      if (!cancelledByTeardown && !this.dead && !this.terminated) {
+        this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
+      }
+    } catch (error) {
+      if (!cancelledByTeardown && !this.dead && !this.terminated) {
+        this.channel.postMessage({
+          kind: 'cap-result',
+          id: message.id,
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     } finally {
+      this.activeCaps.delete(capEntry);
+      dispatchEntry?.activeCaps.delete(capEntry);
       this.inFlightCaps--;
     }
   }
 
+  private runWebhookSendWithDedup(
+    dispatchEntry: InFlightDispatchEntry,
+    dispatchId: string,
+    verb: string,
+    args: unknown[],
+    execute: () => Promise<unknown>,
+  ): Promise<unknown> {
+    const firstArg = args[0] as { idempotencyKey?: unknown } | undefined;
+    const explicitKey =
+      typeof firstArg?.idempotencyKey === 'string' && firstArg.idempotencyKey.length > 0
+        ? firstArg.idempotencyKey
+        : undefined;
+    const dedupKey = explicitKey
+      ? `explicit:${dispatchEntry.deliveryKey ?? dispatchId}:${verb}:${explicitKey}`
+      : dispatchEntry.deliveryKey
+        ? `auto:${dispatchEntry.deliveryKey}:${verb}:${dispatchEntry.sendSeq++}`
+        : undefined;
+    if (!dedupKey) return execute();
+
+    const now = Date.now();
+    for (const [k, v] of this.webhookSendDedups) {
+      if (v.expiresAt <= now && !v.pending) this.webhookSendDedups.delete(k);
+    }
+
+    const startFresh = (): Promise<unknown> => {
+      while (this.webhookSendDedups.size >= WEBHOOK_SEND_DEDUP_MAX) {
+        const oldest = this.webhookSendDedups.keys().next().value;
+        if (oldest === undefined) break;
+        this.webhookSendDedups.delete(oldest);
+      }
+      const record: WebhookSendDedupEntry = {
+        expiresAt: Date.now() + WEBHOOK_SEND_DEDUP_TTL_MS,
+        hasResolved: false,
+      };
+      const tracked = execute().then(
+        value => {
+          record.hasResolved = true;
+          record.value = value;
+          record.pending = undefined;
+          return value;
+        },
+        err => {
+          if (this.webhookSendDedups.get(dedupKey) === record) {
+            this.webhookSendDedups.delete(dedupKey);
+          }
+          record.pending = undefined;
+          throw err;
+        },
+      );
+      tracked.catch(() => undefined);
+      record.pending = tracked;
+      this.webhookSendDedups.set(dedupKey, record);
+      return tracked;
+    };
+
+    const existing = this.webhookSendDedups.get(dedupKey);
+    if (existing && existing.expiresAt > now) {
+      if (existing.hasResolved) return Promise.resolve(existing.value);
+      if (existing.pending) {
+        return existing.pending.catch(() => startFresh());
+      }
+    }
+    return startFresh();
+  }
+
   /**
-   * Bound one capability call host-side. On timeout the caller (the worker) gets an error cap-result
-   * and the in-flight slot frees, so a plugin whose calls hang can't wedge all maxInFlightCaps slots
-   * into a self-DoS. The underlying host-side work is NOT cancelled — host verbs hold no cancellation
-   * token — so when it eventually settles the outcome is only logged as a WARN and its result is
-   * discarded (never a second cap-result). This is a robustness bound, not an atomicity guarantee: a
-   * timed-out call may still complete its side effect late (e.g. a message send that lands after the
-   * caller already saw the timeout error). To keep that late-settle window small where a duplicate is
-   * user-visible, send verbs (SEND_CAP_VERBS) run on a wider budget that covers normal execution.
+   * Bound one capability call host-side. On timeout the caller (the worker) gets an error cap-result,
+   * the call's AbortSignal is aborted, and the in-flight slot frees so a plugin whose calls hang can't
+   * wedge all maxInFlightCaps slots into a self-DoS. If the underlying verb does not support cancellation,
+   * its unsettled promise is counted against unsettledTimedOutCaps (capped at 2 * maxInFlightCaps combined
+   * with inFlightCaps) and WARN-logged once it eventually settles. Send verbs (SEND_CAP_VERBS) run on a
+   * wider budget that covers normal execution unless bounded by an active webhook deadline. A webhook
+   * dispatch that reaches its deadline ends its in-flight calls the same way, through entry.expire, with
+   * the dispatch timeout as the reason.
    */
-  private withCapTimeout(verb: string, work: Promise<unknown>): Promise<unknown> {
-    if (this.capTimeoutMs === undefined) return work;
-    const timeoutMs = SEND_CAP_VERBS.has(verb) ? this.capTimeoutMs * SEND_CAP_TIMEOUT_FACTOR : this.capTimeoutMs;
+  private withCapTimeout(
+    verb: string,
+    work: Promise<unknown>,
+    entry: ActiveCapEntry,
+    onTeardownCancel?: () => void,
+    webhookDispatch?: InFlightDispatchEntry,
+  ): Promise<unknown> {
+    const configuredTimeoutMs =
+      this.capTimeoutMs === undefined
+        ? undefined
+        : SEND_CAP_VERBS.has(verb)
+          ? this.capTimeoutMs * SEND_CAP_TIMEOUT_FACTOR
+          : this.capTimeoutMs;
+    const deadlineAt = webhookDispatch?.deadlineAt;
+    const remainingMs = deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : undefined;
+    const timeoutMs =
+      configuredTimeoutMs !== undefined && remainingMs !== undefined
+        ? Math.min(configuredTimeoutMs, remainingMs)
+        : (configuredTimeoutMs ?? remainingMs);
+    if (timeoutMs === undefined) return work;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        // Late settle: warn exactly once, whichever way the work ends. These handlers also keep a
-        // late rejection from surfacing as an unhandled promise rejection.
+      let settled = false;
+      const expire = (reason: Error): void => {
+        if (settled) return;
+        settled = true;
+        entry.cancel = undefined;
+        clearTimeout(timer);
+        this.activeCaps.delete(entry);
+        this.unsettledTimedOutCaps++;
+        if (!entry.controller.signal.aborted) entry.controller.abort(reason);
+        // Late settle: warn exactly once, whichever way the work ends, and release the unsettled slot.
+        // These handlers also keep a late rejection from surfacing as an unhandled promise rejection.
         work.then(
-          () =>
-            this.onLog?.(
-              'warn',
-              `capability '${verb}' settled after the ${timeoutMs}ms host timeout; its late result was discarded`,
-              { action: 'sandbox_cap_late_settle', verb },
-            ),
-          (error: unknown) =>
-            this.onLog?.(
-              'warn',
-              `capability '${verb}' failed after the ${timeoutMs}ms host timeout: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              { action: 'sandbox_cap_late_settle', verb },
-            ),
+          () => {
+            this.unsettledTimedOutCaps = Math.max(0, this.unsettledTimedOutCaps - 1);
+            if (!this.dead && !this.terminated) {
+              this.onLog?.(
+                'warn',
+                `capability '${verb}' settled after the ${timeoutMs}ms host timeout; its late result was discarded`,
+                { action: 'sandbox_cap_late_settle', verb },
+              );
+            }
+          },
+          (error: unknown) => {
+            this.unsettledTimedOutCaps = Math.max(0, this.unsettledTimedOutCaps - 1);
+            if (!this.dead && !this.terminated) {
+              this.onLog?.(
+                'warn',
+                `capability '${verb}' failed after the ${timeoutMs}ms host timeout: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                { action: 'sandbox_cap_late_settle', verb },
+              );
+            }
+          },
         );
-        reject(new Error(`capability '${verb}' timed out after ${timeoutMs}ms`));
+        reject(reason);
+      };
+      const timer = setTimeout(() => {
+        // When the dispatch's deadline is what ends this call, the dispatch ends with it, which answers this
+        // call with the dispatch timeout and leaves the expiry below nothing to do.
+        if (timeoutMs === remainingMs) webhookDispatch?.timeOut?.();
+        expire(new Error(`capability '${verb}' timed out after ${timeoutMs}ms`));
       }, timeoutMs);
+      timer.unref?.();
+      entry.expire = expire;
+      entry.cancel = (reason: Error) => {
+        if (settled) return;
+        settled = true;
+        entry.cancel = undefined;
+        onTeardownCancel?.();
+        clearTimeout(timer);
+        // Swallow any late settlement after worker teardown so a hung promise never triggers
+        // an unhandled rejection or post-teardown warning.
+        work.then(
+          () => undefined,
+          () => undefined,
+        );
+        reject(reason);
+      };
       work.then(
         result => {
+          if (settled) return;
+          settled = true;
+          entry.cancel = undefined;
           clearTimeout(timer);
           resolve(result);
         },
         (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          entry.cancel = undefined;
           clearTimeout(timer);
           // The worker sees the dispatcher's failure verbatim when it is an Error; wrap anything else
           // (a hostile/buggy dispatcher rejecting with a non-Error must not break the wire shape).
@@ -667,6 +1298,11 @@ export class PluginWorkerHost {
 
   private handleExit(code: number): void {
     this.dead = true;
+    this.stopIdleLivenessMonitor();
+    this.abortActiveCaps(new Error(`plugin worker exited (code ${code})`));
+    this.inFlightDispatches.clear();
+    this.sessionToNetScopeId.clear();
+    this.netScopeIdToSession.clear();
     if (this.probe) {
       clearTimeout(this.probe.timer);
       this.probe = undefined;
@@ -688,12 +1324,12 @@ export class PluginWorkerHost {
       resolve({ healthy: false, message: 'plugin worker exited' });
     });
     this.healthPending.clear();
-    // Drain in-flight hooks too (symmetry with the maps above): resolve {continue:true} — the same
-    // fail-open value the per-hook timeout already produces — so the host hook chain unblocks
-    // immediately on a worker crash instead of stalling for the full hook timeout per in-flight hook.
+    // Drain in-flight hooks too (symmetry with the maps above): carry an explicit error reason so
+    // fail-closed callers can reject while fail-open callers unblock immediately on a worker crash
+    // instead of stalling for the full hook timeout per in-flight hook.
     this.hookPending.forEach(({ resolve, timer }) => {
       clearTimeout(timer);
-      resolve({ continue: true });
+      resolve({ continue: true, error: 'plugin worker exited during hook dispatch' });
     });
     this.hookPending.clear();
     // Drain in-flight webhooks: a mid-dispatch worker crash returns 502 so the ingress job fails the

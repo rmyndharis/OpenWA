@@ -1,40 +1,60 @@
-import { Injectable, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { IsNull, MoreThan, Repository } from 'typeorm';
 import type { IncomingHttpHeaders } from 'http';
-import { ApiKey } from './entities/api-key.entity';
+import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
+import { BrowserSession } from './entities/browser-session.entity';
 import { hashApiKey } from './api-key-hash';
+import { hasBlockedCapabilities } from './api-key-permissions';
+import {
+  extractBrowserSessionCookie,
+  hashBrowserSessionToken,
+  isCookieAuthDisallowedPath,
+} from './browser-session.util';
 import { presentedApiKey } from '../../common/security/bearer-token';
 import { ipMatches } from '../../common/utils/ip';
 import { createLogger } from '../../common/services/logger.service';
 
 const REFRESH_INTERVAL_MS = 30_000;
+/** The least time between two reloads a caller forces. */
+const FORCED_REFRESH_INTERVAL_MS = 1_000;
 
 interface IndexedKey {
+  keyHash: string;
   allowedIps: string[] | null;
   expiresAt: Date | null;
+  /** Admin with no session or chat restriction and no blocked capability: the only key the restore route accepts. */
+  unrestrictedAdmin: boolean;
+}
+
+interface IndexedSession {
+  apiKeyId: string;
+  expiresAt: Date;
 }
 
 /**
- * In-memory view of the active API keys, used BEFORE a request body is read to decide which tier
- * of the in-flight body budget the request draws on. It is advisory only: it never authorises
- * anything, the API-key guard still validates every request against the database. A key this
- * node creates, changes or revokes is picked up at once; a direct write to this node's main
- * database within REFRESH_INTERVAL_MS. Keys are per node, so a change made on another node never
- * reaches this index.
+ * In-memory view of the active API keys and browser sessions, used BEFORE a request body is read
+ * to decide which tier of the in-flight body budget the request draws on. It is advisory only: it
+ * never authorises anything, the API-key guard still validates every request against the database.
  */
 @Injectable()
 export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('ActiveKeyIndex');
   private keys = new Map<string, IndexedKey>();
+  private keysById = new Map<string, IndexedKey>();
+  private sessions = new Map<string, IndexedSession>();
   private timer: ReturnType<typeof setInterval> | undefined;
   private loading: Promise<void> | undefined;
   private reloadAgain = false;
+  private forcedAt = 0;
   private destroyed = false;
 
   constructor(
     @InjectRepository(ApiKey, 'main')
     private readonly apiKeyRepository: Repository<ApiKey>,
+    @Optional()
+    @InjectRepository(BrowserSession, 'main')
+    private readonly browserSessionRepository?: Repository<BrowserSession>,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -76,31 +96,105 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   /**
-   * The stored hash of the request's key when it names an active, unexpired key that may be used
-   * from clientIp; undefined otherwise. Reads the key the way the guard does: X-API-Key first, then
-   * a Bearer token, trimmed.
+   * Reload now, and resolve once the view holds every key and session written before this call. A failed load
+   * keeps the last view, as the timed ones do. At most one reload a second is forced, since the caller asks
+   * before anything has authenticated or throttled the request; a call within that second waits for what runs.
    */
-  recognise(headers: IncomingHttpHeaders, clientIp: string): string | undefined {
-    const raw = presentedApiKey(headers)?.trim();
-    if (!raw) return undefined;
-    const keyHash = hashApiKey(raw, process.env.API_KEY_PEPPER);
-    const key = this.keys.get(keyHash);
-    if (!key) return undefined;
+  async refresh(): Promise<void> {
+    if (Date.now() - this.forcedAt >= FORCED_REFRESH_INTERVAL_MS) {
+      this.forcedAt = Date.now();
+      this.refreshSoon();
+    }
+    await this.loading;
+  }
+
+  /**
+   * The stored hash of the request's key (or the underlying key of an active browser session) when
+   * it names an active, unexpired credential that may be used from clientIp; undefined otherwise.
+   * Header credentials take exclusive precedence over session cookies.
+   */
+  recognise(headers: IncomingHttpHeaders, clientIp: string, path?: string): string | undefined {
+    const presented = presentedApiKey(headers);
+    if (presented !== undefined) {
+      const trimmed = presented.trim();
+      if (!trimmed) return undefined;
+      const keyHash = hashApiKey(trimmed, process.env.API_KEY_PEPPER);
+      const key = this.keys.get(keyHash);
+      if (!key || !this.isKeyUsable(key, clientIp)) return undefined;
+      return keyHash;
+    }
+
+    if (isCookieAuthDisallowedPath(path)) return undefined;
+    const cookieToken = extractBrowserSessionCookie(headers.cookie);
+    if (!cookieToken) return undefined;
+    const tokenHash = hashBrowserSessionToken(cookieToken, process.env.API_KEY_PEPPER);
+    const session = this.sessions.get(tokenHash);
+    if (!session || !(session.expiresAt >= new Date())) return undefined;
+    const key = this.keysById.get(session.apiKeyId);
+    if (!key || !this.isKeyUsable(key, clientIp)) return undefined;
+    return key.keyHash;
+  }
+
+  /** Whether `recognise` names a key that is an unrestricted admin. Advisory like the rest of the index. */
+  isUnrestrictedAdmin(headers: IncomingHttpHeaders, clientIp: string, path?: string): boolean {
+    const keyHash = this.recognise(headers, clientIp, path);
+    return keyHash !== undefined && this.keys.get(keyHash)?.unrestrictedAdmin === true;
+  }
+
+  private isKeyUsable(key: IndexedKey, clientIp: string): boolean {
     // Expiry is checked here rather than in the query: SQLite stores dates as strings, and a key
     // that expires between two refreshes must stop counting at once. An expiry that reads back as an
     // invalid date counts as expired, as it does in validateApiKey.
-    if (key.expiresAt && !(key.expiresAt >= new Date())) return undefined;
-    if (key.allowedIps?.length && !key.allowedIps.some(entry => ipMatches(clientIp, entry))) return undefined;
-    return keyHash;
+    if (key.expiresAt && !(key.expiresAt >= new Date())) return false;
+    if (key.allowedIps?.length && !key.allowedIps.some(entry => ipMatches(clientIp, entry))) return false;
+    return true;
   }
 
   private async load(): Promise<void> {
     try {
       const rows = await this.apiKeyRepository.find({
-        select: { keyHash: true, allowedIps: true, expiresAt: true },
+        select: {
+          id: true,
+          keyHash: true,
+          allowedIps: true,
+          expiresAt: true,
+          role: true,
+          allowedSessions: true,
+          allowedChats: true,
+          deniedPermissions: true,
+        },
         where: { isActive: true },
       });
-      this.keys = new Map(rows.map(row => [row.keyHash, { allowedIps: row.allowedIps, expiresAt: row.expiresAt }]));
+      const nextKeys = new Map<string, IndexedKey>();
+      const nextKeysById = new Map<string, IndexedKey>();
+      for (const row of rows) {
+        const entry: IndexedKey = {
+          keyHash: row.keyHash,
+          allowedIps: row.allowedIps,
+          expiresAt: row.expiresAt,
+          // As @RequireUnrestrictedKey() judges it.
+          unrestrictedAdmin:
+            row.role === ApiKeyRole.ADMIN &&
+            !row.allowedSessions?.length &&
+            !row.allowedChats?.length &&
+            !hasBlockedCapabilities(row),
+        };
+        nextKeys.set(row.keyHash, entry);
+        if (row.id) nextKeysById.set(row.id, entry);
+      }
+      this.keys = nextKeys;
+      this.keysById = nextKeysById;
+
+      if (this.browserSessionRepository) {
+        const now = new Date();
+        const sessionRows = await this.browserSessionRepository.find({
+          select: { tokenHash: true, apiKeyId: true, expiresAt: true },
+          where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
+        });
+        this.sessions = new Map(
+          sessionRows.map(row => [row.tokenHash, { apiKeyId: row.apiKeyId, expiresAt: row.expiresAt }]),
+        );
+      }
     } catch (error) {
       // Keep the last good view: a transient database error must not move every keyed request into
       // the anonymous tier.

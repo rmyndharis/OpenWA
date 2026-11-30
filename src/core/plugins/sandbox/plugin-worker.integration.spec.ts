@@ -1,6 +1,24 @@
+import { AsyncLocalStorage } from 'async_hooks';
 import * as path from 'path';
+import { ConfigService } from '@nestjs/config';
+import { DataSource, type Repository } from 'typeorm';
 import { WorkerThreadChannel } from './worker-thread-channel';
 import { PluginWorkerHost } from './plugin-worker-host';
+import { SANDBOX_MAX_PENDING_CAPS } from './protocol';
+import { HookManager, type HookEvent } from '../../hooks';
+import { EngineRegistry } from '../../../engine/engine-registry.service';
+import type { IncomingMessage, IWhatsAppEngine } from '../../../engine/interfaces/whatsapp-engine.interface';
+import { Message } from '../../../modules/message/entities/message.entity';
+import { MessageSendService } from '../../../modules/message/message-send.service';
+import { SendPacingService } from '../../../modules/message/send-pacing.service';
+import { MessageProjector } from '../../../modules/session/message-projector.service';
+import type { Session } from '../../../modules/session/entities/session.entity';
+import type { SessionService } from '../../../modules/session/session.service';
+import type { TemplateService } from '../../../modules/template/template.service';
+import type { EventsGateway } from '../../../modules/events/events.gateway';
+import type { WebhookService } from '../../../modules/webhook/webhook.service';
+import type { StatusStoreService } from '../../../modules/status-store/status-store.service';
+import type { SessionLidResolver } from '../../../modules/session/session-lid-resolver.service';
 
 // Repo root, from src/core/plugins/sandbox.
 const ROOT = path.resolve(__dirname, '../../../..');
@@ -19,6 +37,9 @@ const SEARCH_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/search-plugin.c
 const UNLOAD_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/unload-plugin.cjs');
 const UNCLONEABLE_LOG_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/uncloneable-log-plugin.cjs');
 const CONFIG_THROW_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/config-throw-plugin.cjs');
+const IDLE_SPIN_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/idle-spin-plugin.cjs');
+const SENT_ECHO_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/sent-echo-plugin.cjs');
+const WEBHOOK_SLOW_CAP_FIXTURE = path.resolve(ROOT, 'test/fixtures/sandbox/webhook-slow-cap-plugin.cjs');
 const flushAsync = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
 // Run the TS bootstrap inside the worker via ts-node. The base tsconfig is nodenext; we pin the
@@ -83,7 +104,7 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     // so this resolving proves the full worker -> host -> worker round-trip.
     await host.runLifecycle('onEnable');
 
-    expect(dispatcher).toHaveBeenCalledWith('messages.sendText', ['s', 'c', 'hi']);
+    expect(dispatcher).toHaveBeenCalledWith('messages.sendText', ['s', 'c', 'hi'], undefined, expect.any(AbortSignal));
     await host.terminate();
   });
 
@@ -121,7 +142,7 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
       timeoutMs: 200,
       onTimeout,
     });
-    expect(result).toEqual({ continue: true });
+    expect(result).toEqual({ continue: true, error: 'hook timed out after 200ms' });
     expect(onTimeout).toHaveBeenCalled();
     await host.terminate();
   });
@@ -148,7 +169,7 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     await expect(host.terminate()).resolves.toBeUndefined();
   });
 
-  const probingHost = (onUnresponsive: () => void): PluginWorkerHost =>
+  const probingHost = (onUnresponsive: () => void, livenessTimeoutMs = 300): PluginWorkerHost =>
     new PluginWorkerHost(
       makeChannel(),
       undefined,
@@ -160,20 +181,30 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
       undefined,
       undefined,
       undefined,
-      300,
+      livenessTimeoutMs,
       onUnresponsive,
     );
+  // Far above any work these workers do: what a case below checks is that the real worker answers the probe a
+  // dispatch timeout sends, not how soon. The window and the results that restart it are covered with a fake channel
+  // in plugin-worker-host.spec.ts.
+  const UNBOUNDED_WINDOW_MS = 60_000;
+  // The port is FIFO: a health check sent after the timeout's ping is answered after the pong, and the pong settles
+  // the probe, so nothing can be reported for it however long the window.
+  const expectProbeAnswered = async (host: PluginWorkerHost): Promise<void> => {
+    await expect(host.healthCheck(5000)).resolves.toMatchObject({ healthy: true });
+    expect(host['probe']?.id).toBeUndefined();
+  };
 
   it('a slow async hook handler answers the liveness probe, so it is not reported', async () => {
     const onUnresponsive = jest.fn();
-    const host = probingHost(onUnresponsive);
+    const host = probingHost(onUnresponsive, UNBOUNDED_WINDOW_MS);
     try {
       await host.load(HOOK_HANG_FIXTURE);
       await host.runLifecycle('onEnable');
       await flushAsync();
 
       await host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 200 });
-      await new Promise(resolve => setTimeout(resolve, 900));
+      await expectProbeAnswered(host);
       expect(onUnresponsive).not.toHaveBeenCalled();
     } finally {
       await host.terminate();
@@ -182,19 +213,19 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
 
   it('a worker working through a burst of short synchronous handlers is not reported', async () => {
     const onUnresponsive = jest.fn();
-    const host = probingHost(onUnresponsive);
+    const host = probingHost(onUnresponsive, UNBOUNDED_WINDOW_MS);
     try {
       await host.load(BUSY_HOOK_FIXTURE);
       await host.runLifecycle('onEnable');
       await flushAsync();
 
-      // ~1 s of queued work against a 300 ms hook budget and a 300 ms probe: most dispatches time out
-      // and the ping waits behind the backlog, but results keep arriving the whole time.
+      // ~1 s of queued work against a 300 ms hook budget: most dispatches time out and the ping waits
+      // behind the backlog, while results keep arriving.
       const burst = Array.from({ length: 100 }, () =>
         host.dispatchHook({ event: 'message:received', data: {}, source: 'Engine', timeoutMs: 300 }),
       );
       await Promise.all(burst);
-      await expect(host.healthCheck(5000)).resolves.toMatchObject({ healthy: true });
+      await expectProbeAnswered(host);
       expect(onUnresponsive).not.toHaveBeenCalled();
     } finally {
       await host.terminate();
@@ -431,5 +462,347 @@ describe('plugin worker — real worker_threads round-trip (B1)', () => {
     if (empty.ok) expect(empty.results.hits).toEqual([]);
 
     await host.terminate();
+  });
+
+  it('keeps serving capability calls after webhook handlers awaiting one ran past the dispatch budget', async () => {
+    // net.fetch is an upstream that never answers but honours its AbortSignal; storage.get answers at once.
+    const host = new PluginWorkerHost(makeChannel(), (verb, _args, _ctx, signal) =>
+      verb === 'storage.get'
+        ? Promise.resolve('stored')
+        : new Promise((_resolve, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))),
+    );
+    const deliver = (route: string, deliveryId: string, timeoutMs: number) =>
+      host.dispatchWebhook({
+        instanceId: 'inst-1',
+        route,
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId,
+        sessionId: 's1',
+        timeoutMs,
+      });
+    try {
+      await host.load(WEBHOOK_SLOW_CAP_FIXTURE);
+      await host.runLifecycle('onEnable');
+
+      // Twice as many overrunning deliveries as the worker leaves unanswered at once, a few at a time.
+      const perRound = 16;
+      for (let round = 0; round < (SANDBOX_MAX_PENDING_CAPS * 2) / perRound; round++) {
+        const overrun = await Promise.all(
+          Array.from({ length: perRound }, (_unused, i) => deliver('slow', `slow-${round}-${i}`, 100)),
+        );
+        // Each fails as the dispatch timeout, whichever of its two timers ran first.
+        expect(overrun.filter(result => result.ok || result.status !== 504)).toEqual([]);
+      }
+
+      // Each overrun call was answered, so the worker still has room to post this one.
+      await expect(deliver('fast', 'fast-1', 5000)).resolves.toMatchObject({ ok: true, status: 200, body: 'stored' });
+    } finally {
+      await host.terminate();
+    }
+  });
+
+  it('detects an idle worker spinning in while(true) with zero hooks dispatched via periodic livenessIntervalMs', async () => {
+    let reported!: () => void;
+    const unresponsive = new Promise<void>(resolve => (reported = resolve));
+    const host = new PluginWorkerHost(
+      makeChannel(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      300,
+      () => reported(),
+      150,
+    );
+    try {
+      await host.load(IDLE_SPIN_FIXTURE);
+      await host.runLifecycle('onEnable');
+      // Dispatch zero hooks: the worker enters while(true) on its own timer and must be caught by
+      // the periodic idle liveness probe.
+      await unresponsive;
+    } finally {
+      await expect(host.terminate()).resolves.toBeUndefined();
+    }
+  });
+
+  it('suppresses message:sent echo loops for a sandboxed worker plugin calling ctx.messages.sendText', async () => {
+    const db = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Message],
+      synchronize: true,
+    }).initialize();
+    let host: PluginWorkerHost | undefined;
+    try {
+      const repo = db.getRepository(Message);
+      const hm = new HookManager();
+      const engines = new EngineRegistry();
+      const emitMessageSent = jest.fn();
+      const webhookDispatch = jest.fn().mockResolvedValue(undefined);
+      let nextSeq = 2;
+
+      const sendTextMessage = jest.fn((chatId: string, text: string) => {
+        const id = `SANDBOX-MSG-${nextSeq++}`;
+        const timestamp = Math.floor(Date.now() / 1000);
+        setImmediate(() => {
+          const echo: IncomingMessage = {
+            id,
+            chatId,
+            from: '620000@c.us',
+            to: chatId,
+            fromMe: true,
+            body: text,
+            type: 'text',
+            timestamp,
+            isGroup: false,
+            kind: 'individual',
+          };
+          projector.handleOwnSendEcho('s1', engine, echo);
+        });
+        return Promise.resolve({ id, timestamp });
+      });
+      const engine = {
+        sendTextMessage,
+        sendChatState: jest.fn().mockResolvedValue(undefined),
+      } as unknown as IWhatsAppEngine;
+      engines.set('s1', engine);
+
+      const sessionRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) } as unknown as Repository<Session>;
+      const projector = new MessageProjector(
+        repo,
+        sessionRepo,
+        engines,
+        { emitMessage: jest.fn(), emitMessageSent } as unknown as EventsGateway,
+        { dispatch: webhookDispatch } as unknown as WebhookService,
+        hm,
+        {} as StatusStoreService,
+        { resolveSenderPhone: jest.fn().mockResolvedValue(null) } as unknown as SessionLidResolver,
+      );
+
+      const config = new ConfigService({ features: { simulateTyping: false } });
+      const sender = new MessageSendService(
+        repo,
+        { findOne: jest.fn().mockResolvedValue({ id: 's1', phone: '620000' }) } as unknown as SessionService,
+        engines,
+        hm,
+        {} as TemplateService,
+        new SendPacingService(repo, sessionRepo),
+        config,
+      );
+
+      const dispatchedToWorker: string[] = [];
+      host = new PluginWorkerHost(
+        makeChannel(),
+        async (verb, args) => {
+          if (verb === 'messages.sendText') {
+            return sender.sendText(args[0] as string, {
+              chatId: args[1] as string,
+              text: args[2] as string,
+            });
+          }
+          throw new Error(`unexpected verb: ${verb}`);
+        },
+        event => {
+          hm.register('sent-echo', event as HookEvent, async hookCtx => {
+            dispatchedToWorker.push((hookCtx.data as IncomingMessage).id);
+            const result = await host!.dispatchHook({
+              event,
+              data: hookCtx.data,
+              sessionId: hookCtx.sessionId,
+              source: hookCtx.source,
+              inFlight: hm.currentInFlight(),
+              timeoutMs: 5000,
+            });
+            return { continue: result.continue, data: result.data };
+          });
+        },
+        undefined,
+        undefined,
+        (events, run) => hm.runInFlight(events as HookEvent[], run),
+      );
+
+      await host.load(SENT_ECHO_FIXTURE);
+      await host.runLifecycle('onEnable');
+      await flushAsync();
+
+      projector.handleOwnSendEcho('s1', engine, {
+        id: 'SANDBOX-MSG-1',
+        chatId: '628111@c.us',
+        from: '620000@c.us',
+        to: '628111@c.us',
+        fromMe: true,
+        body: 'initial',
+        type: 'text',
+        timestamp: 1_700_000_000,
+        isGroup: false,
+        kind: 'individual',
+      });
+
+      // Wait for async worker IPC + echo cycle to settle.
+      const deadline = Date.now() + 5000;
+      while (emitMessageSent.mock.calls.length < 2 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      await new Promise(resolve => setTimeout(resolve, 150));
+
+      expect(dispatchedToWorker).toEqual(['SANDBOX-MSG-1']);
+      expect(sendTextMessage).toHaveBeenCalledTimes(1);
+      expect(emitMessageSent).toHaveBeenCalledTimes(2);
+      expect(webhookDispatch).toHaveBeenCalledTimes(2);
+      const rows = await repo.find({ order: { waMessageId: 'ASC' } });
+      expect(rows.map(r => r.waMessageId)).toEqual(['SANDBOX-MSG-1', 'SANDBOX-MSG-2']);
+    } finally {
+      await host?.terminate();
+      await db.destroy();
+    }
+  });
+
+  it('suppresses early own-send echo arriving before engine.sendTextMessage resolves for a sandboxed worker', async () => {
+    const runAtRoot = AsyncLocalStorage.snapshot();
+    const db = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Message],
+      synchronize: true,
+    }).initialize();
+    let host: PluginWorkerHost | undefined;
+    try {
+      const repo = db.getRepository(Message);
+      const hm = new HookManager();
+      const engines = new EngineRegistry();
+      const emitMessageSent = jest.fn();
+      const webhookDispatch = jest.fn().mockResolvedValue(undefined);
+      let nextSeq = 2;
+
+      const sendTextMessage = jest.fn((chatId: string, text: string) => {
+        const id = `SANDBOX-EARLY-${nextSeq++}`;
+        const timestamp = Math.floor(Date.now() / 1000);
+        // Simulate whatsapp-web.js emitting message_create at 5ms in a root ALS context
+        // before sendTextMessage resolves { id, timestamp } at 40ms.
+        runAtRoot(() => {
+          setTimeout(() => {
+            projector.handleOwnSendEcho('s1', engine, {
+              id,
+              chatId,
+              from: '620000@c.us',
+              to: chatId,
+              fromMe: true,
+              body: text,
+              type: 'text',
+              timestamp,
+              isGroup: false,
+              kind: 'individual',
+            });
+          }, 5);
+        });
+        return new Promise<{ id: string; timestamp: number }>(resolve => {
+          setTimeout(() => resolve({ id, timestamp }), 40);
+        });
+      });
+      const engine = {
+        sendTextMessage,
+        sendChatState: jest.fn().mockResolvedValue(undefined),
+      } as unknown as IWhatsAppEngine;
+      engines.set('s1', engine);
+
+      const sessionRepo = { update: jest.fn().mockResolvedValue({ affected: 1 }) } as unknown as Repository<Session>;
+      const projector = new MessageProjector(
+        repo,
+        sessionRepo,
+        engines,
+        { emitMessage: jest.fn(), emitMessageSent } as unknown as EventsGateway,
+        { dispatch: webhookDispatch } as unknown as WebhookService,
+        hm,
+        {} as StatusStoreService,
+        { resolveSenderPhone: jest.fn().mockResolvedValue(null) } as unknown as SessionLidResolver,
+      );
+
+      const config = new ConfigService({ features: { simulateTyping: false } });
+      const sender = new MessageSendService(
+        repo,
+        { findOne: jest.fn().mockResolvedValue({ id: 's1', phone: '620000' }) } as unknown as SessionService,
+        engines,
+        hm,
+        {} as TemplateService,
+        new SendPacingService(repo, sessionRepo),
+        config,
+      );
+
+      const dispatchedToWorker: string[] = [];
+      host = new PluginWorkerHost(
+        makeChannel(),
+        async (verb, args) => {
+          if (verb === 'messages.sendText') {
+            return sender.sendText(args[0] as string, {
+              chatId: args[1] as string,
+              text: args[2] as string,
+            });
+          }
+          throw new Error(`unexpected verb: ${verb}`);
+        },
+        event => {
+          hm.register('sent-echo', event as HookEvent, async hookCtx => {
+            dispatchedToWorker.push((hookCtx.data as IncomingMessage).id);
+            if (dispatchedToWorker.length > 3) {
+              return { continue: true, data: hookCtx.data };
+            }
+            const result = await host!.dispatchHook({
+              event,
+              data: hookCtx.data,
+              sessionId: hookCtx.sessionId,
+              source: hookCtx.source,
+              inFlight: hm.currentInFlight(),
+              timeoutMs: 5000,
+            });
+            return { continue: result.continue, data: result.data };
+          });
+        },
+        undefined,
+        undefined,
+        (events, run) => hm.runInFlight(events as HookEvent[], run),
+      );
+
+      await host.load(SENT_ECHO_FIXTURE);
+      await host.runLifecycle('onEnable');
+      await flushAsync();
+
+      projector.handleOwnSendEcho('s1', engine, {
+        id: 'SANDBOX-EARLY-1',
+        chatId: '628111@c.us',
+        from: '620000@c.us',
+        to: '628111@c.us',
+        fromMe: true,
+        body: 'initial',
+        type: 'text',
+        timestamp: 1_700_000_000,
+        isGroup: false,
+        kind: 'individual',
+      });
+
+      const deadline = Date.now() + 5000;
+      while (emitMessageSent.mock.calls.length < 2 && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      await new Promise(resolve => setTimeout(resolve, 200));
+
+      expect(dispatchedToWorker).toEqual(['SANDBOX-EARLY-1']);
+      expect(sendTextMessage).toHaveBeenCalledTimes(1);
+      expect(emitMessageSent).toHaveBeenCalledTimes(2);
+      expect(webhookDispatch).toHaveBeenCalledTimes(2);
+      expect(hm.consumeEchoOrigin('s1', 'SANDBOX-EARLY-2')).toBe(false);
+    } finally {
+      await host?.terminate();
+      await db.destroy();
+    }
   });
 });

@@ -56,6 +56,18 @@ jobs:
               ;;
           esac
 
+      # A tag can be pushed on any commit, and a published version can never be withdrawn or used
+      # again, so only a commit main already holds is released, as release.yml does for the app. The
+      # checkout is the tag alone, one commit deep, so main's history is fetched down to the tagged commit.
+      - name: Verify the tagged commit is on main
+        run: |
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Tag '$GITHUB_REF_NAME' points at $(git rev-parse HEAD), which main does not hold. Merge it to main and tag the merged commit."
+            exit 1
+          fi
+          echo "$(git rev-parse HEAD) is on main"
+
       - name: Guard — tag version matches package.json version
         env:
           REF_NAME: ${{ github.ref_name }}
@@ -75,10 +87,13 @@ jobs:
           cache: 'npm'
           cache-dependency-path: sdk/javascript/package-lock.json
 
-      # The audit ci.yml runs over this tree, so a tag cannot publish what main would refuse. `npm audit`
+      # The audit ci.yml runs over this tree, with the same allowlist, so a tag can neither publish what
+      # main would refuse nor fail on an advisory main has excused by id. `npm audit`, which the gate runs,
       # reads the lockfile alone, so it runs before the install executes any of the toolchain. It has no
       # skip path: an npm audit outage fails the publish, and a re-run clears it.
-      - run: npm audit --audit-level=high
+      - env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: node ../../scripts/check-audit.mjs
 
       # --engine-strict: the tests below must not run on a Node the locked toolchain does not support.
       - run: npm ci --engine-strict
@@ -125,7 +140,7 @@ jobs:
         # the Dockerfile uses: this npm runs while the job can mint a publish credential, so it must
         # not float to whatever version is current when the tag is pushed.
         run: |
-          npm install -g npm@12.2.1
+          npm install -g --ignore-scripts --no-audit --fund=false npm@12.2.1
           npm_bundle_dir="$(npm root --global)/npm/node_modules"
           node -e "if (require(process.argv[1]).version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" "$npm_bundle_dir/undici/package.json"
           npm_http_patch_dir=$(mktemp -d)

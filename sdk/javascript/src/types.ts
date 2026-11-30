@@ -16,6 +16,56 @@
 /** A WhatsApp JID, e.g. `628123456789@c.us` (user) or `120363…@g.us` (group). */
 export type Jid = string;
 
+/** A surface that may be removed from an API key's role-derived access. */
+export type ApiKeyCapability =
+  | 'apikeys:manage'
+  | 'audit:read'
+  | 'automation:read'
+  | 'automation:write'
+  | 'calls:manage'
+  | 'catalog:read'
+  | 'catalog:send'
+  | 'channels:read'
+  | 'channels:write'
+  | 'chats:manage'
+  | 'chats:read'
+  | 'contacts:read'
+  | 'contacts:write'
+  | 'events:read'
+  | 'groups:invite'
+  | 'groups:manage'
+  | 'groups:read'
+  | 'infra:read'
+  | 'infra:write'
+  | 'integrations:manage'
+  | 'labels:read'
+  | 'labels:write'
+  | 'media:convert'
+  | 'messages:delete'
+  | 'messages:edit'
+  | 'messages:moderate'
+  | 'messages:read'
+  | 'messages:send'
+  | 'plugins:read'
+  | 'plugins:write'
+  | 'profile:write'
+  | 'search:read'
+  | 'sessions:config'
+  | 'sessions:create'
+  | 'sessions:lifecycle'
+  | 'sessions:pair'
+  | 'sessions:proxy'
+  | 'sessions:read'
+  | 'settings:read'
+  | 'stats:read'
+  | 'status:delete'
+  | 'status:read'
+  | 'status:send'
+  | 'templates:read'
+  | 'templates:write'
+  | 'webhooks:read'
+  | 'webhooks:write';
+
 /** Chat/message kind discriminator. */
 export type ChatKind = 'individual' | 'group' | 'channel' | 'status' | 'broadcast' | 'unknown';
 
@@ -244,7 +294,8 @@ export interface SessionStatsOverview {
   ready: number;
   disconnected: number;
   byStatus: Record<string, number>;
-  memoryUsage: { heapUsed: number; heapTotal: number; rss: number };
+  /** Process memory snapshot; only returned for unscoped ADMIN keys. */
+  memoryUsage?: { heapUsed: number; heapTotal: number; rss: number };
 }
 
 // ── Message ───────────────────────────────────────────────────────
@@ -1073,10 +1124,13 @@ export interface CreateWebhookRequest {
 }
 
 /**
- * Every field is a partial update. `secret: ''` and `headers: {}` are the documented "clear it"
+ * Every field is a partial update. `secret: ''` (or `null`) and `headers: {}` are the documented "clear it"
  * values; any other secret is still held to the 16-character minimum.
  */
-export type UpdateWebhookRequest = Partial<CreateWebhookRequest> & { active?: boolean };
+export type UpdateWebhookRequest = Omit<Partial<CreateWebhookRequest>, 'secret'> & {
+  secret?: string | null;
+  active?: boolean;
+};
 
 export interface WebhookResponse {
   id: string;
@@ -1160,7 +1214,16 @@ export interface WebhookRedriveResult {
 
 export interface ChatSummary {
   id: Jid;
+  /**
+   * `''` for a Baileys chat held under a privacy id (`@lid`) that has no name of its own: title it by `phone`,
+   * when present.
+   */
   name: string;
+  /**
+   * Baileys only; whatsapp-web.js sends none. Phone digits of a 1:1 chat WhatsApp holds under a privacy id
+   * (`@lid`), when the session can map it. Absent for a phone-keyed chat and when the mapping is unknown.
+   */
+  phone?: string;
   isGroup: boolean;
   unreadCount: number;
   /** Preview text of the last message (the server returns a plain string, not an object). */
@@ -1191,7 +1254,7 @@ export type CallLinkType = 'audio' | 'video';
 /** Body for {@link CallsResource.createLink}. */
 export interface CreateCallLinkRequest {
   type: CallLinkType;
-  /** Absolute epoch MILLISECONDS the call is scheduled to start at. */
+  /** Absolute epoch MILLISECONDS the call is scheduled to start at, a whole number: a fraction answers `400`. */
   startTime: number;
 }
 
@@ -1370,6 +1433,7 @@ export interface AuthValidateResponse {
   role?: 'admin' | 'operator' | 'viewer';
   engineType?: string;
   scoped?: boolean;
+  deniedPermissions?: ApiKeyCapability[];
 }
 
 // ── Template ──────────────────────────────────────────────────────

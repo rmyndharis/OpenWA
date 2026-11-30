@@ -1,4 +1,5 @@
 import { Module, DynamicModule, Type } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import { ServeStaticModule, ServeStaticModuleOptions } from '@nestjs/serve-static';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
@@ -11,6 +12,7 @@ import configuration from './config/configuration';
 import { validateEnv } from './config/env.validation';
 import { createBootDataSource } from './database/pg-boot-migrations';
 import { createMainDataSource, mainConnectionOptions, SQLITE_BUSY_TIMEOUT_MS } from './database/main-connection';
+import { createSqlitePrepareDatabase, resolveSqliteJournalMode } from './database/sqlite-pragmas';
 import { SessionModule } from './modules/session/session.module';
 import { MessageModule } from './modules/message/message.module';
 import { TemplateModule } from './modules/template/template.module';
@@ -47,6 +49,7 @@ import { AgentToolsModule } from './core/agent-tools/agent-tools.module';
 import { IntegrationModule } from './modules/integration/integration.module';
 import { SearchModule } from './modules/search/search.module';
 import { SqlitePermissionsBoot } from './database/sqlite-file-permissions';
+import { DatabaseUnavailableFilter } from './common/filters/database-unavailable.filter';
 
 // Only import QueueModule if explicitly enabled to avoid Redis connection errors
 const queueModules: Array<Type | DynamicModule> = [];
@@ -223,12 +226,15 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
         // DATABASE_SYNCHRONIZE=true for zero-config synchronize instead. Computed once: the resolved
         // value is always a boolean, so a get(..., true) fallback would never fire (and would be a trap).
         const synchronize = configService.get<boolean>('dataDatabase.synchronize', false);
+        const database = configService.get<string>('dataDatabase.database', './data/openwa.sqlite');
+        const journalMode = resolveSqliteJournalMode(configService.get<string>('dataDatabase.journalMode'));
         return {
           ...baseConfig,
           name: 'data',
           type: 'better-sqlite3' as const,
-          database: configService.get<string>('dataDatabase.database', './data/openwa.sqlite'),
+          database,
           timeout: SQLITE_BUSY_TIMEOUT_MS,
+          prepareDatabase: createSqlitePrepareDatabase(database, journalMode),
           synchronize,
           migrationsRun: !synchronize,
         };
@@ -316,6 +322,7 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
   // Runs after every DataSource has initialized (they initialize eagerly in their provider
   // factories, and onApplicationBootstrap fires after every onModuleInit), tightening the SQLite
   // files that better-sqlite3 created with umask permissions back to owner-only.
-  providers: [SqlitePermissionsBoot],
+  // The filter answers every route's database failures, so a suite booting this module answers as production does.
+  providers: [SqlitePermissionsBoot, { provide: APP_FILTER, useClass: DatabaseUnavailableFilter }],
 })
 export class AppModule {}

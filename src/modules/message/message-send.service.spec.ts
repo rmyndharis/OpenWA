@@ -4,10 +4,17 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, FindOperator, In, Repository } from 'typeorm';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import type { LidMapping } from '../../engine/identity/lid-mapping.entity';
-import { BadRequestException, ExecutionContext, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ExecutionContext,
+  NotFoundException,
+  PayloadTooLargeException,
+} from '@nestjs/common';
 import { from, lastValueFrom } from 'rxjs';
 import { MessageSendService } from './message-send.service';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { Session, SessionStatus } from '../session/entities/session.entity';
 import { SessionService } from '../session/session.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -22,7 +29,13 @@ import type { MessageProjector } from '../session/message-projector.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { SendIdempotencyKey } from './entities/send-idempotency-key.entity';
 import { SendIdempotencyService } from './idempotency/send-idempotency.service';
-import { SendIdempotencyInterceptor } from './idempotency/send-idempotency.interceptor';
+import { SendIdempotencyInterceptor, sendFailureProvesNothingSent } from './idempotency/send-idempotency.interceptor';
+import { runClaimedSend } from './idempotency/run-idempotent-send';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { BaileysMessaging, type BaileysMessagingHost } from '../../engine/adapters/baileys-messaging';
+import { WhatsAppWebJsAdapter } from '../../engine/adapters/whatsapp-web-js.adapter';
+import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
+import { createLogger } from '../../common/services/logger.service';
 import * as sessionWriteScope from '../../common/utils/session-write-scope';
 import type { SendTextMessageDto } from './dto';
 
@@ -785,15 +798,22 @@ describe('MessageSendService', () => {
       (repository.update as jest.Mock).mockRejectedValueOnce(
         Object.assign(new Error('UNIQUE constraint failed'), { code: 'SQLITE_CONSTRAINT_UNIQUE' }),
       );
-      (repository.findOne as jest.Mock).mockResolvedValueOnce(echoRow);
+      (repository.findOne as jest.Mock).mockResolvedValueOnce(echoRow).mockResolvedValueOnce(echoRow);
 
       await service.sendText('sess-1', { chatId: '628123456789@c.us', text: 'hi' });
 
-      // Timestamp merged onto the echo row; the redundant PENDING row dropped. `status` is NOT
-      // written: the echo row is already SENT and an ack may have advanced it further.
-      const [, mergePatch] = (repository.update as jest.Mock).mock.calls[1] as [unknown, object];
-      expect(mergePatch).not.toHaveProperty('status');
-      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1' });
+      // The send's row is kept as the echo row's twin first, then the timestamp goes onto the echo row and the twin is
+      // dropped. `status` is NOT written there: the echo row is already SENT and an ack may have advanced it further.
+      const update = repository.update as jest.Mock<unknown, [Record<string, unknown>, object]>;
+      expect(update.mock.calls[1]).toEqual([
+        { id: 'msg-uuid-1', status: MessageStatus.PENDING },
+        expect.objectContaining({ status: MessageStatus.SENT, echoOf: 'wa-msg-1' }),
+      ]);
+      expect(update.mock.calls[2]).toEqual([
+        { sessionId: 'sess-1', waMessageId: 'wa-msg-1' },
+        { timestamp: 1706868000 },
+      ]);
+      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1', echoOf: 'wa-msg-1' });
       const persisted = (hookManager.execute as jest.Mock).mock.calls.filter(
         ([ev]: unknown[]) => ev === 'message:persisted',
       ) as unknown[][];
@@ -1108,19 +1128,19 @@ describe('MessageSendService', () => {
       expect(mockEngine.sendImageMessage).not.toHaveBeenCalled();
     });
 
-    it('threads a plugin-modified media input through to the engine', async () => {
+    it('threads plugin-modified media content through to the engine while keeping chatId pinned', async () => {
       (hookManager.execute as jest.Mock).mockResolvedValueOnce({
         continue: true,
         data: {
           sessionId: 'sess-1',
           type: 'image',
-          input: { chatId: '999@c.us', url: 'https://e.com/mod.jpg', caption: 'edited' },
+          input: { chatId: '999@c.us', url: 'https://e.com/mod.jpg', caption: 'edited', quotedMessageId: 'injected' },
         },
       });
       await service.sendImage('sess-1', { chatId: '628@c.us', url: 'https://e.com/i.jpg', caption: 'orig' });
       expect(mockEngine.sendImageMessage).toHaveBeenCalledWith(
-        '999@c.us',
-        expect.objectContaining({ data: 'https://e.com/mod.jpg', caption: 'edited' }),
+        '628@c.us',
+        expect.objectContaining({ data: 'https://e.com/mod.jpg', caption: 'edited', quotedMessageId: undefined }),
       );
     });
 
@@ -1892,6 +1912,137 @@ describe('MessageSendService', () => {
         expect.anything(),
       );
     });
+
+    it('releases Idempotency-Key on Baileys not-ready 409, unknown/non-clickable 400, and wwebjs 501 clickButton refusals', async () => {
+      const makeBaileysHost = (opts: { ready?: boolean; stored?: unknown } = {}): BaileysMessagingHost => {
+        const sock = { sendMessage: jest.fn() };
+        return {
+          ensureReady: () => {
+            if (opts.ready === false) throw new EngineNotReadyError();
+          },
+          sessionProxyUrl: () => undefined,
+          getSocket: () => sock as never,
+          getSocketOrNull: () => sock as never,
+          logger: createLogger('click-button-idempotency-test'),
+          toNeutralJid: (j: string) => j.replace('@s.whatsapp.net', '@c.us'),
+          toEngineJid: (j: string) => j.replace('@c.us', '@s.whatsapp.net'),
+          normalizedSelfJid: () => '628177@s.whatsapp.net',
+          getEphemeralExpiration: () => undefined,
+          toUnixSeconds: (ts: number) => ts,
+          loadLib: () =>
+            Promise.resolve({
+              normalizeMessageContent: (c: unknown) => c,
+              getContentType: (c: Record<string, unknown> | undefined) =>
+                Object.keys(c ?? {}).find(k => k === 'conversation' || k.includes('Message')),
+            } as never),
+          getStoredMessage: jest.fn().mockResolvedValue(opts.stored),
+          wasDeletedForEveryone: () => false,
+          pendingEditOf: () => undefined,
+          markDeletedForEveryone: () => undefined,
+          putStoredMessage: jest.fn(),
+          recordMessage: () => undefined,
+          rememberOwnSend: () => undefined,
+          recordLidMapping: () => undefined,
+          getOnMessageCreate: () => undefined,
+          mapMessage: () => Promise.resolve({} as never),
+        } as unknown as BaileysMessagingHost;
+      };
+
+      const buttonsPrompt = {
+        key: { id: 'PROMPT-1', remoteJid: 'test@s.whatsapp.net', fromMe: false },
+        message: {
+          buttonsMessage: {
+            contentText: 'Choose one',
+            buttons: [{ buttonId: 'yes', buttonText: { displayText: 'Yes' } }],
+          },
+        },
+      };
+      const plainTextPrompt = {
+        key: { id: 'PROMPT-PLAIN', remoteJid: 'test@s.whatsapp.net', fromMe: false },
+        message: { conversation: 'Not a button prompt' },
+      };
+
+      const cases: Array<{
+        label: string;
+        runEngine: () => Promise<unknown>;
+        expectedError: new (...args: never[]) => Error;
+      }> = [
+        {
+          label: 'Baileys not-ready 409',
+          runEngine: () =>
+            new BaileysMessaging(makeBaileysHost({ ready: false })).clickButton('test@c.us', 'PROMPT-1', 'yes'),
+          expectedError: EngineNotReadyError,
+        },
+        {
+          label: 'Baileys unknown buttonId 400',
+          runEngine: () =>
+            new BaileysMessaging(makeBaileysHost({ stored: buttonsPrompt })).clickButton(
+              'test@c.us',
+              'PROMPT-1',
+              'unknown-btn',
+            ),
+          expectedError: BadRequestException,
+        },
+        {
+          label: 'Baileys non-clickable prompt 400',
+          runEngine: () =>
+            new BaileysMessaging(makeBaileysHost({ stored: plainTextPrompt })).clickButton(
+              'test@c.us',
+              'PROMPT-PLAIN',
+              'yes',
+            ),
+          expectedError: BadRequestException,
+        },
+        {
+          label: 'whatsapp-web.js unsupported 501',
+          runEngine: () => WhatsAppWebJsAdapter.prototype.clickButton.call({}),
+          expectedError: EngineNotSupportedError,
+        },
+      ];
+
+      for (const tc of cases) {
+        const claim = jest.fn().mockResolvedValue({ kind: 'claimed', id: `claim-${tc.label}` });
+        const complete = jest.fn().mockResolvedValue(undefined);
+        const release = jest.fn().mockResolvedValue(undefined);
+        const markFailed = jest.fn().mockResolvedValue(undefined);
+        const handOver = jest.fn().mockResolvedValue(undefined);
+        const store = { claim, complete, release, markFailed, handOver } as unknown as SendIdempotencyService;
+        const interceptor = new SendIdempotencyInterceptor(store);
+
+        mockEngine.clickButton.mockImplementationOnce(() => tc.runEngine());
+
+        const ctx = {
+          getType: () => 'http',
+          getHandler: () => ({ name: 'clickButton' }),
+          switchToHttp: () => ({
+            getRequest: () => ({
+              headers: { 'idempotency-key': `key-${tc.label.replace(/\s+/g, '-')}` },
+              params: { sessionId: 'sess-1' },
+              body: { chatId: 'test@c.us', messageId: 'PROMPT-1', buttonId: 'yes' },
+            }),
+            getResponse: () => ({ setHeader: jest.fn() }),
+          }),
+        } as unknown as ExecutionContext;
+
+        let caught: unknown;
+        try {
+          const obs = await interceptor.intercept(ctx, {
+            handle: () =>
+              from(service.clickButton('sess-1', { chatId: 'test@c.us', messageId: 'PROMPT-1', buttonId: 'yes' })),
+          });
+          await lastValueFrom(obs);
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(tc.expectedError);
+        expect(sendFailureProvesNothingSent(caught)).toBe(true);
+        expect(release).toHaveBeenCalledWith(`claim-${tc.label}`);
+        expect(markFailed).not.toHaveBeenCalled();
+        // The claim was handed over before the engine refused: the proof comes from the engine, not the hand-over.
+        expect(handOver).toHaveBeenCalledWith(`claim-${tc.label}`);
+      }
+    });
   });
 
   describe('forward', () => {
@@ -2284,12 +2435,12 @@ describe('MessageSendService', () => {
   });
 
   describe('persistSentState vs the own-send echo (dedup race)', () => {
-    it('retains the sent media row when merging onto the echo fails', async () => {
-      (repository.update as jest.Mock).mockRejectedValueOnce(
-        new Error('UNIQUE constraint failed: messages.sessionId, messages.waMessageId'),
-      );
+    it("keeps the sent media row as the echo row's twin when merging onto the echo fails", async () => {
+      (repository.update as jest.Mock)
+        .mockRejectedValueOnce(new Error('UNIQUE constraint failed: messages.sessionId, messages.waMessageId'))
+        .mockResolvedValueOnce({ affected: 1 }) // the row kept as the twin
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY')); // the metadata merge onto the echo row
       (repository.findOne as jest.Mock).mockResolvedValue({ id: 'echo-row', metadata: {} });
-      (repository.update as jest.Mock).mockRejectedValueOnce(new Error('SQLITE_BUSY'));
 
       const result = await service.sendImage('sess-1', { chatId: '621@c.us', base64: 'QUJD', mimetype: 'image/png' });
 
@@ -2298,16 +2449,17 @@ describe('MessageSendService', () => {
       expect(repository.delete).not.toHaveBeenCalled();
       expect(repository.update).toHaveBeenCalledWith(
         { id: 'msg-uuid-1', status: MessageStatus.PENDING },
-        { status: MessageStatus.SENT, timestamp: 1706868000 },
+        { status: MessageStatus.SENT, timestamp: 1706868000, echoOf: 'wa-msg-1' },
       );
     });
 
     // The pending reaper failed the row while the upload ran, which dropped its payload: the retained row is the one
     // that is FAILED, and it has to get the payload back from the copy this send still holds.
-    it('retains a row the pending reaper failed first, payload included, when merging onto the echo fails', async () => {
+    it('keeps a row the pending reaper failed first as the twin, payload included, when merging onto the echo fails', async () => {
       (repository.update as jest.Mock)
         .mockResolvedValueOnce({ affected: 0 }) // the SENT write guarded on PENDING: the row is FAILED now
         .mockRejectedValueOnce(new Error('UNIQUE constraint failed: messages.sessionId, messages.waMessageId')) // the rewrite meets the echo's id
+        .mockResolvedValueOnce({ affected: 1 }) // the FAILED row kept as the twin
         .mockRejectedValueOnce(new Error('SQLITE_BUSY')); // the metadata merge onto the echo row
       (repository.findOne as jest.Mock).mockResolvedValue({ id: 'echo-row', metadata: {} });
 
@@ -2316,21 +2468,21 @@ describe('MessageSendService', () => {
       expect(result.messageId).toBe('wa-msg-1');
       expect(repository.delete).not.toHaveBeenCalled();
       const update = repository.update as jest.Mock<unknown, [unknown, Record<string, unknown>]>;
-      const [where, patch] = update.mock.calls.at(-1) ?? [];
+      const [where, patch] = update.mock.calls[2] ?? [];
       expect(where).toEqual({ id: 'msg-uuid-1', status: MessageStatus.FAILED });
-      expect(patch).toMatchObject({ status: MessageStatus.SENT, timestamp: 1706868000 });
+      expect(patch).toMatchObject({ status: MessageStatus.SENT, timestamp: 1706868000, echoOf: 'wa-msg-1' });
       expect(patch).toMatchObject({ metadata: { media: { data: 'QUJD' } } });
       expect(patch).not.toHaveProperty('waMessageId');
     });
 
-    // The reaper can also fail the row after this send's first write found it PENDING and met the echo's id, while the
-    // merge onto the echo row is being tried. The write guarded on PENDING then matches nothing and the row is recovered
-    // the same way.
-    it('retains a row the pending reaper failed while the merge onto the echo was tried, payload included', async () => {
+    // The reaper can also fail the row after this send's first write found it PENDING and met the echo's id, before it
+    // is kept as the twin. The write guarded on PENDING then matches nothing and the row is recovered the same way.
+    it('keeps a row the pending reaper failed after the SENT write met the echo id as the twin, payload included', async () => {
       (repository.update as jest.Mock)
         .mockRejectedValueOnce(new Error('UNIQUE constraint failed: messages.sessionId, messages.waMessageId'))
-        .mockRejectedValueOnce(new Error('SQLITE_BUSY')) // the metadata merge onto the echo row
-        .mockResolvedValueOnce({ affected: 0 }); // the write guarded on PENDING: the row is FAILED by now
+        .mockResolvedValueOnce({ affected: 0 }) // the twin write guarded on PENDING: the row is FAILED by now
+        .mockResolvedValueOnce({ affected: 1 }) // the FAILED row kept as the twin
+        .mockRejectedValueOnce(new Error('SQLITE_BUSY')); // the metadata merge onto the echo row
       (repository.findOne as jest.Mock).mockResolvedValue({ id: 'echo-row', metadata: {} });
 
       const result = await service.sendImage('sess-1', { chatId: '621@c.us', base64: 'QUJD', mimetype: 'image/png' });
@@ -2338,12 +2490,12 @@ describe('MessageSendService', () => {
       expect(result.messageId).toBe('wa-msg-1');
       expect(repository.delete).not.toHaveBeenCalled();
       const update = repository.update as jest.Mock<unknown, [unknown, Record<string, unknown>]>;
-      const [pendingWhere, pendingPatch] = update.mock.calls.at(-2) ?? [];
+      const [pendingWhere, pendingPatch] = update.mock.calls[1] ?? [];
       expect(pendingWhere).toEqual({ id: 'msg-uuid-1', status: MessageStatus.PENDING });
-      expect(pendingPatch).toEqual({ status: MessageStatus.SENT, timestamp: 1706868000 });
-      const [where, patch] = update.mock.calls.at(-1) ?? [];
+      expect(pendingPatch).toEqual({ status: MessageStatus.SENT, timestamp: 1706868000, echoOf: 'wa-msg-1' });
+      const [where, patch] = update.mock.calls[2] ?? [];
       expect(where).toEqual({ id: 'msg-uuid-1', status: MessageStatus.FAILED });
-      expect(patch).toMatchObject({ status: MessageStatus.SENT, timestamp: 1706868000 });
+      expect(patch).toMatchObject({ status: MessageStatus.SENT, timestamp: 1706868000, echoOf: 'wa-msg-1' });
       expect(patch).toMatchObject({ metadata: { media: { data: 'QUJD' } } });
       expect(patch).not.toHaveProperty('waMessageId');
     });
@@ -2356,6 +2508,7 @@ describe('MessageSendService', () => {
       (repository.update as jest.Mock).mockRejectedValueOnce(
         new Error('UNIQUE constraint failed: messages.sessionId, messages.waMessageId'),
       );
+      (repository.findOne as jest.Mock).mockResolvedValue({ id: 'echo-row', metadata: {} });
 
       const result = await service.sendText('sess-1', { chatId: '621@c.us', text: 'hi' });
 
@@ -2372,9 +2525,9 @@ describe('MessageSendService', () => {
        * when a `delivered` ack won the race, writing SENT here dragged the row back and the
        * dashboard showed one tick for a message the recipient already had.
        */
-      const [, sentPatch] = (repository.update as jest.Mock).mock.calls[1] as [unknown, object];
+      const [, sentPatch] = (repository.update as jest.Mock).mock.calls[2] as [unknown, object];
       expect(sentPatch).not.toHaveProperty('status');
-      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1' });
+      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1', echoOf: 'wa-msg-1' });
     });
 
     it('merges the media payload onto the echo row for a media send (no data loss after reload)', async () => {
@@ -2386,9 +2539,9 @@ describe('MessageSendService', () => {
       await service.sendImage('sess-1', { chatId: '621@c.us', base64: 'QUJD', mimetype: 'image/png' });
 
       // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const patch = (repository.update as jest.Mock).mock.calls[1]?.[1] as Record<string, unknown> | undefined;
+      const patch = (repository.update as jest.Mock).mock.calls[2]?.[1] as Record<string, unknown> | undefined;
       expect((patch?.metadata as { media?: { data?: string } } | undefined)?.media?.data).toBe('QUJD');
-      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1' });
+      expect(repository.delete).toHaveBeenCalledWith({ id: 'msg-uuid-1', echoOf: 'wa-msg-1' });
     });
 
     it('keeps the echo row’s downloaded bytes rather than merging a URL pointer over them', async () => {
@@ -2398,9 +2551,9 @@ describe('MessageSendService', () => {
 
       await service.sendImage('sess-1', { chatId: '621@c.us', url: 'https://example.com/cat.png' });
 
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
-      const patch = (repository.update as jest.Mock).mock.calls[1]?.[1] as Record<string, unknown> | undefined;
-      expect(patch).not.toHaveProperty('metadata');
+      const patches = (repository.update as jest.Mock).mock.calls.map(([, patch]: unknown[]) => patch);
+      expect(patches.length).toBeGreaterThan(2);
+      for (const patch of patches) expect(patch).not.toHaveProperty('metadata');
     });
 
     it('does NOT delete anything on a transient (non-unique) persist error', async () => {
@@ -2611,5 +2764,162 @@ describe('MessageSendService', () => {
 
       expect(archive.archive).not.toHaveBeenCalled();
     });
+
+    it('never archives a FAILED row', async () => {
+      const archive = { archive: jest.fn() };
+      const svc = withFlag(true, archive);
+
+      await svc.saveOutgoingMessage('sess-1', {
+        waMessageId: 'wa-failed',
+        chatId: '621@c.us',
+        type: 'image',
+        status: MessageStatus.FAILED,
+        metadata: { media: { mimetype: 'image/png' } },
+      });
+
+      expect(archive.archive).not.toHaveBeenCalled();
+    });
+
+    it.each([MessageStatus.DELIVERED, MessageStatus.READ])(
+      'archives an outbound row whose merged echo status already reached %s',
+      async status => {
+        const archive = { archive: jest.fn().mockResolvedValue('chat-media/k') };
+        const svc = withFlag(true, archive);
+
+        await svc.saveOutgoingMessage('sess-1', {
+          waMessageId: `wa-${status}`,
+          chatId: '621@c.us',
+          type: 'image',
+          status,
+          metadata: { media: { mimetype: 'image/png', data: 'QUJD' } },
+        });
+
+        expect(archive.archive).toHaveBeenCalledWith(expect.objectContaining({ waMessageId: `wa-${status}`, status }));
+      },
+    );
+  });
+
+  describe('a keyed send whose claim refused the hand-over', () => {
+    const claimRefusing = (refusal: Error) =>
+      ({
+        handOver: jest.fn().mockRejectedValue(refusal),
+        release: jest.fn().mockResolvedValue(undefined),
+        markFailed: jest.fn().mockResolvedValue(undefined),
+        complete: jest.fn().mockResolvedValue(undefined),
+      }) as unknown as SendIdempotencyService;
+
+    // The claim can be taken over while pacing holds the send: the hand-over refuses it before the engine.
+    it('fails its row at once, and tells no plugin of a send failure it never had', async () => {
+      const refusal = new ConflictException('taken over');
+
+      await expect(
+        runClaimedSend(claimRefusing(refusal), 'row-1', () =>
+          service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi' }),
+        ),
+      ).rejects.toBe(refusal);
+
+      expect(mockEngine.sendTextMessage).not.toHaveBeenCalled();
+      expect(repository.update).toHaveBeenCalledWith(
+        { id: 'msg-uuid-1', sessionId: 'sess-1' },
+        expect.objectContaining({ status: MessageStatus.FAILED }),
+      );
+      expect(hookManager.execute).not.toHaveBeenCalledWith('message:failed', expect.anything(), expect.anything());
+    });
+
+    it('leaves its row to the pending reaper when the database refuses that write as well', async () => {
+      const refusal = new Error('Connection terminated unexpectedly');
+      (repository.update as jest.Mock).mockRejectedValue(new Error('Connection terminated unexpectedly'));
+
+      await expect(
+        runClaimedSend(claimRefusing(refusal), 'row-1', () =>
+          service.sendText('sess-1', { chatId: 'test@c.us', text: 'hi' }),
+        ),
+      ).rejects.toBe(refusal);
+
+      expect(mockEngine.sendTextMessage).not.toHaveBeenCalled();
+    });
+  });
+
+  it('marks a template lookup the database refused as raised before anything was sent', async () => {
+    const refused = new Error('Connection terminated unexpectedly');
+    (templateService.resolve as jest.Mock).mockRejectedValue(refused);
+
+    await expect(service.sendTemplate('sess-1', { chatId: 'test@c.us', templateName: 'greet' })).rejects.toBe(refused);
+
+    expect(provesNothingSent(refused)).toBe(true);
+    expect(mockEngine.sendTextMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('MessageSendService fallback media save beside concurrent writes on SQLite', () => {
+  it('does not wrap the line-1007 id-less fallback save in an implicit SQLite transaction that rolls back sibling writes', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Session, Message],
+      synchronize: true,
+    }).initialize();
+    try {
+      await ds.getRepository(Session).save({ id: 'sess-1', name: 'sess-1', status: SessionStatus.READY, config: {} });
+      await ds.getRepository(Session).save({ id: 'sessB', name: 'sessB', status: SessionStatus.READY, config: {} });
+      const repo = ds.getRepository(Message);
+      // Pre-seed echo row so saveOutgoingMessage hits UNIQUE(sessionId, waMessageId).
+      await repo.save({
+        sessionId: 'sess-1',
+        waMessageId: 'wa-dup-1',
+        chatId: '621@c.us',
+        from: 'me@c.us',
+        to: '621@c.us',
+        body: '',
+        type: 'image',
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+      });
+
+      const svc = new MessageSendService(
+        repo,
+        { findOne: jest.fn().mockResolvedValue({ phone: '621' }) } as never,
+        new EngineRegistry(),
+        { execute: jest.fn((_e: unknown, d: unknown) => Promise.resolve({ continue: true, data: d })) } as never,
+        {} as never,
+        inertPacing(),
+        { get: (_k: string, d?: unknown) => d } as never,
+      );
+
+      // Force mergeSentMetadata path to throw so line 1006-1008 fallback save executes.
+      jest.spyOn(repo, 'findOne').mockRejectedValueOnce(new Error('echo read busy'));
+
+      let triggerSibling = false;
+      let beside = Promise.resolve();
+      const origInsert = ds.getRepository(Message).insert.bind(repo);
+      void origInsert;
+      ds.subscribers.push({
+        listenTo: () => Message,
+        beforeInsert: event => {
+          if (event.entity && (event.entity as Message).waMessageId === undefined) {
+            triggerSibling = true;
+            beside = (async () => {
+              await ds.getRepository(Session).update('sessB', { status: SessionStatus.FAILED });
+            })();
+            throw new Error('abort fallback save');
+          }
+        },
+      });
+
+      await expect(
+        svc.saveOutgoingMessage('sess-1', {
+          waMessageId: 'wa-dup-1',
+          chatId: '621@c.us',
+          type: 'image',
+          status: MessageStatus.SENT,
+          metadata: { media: { mimetype: 'image/png', data: 'QUJD' } },
+        }),
+      ).rejects.toThrow('abort fallback save');
+      await beside;
+      expect(triggerSibling).toBe(true);
+      expect((await ds.getRepository(Session).findOneByOrFail({ id: 'sessB' })).status).toBe(SessionStatus.FAILED);
+    } finally {
+      await ds.destroy();
+    }
   });
 });

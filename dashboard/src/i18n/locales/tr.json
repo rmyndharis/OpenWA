@@ -49,15 +49,14 @@
     "refresh": "Yenile",
     "errorGeneric": "Bir hata oluştu",
     "unknownError": "Bilinmeyen hata",
-    "retry": "Yeniden Dene"
+    "retry": "Yeniden Dene",
+    "copyFailed": "Panoya kopyalanamadı",
+    "noDashboardAccess": "Bu API anahtarının tüm pano sayfalarına erişimi engellendi."
   },
   "theme": {
     "light": "Açık",
     "dark": "Koyu",
     "system": "Sistem",
-    "label": "Tema: {{value}}",
-    "appearance": "Görünüm",
-    "mode": "Mod",
     "toggleTo": "{{value}} moduna geç"
   },
   "nav": {
@@ -77,6 +76,7 @@
     "edited": "Düzenlendi",
     "media": {
       "location": "Konum",
+      "contact": "Kişi",
       "call": "Arama",
       "callMissed": "Cevapsız arama",
       "callVideo": "Görüntülü arama",
@@ -84,7 +84,6 @@
       "omitted": "Medya",
       "image": "Görsel"
     },
-    "subtitle": "WhatsApp mesajlarını gerçek zamanlı gönderin ve yanıtlayın",
     "noSessionsTitle": "Bağlı oturum yok",
     "noSessionsDesc": "Sohbet özelliğini kullanmak için lütfen önce <1>Oturumlar</1> menüsünden bir WhatsApp oturumu bağlayın.",
     "sessionLabel": "WhatsApp oturumu",
@@ -93,6 +92,7 @@
     "loadingChats": "Sohbetler yükleniyor...",
     "empty": "Sohbet yok",
     "noMessageYet": "Henüz mesaj yok",
+    "draftLabel": "Taslak:",
     "unreadBadge": "{{count}} okunmamış mesaj",
     "unreadBadge_other": "{{count}} okunmamış mesaj",
     "markedUnread": "Okunmadı olarak işaretlendi",
@@ -100,6 +100,8 @@
     "loadingOlderMessages": "Daha eski mesajlar yükleniyor...",
     "loadOlderMessagesError": "Daha eski mesajlar yüklenemedi. Tekrar denemek için yukarı kaydırın.",
     "loadOlderMessagesRetryHint": "Tekrar denemek için yukarı kaydırın.",
+    "refreshMessagesError": "Mesajlar yenilenemedi. Tekrar denemek için dokunun.",
+    "refreshMessagesRetryHint": "Tekrar denemek için dokunun.",
     "noMessagesInChat": "Henüz mesaj yok. Başlamak için ilk mesajı gönderin!",
     "downloadDocument": "Belgeyi indir",
     "actions": {
@@ -233,7 +235,6 @@
     "moreActions": "Diğer işlemler",
     "copyChatId": "Sohbet kimliğini kopyala",
     "chatIdCopied": "Sohbet kimliği kopyalandı",
-    "copyFailed": "Panoya kopyalanamadı",
     "closeChat": "Sohbeti kapat",
     "phone": "Telefon numarası",
     "chatId": "Sohbet kimliği",
@@ -353,6 +354,26 @@
         "always": "Her zaman"
       },
       "saveContactUnavailable": "Bilinen bir telefon numarası gerekir: bu sohbetin yalnızca bir gizlilik kimliği (@lid) var."
+    },
+    "slash": {
+      "title": "Hazır yanıtlar",
+      "hint": "Enter vurgulanan şablonu ekler. Hazır olunca gönderin.",
+      "placeholder": "Mesaj veya /şablon…",
+      "empty": "Eşleşen şablon yok",
+      "needsVars": "Göndermeden önce şablondaki değişkenleri doldurun.",
+      "loading": "Şablonlar yükleniyor… Enter, yükleme bitene kadar bekler.",
+      "loadError": "Şablonlar yüklenemedi",
+      "close": "Şablon listesini kapat",
+      "more": "Eşleşen başka şablonlar da var. Listeyi daraltmak için yazmaya devam edin."
+    },
+    "roomSearch": {
+      "title": "Mesajlarda ara",
+      "placeholder": "Ara",
+      "date": "Tarihe git",
+      "clearDate": "Tarihi temizle",
+      "noDateHits": "O gün yüklenmiş mesaj yok",
+      "notLoaded": "Bu sohbette yüklenmiş mesajlardan daha eski. Daha eski mesajları yüklemek için sohbette yukarı kaydırın.",
+      "open": "Sohbette ara"
     }
   },
   "errorBoundary": {
@@ -368,6 +389,7 @@
     "connecting": "Bağlanıyor...",
     "invalidKey": "Geçersiz API anahtarı",
     "connectionError": "Sunucuya bağlanılamadı. Lütfen tekrar deneyin.",
+    "sessionNotKept": "Anahtar kabul edildi, ancak bu tarayıcı oturum çerezini saklamadı. Kontrol paneli ile API aynı sitede olmalı ya da aynı kaynaktan (origin) sunulmalıdır.",
     "help": "Yardıma mı ihtiyacınız var?",
     "viewDocs": "Dokümantasyonu Görüntüle",
     "footer": "Yudhi Armyndharis ve OpenWA Topluluğu tarafından ❤️ ile yapılmıştır",
@@ -418,9 +440,7 @@
   },
   "sessionStatus": {
     "created": "Yeni",
-    "idle": "Boşta",
     "initializing": "Başlatılıyor...",
-    "connecting": "Bağlanıyor...",
     "qr_ready": "QR Tara",
     "ready": "Bağlandı",
     "disconnected": "Bağlantı Kesildi",
@@ -442,7 +462,8 @@
     },
     "empty": {
       "title": "Oturum bulunamadı",
-      "description": "Başlamak için yeni bir oturum oluşturun"
+      "description": "Başlamak için yeni bir oturum oluşturun",
+      "filtered": "Aramayla veya durum filtresiyle eşleşen oturum yok."
     },
     "create": {
       "title": "Yeni Oturum Oluştur",
@@ -483,7 +504,8 @@
       "preparing": "QR kodu hazırlanıyor...",
       "showQr": "QR Göster",
       "loading": "Yükleniyor...",
-      "scanToConnect": "Bağlanmak için QR kodunu tarayın"
+      "scanToConnect": "Bağlanmak için QR kodunu tarayın",
+      "refused": "QR Kodu Kullanılamıyor"
     },
     "details": {
       "title": "Oturum Detayları",
@@ -610,7 +632,7 @@
     "filters": {
       "title": "Filtreler (isteğe bağlı)",
       "hint": "Yalnızca tüm koşullar eşleştiğinde tetiklenir. Mesaj olayları için geçerlidir.",
-      "incomplete": "Her filtre koşuluna bir değer verin ve en fazla 20 koşul, koşul başına 100 değer ve 1000 karakter metin kullanın.",
+      "incomplete": "Her filtre koşuluna bir değer verin ve en fazla 20 koşul, koşul başına 100 değer, kimlik başına 128 karakter ve 1000 karakter metin kullanın.",
       "badge": "{{count}} filtre",
       "badge_other": "{{count}} filtre",
       "addCondition": "Koşul ekle",
@@ -689,16 +711,16 @@
       "session.reconnect_loop": "Bir oturum yeniden bağlanmayı sürekli başaramadığında",
       "session.restriction": "WhatsApp hesabı kısıtladığında veya bir kısıtlamayı kaldırdığında",
       "presence.update": "Abone olunan bir sohbet çevrimiçi olduğunda, yazdığında veya çevrimdışı olduğunda",
-      "event.response": "Bir davetli bir WhatsApp etkinliğine yanıt verdiğinde (katılıyor, katılmıyor, belki)",
+      "event.response": "Bir davetli bir WhatsApp etkinliğine yanıt verdiğinde (katılıyor, katılmıyor, belki) (yalnızca Baileys)",
       "poll.vote": "Biri bir ankette seçenek işaretlediğinde veya kaldırdığında",
       "group.join": "Katılımcılar bir gruba katıldığında veya eklendiğinde",
       "group.leave": "Katılımcılar bir gruptan ayrıldığında veya çıkarıldığında",
       "group.update": "Bir grubun adı, açıklaması veya ayarları değiştiğinde",
       "group.join_request": "Birisi bu oturumun yönettiği bir gruba katılmak istediğinde",
       "call.received": "Gelen bir arama çalmaya başladığında",
-      "call.accepted": "Bir arama yanıtlandığında",
-      "call.rejected": "Bir arama reddedildiğinde",
-      "call.missed": "Bir arama yanıtsız kaldığında",
+      "call.accepted": "Bir arama yanıtlandığında (yalnızca Baileys)",
+      "call.rejected": "Bir arama reddedildiğinde (yalnızca Baileys)",
+      "call.missed": "Bir arama yanıtsız kaldığında (yalnızca Baileys)",
       "status.received": "Bir kişi durum paylaştığında",
       "all": "message.receipt hariç tüm olaylar (message.receipt açıkça belirtilmelidir)"
     },
@@ -781,6 +803,16 @@
     "sessionSelect": "Oturum"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "İzin erişimi",
+      "label": "Engellenen yetenekler",
+      "hint": "Boş = engellenen yok",
+      "blockAll": "Tümünü engelle",
+      "clearAll": "Tümünü temizle",
+      "inherited": "Geçerli API anahtarınızdan devralınan kısıtlamalar kaldırılamaz.",
+      "selfLocked": "Kullanılan API anahtarı kendi kısıtlamalarını değiştiremez.",
+      "unknownStored": "Bu anahtar her şeyden engellenmiş durumda: kayıtlı listesi bu sürümün tanımadığı adlar içeriyor ({{names}}). Bu listede bir değişiklik kaydetmek onu burada gösterilen yeteneklerle değiştirir; diğer düzenlemeler onu kayıtlı haliyle bırakır."
+    },
     "title": "API Anahtarları",
     "subtitle": "Kimlik doğrulama ve erişim denetimi için API anahtarlarını yönetin",
     "createBtn": "API Anahtarı Oluştur",
@@ -826,8 +858,9 @@
     "confirm": {
       "deleteTitle": "API Anahtarını Sil",
       "revokeTitle": "API Anahtarını Geçersiz Kıl",
-      "deleteMessage": "<strong>{{name}}</strong> anahtarını kalıcı olarak silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
-      "revokeMessage": "<strong>{{name}}</strong> anahtarını geçersiz kılmak istediğinizden emin misiniz? Artık çalışmayacaktır.",
+      "deleteMessage": "<name/> anahtarını kalıcı olarak silmek istediğinizden emin misiniz? Bu işlem geri alınamaz.",
+      "revokeMessage": "<name/> anahtarını geçersiz kılmak istediğinizden emin misiniz? Artık çalışmayacaktır.",
+      "signedIn": "Bu panel bu anahtarla oturum açtı. Anahtarı geçersiz kılmak veya silmek oturumunuzu kapatır.",
       "delete": "Sil",
       "revoke": "Geçersiz Kıl"
     },
@@ -851,6 +884,7 @@
       "signedIn": "Bu panel bu anahtarla oturum açtı. Rolünü, IP adreslerini, sohbetlerini veya son kullanma tarihini değiştirmek oturumunuzu kapatabilir."
     },
     "restrictions": {
+      "capabilities": "{{count}} engelli",
       "none": "Yok",
       "ips": "IP'ler: {{count}}",
       "chats": "Sohbetler: {{count}}",
@@ -1128,6 +1162,7 @@
       "reason409": "Oturum bağlı değil",
       "reason429": "Ağ geçidinin hız sınırına ulaşıldı",
       "reason503": "WhatsApp bir sorguya yanıt vermedi",
+      "reasonReloading": "WhatsApp Web sayfasını yeniden yüklüyor",
       "reasonOther": "Ağ geçidi bir sorguyu reddetti",
       "partial": "{{reason}} (HTTP {{status}}). {{total}} numaradan {{attempted}}. numarada durduruldu; {{count}} numara gönderilmedi. Daha sonra tekrar deneyin.",
       "partial_other": "{{reason}} (HTTP {{status}}). {{total}} numaradan {{attempted}}. numarada durduruldu; {{count}} numara gönderilmedi. Daha sonra tekrar deneyin.",
@@ -1240,17 +1275,21 @@
       "storageWarning": "Mevcut medya dosyaları yeni depolama arka ucuna otomatik olarak taşınmaz; eski konumda kalırlar.",
       "downloadBackup": "Önce yedeği indirin",
       "backupTitle": "Veri yedekleme ve geri yükleme",
-      "backupHint": "Veritabanlarını değiştirmeden önce tüm verileri JSON olarak dışa aktarın, ardından değişiklikten sonra içe aktarın. Webhook imzalama gizli anahtarları, özel webhook başlıkları ve proxy kimlik bilgileri dahil edilmez; geri yükledikten sonra bunları yeniden girin. Entegrasyon örneklerinin gizli anahtarları ve ayarları düz metin olarak dahil edilir; dosyayı güvenli bir şekilde saklayın ve geri yükledikten sonra silin.",
+      "backupHint": "Veritabanlarını değiştirmeden önce tüm verileri JSON olarak dışa aktarın, ardından değişiklikten sonra içe aktarın. Webhook imzalama gizli anahtarları, özel webhook başlıkları ve proxy kimlik bilgileri dahil edilmez; geri yükledikten sonra bunları yeniden girin. Entegrasyon örneği gizli anahtarları varsayılan olarak hariç tutulur ve yalnızca aşağıdaki seçeneği işaretlediğinizde dahil edilir.",
+      "includePluginSecrets": "Eklenti örneği gizli anahtarlarını dahil et",
+      "includePluginSecretsHint": "Entegrasyon giriş gizli anahtarlarını ve gizli eklenti yapılandırma alanlarını düz metin olarak dahil eder. Dosyayı güvenli bir şekilde saklayın ve geri yükledikten sonra silin.",
       "export": "Verileri dışa aktar",
       "import": "Verileri içe aktar",
       "exportFailed": "Veriler dışa aktarılamadı",
       "exportPartialTitle": "Yedekte bazı medyalar eksik",
       "exportPartial": "{{count}} ek veri yükü dışa aktarma medya sınırını aştı ve yer tutucu olarak kaydedildi. Mesajlar geri yüklenir; ancak medyaları yüklenmez.",
+      "exportIncomplete": "İndirme, yedekleme tamamlanmadan sona erdi; hiçbir şey kaydedilmedi. Tekrar deneyin.",
       "importFailed": "Veriler içe aktarılamadı",
       "importOk": "Veriler içe aktarıldı",
       "importConfirm": "İçe aktarma işlemi mevcut tüm verileri yedekle ({{rows}} satır) DEĞİŞTİRECEKTİR. Bu işlem geri alınamaz. Devam edilsin mi?",
       "invalidFile": "Bu dosya geçerli bir OpenWA veri yedeği değil.",
-      "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin."
+      "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin.",
+      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın."
     },
     "restart": {
       "idleTitle": "Yapılandırma kaydedildi",

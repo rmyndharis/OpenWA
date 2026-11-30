@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { ErrorBoundary } from './ErrorBoundary';
 import {
   LayoutDashboard,
   Smartphone,
@@ -30,6 +31,7 @@ import { useRole, type UserRole } from '../hooks/useRole';
 import { languageOptions, resolveSupportedLanguage, rtlLanguages, type SupportedLanguage } from '../i18n';
 import { healthApi, infraApi } from '../services/api';
 import { isComposingKey } from '../utils/composition';
+import { canAccessDashboardPage, type DashboardPagePath } from '../utils/dashboardAccess';
 import './Layout.css';
 
 interface LayoutProps {
@@ -63,6 +65,7 @@ const MOBILE_QUERY = '(max-width: 767px)';
 
 export function Layout({ onLogout, userRole }: LayoutProps) {
   const { t, i18n } = useTranslation();
+  const { pathname } = useLocation();
   const { theme, toggleTheme } = useTheme();
   const ThemeIcon = themeIcons[theme];
   const themeLabel = t(`theme.${theme}`);
@@ -75,9 +78,13 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
     }),
   });
 
-  const { scoped } = useRole();
+  const { scoped, deniedPermissions = [] } = useRole();
+  const updateCheckDenied = deniedPermissions.includes('infra:read');
   const navItems = allNavItems.filter(
-    item => (!item.adminOnly || userRole === 'admin') && (!item.unscopedOnly || !scoped),
+    item =>
+      (!item.adminOnly || userRole === 'admin') &&
+      (!item.unscopedOnly || !scoped) &&
+      canAccessDashboardPage(item.to as DashboardPagePath, deniedPermissions),
   );
 
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -90,7 +97,8 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
   // backend so a stale-built bundle can't display the wrong number. Falls back silently on error.
   const [version, setVersion] = useState(__APP_VERSION__);
   // A newer published release, shown to admins as a link to its notes. The route is ADMIN-only, refuses a
-  // session-scoped key, and answers quietly when GitHub is unreachable or the check is turned off.
+  // session-scoped key and a key blocked from infra:read, and answers quietly when GitHub is unreachable or the check
+  // is turned off.
   const [update, setUpdate] = useState<{ latest: string; url: string } | null>(null);
   const [isLanguageMenuOpen, setIsLanguageMenuOpen] = useState(false);
   const languageMenuRef = useRef<HTMLDivElement>(null);
@@ -124,7 +132,10 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
   }, []);
 
   useEffect(() => {
-    if (userRole !== 'admin' || scoped) return;
+    if (userRole !== 'admin' || scoped || updateCheckDenied) {
+      setUpdate(null);
+      return;
+    }
     let active = true;
     infraApi
       .getUpdateCheck()
@@ -139,7 +150,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
     return () => {
       active = false;
     };
-  }, [userRole, scoped]);
+  }, [userRole, scoped, updateCheckDenied]);
 
   const handleNavClick = () => {
     if (isMobile) setIsMobileOpen(false);
@@ -188,18 +199,22 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
         setIsLanguageMenuOpen(false);
       }
     };
+    // Taken on window in the capture phase and marked handled, like the session picker's: the page's own Escape
+    // handlers (the open chat, the emoji picker) skip a handled key, so one press closes only this list. A dialog
+    // above the list keeps its own Escape.
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
       setIsLanguageMenuOpen(false);
       // The focused item goes with the menu, so focus returns to the button that opened it.
       if (languageMenuRef.current?.contains(document.activeElement)) languageButtonRef.current?.focus();
     };
 
     document.addEventListener('mousedown', closeOnOutsideClick);
-    document.addEventListener('keydown', closeOnEscape);
+    window.addEventListener('keydown', closeOnEscape, true);
     return () => {
       document.removeEventListener('mousedown', closeOnOutsideClick);
-      document.removeEventListener('keydown', closeOnEscape);
+      window.removeEventListener('keydown', closeOnEscape, true);
     };
   }, [isLanguageMenuOpen]);
 
@@ -297,7 +312,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
                 className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
                 end={to === '/'}
                 onClick={handleNavClick}
-                title={collapsed ? label : undefined}
+                title={label}
               >
                 <Icon size={20} />
                 {!collapsed && <span>{label}</span>}
@@ -314,21 +329,21 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
               onClick={() => setIsLanguageMenuOpen(open => !open)}
               title={languageButtonName}
               aria-label={languageButtonName}
-              aria-haspopup="menu"
               aria-expanded={isLanguageMenuOpen}
             >
               <Languages size={18} />
               {!collapsed && <span>{languageLabel}</span>}
             </button>
+            {/* A disclosure of plain buttons, not role="menu": it keeps no roving focus or arrow keys, and the
+                role would promise them. */}
             {isLanguageMenuOpen && (
-              <div className="language-menu-list" role="menu" aria-label={t('common.language')}>
+              <div className="language-menu-list" role="group" aria-label={t('common.language')}>
                 {languageOptions.map(option => (
                   <button
                     key={option.value}
                     className={`language-menu-item ${option.value === currentLang ? 'active' : ''}`}
                     onClick={() => changeLanguage(option.value)}
-                    role="menuitemradio"
-                    aria-checked={option.value === currentLang}
+                    aria-current={option.value === currentLang ? 'true' : undefined}
                   >
                     <span>{option.label}</span>
                   </button>
@@ -349,7 +364,7 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
               {!collapsed && <span>{themeLabel}</span>}
             </button>
           </div>
-          <button className="logout-btn" onClick={onLogout} title={collapsed ? t('common.logout') : undefined}>
+          <button className="logout-btn" onClick={onLogout} title={t('common.logout')}>
             <LogOut size={20} />
             {!collapsed && <span>{t('common.logout')}</span>}
           </button>
@@ -362,7 +377,9 @@ export function Layout({ onLogout, userRole }: LayoutProps) {
         className={`main-content ${collapsed ? 'expanded' : ''} ${isMobile ? 'mobile' : ''}`}
         inert={isMobile && isMobileOpen}
       >
-        <Outlet />
+        <ErrorBoundary resetKey={pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </main>
     </div>
   );

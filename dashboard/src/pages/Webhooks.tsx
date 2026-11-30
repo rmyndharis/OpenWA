@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Plus,
@@ -88,9 +88,10 @@ function FilterBadge({ filters }: { filters: WebhookFilters }) {
     });
   }, [anchor]);
 
-  // Escape puts the popover away without moving the pointer or focus, whether hover or focus opened it.
+  // Escape puts the popover away without moving the pointer or focus, whether hover or focus opened it. Bound as the
+  // popover is committed: a hover is no discrete event, so a passive effect would bind after it is on screen.
   const isOpen = anchor !== null;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isComposingKey(event) || event.defaultPrevented) return;
@@ -215,6 +216,7 @@ function SecretField({
         disabled={disabled || !value}
         onClick={async () => {
           if (await copyToClipboard(value)) toast.success(t('webhooks.auth.secretCopied'));
+          else toast.error(t('common.copyFailed'));
         }}
       >
         {t('webhooks.auth.copySecret')}
@@ -231,11 +233,15 @@ const emptyEditAuth = { secret: '', removeSecret: false, replaceHeaders: false, 
 export function Webhooks() {
   const { t } = useTranslation();
   useDocumentTitle(t('webhooks.title'));
-  const { canWrite } = useRole();
+  const { canWrite, deniedPermissions = [] } = useRole();
   // GET /webhooks is OPERATOR-only and the gateway records every refusal as a failed authentication, so a key
-  // that cannot write is not sent it.
+  // that cannot write is not sent it. For the same reason a key blocked from sessions:read is not sent the session
+  // list (it only names the cards' sessions and feeds Add webhook's picker, so Add webhook is not offered either),
+  // nor one blocked from the chat list's capabilities the chats behind the filter suggestions.
   const { data: webhooks = [], isLoading: loadingWebhooks, error: webhooksError } = useWebhooksQuery(canWrite);
-  const { data: sessions = [] } = useSessionsQuery();
+  const canReadSessions = !deniedPermissions.includes('sessions:read');
+  const canReadChats = !deniedPermissions.includes('chats:read') && !deniedPermissions.includes('messages:read');
+  const { data: sessions = [] } = useSessionsQuery(undefined, canReadSessions);
   const loading = loadingWebhooks;
   const createMutation = useCreateWebhookMutation();
   const updateMutation = useUpdateWebhookMutation();
@@ -260,7 +266,10 @@ export function Webhooks() {
 
   // Single source for the contact/group autocomplete in whichever modal is open.
   const activeSessionId = showEditModal ? (editWebhook?.sessionId ?? '') : newWebhook.sessionId;
-  const { data: chats = [] } = useSessionChatsQuery(activeSessionId, showCreateModal || showEditModal);
+  const { data: chats = [] } = useSessionChatsQuery(
+    activeSessionId,
+    canReadChats && (showCreateModal || showEditModal),
+  );
 
   const eventDescription = (name: string) => {
     if (name === '*') return t('webhooks.eventDescriptions.all');
@@ -452,7 +461,8 @@ export function Webhooks() {
         title={t('webhooks.title')}
         subtitle={t('webhooks.subtitle')}
         actions={
-          canWrite && (
+          canWrite &&
+          canReadSessions && (
             <button className="btn-primary" onClick={() => setShowCreateModal(true)}>
               <Plus size={18} />
               {t('webhooks.addWebhook')}
@@ -553,7 +563,7 @@ export function Webhooks() {
             <span className="hint error" role="status">
               {t(
                 'webhooks.filters.incomplete',
-                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.',
+                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.',
               )}
             </span>
           )}
@@ -647,7 +657,7 @@ export function Webhooks() {
             <span className="hint error" role="status">
               {t(
                 'webhooks.filters.incomplete',
-                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition and 1000 characters of text.',
+                'Give every filter condition a value, and use at most 20 conditions, 100 values per condition, 128 characters per ID and 1000 characters of text.',
               )}
             </span>
           )}
@@ -743,7 +753,7 @@ export function Webhooks() {
               display: 'block',
               marginTop: '0.5rem',
               padding: '0.5rem',
-              background: 'var(--color-bg-secondary)',
+              background: 'var(--bg-light)',
               borderRadius: '4px',
               fontSize: '0.85rem',
               wordBreak: 'break-all',

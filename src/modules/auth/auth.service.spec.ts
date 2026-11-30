@@ -4,7 +4,7 @@ jest.mock('fs', () => ({ __esModule: true, ...jest.requireActual<typeof import('
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { Repository, type QueryDeepPartialEntity } from 'typeorm';
+import { DataSource, Repository, type QueryDeepPartialEntity } from 'typeorm';
 import {
   BadRequestException,
   UnauthorizedException,
@@ -19,6 +19,8 @@ import { ApiKeyUsageTracker } from './api-key-usage-tracker.service';
 import { getRequestActor, runWithRequestId } from '../../common/services/request-context';
 import { ActiveKeyIndex } from './active-key-index';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
+import { BrowserSession } from './entities/browser-session.entity';
+import { ApiKeyCapability } from './api-key-permissions';
 
 // Helpers
 const hashKey = (key: string) => createHash('sha256').update(key).digest('hex');
@@ -33,6 +35,7 @@ function createMockApiKey(overrides: Partial<ApiKey> = {}): ApiKey {
     allowedIps: null,
     allowedSessions: null,
     allowedChats: null,
+    deniedPermissions: null,
     isActive: true,
     expiresAt: null,
     lastUsedAt: null,
@@ -269,14 +272,15 @@ describe('AuthService', () => {
   }
 
   /** JS mirror of the guard's "usable admin" row predicate (the SQL definition lives in the
-   * service): an active, unexpired ADMIN key with no session OR chat scope. */
+   * service): an active, unexpired ADMIN key with no session, chat OR capability scope. */
   function isUsableAdminRow(key: ApiKey): boolean {
     return (
       key.role === ApiKeyRole.ADMIN &&
       key.isActive &&
       (!key.expiresAt || key.expiresAt.getTime() > Date.now()) &&
       (!key.allowedSessions || key.allowedSessions.length === 0) &&
-      (!key.allowedChats || key.allowedChats.length === 0)
+      (!key.allowedChats || key.allowedChats.length === 0) &&
+      (!key.deniedPermissions || key.deniedPermissions.length === 0)
     );
   }
 
@@ -312,6 +316,22 @@ describe('AuthService', () => {
       await service.createApiKey({ name: 'Admin Key', role: ApiKeyRole.ADMIN });
 
       expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({ role: ApiKeyRole.ADMIN }));
+    });
+
+    it('stores the blocked-capability list normalized, and NULL when nothing known was named', async () => {
+      (repository.create as jest.Mock).mockImplementation((dto: Partial<ApiKey>) => ({ ...dto, id: 'uuid-new' }));
+      (repository.save as jest.Mock).mockImplementation((key: ApiKey) => Promise.resolve(key));
+
+      await service.createApiKey({
+        name: 'no reads',
+        deniedPermissions: [ApiKeyCapability.MESSAGES_READ, ApiKeyCapability.MESSAGES_READ],
+      });
+      expect(repository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ deniedPermissions: [ApiKeyCapability.MESSAGES_READ] }),
+      );
+
+      await service.createApiKey({ name: 'unblocked' });
+      expect(repository.create).toHaveBeenLastCalledWith(expect.objectContaining({ deniedPermissions: null }));
     });
 
     it('should store the SHA-256 hash, not the raw key', async () => {
@@ -397,6 +417,21 @@ describe('AuthService', () => {
       setupKeys([createMockApiKey({ id: 'uuid-1', role: ApiKeyRole.OPERATOR })]);
 
       await service.update('uuid-1', { role: ApiKeyRole.ADMIN });
+
+      expect(evictApiKey).toHaveBeenCalledWith('uuid-1', 'authorization_changed');
+    });
+
+    // The stored name blocked every capability; the list set again blocks one.
+    it('evicts active WebSocket sockets when a blocked name this release does not know is set again', async () => {
+      const evictApiKey = jest.fn();
+      jest
+        .spyOn((service as unknown as { moduleRef: { get: (...a: unknown[]) => unknown } }).moduleRef, 'get')
+        .mockReturnValue({ evictApiKey });
+      setupKeys([
+        createMockApiKey({ id: 'uuid-1', deniedPermissions: [ApiKeyCapability.MESSAGES_READ, 'future:cap' as never] }),
+      ]);
+
+      await service.update('uuid-1', { deniedPermissions: [ApiKeyCapability.MESSAGES_READ] });
 
       expect(evictApiKey).toHaveBeenCalledWith('uuid-1', 'authorization_changed');
     });
@@ -702,6 +737,10 @@ describe('AuthService', () => {
     // @ChatScoped, so the guard refuses it), so it must not count as a usable admin either.
     const chatScopedAdmin = (id: string) =>
       createMockApiKey({ id, role: ApiKeyRole.ADMIN, allowedChats: ['123@g.us'] });
+    // A capability-scoped admin is fenced out of key management too (those routes carry no
+    // capability tag), so it must not count as a usable admin either.
+    const permissionScopedAdmin = (id: string) =>
+      createMockApiKey({ id, role: ApiKeyRole.ADMIN, deniedPermissions: [ApiKeyCapability.MESSAGES_SEND] });
 
     it('rejects deleting the last unscoped admin even while a session-scoped admin survives', async () => {
       setupKeys([unscopedAdmin('admin-a'), scopedAdmin('admin-scoped')]);
@@ -768,6 +807,35 @@ describe('AuthService', () => {
 
       await expect(service.update('admin-a', { allowedChats: ['123@g.us'] })).rejects.toThrow(/last active admin/i);
       expect(committedWrites).toHaveLength(0); // the refused write never landed
+    });
+
+    it('the guard SQL excludes a capability-scoped key', async () => {
+      setupKeys([unscopedAdmin('admin-a'), permissionScopedAdmin('admin-perm')]);
+
+      await expect(service.update('admin-a', { role: ApiKeyRole.OPERATOR })).rejects.toThrow(/last active admin/i);
+      expect(lastAdminFragments.join(' ')).toContain('deniedPermissions');
+    });
+
+    it('rejects scoping the last unscoped admin to capabilities — the same capability-stripping', async () => {
+      setupKeys([unscopedAdmin('admin-a'), permissionScopedAdmin('admin-perm')]);
+
+      await expect(service.update('admin-a', { deniedPermissions: [ApiKeyCapability.MESSAGES_READ] })).rejects.toThrow(
+        /last active admin/i,
+      );
+      expect(committedWrites).toHaveLength(0); // the refused write never landed
+    });
+
+    it('treats an empty blocked-capability write as nothing blocked — not capability-stripping', async () => {
+      setupKeys([unscopedAdmin('admin-a')]);
+
+      await expect(service.update('admin-a', { deniedPermissions: [] })).resolves.toBeDefined();
+    });
+
+    it('lets a capability-scoped admin be deleted — it never counted toward the invariant', async () => {
+      setupKeys([unscopedAdmin('admin-a'), permissionScopedAdmin('admin-perm')]);
+
+      await expect(service.delete('admin-perm')).resolves.toBeUndefined();
+      await expect(service.findOne('admin-a')).resolves.toBeDefined();
     });
 
     it('lets a chat-scoped admin be deleted — it never counted toward the invariant', async () => {
@@ -1412,5 +1480,55 @@ describe('AuthService', () => {
       const queried = await queriedHash('owa_raw_key');
       expect(queried).toBe(createHash('sha256').update('owa_raw_key').digest('hex'));
     });
+  });
+});
+
+// SQLite serves every caller on one connection: a write another request makes while an implicit save
+// transaction is open becomes part of it, and the rollback of a failed insert would discard it too.
+describe('AuthService key inserts beside other writes on one SQLite connection', () => {
+  let ds: DataSource;
+  let service: AuthService;
+  /** Waits for the write the failing insert let through, and reports whether it is on disk. */
+  let besideWriteKept: () => Promise<boolean>;
+
+  beforeEach(async () => {
+    ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [ApiKey, BrowserSession],
+      synchronize: true,
+    }).initialize();
+    const sessions = ds.getRepository(BrowserSession);
+    const { identifiers } = await sessions.insert({ tokenHash: 't1', apiKeyId: 'k1', expiresAt: new Date() });
+    const id = (identifiers[0] as { id: string }).id;
+    let beside = Promise.resolve();
+    ds.subscribers.push({
+      listenTo: () => ApiKey,
+      beforeInsert: () => {
+        beside = (async () => {
+          await sessions.update(id, { revokedAt: new Date() });
+        })();
+        throw new Error('abort key insert');
+      },
+    });
+    besideWriteKept = async () => {
+      await beside;
+      return (await sessions.findOneByOrFail({ id })).revokedAt !== null;
+    };
+    service = new AuthService(ds.getRepository(ApiKey), {} as never, {} as never);
+  });
+
+  afterEach(async () => {
+    await ds.destroy();
+  });
+
+  it('does not roll back a concurrent write when creating a key fails', async () => {
+    await expect(service.createApiKey({ name: 'ops' })).rejects.toThrow('abort key insert');
+    expect(await besideWriteKept()).toBe(true);
+  });
+
+  it('does not roll back a concurrent write when seeding the first key fails', async () => {
+    await expect(service.onModuleInit()).rejects.toThrow('abort key insert');
+    expect(await besideWriteKept()).toBe(true);
   });
 });

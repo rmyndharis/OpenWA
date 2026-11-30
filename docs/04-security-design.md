@@ -77,8 +77,9 @@ from the environment or set to another value, and still shows them until it is r
 
 ### Permission Model
 
-API keys carry **no permission strings**. Authorization is a role hierarchy on the key itself, plus
-three scoping dimensions enforced by `ApiKeyGuard`.
+Authorization is a role hierarchy on the key itself, plus three scoping dimensions and an optional
+capability blocklist, all enforced by `ApiKeyGuard`. A key with no `deniedPermissions` carries no
+capability fence, which is how every key minted before that field existed still behaves.
 
 | Role       | Rank | Meaning                                                                                             |
 | ---------- | ---- | --------------------------------------------------------------------------------------------------- |
@@ -92,24 +93,120 @@ Profile-picture and phone-resolution reads are open to VIEWER keys; the dashboar
 contact phone labels. Channel metadata and group invite previews are also readable. Number-existence checks and phone-to-LID
 lookups require OPERATOR. These permissions still apply within the key's IP, session and chat scopes.
 
-| Scope     | Field             | Effect                                                                                                                                                                                                              |
-| --------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Source IP | `allowedIps`      | Empty/absent = unrestricted; non-empty = fail-closed IP whitelist (see §4.3)                                                                                                                                        |
-| Sessions  | `allowedSessions` | Empty/absent = every session; non-empty = a session named in the route path outside the list is rejected with `403`, and a `sessionId` filter in the query or body is narrowed to the list (an empty result, `200`) |
-| Chats     | `allowedChats`    | Empty/absent = every chat; non-empty = default-deny: only chat-scoped routes, MCP tools and events, only for a listed chat, else `403` (an event outside the list is never delivered); Bull Board refuses it        |
+| Scope     | Field               | Effect                                                                                                                                                                                                              |
+| --------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Source IP | `allowedIps`        | Empty/absent = unrestricted; non-empty = fail-closed IP whitelist (see §4.3)                                                                                                                                        |
+| Sessions  | `allowedSessions`   | Empty/absent = every session; non-empty = a session named in the route path outside the list is rejected with `403`, and a `sessionId` filter in the query or body is narrowed to the list (an empty result, `200`) |
+| Chats     | `allowedChats`      | Empty/absent = every chat; non-empty = default-deny: only chat-scoped routes, MCP tools and events, only for a listed chat, else `403` (an event outside the list is never delivered); Bull Board refuses it        |
+| Blocked   | `deniedPermissions` | Empty/absent = nothing blocked; each entry turns off the routes tagged with that capability, else `403` (see "Blocked capabilities")                                                                                |
 
-The key-lifecycle routes (`/api/auth/api-keys`) are additionally fenced with `@RequireUnscopedKey()`:
-a session-scoped key is refused there whatever its role, so it cannot mint or widen credentials
-beyond its own confinement. The same fence covers the other routes that act on the whole deployment:
+Scope a chat-restricted key by the number WhatsApp holds for a contact (the number check returns it).
+A key scoped to another spelling of that number, a Brazilian mobile with or without its ninth digit for
+one, can send to it but reads neither the contact's replies nor the rows of its own sends: both are
+stored under the number WhatsApp holds.
+
+The key-lifecycle routes (`/api/auth/api-keys`) are fenced with `@RequireUnscopedKey()`: session- and
+chat-scoped keys are refused. A capability-restricted ADMIN may manage keys unless it blocks
+`apikeys:manage`. A key it creates inherits all of its blocked capabilities. It may update only a key
+that already blocks everything it blocks, and the update must keep those blocks; any other update is
+refused with `403`, as is a change to its own blocklist. It therefore cannot mint or widen
+credentials beyond its own confinement. The session-scope fence also covers other routes that act on
+the whole deployment:
 every `/api/infra` route, the plugin routes (except the per-session config override), `GET /api/settings`,
 `GET /api/stats/overview` and `/messages`, `POST /api/sessions` and the proxy setter. `SECURITY.md` lists them.
+
+### Blocked capabilities
+
+`deniedPermissions` on a key removes **surfaces** from what the role and the three scopes already
+allow. It is a blocklist, not an allowlist: a key with an empty list behaves exactly as before this
+field existed, and each entry turns off the routes tagged with that capability. An authenticated
+route without capability metadata is refused to a capability-restricted key (fail closed). Only
+public routes and explicitly capability-agnostic self-checks (`POST /api/auth/validate` and the
+dashboard browser-session endpoints) bypass that classification.
+
+| Group        | Capabilities                                                                                                   | Turns off                                                                                                                                                                                                 |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Messages     | `messages:read`, `messages:send`, `messages:edit`, `messages:delete`, `messages:moderate`                      | History/reactions/receipts/media/batch status; every send, reply, forward, react, bulk, send-product, typing and presence write; edit; delete message or clear a chat; pin/unpin/star/vote-poll           |
+| Chats        | `chats:read`, `chats:manage`                                                                                   | A session's chat list and presence reads; mark read/unread, archive, mute, pin, delete a chat                                                                                                             |
+| Contacts     | `contacts:read`, `contacts:write`                                                                              | The directory, lookups, profile pictures, blocked list; upsert/delete/block/unblock                                                                                                                       |
+| Groups       | `groups:read`, `groups:manage`, `groups:invite`                                                                | Detail, settings, membership-request and picture reads; create/settings/participants/subject/description/member label/leave/picture/membership decisions; join preview, join, invite-code read and revoke |
+| Sessions     | `sessions:read`, `sessions:create`, `sessions:lifecycle`, `sessions:pair`, `sessions:config`, `sessions:proxy` | List/detail/config reads and session stats; create; start/stop/logout/force-kill/delete; QR and pairing code; tunable config, also at creation; the egress proxy, also at creation                        |
+| Labels       | `labels:read`, `labels:write`                                                                                  | Label lists, a label's chats and a chat's labels; label create/update/delete and assignment                                                                                                               |
+| Profile      | `profile:write`                                                                                                | Name, status and picture changes                                                                                                                                                                          |
+| Catalog      | `catalog:read`, `catalog:send`                                                                                 | Product catalogue reads; send-product                                                                                                                                                                     |
+| Templates    | `templates:read`, `templates:write`                                                                            | Template reads; create/update/delete                                                                                                                                                                      |
+| Webhooks     | `webhooks:read`, `webhooks:write`                                                                              | Webhook reads and delivery failures; create/update/test/delete and redrive                                                                                                                                |
+| Automation   | `automation:read`, `automation:write`                                                                          | Rule reads; create/update/delete                                                                                                                                                                          |
+| Channels     | `channels:read`, `channels:write`                                                                              | Channel reads and messages; create/delete/mute/moderate/transfer/subscribe                                                                                                                                |
+| Status       | `status:read`, `status:send`, `status:delete`                                                                  | Status reads; posting; deleting                                                                                                                                                                           |
+| Media        | `media:convert`                                                                                                | Voice/video conversion tooling                                                                                                                                                                            |
+| Calls        | `calls:manage`                                                                                                 | Accepting or rejecting a call link                                                                                                                                                                        |
+| Search       | `search:read`                                                                                                  | `GET /api/search`                                                                                                                                                                                         |
+| Events       | `events:read`                                                                                                  | The `/events` WebSocket: the handshake is refused (`UNAUTHORIZED`)                                                                                                                                        |
+| Audit        | `audit:read`                                                                                                   | The audit log                                                                                                                                                                                             |
+| Stats        | `stats:read`                                                                                                   | Deployment statistics                                                                                                                                                                                     |
+| Settings     | `settings:read`                                                                                                | Deployment settings                                                                                                                                                                                       |
+| Infra        | `infra:read`, `infra:write`                                                                                    | Status, engines, storage counts, update checks; config/restart, data and storage export/import                                                                                                            |
+| Plugins      | `plugins:read`, `plugins:write`                                                                                | Catalogue and state; install/update/enable/disable/config/uninstall                                                                                                                                       |
+| Integrations | `integrations:manage`                                                                                          | Integration instances and redrive                                                                                                                                                                         |
+| API keys     | `apikeys:manage`                                                                                               | Key lifecycle (create/list/get/update/revoke/delete)                                                                                                                                                      |
+
+A route that touches more than one surface lists every capability (forwarding needs `messages:send`
+and `messages:read`, since it hands a stored message to another chat; so does a send that names a
+`quotedMessageId`, which copies the quoted message into the chat it sends to, except a reply, whose
+quote resolves inside that chat; and a chat list, a label's included, needs `chats:read` and
+`messages:read`, since each row carries the chat's last message), and blocking **any** of them
+refuses it — the safe direction, since the operator blocked a
+capability for the data it reaches.
+The role is still checked first: blocking nothing cannot lift a `viewer` key above its role, and
+blocking `messages:send` on an `admin` key only removes the send routes. A stored list holding a name
+this release does not know (a hand edit, or a value another release wrote) blocks every capability,
+so only the self-checks answer until an unrestricted admin sets the list again.
+
+The practical shapes this enables: an `operator` key that keeps everything except `messages:read`
+(so integration code can push messages but never read history or receive message events), a key that
+keeps `sessions:read` but blocks `sessions:create` and `sessions:lifecycle` (so it can inspect
+sessions without touching them), or a key blocked from `apikeys:manage` so it can never mint a wider
+credential.
+
+An `admin` key with a non-empty `deniedPermissions` list stops counting as a **usable admin** for
+the last-admin invariant, and setting one on the last usable admin is refused with `409`: like a
+session/chat scope, such a key can authenticate but may be blocked from key management, so counting
+it as a surviving admin would bless a management lockout.
+
+`POST /mcp` and the Bull Board queue dashboard refuse a key with any blocked capability (`403`):
+neither surface is split into capability-classified handlers, so the blocklist cannot be enforced
+there. Infrastructure data and storage export and import, `PUT /api/infra/config`,
+`POST /api/infra/restart` and the plugin lifecycle writes require a fully unrestricted key.
+Integration instances, redrive and the per-session plugin config refuse a key
+with any blocked capability, and keep their session fence for a session-scoped key. API-key management
+instead follows the rules above.
+
+The dashboard receives the active key's blocklist in the browser-session metadata. A page whose
+primary read capability is blocked is absent from the sidebar and its route is not mounted, so a
+direct URL is redirected to the first page the key may use. Inside a page, a read or write the page
+would send on its own for a blocked capability (a picker's session list, a contact picture, marking an
+opened chat read) is not sent, and a tab or search box the key cannot read is not offered, since
+every refusal is audited as a failed authentication. This is only navigation hardening; the API guard
+remains the authorization boundary for every request and for write actions inside a readable page.
+When `events:read` is blocked, the dashboard does not open its Socket.IO connection:
+the Sessions and Chats pages show their live-updates banner, whose Refresh reads the page's data
+again, and the QR modal reads the session itself until a code exists.
 
 A session's egress proxy (`proxyUrl` on `POST /api/sessions`, `PATCH /api/sessions/:sessionId/proxy`)
 is set only by an unscoped `admin` key; any other key gets `403`. The proxy is trusted egress chosen by
 the administrator, so its host is deliberately not checked against internal addresses (a loopback or
 private-network proxy sidecar works). The destinations of caller-supplied URLs fetched through it are
-still vetted by the SSRF guard. Reading the proxy (`GET /api/sessions/:sessionId/proxy`) returns only
-the masked host, type and a `hasCredentials` flag.
+still vetted by the SSRF guard. However, when `SESSION_PROXY_URL_FETCH=true` (the default) and the
+proxy uses `http://` or `https://`, the proxy resolves the target hostname itself rather than dialing
+OpenWA's pinned IP, leaving DNS rebinding and split-horizon internal DNS names reachable from the
+proxy's network namespace. Deployments using an HTTP/HTTPS session proxy must configure proxy-side
+egress ACLs blocking loopback (`127.0.0.0/8`, `::1`), RFC 1918 private ranges (`10.0.0.0/8`,
+`172.16.0.0/12`, `192.168.0.0/16`), link-local and cloud metadata addresses (`169.254.0.0/16`
+including `169.254.169.254`, `fe80::/10`), and IPv6 unique-local addresses (`fc00::/7`), or switch to
+a SOCKS proxy (`socks4://` / `socks5://`) or `SESSION_PROXY_URL_FETCH=false` to keep DNS pinning.
+Reading the proxy (`GET /api/sessions/:sessionId/proxy`) returns only the masked host, type and a
+`hasCredentials` flag.
 
 ### Recovering a lost admin key
 
@@ -270,11 +367,15 @@ OpenWA serves plain HTTP on its port; terminate **TLS at your reverse proxy / lo
 | Webhook secrets and custom headers                                  | Plaintext: `webhooks.secret` (`varchar`) and custom `webhooks.headers` (JSON, may carry receiver credentials) | Database access control; never returned by the webhook read DTOs (write-only) and omitted from `GET /api/infra/export-data` webhook rows.                                                                                                                                                                                             |
 | Proxy credentials                                                   | Plaintext — `sessions.proxyUrl` may embed `user:pass`                                                         | Database access control; never returned by the session read DTOs — only masked `proxyHost`, `proxyType` (derived from the URL scheme), and `hasCredentials` on `GET/PATCH /proxy`. The userinfo is also stripped from `GET /api/infra/export-data` session rows; scheme and host survive so a restore cannot silently connect direct. |
 | Bootstrap admin key file (`data/.api-key`, or `BOOTSTRAP_KEY_FILE`) | Plaintext raw ADMIN key, written `0600` on first boot                                                         | Owner-only file permissions; removed when the key it holds is revoked or deleted. Delete it once the key is stored elsewhere.                                                                                                                                                                                                         |
-| Plugin instance secrets                                             | Plaintext: `plugin_instances.secret`, `verifyToken`, `config`                                                 | Database access control; `secret`, `verifyToken` and the config fields a plugin marks secret are masked on API reads, but `GET /api/infra/export-data` includes all three verbatim, so treat an export file as a secret.                                                                                                              |
+| Plugin instance secrets                                             | Plaintext: `plugin_instances.secret`, `verifyToken`, `config`                                                 | Database access control; `secret`, `verifyToken` and the config fields a plugin marks secret are masked on API reads. `GET /api/infra/export-data` leaves them out unless `?includePluginSecrets=true`, which exports them verbatim, so treat such an export file as a secret.                                                        |
 | Generated config (`data/.env.generated`)                            | Plaintext file, written `0600`                                                                                | Owner-only file permissions.                                                                                                                                                                                                                                                                                                          |
+| Recovery journal (`RECOVERY_JOURNAL_PATH`)                          | Plaintext JSON lines, `0600`: kept changes (edited text), event data, delivery copies, sent bulk items        | Owner-only file permissions; written while the database refuses work and while a cleared chat's deletions (message, chat and session ids) still go to plugins, emptied once nothing is kept.                                                                                                                                          |
+| Queued webhook jobs (Redis, with `QUEUE_ENABLED=true`)              | Plaintext JSON: the body to post, and the pre-hook data while failure payloads are retained (`replayData`)    | Redis access control. A job also holds, when its outbox row could not be written, the pre-hook data (`unwritten`) and the change of the message the queuing node wrote (`unwrittenChange`, a 60 s `held:` key); a `webhook:before` redaction does not apply to them in Redis. Kept: completed 1 h or 10,000, failed 24 h or 5,000.    |
+| Media files (`STORAGE_TYPE=local`, under `STORAGE_LOCAL_PATH`)      | Plaintext files: `0600` in `0700` directories, under a root set `0700` at every boot when the gateway owns it | Owner-only permissions; the gateway warns at boot when it does not own the root. Files written before 0.31.0 keep their mode but sit under the `0700` root. With `STORAGE_TYPE=s3` the bucket policy protects the objects; the root, set the same way, can hold what was stored before the move and any outage fallback.              |
+| Storage export archive (`data/exports/`)                            | Plaintext `tar.gz` of every stored file, written `0600` in a `0700` directory                                 | Owner-only permissions, so as private as the media it copies, on `local` and `s3` alike. Deleted after `STORAGE_EXPORT_TTL_MS` (default 1 h), or by the boot sweep once older than `STORAGE_EXPORT_SWEEP_MAX_AGE_MS` (default 24 h). Treat it as the media store itself.                                                              |
 | Message content                                                     | Plaintext in the `messages` table                                                                             | Database access control.                                                                                                                                                                                                                                                                                                              |
 
-**Hardening you can apply today:** set `API_KEY_PEPPER`; restrict the data volume and database to the app's user; and encrypt at the infrastructure layer (LUKS / cloud-provider encrypted volumes / an encrypted managed Postgres) rather than relying on application-level field encryption, which is not implemented.
+**Hardening you can apply today:** set `API_KEY_PEPPER`; restrict the data volume and database to the app's user; and encrypt at the infrastructure layer (LUKS / cloud-provider encrypted volumes / an encrypted managed Postgres) rather than relying on application-level field encryption, which is not implemented. On a host other users can log in to (a source install, not the image or the chart, whose `/tmp` stays inside the container), also run the gateway with `TMPDIR` set to a directory only its user can enter: the engine libraries stage the media of an upload in the system temporary directory for the length of that upload, as files created with the process umask, which other users can read under the common `022`.
 
 **Setting or changing `API_KEY_PEPPER` on an existing install invalidates every key, the admin key included.** No stored hash matches any more, minting a key needs a valid ADMIN key, and a key is seeded only into an empty `api_keys` table, so nothing can be re-issued through the API. Set the pepper before first boot. On a running install: stop the instance, set the pepper, empty the table in the main database (the `MAIN_DATABASE_NAME` path, `data/main.sqlite` by default; on a source install `sqlite3 data/main.sqlite "DELETE FROM api_keys"`, on the compose deployment `docker compose run --rm --no-deps openwa-api sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`), start the instance, take the new ADMIN key from `data/.api-key`, or from the startup banner when the gateway generated it (or set `API_MASTER_KEY` beforehand to choose it; it is never printed), then re-issue the other keys. On the Helm chart, empty the table while the StatefulSet is at 0 from the `openwa-restore` helper pod of [11 - Runbook: Restore from Backup](./11-operational-runbooks.md#runbook-restore-from-backup) (`kubectl exec openwa-restore -- sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`), delete the pod, and only then set the pepper in the release's Secret (`secretEnv.API_KEY_PEPPER`, or the `existingSecret`) and scale back to 1; a `helm upgrade` that sets the pepper also scales back to `replicaCount`. Read the new key with `kubectl exec openwa-0 -- cat /app/data/.api-key`.
 
@@ -449,7 +550,8 @@ app.enableCors({
   },
   credentials: corsPolicy.credentials, // false whenever the allowlist is a wildcard
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'X-API-Key', 'Authorization', 'X-Request-ID', 'Idempotency-Key'],
+  // X-Requested-With is the CSRF header the dashboard sends on cookie-authenticated mutations.
+  allowedHeaders: ['Content-Type', 'X-API-Key', 'Authorization', 'X-Request-ID', 'Idempotency-Key', 'X-Requested-With'],
   // Throttlers are named, so rate-limit headers carry a per-window suffix
   // (see "Response on limit" above); there are no unsuffixed variants.
   exposedHeaders: ['X-RateLimit-Limit-short', 'X-RateLimit-Remaining-short', '...', 'Idempotent-Replayed'],
@@ -577,7 +679,8 @@ app.use(helmet({
 ### What Gets Logged
 
 > **Reality check:** persisted audit coverage currently includes API-key create/update/revoke/delete
-> (updates carry before/after authorization state), rejected authentication, session lifecycle
+> (updates carry before/after authorization state), rejected authentication, dashboard browser sessions
+> opened and ended (`browser_session_created`, `browser_session_ended`), session lifecycle
 > (including disconnects caused by WhatsApp unlinking the device, account restrictions and their
 > lifting, and refused rebinds), a privacy id newly reported for a phone number the lid table already
 > maps to another (`phone_second_lid_reported`), integration-instance creation, update, secret rotation, deletion,
@@ -850,7 +953,7 @@ it shares with whatsapp-web.js. Each ignore's reason and lift condition is the c
 
 ### Security Scanning in CI
 
-> **Aspirational template, not in the repo.** There is no Snyk and no CodeQL workflow today. The actual dependency check is a dedicated `audit` job ("Security audit") in `ci.yml`, on push/PR. It is deliberately its own job rather than a step inside Lint: an advisory published against an unrelated dependency would otherwise abort the job before ESLint, the type-check and the drift gates ever ran. It runs `npm run check:audit` over the root tree and `npm audit --audit-level=high` over `dashboard/` and `sdk/javascript/`. All three checks use the HIGH threshold to block HIGH and CRITICAL advisories. `check:audit` applies that threshold per advisory instead of all-or-nothing: an advisory with no patched version can be excused by id in `scripts/check-audit.mjs`, with its reason and its removal condition recorded beside it, rather than dropping the whole job to `critical`; an allowlist entry whose advisory has since gone fails the job too, so an exception cannot outlive its cause. The dashboard and the SDK keep the plain form: they have nothing to excuse and stay stricter than the root. Between releases, `.github/workflows/security-scan.yml` (Scheduled Security Scan) repeats that job every Wednesday at 03:00 UTC and on demand, together with the release Trivy scan against the published `latest` image on amd64 and arm64, and a `base-image-drift` job that fails when the Dockerfile's two `node:22-slim` FROM digests disagree, or when the pin differs from what the tag serves today and either the tag has served that image for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago. The workflow below is a recommended setup to add if you want Snyk and SAST; its scheduled `npm audit` is already covered by `security-scan.yml`.
+> **Aspirational template, not in the repo.** There is no Snyk and no CodeQL workflow today. The actual dependency check is a dedicated `audit` job ("Security audit") in `ci.yml`, on push/PR. It is deliberately its own job rather than a step inside Lint: an advisory published against an unrelated dependency would otherwise abort the job before ESLint, the type-check and the drift gates ever ran. It runs `scripts/check-audit.mjs` once for each npm tree: `npm run check:audit` for the root, and the same script started from `dashboard/` and from `sdk/javascript/`. All three checks use the HIGH threshold to block HIGH and CRITICAL advisories, applied per advisory instead of all-or-nothing: an advisory with no patched version can be excused by id in `scripts/check-audit.mjs`, with the trees it covers, its reason and its removal condition recorded beside it, rather than dropping the whole job to `critical`; an allowlist entry whose advisory has since gone from a tree it names fails that tree's check too, so an exception cannot outlive its cause. Between releases, `.github/workflows/security-scan.yml` (Scheduled Security Scan) repeats that job every Wednesday at 03:00 UTC and on demand, together with the release Trivy scan against the published `latest` image on amd64 and arm64, and a `base-image-drift` job that fails when the Dockerfile's two `node:22-slim` FROM digests disagree, or when the pin differs from what the tag serves today and either the tag has served that image for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago. The workflow below is a recommended setup to add if you want Snyk and SAST; its scheduled `npm audit` is already covered by `security-scan.yml`.
 
 ```yaml
 # .github/workflows/security.yml

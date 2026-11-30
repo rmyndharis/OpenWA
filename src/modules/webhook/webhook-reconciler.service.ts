@@ -1,8 +1,9 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { MoreThan, Repository } from 'typeorm';
 import { Webhook } from './entities/webhook.entity';
+import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { WebhookOutboxService } from './webhook-outbox.service';
 import {
   DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS,
@@ -71,12 +72,20 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
   // A row already past its last check, or a retry POST already started, still sends that one POST.
   private readonly stop = new AbortController();
   private cursor?: string;
+  // A pass failed (the database went away, for every node sharing it): the first pass that reads again starts a hold.
+  private failedPass = false;
+  // Until then the sweep replays nothing: a node that kept changes while the database was away withdraws or rewrites
+  // the deliveries they touch first, its tries coming at most a quarter of the grace apart.
+  private holdUntil = 0;
 
   constructor(
     @InjectRepository(Webhook, 'data') private readonly webhooks: Repository<Webhook>,
     private readonly outbox: WebhookOutboxService,
     private readonly delivery: WebhookDeliveryService,
     private readonly configService: ConfigService,
+    @Optional()
+    @InjectRepository(WebhookDeliveryFailure, 'data')
+    private readonly deliveryFailures?: Repository<WebhookDeliveryFailure>,
   ) {}
 
   onModuleInit(): void {
@@ -128,7 +137,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
   /** One bounded pass over the stranded backlog. Overlap-guarded. */
   async sweep(opts: WebhookReconcilerOptions, now: Date = new Date()): Promise<WebhookReconcileStats> {
     const stats: WebhookReconcileStats = { scanned: 0, replayed: 0, failed: 0, skipped: 0 };
-    if (this.inFlight || this.stop.signal.aborted) return stats;
+    if (this.inFlight || this.stop.signal.aborted || now.getTime() < this.holdUntil) return stats;
     let settle!: () => void;
     this.inFlight = new Promise(resolve => (settle = resolve));
     try {
@@ -136,16 +145,33 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
       // The last id the page covered, which can lie beyond its last readable row: a row whose stored
       // payload is unreadable is skipped, and the cursor must pass it or a page of them is read forever.
       let scannedThrough: string | undefined;
-      const onScanned = (id: string): void => {
+      let covered = 0;
+      const onScanned = (id: string, count: number): void => {
         scannedThrough = id;
+        covered = count;
       };
       let rows = await this.outbox.findStale(cutoff, opts.batchSize, this.cursor, onScanned);
+      if (this.failedPass) {
+        this.failedPass = false;
+        if (opts.graceMs > 0) {
+          this.holdUntil = now.getTime() + opts.graceMs;
+          this.logger.warn('Webhook replays held for one grace period: the database answers again', {
+            graceMs: opts.graceMs,
+            action: 'webhook_reconcile_recovery_hold',
+          });
+          return stats;
+        }
+      }
       if (rows.length === 0 && !scannedThrough && this.cursor) {
         this.cursor = undefined;
         rows = await this.outbox.findStale(cutoff, opts.batchSize, undefined, onScanned);
       }
-      // Live jobs may occupy a whole page. Advance past them without spending their replay budget.
-      this.cursor = scannedThrough ?? rows.at(-1)?.id;
+      // Live jobs may occupy a whole page. Advance past them without spending their replay budget. A page that did not
+      // fill its batch has reached the end of the stale rows, so the next pass starts at the oldest again: a row left
+      // behind the cursor, whose job was live when it was read and is lost since, would otherwise wait for as long as
+      // newer stale rows keep arriving.
+      const pageFull = Math.max(covered, rows.length) >= opts.batchSize;
+      this.cursor = pageFull ? (scannedThrough ?? rows.at(-1)?.id) : undefined;
       stats.scanned = rows.length;
       // Webhooks whose replay did not deliver in this pass. Direct mode replays one row at a time with
       // the full retry schedule, so a receiver that never answers would cost that schedule per stranded
@@ -161,12 +187,24 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           stats.skipped++;
           continue;
         }
+        if (
+          this.delivery.isMessageHeld(row.idempotencyKey, row.webhookId, {
+            sessionId: row.sessionId,
+            event: row.event,
+            data: row.payload,
+          })
+        ) {
+          // A change of the message is kept on this node until the database answers, and may still withdraw or
+          // rewrite this copy.
+          stats.skipped++;
+          continue;
+        }
         const webhook = await this.webhooks.findOne({ where: { id: row.webhookId } });
         if (!isDeliverableWebhook(webhook, row.event, row.sessionId)) {
           // The subscription is gone, switched off or no longer lists this event; replaying it would
           // deliver an event the operator has already unsubscribed from. Same test as the queue
           // processor applies before every attempt.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed');
+          await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
           stats.skipped++;
           continue;
         }
@@ -178,15 +216,26 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           // A worker settled this job and its outbox row was left behind (a worker that never closes the
           // outbox, or a close that failed). It is not stranded: a replay would POST an event the receiver
           // already has, up to the budget, and then record a failure for a delivery that succeeded.
-          await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched');
+          await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
           stats.skipped++;
           continue;
+        }
+        if (row.state === 'queued' && this.deliveryFailures) {
+          const terminalFailure = await this.deliveryFailures.findOne({
+            select: { id: true },
+            where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: MoreThan(0) },
+          });
+          if (terminalFailure) {
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
+            stats.skipped++;
+            continue;
+          }
         }
         if (row.attempts >= opts.maxAttempts) {
           // A database fault may have prevented every terminal failure write. Keep the outbox
           // payload until this handoff succeeds, without sending beyond the replay budget.
           if (await this.delivery.recordReplayExhaustion(row, webhook.url)) {
-            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed');
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'failed', row.event);
           }
           stats.failed++;
           continue;
@@ -221,7 +270,8 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           }
           // Enqueued rows retain their copy until the worker settles them, and redeliver has already
           // retired a delivered one. A deliberate cancellation retires here.
-          if (outcome === 'cancelled') await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched');
+          if (outcome === 'cancelled')
+            await this.outbox.close(row.webhookId, row.idempotencyKey, 'dispatched', row.event);
           stats.replayed++;
         } catch (error) {
           // A replay cut short in its retry backoff by shutdown was interrupted, not failed. Any other
@@ -235,6 +285,9 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
           stats.failed++;
         }
       }
+    } catch (error) {
+      this.failedPass = true;
+      throw error;
     } finally {
       this.inFlight = undefined;
       settle();

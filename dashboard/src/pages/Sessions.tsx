@@ -42,7 +42,7 @@ import {
   isValidProxyUrl,
   sessionNameIssues,
 } from '../utils/sessionForm';
-import { useToast } from '../hooks/useToast';
+import { useToast, useToastActions } from '../hooks/useToast';
 import { useRole } from '../hooks/useRole';
 import { useSessionPairing } from '../hooks/useSessionPairing';
 import type { TFunction } from 'i18next';
@@ -55,6 +55,7 @@ import './Sessions.css';
 import { formatLastActive, formatSessionStatus } from '../utils/sessionDisplay';
 import { normalizePhoneText } from '../utils/phone';
 import { isComposingKey } from '../utils/composition';
+import { onTabListKeyDown } from '../utils/tabKeys';
 
 /**
  * The hover title for a restriction: the engine's own cause token, plus when enforcement ends if
@@ -108,10 +109,13 @@ export function Sessions() {
   const { t } = useTranslation();
   useDocumentTitle(t('sessions.title'));
   const toast = useToast();
-  const { canWrite, isAdmin, scoped } = useRole();
+  const { error: showErrorToast } = useToastActions();
+  const { canWrite, isAdmin, scoped, deniedPermissions = [] } = useRole();
   // Creating a session and changing its proxy are refused for any session-scoped key, whatever its role.
   const canCreate = canWrite && !scoped;
   const canEditProxy = isAdmin && !scoped;
+  // The QR and the pairing code are operator reads of sessions:pair, so a key without them is offered neither.
+  const canPair = canWrite && !deniedPermissions.includes('sessions:pair');
   const queryClient = useQueryClient();
   const [sessions, setSessions] = useState<Session[]>([]);
   const [loading, setLoading] = useState(true);
@@ -255,6 +259,11 @@ export function Sessions() {
     return pushedRead.current.rows;
   }, [fetchSessions]);
 
+  // A QR read the gateway refused (403) closes the modal; the reason is shown instead.
+  const showQrRefusal = useCallback(
+    (message: string) => showErrorToast(t('sessions.qr.refused'), message),
+    [showErrorToast, t],
+  );
   const {
     qrData,
     pairingMode,
@@ -271,7 +280,7 @@ export function Sessions() {
     applyQrPush,
     dismissQrForSession,
     clearQrCodeForSession,
-  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions });
+  } = useSessionPairing({ sessions, sessionsRef, reloadSessions: fetchSessions, onQrRefused: showQrRefusal });
 
   const {
     showCreateModal,
@@ -333,7 +342,8 @@ export function Sessions() {
     onQRCode: applyQrPush,
     onSessionRestriction: refetchSessions,
     // Everything pushed during a socket gap is lost, and nothing else on this page re-reads the list
-    // after mount, so a card would sit on its pre-gap status until the operator reloaded.
+    // after mount, so a card would sit on its pre-gap status until the operator reloaded. A key that
+    // blocks events:read gets no feed at all, and its banner's Refresh comes here too.
     onReconnect: refetchSessions,
     onSessionStatus: useCallback(
       (event: { sessionId: string; status: string }) => {
@@ -491,7 +501,7 @@ export function Sessions() {
       // modal open over a connected session and then poll for a QR that can never arrive. A stopped session keeps
       // its link, and a start answers before the engine connects, so `initializing` with a phone is linked too.
       if (row?.status === 'ready') return;
-      if (!row || (isSessionStarted(row) && awaitsPairing(row))) handleShowQR(id);
+      if (canPair && (!row || (isSessionStarted(row) && awaitsPairing(row)))) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
       // A credential teardown for this name is still settling — the backend fails closed with 409 +
@@ -511,7 +521,7 @@ export function Sessions() {
       const fresh = await fetchSessions();
       const current = fresh.find(s => s.id === id);
       if (current && isSessionStarted(current)) {
-        if (awaitsPairing(current)) handleShowQR(id);
+        if (canPair && awaitsPairing(current)) handleShowQR(id);
         return;
       }
       // The answer to this request, not the row's lastError: that is shown on the card, and it can be the
@@ -575,7 +585,12 @@ export function Sessions() {
     }
   };
 
-  const proxySessionId = proxySession?.id ?? null;
+  const openProxyModal = (session: Session) => {
+    if (!canEditProxy) return;
+    setProxySession(session);
+  };
+
+  const proxySessionId = canEditProxy ? (proxySession?.id ?? null) : null;
   // Cancel stays enabled while a save runs, so a save that answers after its modal closed must neither
   // close nor unlock whichever proxy modal is open by then.
   const proxyVisit = useRef(0);
@@ -767,8 +782,9 @@ export function Sessions() {
       />
 
       {/* The live feed is dead until the operator retries: the socket exhausted its attempts, or the
-          server closed it. Without this the cards freeze on their last pushed status and a session
-          that has since dropped is indistinguishable from a healthy idle page. */}
+          server closed it, or the key blocks events:read and gets no feed (its Refresh reads the list
+          again). Without this the cards freeze on their last pushed status and a session that has
+          since dropped is indistinguishable from a healthy idle page. */}
       {connectionFailed && (
         <div className="error-banner" role="alert">
           <AlertCircle size={20} />
@@ -906,10 +922,11 @@ export function Sessions() {
         >
           <div style={{ textAlign: 'center' }}>
             {!pairingCode && (
-              <div className="pairing-tabs" role="tablist">
+              <div className="pairing-tabs" role="tablist" onKeyDown={onTabListKeyDown}>
                 <button
                   role="tab"
                   aria-selected={!pairingMode}
+                  tabIndex={!pairingMode ? 0 : -1}
                   className={`pairing-tab-btn ${!pairingMode ? 'active' : ''}`}
                   onClick={() => selectPairingTab(false)}
                 >
@@ -918,6 +935,7 @@ export function Sessions() {
                 <button
                   role="tab"
                   aria-selected={pairingMode}
+                  tabIndex={pairingMode ? 0 : -1}
                   className={`pairing-tab-btn ${pairingMode ? 'active' : ''}`}
                   onClick={() => selectPairingTab(true)}
                 >
@@ -936,7 +954,11 @@ export function Sessions() {
               // QR Code Content
               qrData.qrCode ? (
                 <>
-                  <img src={qrData.qrCode} alt="QR" style={{ maxWidth: '280px', borderRadius: '12px' }} />
+                  <img
+                    src={qrData.qrCode}
+                    alt={t('sessions.pairing.tabQr')}
+                    style={{ maxWidth: '280px', borderRadius: '12px' }}
+                  />
                   <div className="qr-instructions">
                     <p className="qr-step">
                       <Trans i18nKey="sessions.qr.step1" components={{ strong: <strong /> }} />
@@ -1129,7 +1151,7 @@ export function Sessions() {
         </Modal>
       )}
 
-      {proxySession && (
+      {proxySession && canEditProxy && (
         <Modal
           open
           onClose={() => setProxySession(null)}
@@ -1236,13 +1258,14 @@ export function Sessions() {
       {deleteConfirmId && (
         <Modal
           open
-          onClose={() => setDeleteConfirmId(null)}
+          onClose={() => deletingId === null && setDeleteConfirmId(null)}
+          hideCloseButton={deletingId !== null}
           title={t('sessions.delete.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setDeleteConfirmId(null)}>
+              <button className="btn-secondary" onClick={() => setDeleteConfirmId(null)} disabled={deletingId !== null}>
                 {t('common.cancel')}
               </button>
               <button
@@ -1269,13 +1292,14 @@ export function Sessions() {
       {killConfirmId && (
         <Modal
           open
-          onClose={() => setKillConfirmId(null)}
+          onClose={() => killingId === null && setKillConfirmId(null)}
+          hideCloseButton={killingId !== null}
           title={t('sessions.forceKill.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setKillConfirmId(null)}>
+              <button className="btn-secondary" onClick={() => setKillConfirmId(null)} disabled={killingId !== null}>
                 {t('common.cancel')}
               </button>
               <button
@@ -1302,13 +1326,18 @@ export function Sessions() {
       {unlinkConfirmId && (
         <Modal
           open
-          onClose={() => setUnlinkConfirmId(null)}
+          onClose={() => unlinkingId === null && setUnlinkConfirmId(null)}
+          hideCloseButton={unlinkingId !== null}
           title={t('sessions.unlink.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setUnlinkConfirmId(null)}>
+              <button
+                className="btn-secondary"
+                onClick={() => setUnlinkConfirmId(null)}
+                disabled={unlinkingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1337,7 +1366,13 @@ export function Sessions() {
           <div className="empty-state">
             <QrCode size={48} />
             <h3>{t('sessions.empty.title')}</h3>
-            <p>{t('sessions.empty.description')}</p>
+            {/* A list the search or the status filter emptied is not a gateway with no sessions, and only a key
+                that can create one is told to. */}
+            {sessions.length > 0 ? (
+              <p>{t('sessions.empty.filtered')}</p>
+            ) : (
+              canCreate && <p>{t('sessions.empty.description')}</p>
+            )}
           </div>
         ) : (
           filteredSessions.map(session => (
@@ -1352,9 +1387,9 @@ export function Sessions() {
                   <div className="qr-placeholder">
                     <QrCode size={80} className="qr-icon" />
                     <p>{session.status === 'qr_ready' ? t('sessions.qr.scanToConnect') : t('sessions.qr.preparing')}</p>
-                    {/* The QR is operator-only over REST and the socket, so a read-only key would open a
-                      modal that never gets a code. */}
-                    {canWrite && (
+                    {/* The QR is operator-only over REST and the socket, and needs sessions:pair, so a key without
+                      them would open a modal that never gets a code. */}
+                    {canPair && (
                       <button
                         className="btn-sm"
                         onClick={() => handleShowQR(session.id)}
@@ -1404,10 +1439,12 @@ export function Sessions() {
                   <Eye size={16} />
                   {t('sessions.actions.view')}
                 </button>
-                <button className="btn-action" onClick={() => setProxySession(session)}>
-                  <Globe size={16} />
-                  {t('sessions.actions.proxy')}
-                </button>
+                {canEditProxy && (
+                  <button className="btn-action" onClick={() => openProxyModal(session)}>
+                    <Globe size={16} />
+                    {t('sessions.actions.proxy')}
+                  </button>
+                )}
                 {canWrite && isSessionStarted(session) ? (
                   <button className="btn-action" onClick={() => handleStop(session.id)}>
                     <Square size={16} />

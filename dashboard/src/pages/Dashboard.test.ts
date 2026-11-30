@@ -349,6 +349,38 @@ test('a session-scoped admin key never loads the cross-session statistics', asyn
   assert.ok(!requested.some(p => p.startsWith('/api/stats/messages')), 'the charts asked for /stats/messages');
 });
 
+test('an admin key blocked from stats:read is not sent the cross-session statistics', async () => {
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['stats:read']));
+  sessionList = [READY_SESSION];
+  try {
+    renderDashboard();
+    // The overview read starts in the same commit as the session list's, which the table has waited for.
+    await rtl.screen.findByText(READY_SESSION.id.substring(0, 12));
+    assert.ok(!requested.includes('/api/stats/overview'), 'the overview was requested');
+    assert.ok(!requested.some(p => p.startsWith('/api/stats/messages')), 'the charts asked for /stats/messages');
+    assert.doesNotMatch(statValue('Messages Today'), /\d/, 'the card shows a count that was never read');
+  } finally {
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+test('an operator key blocked from webhooks:read is not sent the webhook read', async () => {
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['webhooks:read']));
+  webhooksStatus = 200;
+  sessionList = [READY_SESSION];
+  try {
+    renderDashboard();
+    // The webhook read starts in the same commit as the session list's, which the table has waited for.
+    await rtl.screen.findByText(READY_SESSION.id.substring(0, 12));
+    assert.ok(!requested.includes('/api/webhooks'), 'the webhook list was requested');
+    assert.doesNotMatch(statValue('Webhooks Configured'), /\d/, 'the card shows a count that was never read');
+  } finally {
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
 // The session table renders `status-pill ${session.status}`, so every status needs its own colour.
 test('the status pill styles every session status and nothing else', () => {
   const entity = readFileSync(
