@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- A source install that runs the Chrome Puppeteer downloads (no `PUPPETEER_EXECUTABLE_PATH`) moves from Chrome 157 to 158 with Puppeteer 25.19.0, so a rollback to 0.33.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); this update does not change the browser in either image, and Baileys sessions are unaffected.
+
+### Dependencies
+
+- Update `puppeteer` to 25.19.0 (see Upgrade notes), `ioredis` to 6.1.0, `bullmq` to 6.7.10, `undici` to 8.13.1, `@bull-board/api`, `@bull-board/express` and `@bull-board/nestjs` to 9.14.0, `@aws-sdk/client-s3` to 3.1178.0, and `@nestjs/common`, `@nestjs/core`, `@nestjs/platform-express`, `@nestjs/platform-socket.io`, `@nestjs/websockets` and `@nestjs/testing` to 11.2.12 in the gateway.
+- Update `i18next` to 27.2.9, `lucide-react` to 1.82.0, `@tanstack/react-query` to 5.108.4, `react-router-dom` to 7.18.7 and `recharts` to 3.11.1 in the dashboard bundle.
+- Update `vite` to 8.4.0 in the dashboard, `vitest` to 5.1.2 in the JavaScript SDK, `typescript-eslint` to 8.74.0 in the gateway and the dashboard, and `eslint-config-prettier` to 10.1.9 in the gateway; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.6.0 in the PHP SDK lockfile; this touches development and test setups only.
+
 ## [0.33.0] - 2026-11-29
 
 ### Upgrade notes (behavior changes)
