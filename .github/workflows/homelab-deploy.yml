@@ -35,6 +35,7 @@ jobs:
       - run: npx jest --silent
       - run: node --test ops/mcp-oauth-gateway/*.test.mjs ops/watchdog/*.test.mjs
       - run: node --test ops/a2a-router/*.test.mjs
+      - run: node --test ops/sssga/*.test.mjs
 
   build-and-push:
     needs: test
