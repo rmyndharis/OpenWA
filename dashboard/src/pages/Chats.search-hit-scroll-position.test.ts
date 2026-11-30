@@ -312,6 +312,8 @@ test('a search hit in a chat that is still loading lands on its message when the
   await rtl.waitFor(() => assert.ok(container.querySelector('.room-messages .messages-loading')), { timeout: 5_000 });
   // The browser reports the box of the spinner: no scrollbar yet.
   frame();
+  // The spinner can show before the history is asked for, and a release at that moment releases nothing.
+  await rtl.waitFor(() => assert.ok(releaseCarol, 'the history request is not held yet'), { timeout: 5_000 });
   await rtl.act(async () => {
     releaseCarol?.();
   });
