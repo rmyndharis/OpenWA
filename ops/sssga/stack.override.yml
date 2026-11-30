@@ -1,0 +1,64 @@
+# Input to ops/sssga/generate-stack.sh, layered on docker-compose.yml ONLY. The separate OpenWA for the
+# SSS Global Apex / Revaticraft numbers (README.md). Nothing here may name anything of openwa-prod.
+# Values are pinned in git, not left to the Portainer Stack Env, so an env copied from another stack cannot
+# point this one at another database or node. Only secrets and neutral tuning come from the Stack Env.
+services:
+  # openwa-api runs without Docker access (depends_on is `required: false`; DockerService degrades).
+  docker-proxy: !reset null
+  postgres: !reset null
+  redis: !reset null
+  minio: !reset null
+
+  openwa-api:
+    build: !reset null
+    image: ghcr.io/sudipta26889/openwa-api:latest
+    container_name: openwa-sssga-api
+    depends_on: !reset null
+    ports: !override
+      - '192.168.10.118:2787:2785'
+    volumes: !override
+      - openwa-sssga-data:/app/data
+    networks: !override
+      - openwa-sssga-network
+    extra_hosts:
+      - 'db.lan:192.168.10.120'
+    environment:
+      NODE_ID: openwa-sssga
+      NODE_URL: https://whatsapp.sssglobalapex.com
+      BASE_URL: https://whatsapp.sssglobalapex.com
+      DASHBOARD_URL: https://whatsapp.sssglobalapex.com
+      CORS_ORIGINS: https://whatsapp.sssglobalapex.com
+      DATABASE_TYPE: postgres
+      DATABASE_HOST: db.lan
+      DATABASE_PORT: '5432'
+      DATABASE_NAME: openwa_sssga
+      DATABASE_USERNAME: openwa_sssga_user
+      DATABASE_SSL: 'false'
+      POSTGRES_SCHEMA: public
+      REDIS_ENABLED: 'false'
+      CACHE_ENABLED: 'false'
+      QUEUE_PREFIX: openwa-sssga
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_PATH: /app/data/media
+      SESSION_DATA_PATH: /app/data/sessions
+      MCP_ENABLED: 'false'
+      # Paired numbers reconnect by themselves after a redeploy.
+      AUTO_START_SESSIONS: 'true'
+      # Blank: the base file points at docker-proxy, which this stack does not have.
+      DOCKER_HOST: ''
+
+volumes:
+  openwa-data: !reset null
+  postgres-data: !reset null
+  redis-data: !reset null
+  minio-data: !reset null
+  # External: a wrong name fails the deploy instead of creating an empty volume (QR re-scan).
+  openwa-sssga-data:
+    name: openwa_sssga-data
+    external: true
+
+networks:
+  openwa-network: !reset null
+  internal-docker: !reset null
+  openwa-sssga-network:
+    name: openwa-sssga-network
