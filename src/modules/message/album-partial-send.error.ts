@@ -12,9 +12,10 @@ export class AlbumPartialSendError extends ConflictException {
     super({
       statusCode: HttpStatus.CONFLICT,
       error: 'Conflict',
+      // Stands on its own: not every client of this answer reads `sent` (an MCP tool error carries no such field).
       message:
-        `The album failed at photo ${sent.length + 1} of ${total}, after its header had gone out. The photos in ` +
-        '"sent" went out, and the failed one may have too. Check the chat before sending any of them again.',
+        `The album failed at photo ${sent.length + 1} of ${total}, after its header had gone out: the photos before ` +
+        'it went out, and it may have too. Check the chat before sending any of them again.',
       code: ALBUM_PARTIALLY_SENT,
       albumId,
       sent,

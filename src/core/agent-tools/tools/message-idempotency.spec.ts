@@ -15,6 +15,7 @@ import {
 const SEND_TOOLS = [
   'MessageSendText',
   'MessageSendImage',
+  'MessageSendAlbum',
   'MessageSendVideo',
   'MessageSendAudio',
   'MessageSendDocument',

@@ -214,6 +214,38 @@ describe('messageTools', () => {
     expect(out).toEqual({ id: 'm1' });
   });
 
+  it('MessageSendAlbum passes chatId and items to sendAlbum', async () => {
+    const sendAlbum = jest.fn().mockResolvedValue({ albumId: 'a1', messages: [] });
+    const tools = makeTools({ sendAlbum } as unknown as MessageService);
+    const items = [
+      { url: 'https://example.com/1.jpg', caption: 'one' },
+      { base64: 'QUJD', mimetype: 'image/jpeg' },
+    ];
+
+    const out = await run(tools.get('MessageSendAlbum')!, { sessionId: 's1', chatId: '628111@c.us', items });
+
+    expect(sendAlbum).toHaveBeenCalledWith('s1', { chatId: '628111@c.us', items });
+    expect(out).toEqual({ albumId: 'a1', messages: [] });
+  });
+
+  it.each([
+    ['one photo', [{ url: 'https://example.com/1.jpg' }]],
+    ['31 photos', Array.from({ length: 31 }, () => ({ url: 'https://example.com/1.jpg' }))],
+    ['a url that is not http(s)', [{ url: 'https://example.com/1.jpg' }, { url: 'ftp://example.com/2.jpg' }]],
+    [
+      'a field an album photo has not',
+      [{ url: 'https://example.com/1.jpg' }, { url: 'https://example.com/2.jpg', quotedMessageId: 'Q' }],
+    ],
+  ])('MessageSendAlbum refuses %s', async (_label, items) => {
+    const sendAlbum = jest.fn();
+    const tools = makeTools({ sendAlbum } as unknown as MessageService);
+
+    await expect(
+      run(tools.get('MessageSendAlbum')!, { sessionId: 's1', chatId: '628111@c.us', items }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(sendAlbum).not.toHaveBeenCalled();
+  });
+
   it('MessageSendVideo delegates to sendVideo with the media fields', async () => {
     const sendVideo = jest.fn().mockResolvedValue({ id: 'm1' });
     const tools = makeTools({ sendVideo } as unknown as MessageService);
