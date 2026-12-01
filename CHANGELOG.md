@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Tests: the session row park spec waits on time, not event loop turns, so a slow PostgreSQL runner no longer fails it.
 - Tests: the lid mapping schedule walk runs as three spec files, so jest can run its parts side by side.
+- Tests: each unit-test file releases the `AsyncLocalStorage` instances earlier files in its worker used, which had slowed the lid mapping walk past its timeout late in a run.
 - Dashboard tests: the search hit test for a chat that is still loading now releases the held history only once it has been requested, so a slow runner no longer fails it.
 
 ### Dependencies

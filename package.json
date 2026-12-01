@@ -148,6 +148,9 @@
       "ts"
     ],
     "rootDir": "src",
+    "setupFiles": [
+      "<rootDir>/../test/setup/release-async-local-storage.ts"
+    ],
     "testRegex": ".*\\.spec\\.ts$",
     "testPathIgnorePatterns": [
       "src/common/changelog-sections\\.spec\\.ts$",
