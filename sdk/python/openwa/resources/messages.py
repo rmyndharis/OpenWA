@@ -65,7 +65,9 @@ class MessagesResource:
         """Send 2 to 30 photos as one album. Baileys only (whatsapp-web.js answers 501).
 
         On a 409 with code ALBUM_PARTIALLY_SENT the error's body lists the photos that went out: check the chat rather
-        than sending the whole album again.
+        than sending the whole album again. An album takes as long as all its uploads, which can pass the client's
+        default 30 s ``timeout``: raise it for a long album, and pass an idempotency key so a retry cannot send it
+        twice.
         """
         return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/send-album", body=body, idempotency_key=idempotency_key)
 

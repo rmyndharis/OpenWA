@@ -33,7 +33,8 @@ func (s *MessagesService) SendImage(ctx context.Context, sessionID string, body 
 
 // SendAlbum sends 2 to 30 photos as one album. Baileys only (whatsapp-web.js returns 501). On a 409 with code
 // ALBUM_PARTIALLY_SENT the error's Body lists the photos that went out: check the chat rather than sending the whole
-// album again.
+// album again. An album takes as long as all its uploads, which can pass the default 30 s timeout: raise it with
+// WithTimeout for a long album, and use WithIdempotencyKey so a retry cannot send it twice.
 func (s *MessagesService) SendAlbum(ctx context.Context, sessionID string, body SendAlbumRequest) (*AlbumResponse, error) {
 	var out AlbumResponse
 	if err := s.client.do(ctx, "POST", s.base(sessionID)+"/send-album", nil, body, &out); err != nil {
