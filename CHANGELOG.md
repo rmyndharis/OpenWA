@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Groups: later pages of one walk of `GET /api/sessions/{sessionId}/groups` or the `GroupFindAll` MCP tool reuse the list its first page read, for 5 s, as chat and contact lists do, instead of reading every group again; a group change made through the gateway drops it.
+- Groups: later pages of one walk of `GET /api/sessions/{sessionId}/groups` or the `GroupFindAll` MCP tool reuse the list its first page read, for 5 s, as chat and contact lists do, instead of reading every group again; a group change or chat deletion made through the gateway drops it.
 
 ### Fixed
 

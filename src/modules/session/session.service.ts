@@ -2056,9 +2056,11 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     const engine = this.requireEngine(id);
 
     const cutoff = new Date();
-    const ok = await engine
-      .deleteChat(chatId, this.storedLastMessage(id, chatId, engine))
-      .finally(() => this.chatListings.drop(id));
+    const ok = await engine.deleteChat(chatId, this.storedLastMessage(id, chatId, engine)).finally(() => {
+      this.chatListings.drop(id);
+      // whatsapp-web.js builds the group list from the chat list, so a deleted group chat leaves it.
+      this.engines.groupListings.drop(id);
+    });
     if (ok) await this.purgeStoredChat(id, chatId, cutoff);
     return ok;
   }
