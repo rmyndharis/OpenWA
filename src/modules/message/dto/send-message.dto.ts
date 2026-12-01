@@ -366,6 +366,16 @@ export const SEND_DOCUMENT_BODY_EXAMPLES = mediaBodyExample('https://example.com
 });
 export const SEND_STICKER_BODY_EXAMPLES = mediaBodyExample('https://example.com/sticker.webp');
 
+export const SEND_ALBUM_BODY_EXAMPLES = {
+  fromUrls: {
+    summary: 'Two photos fetched from URLs',
+    value: {
+      chatId: '628123456789@c.us',
+      items: [{ url: 'https://example.com/front.jpg', caption: 'Front' }, { url: 'https://example.com/back.jpg' }],
+    },
+  },
+};
+
 /**
  * Request-body examples for the location, contact and poll routes.
  *

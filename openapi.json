@@ -5009,6 +5009,165 @@
         ]
       }
     },
+    "/api/sessions/{sessionId}/messages/send-album": {
+      "post": {
+        "description": "Baileys only. Every photo is paced and passes the message:sending hook as a single image send would, and is fetched and checked, before anything goes out. Each photo is its own message, with `album.id` and `album.index`.",
+        "operationId": "MessageController_sendAlbum",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "required": true,
+            "in": "path",
+            "description": "Session ID",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Optional. Makes the send safe to retry: within 24 hours, a retry with the same key and body replays the first response (marked `Idempotent-Replayed: true`) instead of sending again. 1-255 visible ASCII characters, unique per session. While the first request runs a retry gets 409 `IDEMPOTENCY_KEY_IN_PROGRESS`; after a failure that may have sent the message it gets 409 `IDEMPOTENCY_OUTCOME_UNKNOWN`. A 4xx or 501 refusal, or a 503 the database answered, before the engine call frees the key. Errors from an engine send keep it taken whatever their HTTP status, including 409, unless the engine proves that nothing was sent: a transport failure or a not-ready 409 before the message was handed over (the session not ready, WhatsApp Web reloading its page, or a Baileys connection replaced or stopped meanwhile), a WhatsApp rate limit, media it could not fetch, a sticker it could not read or convert (on whatsapp-web.js, one that is neither an image nor a video, or a video its host could not convert), a quoted, replied-to or forwarded message it does not hold (on Baileys, or holds under another chat), a send the engine cannot make (a 501), or, on Baileys, a preview image it could not read, a media upload that WhatsApp's media host refused, or a recipient WhatsApp reports as not registered.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SendAlbumMessageDto"
+              },
+              "examples": {
+                "fromUrls": {
+                  "summary": "Two photos fetched from URLs",
+                  "value": {
+                    "chatId": "628123456789@c.us",
+                    "items": [
+                      {
+                        "url": "https://example.com/front.jpg",
+                        "caption": "Front"
+                      },
+                      {
+                        "url": "https://example.com/back.jpg"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Album sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumResponseDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Session not active or invalid request: fewer than 2 or more than 30 photos, a photo that is not a readable image, a plugin veto, or a url that answers non-2xx, times out or cannot be reached. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The API key is missing, unknown, revoked, or expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The API key's role, session or chat scope, capability blocklist, or IP allow-list does not allow this operation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The session is not connected: an engine exists for it but is not `ready`, meaning disconnected, reconnecting, or still initializing, so the request never reached WhatsApp. Wait for `ready` and retry. A send whose first attempt had already run when the session left `ready` (or WhatsApp Web reloaded its page) is the exception: it answers a `409` with no `code` that says the message may or may not have been sent, so check the chat before sending it again (a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`). A session that was never started answers `400` instead, and the session lifecycle routes answer `409` for a conflicting state rather than this. One window answers this while the session still reads `ready`: WhatsApp Web periodically reloads its own page and the engine re-injects into it, and until it has the answer is a `409` naming the reload, with `code` `ENGINE_PAGE_RELOADING` and `retryAfterSeconds`. That takes seconds on most reloads and can take a few minutes, and no event marks its end: ask again at that interval. With `code: ALBUM_PARTIALLY_SENT`, the album failed after its header had gone out: `sent` lists the photos that went out, and the failed one may have too. Do not send the whole album again; a retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "A photo is over the media byte cap (`MEDIA_DOWNLOAD_MAX_BYTES`, 50 MiB by default), or all of them together are over twice it. A whole request is separately bounded by `BODY_SIZE_LIMIT` (25 mb by default). Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`IDEMPOTENCY_KEY_REUSED`: the Idempotency-Key was already used with a different route or body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Send pacing refused one of the photos; nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The whatsapp-web.js engine cannot send an album.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The session routes its `url` fetches through an egress proxy, and the fetch failed or timed out before any response arrived, so the request was not carried out. The proxy or the target behind it may be at fault; the gateway cannot tell which. Retryable, but a `503` that persists while the proxy works points at the `url`. Without a session proxy the same failure answers `400`. Baileys could not complete the recipient lookup within the request budget. On send routes, no message was handed to WhatsApp for this lookup failure. On Baileys, also when WhatsApp rate-limits the request (code 429: nothing was sent, and a keyed send frees its `Idempotency-Key`), times out a query it awaits (code 408: the outcome is not proven, and a keyed send keeps its `Idempotency-Key` taken), or the connection closes before the message is written (nothing was sent, and a keyed send frees its `Idempotency-Key`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        },
+        "summary": "Send photos as one album",
+        "tags": [
+          "messages"
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/messages/send-video": {
       "post": {
         "operationId": "MessageController_sendVideo",
@@ -21675,6 +21834,82 @@
           "chatId"
         ]
       },
+      "AlbumItemDto": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "Photo URL (http/https)",
+            "example": "https://example.com/photo.jpg"
+          },
+          "base64": {
+            "type": "string",
+            "description": "Base64 encoded photo data"
+          },
+          "mimetype": {
+            "type": "string",
+            "description": "MIME type, an image type (required when using base64)",
+            "example": "image/jpeg"
+          },
+          "filename": {
+            "type": "string",
+            "description": "Filename",
+            "example": "photo.jpg",
+            "maxLength": 255
+          },
+          "caption": {
+            "type": "string",
+            "description": "Caption of this photo",
+            "example": "The front door",
+            "maxLength": 1024
+          }
+        }
+      },
+      "SendAlbumMessageDto": {
+        "type": "object",
+        "properties": {
+          "chatId": {
+            "type": "string",
+            "description": "WhatsApp chat ID",
+            "example": "628123456789@c.us",
+            "maxLength": 255
+          },
+          "items": {
+            "description": "The photos, in the order they are sent. Each stays within the media byte cap and all of them together within twice it.",
+            "minItems": 2,
+            "maxItems": 30,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumItemDto"
+            }
+          }
+        },
+        "required": [
+          "chatId",
+          "items"
+        ]
+      },
+      "AlbumResponseDto": {
+        "type": "object",
+        "properties": {
+          "albumId": {
+            "type": "string",
+            "description": "The id of the album's header message, which every photo of the album carries as `album.id`.",
+            "example": "3EB0A1B2C3D4E5F6"
+          },
+          "messages": {
+            "description": "The photos, in the order of the request.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MessageResponseDto"
+            }
+          }
+        },
+        "required": [
+          "albumId",
+          "messages"
+        ]
+      },
       "SendAudioMessageDto": {
         "type": "object",
         "properties": {
@@ -27217,11 +27452,34 @@
           },
           "code": {
             "type": "string",
-            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_TIMED_OUT, EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll)."
+            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_TIMED_OUT, EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll)."
           },
           "retryAfterSeconds": {
             "type": "integer",
             "description": "With SEND_PACING_LIMITED: seconds until the session accepts sends again. With ENGINE_PAGE_RELOADING: the interval, in seconds, to ask again at until the page is back."
+          },
+          "albumId": {
+            "type": "string",
+            "description": "With ALBUM_PARTIALLY_SENT: the album's id, which every photo that went out carries as album.id."
+          },
+          "sent": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "messageId"
+              ],
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "messageId": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "With ALBUM_PARTIALLY_SENT: the photos that went out, by their place in the request. The failed one may have too."
           },
           "validOptions": {
             "type": "array",

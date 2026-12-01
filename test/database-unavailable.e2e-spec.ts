@@ -402,6 +402,11 @@ describe('A database that cannot serve the request (e2e)', () => {
       ['send-text', { chatId: '628123@c.us', text: 'hello' }, 'sendTextMessage'],
       ['send-template', { chatId: '628123@c.us', templateName: 'e2e-db-down-greet' }, 'sendTextMessage'],
       ['send-image', { chatId: '628123@c.us', base64: 'R0lGODlh', mimetype: 'image/gif' }, 'sendImageMessage'],
+      [
+        'send-album',
+        { chatId: '628123@c.us', items: [1, 2].map(() => ({ base64: 'R0lGODlh', mimetype: 'image/gif' })) },
+        'sendAlbumMessage',
+      ],
       ['send-video', { chatId: '628123@c.us', base64: 'ZmFrZQ==', mimetype: 'video/mp4' }, 'sendVideoMessage'],
       ['send-audio', { chatId: '628123@c.us', base64: 'ZmFrZQ==', mimetype: 'audio/ogg' }, 'sendAudioMessage'],
       [
@@ -420,6 +425,7 @@ describe('A database that cannot serve the request (e2e)', () => {
     const keyedEngine = {
       sendTextMessage: jest.fn(),
       sendImageMessage: jest.fn(),
+      sendAlbumMessage: jest.fn(),
       sendVideoMessage: jest.fn(),
       sendAudioMessage: jest.fn(),
       sendDocumentMessage: jest.fn(),

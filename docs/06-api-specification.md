@@ -1399,7 +1399,7 @@ A `chatId` (and `fromChatId` / `toChatId` on `forward`) in a send or message-act
 
 #### Idempotent sends
 
-The single-recipient send routes (`send-text`, `send-template`, `send-image`, `send-video`, `send-audio`, `send-document`, `send-location`, `send-contact`, `send-sticker`, `send-poll`, `reply`, `forward`, `click-button`) accept an optional `Idempotency-Key` request header, so a client can retry after a timeout or a dropped connection without sending the message twice. Without the header nothing changes. The catalog send (`POST /api/sessions/:sessionId/messages/send-product`) and the four status posts (`POST /api/sessions/:sessionId/status/send-text`, `send-image`, `send-video`, `send-voice`) ignore the header, so a retry of one of them sends again.
+The single-recipient send routes (`send-text`, `send-template`, `send-image`, `send-album`, `send-video`, `send-audio`, `send-document`, `send-location`, `send-contact`, `send-sticker`, `send-poll`, `reply`, `forward`, `click-button`) accept an optional `Idempotency-Key` request header, so a client can retry after a timeout or a dropped connection without sending the message twice. Without the header nothing changes. The catalog send (`POST /api/sessions/:sessionId/messages/send-product`) and the four status posts (`POST /api/sessions/:sessionId/status/send-text`, `send-image`, `send-video`, `send-voice`) ignore the header, so a retry of one of them sends again.
 
 The key is 1-255 visible ASCII characters (a UUID works), unique per session, and is held for **24 hours** from the first request. Within that window:
 
@@ -2048,8 +2048,8 @@ Nine `send-*` routes accept an optional `quotedMessageId`: `send-text` above, an
 a contact card or a poll — not only text. `POST .../messages/reply` remains the text shorthand, and
 like the send routes it accepts `mentions`.
 
-`send-template`, `send-bulk` and `send-product` do NOT accept the field, and reject it
-as an unknown property.
+`send-template`, `send-bulk`, `send-product` and `send-album` do NOT accept the field, and
+reject it as an unknown property.
 
 ```json
 {
@@ -2165,6 +2165,76 @@ Send an image (by URL or base64) with an optional caption.
 ```
 
 **Errors:** `400` neither `url` nor `base64`, base64 without `mimetype`, SSRF-blocked URL, a `url` that answers non-2xx (a redirect is not followed), times out or cannot be reached, session not active, or unknown body field · `401` missing/invalid API key · `403` key role below OPERATOR · `404` the `quotedMessageId` could not be resolved (see Quoted sends) · `413` base64 or downloaded media over the media cap (see §6.3) · `500` engine error · `409` conflict or engine not ready (retryable) · `501` not supported on the active engine · `503` a `url` fetch through the session's egress proxy failed before any response, the proxy or the target at fault (retryable); on Baileys, also when the recipient lookup failed or timed out before the operation was sent (nothing reached WhatsApp, so a retry is safe), or when WhatsApp rate-limited the send (code 429: nothing was sent, the `Idempotency-Key` is freed) or timed out a query it awaits (code 408: the outcome is not proven, the key stays taken), or the connection closed before the message was written (nothing was sent, the `Idempotency-Key` is freed) · `422` the `Idempotency-Key` was already used for a different request (see [Idempotent sends](#idempotent-sends))
+
+#### POST /api/sessions/:sessionId/messages/send-album
+
+Send 2 to 30 photos as one WhatsApp album. Baileys only: whatsapp-web.js has no album send and answers `501`.
+
+Each photo is handled as a single `send-image` would be, with its own send-pacing admission (an album of N photos counts N messages against the daily cap, and one new chat) and its own `message:sending` hook run (type `image`), all of them before anything goes out, so a refusal of any one sends nothing. Every photo is also fetched or decoded and checked to be a readable image first, so a bad one sends nothing either. The album then goes out as a header followed by each photo. Each photo is a message of its own, stored with `metadata.album` and announced as `message.sent` with `album: { id, index }`; the header is neither stored nor announced. Each caption belongs to its photo and shows when the photo is opened; which caption the grid shows is up to the WhatsApp app.
+
+**Auth:** API key (OPERATOR)
+
+**Path parameters**
+
+| Name      | Type   | Description |
+| --------- | ------ | ----------- |
+| sessionId | string | Session ID  |
+
+**Request body:** `SendAlbumMessageDto`
+
+| Field  | Type   | Required | Constraints                          | Description                            |
+| ------ | ------ | -------- | ------------------------------------ | -------------------------------------- |
+| chatId | string | Yes      | non-empty, max 255, `localpart@host` | Target chat                            |
+| items  | array  | Yes      | 2 to 30 photos                       | The photos, in the order they are sent |
+
+Each item takes these fields, and no `mentions` or `quotedMessageId`:
+
+| Field    | Type   | Required    | Constraints                           | Description                                  |
+| -------- | ------ | ----------- | ------------------------------------- | -------------------------------------------- |
+| url      | string | Conditional | URL; required when `base64` is absent | http/https photo URL (SSRF-guarded)          |
+| base64   | string | Conditional | string; required when `url` is absent | Base64 photo data                            |
+| mimetype | string | Conditional | an image type; required with `base64` | MIME type; a URL's is read from its response |
+| filename | string | No          | max 255                               | File name                                    |
+| caption  | string | No          | max 1024                              | Caption of this photo                        |
+
+Each photo may be up to the media byte cap (`MEDIA_DOWNLOAD_MAX_BYTES`, 50 MiB by default), and all of them up to twice it. The whole request is also bounded by `BODY_SIZE_LIMIT` (25 mb by default), which base64 photos meet first.
+
+```json
+{
+  "chatId": "628123456789@c.us",
+  "items": [{ "url": "https://example.com/front.jpg", "caption": "Front" }, { "url": "https://example.com/back.jpg" }]
+}
+```
+
+**Response** `201`, one entry per photo, in the order of the request:
+
+```json
+{
+  "albumId": "3EB0A1B2C3D4E5F6A7B8",
+  "messages": [
+    { "messageId": "3EB0C1D2E3F4A5B6C7D8", "timestamp": 1719312000 },
+    { "messageId": "3EB0D1E2F3A4B5C6D7E8", "timestamp": 1719312001 }
+  ]
+}
+```
+
+**A failure part way:** once the header is out, any failure answers `409` with `code: ALBUM_PARTIALLY_SENT`, the `albumId`, and `sent`: the photos that went out, by their place in the request. The photos in `sent` are stored as sent, the failed one as `failed` when it reached the engine, and the rest are not stored. The failed one may have gone out too. **Do not send the whole album again:** check the chat, and send only what is missing (the gateway cannot add photos to an album already sent). A retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`.
+
+```json
+{
+  "statusCode": 409,
+  "error": "Conflict",
+  "message": "The album failed at photo 3 of 4, after its header had gone out. ...",
+  "code": "ALBUM_PARTIALLY_SENT",
+  "albumId": "3EB0A1B2C3D4E5F6A7B8",
+  "sent": [
+    { "index": 0, "messageId": "3EB0C1D2E3F4A5B6C7D8" },
+    { "index": 1, "messageId": "3EB0D1E2F3A4B5C6D7E8" }
+  ]
+}
+```
+
+**Errors:** `400` fewer than 2 or more than 30 photos, a photo with neither `url` nor `base64`, base64 without `mimetype`, a photo that is not a readable image, SSRF-blocked URL, a `url` that answers non-2xx (a redirect is not followed), times out or cannot be reached, a plugin veto, session not active, or unknown body field · `401` missing/invalid API key · `403` key role below OPERATOR · `409` `ALBUM_PARTIALLY_SENT` (above), or conflict or engine not ready · `413` a photo over the media cap, or all of them over twice it · `422` the `Idempotency-Key` was already used for a different request · `429` send pacing refused a photo (`SEND_PACING_LIMITED`) · `500` engine error · `501` not supported on the active engine (whatsapp-web.js) · `503` the same cases as `send-image`, before the header goes out
 
 #### POST /api/sessions/:sessionId/messages/send-video
 

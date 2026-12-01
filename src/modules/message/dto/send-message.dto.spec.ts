@@ -7,6 +7,7 @@ import {
   SendMediaMessageDto,
   SendAudioMessageDto,
   SendAlbumMessageDto,
+  SEND_ALBUM_BODY_EXAMPLES,
   SEND_TEXT_BODY_EXAMPLES,
   SEND_IMAGE_BODY_EXAMPLES,
   SEND_VIDEO_BODY_EXAMPLES,
@@ -395,6 +396,19 @@ describe('published schema bounds', () => {
   it('bounds the media filename and the custom preview url', () => {
     expect(published(SendMediaMessageDto, 'filename')?.maxLength).toBe(255);
     expect(published(CustomLinkPreviewDto, 'url')?.maxLength).toBe(2048);
+  });
+});
+
+describe('send-album body examples', () => {
+  it('each passes DTO validation and gives every photo exactly one source', async () => {
+    const examples = Object.values(SEND_ALBUM_BODY_EXAMPLES);
+    expect(examples.length).toBeGreaterThan(0);
+    for (const { value } of examples) {
+      await expect(validateDto(SendAlbumMessageDto, value)).resolves.toEqual([]);
+      expect(value.items.map(item => [item.url, (item as { base64?: string }).base64].filter(Boolean).length)).toEqual(
+        value.items.map(() => 1),
+      );
+    }
   });
 });
 
