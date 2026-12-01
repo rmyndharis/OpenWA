@@ -9213,6 +9213,13 @@ describe('SessionService', () => {
         expect(mockEngine.getChats).toHaveBeenCalledTimes(2);
       });
 
+      it('reads the group list once for the pages of one walk, and afresh for the next walk', async () => {
+        await service.listGroups('sess-uuid-1', 0);
+        await service.listGroups('sess-uuid-1', 1000);
+        await service.listGroups('sess-uuid-1', 0);
+        expect(mockEngine.getGroups).toHaveBeenCalledTimes(2);
+      });
+
       it('reads afresh for a later page once the listing has outlived its few seconds', async () => {
         const now = Date.now();
         const clock = jest.spyOn(Date, 'now').mockReturnValue(now);

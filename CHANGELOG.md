@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Sessions: the liveness watchdog logs `watchdog_probe_slow` with `durationMs` when a live answer to its probe takes 5 s or more, so a slow stretch leaves a trace before any probe fails ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
 
+### Changed
+
+- Groups: later pages of one walk of `GET /api/sessions/{sessionId}/groups` or the `GroupFindAll` MCP tool reuse the list its first page read, for 5 s, as chat and contact lists do, instead of reading every group again; a group change made through the gateway drops it.
+
 ### Fixed
 
 - Dashboard tests: the search hit test for a chat that is still loading now releases the held history only once it has been requested, so a slow runner no longer fails it.

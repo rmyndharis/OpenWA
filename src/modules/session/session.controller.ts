@@ -672,8 +672,9 @@ export class SessionController {
   ): Promise<{ id: string; name: string; linkedParentJID?: string | null }[]> {
     // Filtered before paging, as getChats is, so a chat-restricted key sees only its groups and
     // never a short window while an allowed group sat just past it.
-    const visible = await this.chatScope.filter(apiKey, await this.sessionService.listGroups(id), g => g.id);
-    return paginate(visible, limit ? parseInt(limit, 10) : undefined, offset ? parseInt(offset, 10) : undefined);
+    const skip = offset ? parseInt(offset, 10) : undefined;
+    const visible = await this.chatScope.filter(apiKey, await this.sessionService.listGroups(id, skip), g => g.id);
+    return paginate(visible, limit ? parseInt(limit, 10) : undefined, skip);
   }
 
   @ChatScoped('filtered')

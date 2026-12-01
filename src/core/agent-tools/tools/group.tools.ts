@@ -36,7 +36,8 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
         if (!chatScope?.isRestricted(apiKey)) {
           return group.getGroups(input.sessionId, { limit: input.limit, offset: input.offset });
         }
-        const visible = await chatScope.filter(apiKey, await group.listGroups(input.sessionId), item => item.id);
+        const groups = await group.listGroups(input.sessionId, input.offset);
+        const visible = await chatScope.filter(apiKey, groups, item => item.id);
         return paginate(visible, input.limit, input.offset);
       },
     }),

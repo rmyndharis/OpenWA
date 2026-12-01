@@ -776,3 +776,77 @@ describe('GroupService participant id validation (#1220)', () => {
     },
   );
 });
+
+describe('GroupService: one engine read per walk of the group list', () => {
+  const LIST = Array.from({ length: 1500 }, (_, i) => ({ id: `${1000 + i}@g.us`, name: `g${i}` }));
+  const MEMBER = '628111111111@c.us';
+
+  const setup = () => {
+    const done = () => jest.fn().mockResolvedValue(undefined);
+    const engine = {
+      getGroups: jest.fn().mockResolvedValue(LIST),
+      createGroup: done(),
+      addParticipants: jest.fn().mockResolvedValue([]),
+      removeParticipants: done(),
+      promoteParticipants: done(),
+      demoteParticipants: done(),
+      approveGroupMembershipRequests: jest.fn().mockResolvedValue([]),
+      setGroupSubject: done(),
+      leaveGroup: done(),
+      joinGroupViaInviteCode: done(),
+    };
+    const engines = new EngineRegistry();
+    engines.set('s1', engine as unknown as IWhatsAppEngine);
+    return { svc: new GroupService(engines, inertPacing()), engine, engines };
+  };
+
+  it('reads once for the pages of one walk, and afresh for the first page of the next', async () => {
+    const { svc, engine } = setup();
+
+    await svc.getGroups('s1', { offset: 0 });
+    await expect(svc.getGroups('s1', { offset: 1000 })).resolves.toHaveLength(500);
+    await svc.getGroups('s1', { offset: 0 });
+
+    expect(engine.getGroups).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares the read with the REST route, which pages through the same registry memo', async () => {
+    const { svc, engine, engines } = setup();
+
+    await engines.groupListings.read('s1', 0, () => Promise.resolve([]));
+    await expect(svc.getGroups('s1', { offset: 1000 })).resolves.toEqual([]);
+
+    expect(engine.getGroups).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (svc: GroupService) => Promise<unknown>]>([
+    ['createGroup', svc => svc.createGroup('s1', 'New group', [MEMBER])],
+    ['addParticipants', svc => svc.addParticipants('s1', G1, [MEMBER])],
+    ['removeParticipants', svc => svc.removeParticipants('s1', G1, [MEMBER])],
+    ['promoteParticipants', svc => svc.promoteParticipants('s1', G1, [MEMBER])],
+    ['demoteParticipants', svc => svc.demoteParticipants('s1', G1, [MEMBER])],
+    ['approveGroupMembershipRequests', svc => svc.approveGroupMembershipRequests('s1', G1, [MEMBER])],
+    ['setGroupSubject', svc => svc.setGroupSubject('s1', G1, 'Renamed')],
+    ['leaveGroup', svc => svc.leaveGroup('s1', G1)],
+    ['joinGroupViaInviteCode', svc => svc.joinGroupViaInviteCode('s1', 'AbCdEf123456')],
+  ])('reads afresh for a later page after %s, which may change the list', async (_name, write) => {
+    const { svc, engine } = setup();
+
+    await svc.getGroups('s1', { offset: 0 });
+    await write(svc);
+    await svc.getGroups('s1', { offset: 1000 });
+
+    expect(engine.getGroups).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads afresh after a write that failed, whose outcome may be unknown', async () => {
+    const { svc, engine } = setup();
+    engine.leaveGroup.mockRejectedValue(new EngineTransportError('connection lost'));
+
+    await svc.getGroups('s1', { offset: 0 });
+    await expect(svc.leaveGroup('s1', G1)).rejects.toThrow('connection lost');
+    await svc.getGroups('s1', { offset: 1000 });
+
+    expect(engine.getGroups).toHaveBeenCalledTimes(2);
+  });
+});

@@ -66,15 +66,20 @@ export class GroupService {
     }
   }
 
-  /** Every group before a caller applies authorization and pagination. */
-  listGroups(sessionId: string) {
-    return this.getEngine(sessionId).getGroups();
+  /**
+   * Every group before a caller applies authorization and pagination. `offset` is the window the caller
+   * is about to take: a later page reuses the list its walk's first page read (see ListingMemo). A write
+   * below that may change the list drops it, even when it fails, since its outcome may be unknown.
+   */
+  listGroups(sessionId: string, offset?: number) {
+    const engine = this.getEngine(sessionId);
+    return this.engines.groupListings.read(sessionId, offset, () => engine.getGroups());
   }
 
   getGroups(sessionId: string, opts: ListOptions = {}) {
     // getEngine throws synchronously (sync 400 guard); the engine returns the full set and we
     // bound the HTTP response window via paginate().
-    return this.listGroups(sessionId).then(groups => paginate(groups, opts.limit, opts.offset));
+    return this.listGroups(sessionId, opts.offset).then(groups => paginate(groups, opts.limit, opts.offset));
   }
 
   async getGroupInfo(sessionId: string, groupId: string) {
@@ -94,7 +99,9 @@ export class GroupService {
     this.assertAddressableParticipants(participants);
     const reservation = await this.pacing.assertReachoutAllowed(sessionId, participants);
     try {
-      return await this.getEngine(sessionId).createGroup(name, participants);
+      return await this.getEngine(sessionId)
+        .createGroup(name, participants)
+        .finally(() => this.engines.groupListings.drop(sessionId));
     } catch (error) {
       // A refusal invited nobody, so the reserved budget goes back (whatsapp-web.js always 501s here).
       // An outcome-unknown failure stays charged.
@@ -113,7 +120,9 @@ export class GroupService {
     this.assertAddressableParticipants(participants);
     const reservation = await this.pacing.assertReachoutAllowed(sessionId, participants);
     try {
-      return await this.getEngine(sessionId).addParticipants(group, participants);
+      return await this.getEngine(sessionId)
+        .addParticipants(group, participants)
+        .finally(() => this.engines.groupListings.drop(sessionId));
     } catch (error) {
       // A refused add contacted nobody. Per-participant failures an engine reports without throwing
       // stay charged: the batch was attempted. So does an outcome-unknown failure.
@@ -125,19 +134,25 @@ export class GroupService {
   removeParticipants(sessionId: string, groupId: string, participants: string[]) {
     const group = this.groupTarget(groupId);
     this.assertAddressableParticipants(participants);
-    return this.getEngine(sessionId).removeParticipants(group, participants);
+    return this.getEngine(sessionId)
+      .removeParticipants(group, participants)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   promoteParticipants(sessionId: string, groupId: string, participants: string[]) {
     const group = this.groupTarget(groupId);
     this.assertAddressableParticipants(participants);
-    return this.getEngine(sessionId).promoteParticipants(group, participants);
+    return this.getEngine(sessionId)
+      .promoteParticipants(group, participants)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   demoteParticipants(sessionId: string, groupId: string, participants: string[]) {
     const group = this.groupTarget(groupId);
     this.assertAddressableParticipants(participants);
-    return this.getEngine(sessionId).demoteParticipants(group, participants);
+    return this.getEngine(sessionId)
+      .demoteParticipants(group, participants)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   getGroupMembershipRequests(sessionId: string, groupId: string) {
@@ -155,7 +170,9 @@ export class GroupService {
   approveGroupMembershipRequests(sessionId: string, groupId: string, participants?: string[]) {
     const group = this.groupTarget(groupId);
     if (participants) this.assertAddressableParticipants(participants);
-    return this.getEngine(sessionId).approveGroupMembershipRequests(group, participants);
+    return this.getEngine(sessionId)
+      .approveGroupMembershipRequests(group, participants)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   rejectGroupMembershipRequests(sessionId: string, groupId: string, participants?: string[]) {
@@ -166,7 +183,9 @@ export class GroupService {
 
   setGroupSubject(sessionId: string, groupId: string, subject: string) {
     const group = this.groupTarget(groupId);
-    return this.getEngine(sessionId).setGroupSubject(group, subject);
+    return this.getEngine(sessionId)
+      .setGroupSubject(group, subject)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   setGroupDescription(sessionId: string, groupId: string, description: string) {
@@ -183,7 +202,9 @@ export class GroupService {
 
   leaveGroup(sessionId: string, groupId: string) {
     const group = this.groupTarget(groupId);
-    return this.getEngine(sessionId).leaveGroup(group);
+    return this.getEngine(sessionId)
+      .leaveGroup(group)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   getGroupInviteCode(sessionId: string, groupId: string) {
@@ -209,7 +230,9 @@ export class GroupService {
   /** Same rule as the preview, so a code that previews also joins. */
   joinGroupViaInviteCode(sessionId: string, inviteCode: string) {
     const code = this.requireInviteCode(inviteCode);
-    return this.getEngine(sessionId).joinGroupViaInviteCode(code);
+    return this.getEngine(sessionId)
+      .joinGroupViaInviteCode(code)
+      .finally(() => this.engines.groupListings.drop(sessionId));
   }
 
   private requireInviteCode(inviteCode: string): string {
