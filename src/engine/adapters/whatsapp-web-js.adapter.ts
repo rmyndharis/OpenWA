@@ -753,6 +753,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.messaging.votePoll(chatId, pollMessageId, options);
   }
 
+  // whatsapp-web.js 1.34.8 has no album send.
+  // eslint-disable-next-line @typescript-eslint/require-await
+  async sendAlbumMessage(): Promise<{ albumId: string }> {
+    throw markNothingSent(new EngineNotSupportedError('sendAlbumMessage'));
+  }
+
   // whatsapp-web.js has no interactive button-reply send path; the parameters are not named so the
   // method reads as the 501 it is, and TypeScript accepts the narrower signature for the interface.
   // eslint-disable-next-line @typescript-eslint/require-await

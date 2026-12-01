@@ -12,6 +12,7 @@ import type {
 } from '@whiskeysockets/baileys';
 import { generateSafeLinkPreview } from './safe-link-preview';
 import {
+  AlbumProgress,
   CallLinkType,
   CustomLinkPreview,
   ChatState,
@@ -30,6 +31,7 @@ import { refusedStatusCode, toEngineParticipants } from './baileys-groups';
 import { findSelfParticipant } from './baileys-group-mapper';
 import { buildVCard, stripLineBreaks } from './vcard';
 import {
+  BAILEYS_NON_CONTENT_TYPES,
   baileysChatJid,
   isBaileysCatalogShare,
   mapBaileysMessageType,
@@ -39,7 +41,8 @@ import {
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
-import { BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, InternalServerErrorException, PayloadTooLargeException } from '@nestjs/common';
+import { inboundMediaMaxBytes } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
@@ -304,17 +307,30 @@ const GENERIC_FETCHED_TYPES = new Set(['', 'application/octet-stream', 'binary/o
  * `fallbackType` is the kind's default (image/jpeg, video/mp4, audio/mpeg, application/octet-stream for a
  * document), used for a URL whose type neither the caller nor the host names. A document needs one too:
  * Baileys labels a document with an empty type as application/pdf.
+ *
+ * `maxBytes` lowers the media cap for this one blob (a photo of an album with little of its total left): a URL is
+ * capped while it streams, and a Buffer or base64 by its decoded size.
  */
 export async function resolveMediaBuffer(
   media: MediaInput,
   sessionProxyUrl: string | undefined,
   fallbackType?: string,
+  opts: { maxBytes?: number } = {},
 ): Promise<{ data: Buffer; mimetype: string }> {
+  const { maxBytes } = opts;
+  const refuseOver = (bytes: number) => {
+    if (maxBytes !== undefined && bytes > maxBytes) {
+      throw markNothingSent(new PayloadTooLargeException(`Media exceeds the ${maxBytes}-byte limit`));
+    }
+  };
   if (Buffer.isBuffer(media.data)) {
+    refuseOver(media.data.length);
     return { data: media.data, mimetype: media.mimetype };
   }
   if (/^https?:\/\//i.test(media.data)) {
-    const fetched = await loadRemoteMediaBuffer(media.data, sessionProxyUrl);
+    const fetched = await (maxBytes === undefined
+      ? loadRemoteMediaBuffer(media.data, sessionProxyUrl)
+      : loadRemoteMediaBuffer(media.data, sessionProxyUrl, { maxBytes }));
     // A generic placeholder mimetype (buildMediaInput's 'application/octet-stream' default when the
     // caller supplied none) carries no real signal, so the fetched Content-Type decides. That header
     // is taken as the host sent it, not sniffed from the bytes, so a missing or generic one is no
@@ -325,6 +341,7 @@ export async function resolveMediaBuffer(
     const unknown = fallbackType !== undefined && GENERIC_FETCHED_TYPES.has(fetched.mimetype.toLowerCase());
     return { data: fetched.data, mimetype: callerMimetype ?? (unknown ? fallbackType : fetched.mimetype) };
   }
+  refuseOver(Buffer.byteLength(media.data, 'base64'));
   return { data: Buffer.from(media.data, 'base64'), mimetype: media.mimetype };
 }
 
@@ -414,6 +431,12 @@ function isInvalidRecipientSendError(error: unknown): boolean {
   const err = error as { status?: unknown; statusCode?: unknown; output?: { statusCode?: unknown } } | null | undefined;
   const status = err?.output?.statusCode ?? err?.statusCode ?? err?.status;
   return status === 400 || status === 404;
+}
+
+/** Where a send went, for the sends that must follow it: the album's photos go where its header went. */
+interface SendRoute {
+  jid: string;
+  renamed: RenamedRecipient;
 }
 
 /**
@@ -859,6 +882,73 @@ export class BaileysMessaging {
       await this.quoteOption(media.quotedMessageId, socket),
       socket,
     );
+  }
+
+  /**
+   * A header announcing the photos, then each photo with the header's key as its parent, which groups them into one
+   * album. Each goes through {@link sendContent}, so it gets what every other send gets.
+   */
+  async sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }> {
+    const socket = this.ensureReadyToSend();
+    const photos = await this.resolveAlbumPhotos(media);
+    const header: { sent?: WAMessage; route?: SendRoute } = {};
+    const announcement = { album: { expectedImageCount: photos.length, expectedVideoCount: 0 } };
+    await this.sendContent(chatId, announcement, undefined, socket, {
+      onSent: (sent, route) => Object.assign(header, { sent, route }),
+    });
+    const parentKey = header.sent?.key;
+    const albumId = parentKey?.id;
+    if (!albumId) throw new EngineTransportError('WhatsApp returned no album header, so no photo was sent');
+    for (const [index, photo] of photos.entries()) {
+      await progress.beforeTile(index, albumId);
+      const result = await this.sendContent(
+        chatId,
+        { image: photo.data, mimetype: photo.mimetype, caption: photo.caption, albumParentKey: parentKey },
+        undefined,
+        socket,
+        // The album's key names the header's chat: a lookup answering otherwise now would send a photo outside it.
+        { route: header.route, album: { id: albumId, index } },
+      );
+      await progress.tileSent(index, result);
+    }
+    return { albumId };
+  }
+
+  /**
+   * Every photo of an album, fetched or decoded, and checked to be a readable image, before anything goes out: a
+   * bad one then sends nothing instead of leaving the album short. Taken one at a time against what is left of the
+   * album's total, so no more than that total is ever held.
+   */
+  private async resolveAlbumPhotos(
+    media: MediaInput[],
+  ): Promise<Array<{ data: Buffer; mimetype: string; caption?: string }>> {
+    const perPhoto = inboundMediaMaxBytes();
+    const total = 2 * perPhoto;
+    let left = total;
+    const photos: Array<{ data: Buffer; mimetype: string; caption?: string }> = [];
+    for (const [index, item] of media.entries()) {
+      const maxBytes = Math.min(perPhoto, left);
+      const tooLarge = () =>
+        markNothingSent(
+          new PayloadTooLargeException(
+            `Album photo ${index + 1} does not fit: each photo may be up to ${perPhoto} bytes, ` +
+              `and all of them up to ${total} bytes together`,
+          ),
+        );
+      const { data, mimetype } = await resolveMediaBuffer(item, this.host.sessionProxyUrl(), 'image/jpeg', {
+        maxBytes,
+      }).catch((error: unknown) => {
+        throw error instanceof PayloadTooLargeException ? tooLarge() : error;
+      });
+      if (data.length > maxBytes) throw tooLarge();
+      if (!mimetype.toLowerCase().startsWith('image/')) {
+        throw markNothingSent(new BadRequestException(`Album photo ${index + 1} is not an image (${mimetype})`));
+      }
+      await assertReadableImage(data);
+      left -= data.length;
+      photos.push({ data, mimetype, caption: item.caption });
+    }
+    return photos;
   }
 
   async createCallLink(type: CallLinkType, startTime: number): Promise<string> {
@@ -1334,11 +1424,17 @@ export class BaileysMessaging {
     content: AnyMessageContent | (() => Promise<AnyMessageContent>),
     options?: MiscMessageGenerationOptions,
     expected?: WASocket,
+    extra: {
+      onSent?: (sent: WAMessage, route: SendRoute) => void;
+      /** Send where an earlier send went, with no new lookup or recipient check. */
+      route?: SendRoute;
+      album?: IncomingMessage['album'];
+    } = {},
   ): Promise<MessageResult> {
     if (expected) this.sock(expected);
     const b = await this.host.loadLib();
     if (expected) this.sock(expected);
-    const jid = await this.toDeliverableJid(chatId, expected);
+    const jid = extra.route?.jid ?? (await this.toDeliverableJid(chatId, expected));
     // A function builds content that costs work (see send()). What it builds passes the same preview guard, so a
     // text-bearing content made that way cannot reach the library's own link preview generator either: its
     // `linkPreview: null` makes the library skip the generator, and the vetted `getUrlInfo` option is not needed.
@@ -1346,9 +1442,10 @@ export class BaileysMessaging {
       typeof content === 'function' ? async () => this.previewSafe(await content()) : this.previewSafe(content);
     const ephemeral = this.withEphemeral(jid, options);
     const merged = typeof safe === 'function' ? ephemeral : this.previewSafeOptions(safe, ephemeral);
-    const renamed: RenamedRecipient = {};
-    const sent = await this.send(jid, safe, merged, expected, true, renamed);
+    const renamed: RenamedRecipient = { ...extra.route?.renamed };
+    const sent = await this.send(jid, safe, merged, expected, true, renamed, extra.route !== undefined);
     if (sent) {
+      extra.onSent?.(sent, { jid: renamed.to ?? jid, renamed });
       void this.host.putStoredMessage(sent)?.catch(err =>
         this.host.logger.warn('Failed to persist sent message to store', {
           error: err instanceof Error ? err.message : String(err),
@@ -1356,11 +1453,13 @@ export class BaileysMessaging {
       );
       // Preview metadata must not turn a completed send into a retryable failure.
       let type: MessageType | undefined;
+      let contentType: string | undefined;
       try {
         if (sent.message) {
           const normalized = b.normalizeMessageContent(sent.message) ?? sent.message;
+          contentType = b.getContentType(normalized);
           type = mapBaileysMessageType(
-            b.getContentType(normalized),
+            contentType,
             normalized.audioMessage?.ptt === true,
             isBaileysCatalogShare(normalized),
           );
@@ -1368,14 +1467,18 @@ export class BaileysMessaging {
       } catch (error) {
         this.host.logger.warn('Failed to classify sent message preview', { error: String(error) });
       }
-      this.host.recordMessage(sent, type);
-      // wwjs fires `message_create` for its own API sends, which SessionService turns into `message.sent`.
-      // Baileys' own socket-sends echo back only as a `type:'append'` upsert, which handleMessagesUpsert
-      // skips by the id send() recorded, so that event never fired for API sends. Emit the outbound
-      // "created" callback here for parity: best-effort,
-      // and off the response path. No media re-download: the API caller already holds the
-      // payload and the REST send path persists it (wwjs, by contrast, does download it on its echo).
-      void this.emitOwnSendEcho(sent);
+      // An album header and the like only points at other messages: a received one is neither previewed nor
+      // announced (see BAILEYS_NON_CONTENT_TYPES), and neither is one this session sends.
+      if (!contentType || !BAILEYS_NON_CONTENT_TYPES.has(contentType)) {
+        this.host.recordMessage(sent, type);
+        // wwjs fires `message_create` for its own API sends, which SessionService turns into `message.sent`.
+        // Baileys' own socket-sends echo back only as a `type:'append'` upsert, which handleMessagesUpsert
+        // skips by the id send() recorded, so that event never fired for API sends. Emit the outbound
+        // "created" callback here for parity: best-effort,
+        // and off the response path. No media re-download: the API caller already holds the
+        // payload and the REST send path persists it (wwjs, by contrast, does download it on its echo).
+        void this.emitOwnSendEcho(sent, extra.album);
+      }
       this.confirmLidAfterSend(renamed.phone ?? chatId, renamed.jid ?? jid, expected);
     }
     return {
@@ -1420,6 +1523,7 @@ export class BaileysMessaging {
     expected?: WASocket,
     applyEphemeral = false,
     renamed?: RenamedRecipient,
+    recipientChecked = false,
   ): Promise<WAMessage | undefined> {
     const sock = this.sock(expected);
     const recipient = parseWaId(jid);
@@ -1430,7 +1534,7 @@ export class BaileysMessaging {
     }
     let numberIdCacheKey: string | undefined;
     let resolvedCacheKey: string | undefined;
-    if (recipient.kind === 'user') {
+    if (recipient.kind === 'user' && !recipientChecked) {
       numberIdCacheKey = userPart(this.host.toEngineJid(jid));
       let numberId: string | null;
       try {
@@ -1500,7 +1604,7 @@ export class BaileysMessaging {
    * so downstream `message.sent` webhook/WS/hook delivery matches the whatsapp-web.js engine. Best-effort:
    * a mapping failure must never fail the send that already succeeded.
    */
-  private async emitOwnSendEcho(sent: WAMessage): Promise<void> {
+  private async emitOwnSendEcho(sent: WAMessage, album?: IncomingMessage['album']): Promise<void> {
     const onMessageCreate = this.host.getOnMessageCreate();
     if (!onMessageCreate) return;
     try {
@@ -1511,7 +1615,7 @@ export class BaileysMessaging {
       // protocol / reaction / empty own messages carry no neutral "sent" content.
       if (!contentType || contentType === 'protocolMessage' || contentType === 'reactionMessage') return;
       const neutral = await this.host.mapMessage(sent, contentType, { skipMediaDownload: true });
-      onMessageCreate(neutral);
+      onMessageCreate(album ? { ...neutral, album } : neutral);
     } catch (err) {
       this.host.logger.warn('Failed to emit own-send echo', {
         error: err instanceof Error ? err.message : String(err),
