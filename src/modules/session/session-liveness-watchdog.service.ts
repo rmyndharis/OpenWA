@@ -108,6 +108,7 @@ export class SessionLivenessWatchdog {
     // probe error both count as "not proven alive".
     let alive: boolean;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
     try {
       alive = await Promise.race([
         engine.probeLiveness(),
@@ -123,6 +124,7 @@ export class SessionLivenessWatchdog {
     } finally {
       if (probeTimer) clearTimeout(probeTimer);
     }
+    const durationMs = Date.now() - startedAt;
 
     // The session may have been stopped/restarted (engine superseded) while the probe was in flight;
     // a stale result must not touch it (mirrors the isLive gate on engine callbacks).
@@ -137,6 +139,14 @@ export class SessionLivenessWatchdog {
     }
 
     if (alive) {
+      // One line per slow answer, at most one a tick, so slow stretches can be matched with other events.
+      if (durationMs >= SESSION_WATCHDOG_SLOW_PROBE_MS) {
+        this.logger.warn('Liveness probe answered slowly', {
+          sessionId: id,
+          durationMs,
+          action: 'watchdog_probe_slow',
+        });
+      }
       // Note a recovery on the observe-only path, so the log shows the page came back rather than
       // leaving the earlier warning as the last word.
       if (observeOnly && this.failures.has(id)) {
@@ -194,3 +204,8 @@ export const SESSION_WATCHDOG_INTERVAL_MS = 60_000;
 export const SESSION_WATCHDOG_PROBE_TIMEOUT_MS = 15_000;
 /** Consecutive failed probes before a session is treated as disconnected. */
 export const SESSION_WATCHDOG_MAX_FAILURES = 2;
+/**
+ * A live answer that took at least this long is logged. The whatsapp-web.js adapter gives the page
+ * 10 s, so half of that is already far from the milliseconds a healthy answer takes.
+ */
+export const SESSION_WATCHDOG_SLOW_PROBE_MS = 5_000;
