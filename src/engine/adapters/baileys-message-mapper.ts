@@ -1343,6 +1343,8 @@ export interface BaileysIncomingFields {
   backgroundArgb?: number;
   /** Styling of an extended-text (status) message: proto `font` (WhatsApp font index). */
   font?: number;
+  /** The album a photo belongs to; see {@link extractBaileysAlbum}. */
+  album?: IncomingMessage['album'];
 }
 
 /**
@@ -1397,6 +1399,24 @@ export async function storedKeyInChatPersisted(
  */
 export function keyParticipant(key: { participant?: string | null }): string | undefined {
   return key.participant ? key.participant : undefined;
+}
+
+/** `proto.MessageAssociation.AssociationType.MEDIA_ALBUM`. */
+const MEDIA_ALBUM_ASSOCIATION = 1;
+
+/**
+ * The album a photo belongs to: its MEDIA_ALBUM association to the album's header. A received one carries no place in
+ * the album. Other associations (the HD copy of a photo, tied to the photo itself) name no album. Read from the
+ * normalized content, where a disappearing chat's envelope leaves it, else from the message as it arrived.
+ */
+export function extractBaileysAlbum(
+  content: proto.IMessage | null | undefined,
+  normalized: proto.IMessage | null | undefined,
+): IncomingMessage['album'] {
+  const association =
+    normalized?.messageContextInfo?.messageAssociation ?? content?.messageContextInfo?.messageAssociation;
+  const id = association?.parentMessageKey?.id;
+  return Number(association?.associationType) === MEDIA_ALBUM_ASSOCIATION && id ? { id } : undefined;
 }
 
 /**
@@ -1467,6 +1487,8 @@ export function buildIncomingMessageFromBaileys(
   }
 
   if (fields.poll) incoming.poll = fields.poll;
+
+  if (fields.album) incoming.album = fields.album;
 
   if (fields.location) {
     incoming.location = fields.location;

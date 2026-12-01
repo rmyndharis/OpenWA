@@ -20,6 +20,12 @@ describe('buildMessageMetadata', () => {
     expect(buildMessageMetadata(msg({ quotedMessage } as Partial<IncomingMessage>))).toEqual({ quotedMessage });
   });
 
+  it('stores the album a photo belongs to', () => {
+    const album = { id: 'HEADER', index: 2 };
+
+    expect(buildMessageMetadata(msg({ type: 'image', album }))).toEqual({ album });
+  });
+
   it('stores call metadata', () => {
     const call = { video: false, missed: false };
 

@@ -10,6 +10,7 @@ import {
   extractBaileysButtonReply,
   extractBaileysButtons,
   extractBaileysCommerce,
+  extractBaileysAlbum,
   extractBaileysContext,
   extractBaileysPoll,
   isBaileysCatalogShare,
@@ -456,6 +457,7 @@ export class BaileysHistory {
         quotedMessage: context.quotedMessage,
         mentionedJids: context.mentionedJids,
         isCatalogShare: isBaileysCatalogShare(content),
+        album: extractBaileysAlbum(raw, content),
         // Populate the disappearing-messages timer using the same extraction the live path and the
         // session-store cache share (`msg.ephemeralDuration` primary, `contextInfo.expiration` fallback),
         // so the history sink can apply the STORE_EPHEMERAL_MESSAGES opt-out symmetrically with onMessage.

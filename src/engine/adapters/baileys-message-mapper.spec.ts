@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { POLL_MAX_OPTIONS, POLL_TEXT_MAX_LENGTH } from './message-mapper';
 import {
+  extractBaileysAlbum,
   BaileysBodyContent,
   BaileysContextContent,
   BaileysIncomingFields,
@@ -1889,5 +1892,70 @@ describe('what is no message of its own', () => {
         }).isLidSender,
       ).toBeUndefined();
     });
+  });
+});
+
+describe('extractBaileysAlbum', () => {
+  // proto.MessageAssociation.AssociationType, by value: the library is mocked under jest (see the next test).
+  const AssociationType = { UNKNOWN: 0, MEDIA_ALBUM: 1, HD_IMAGE_DUAL_UPLOAD: 10 };
+  const association = (associationType: number, id = 'PARENT') => ({
+    messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id } } },
+  });
+
+  it("uses the values the installed library's proto declares", () => {
+    const types = readFileSync(
+      join(__dirname, '../../../node_modules/@whiskeysockets/baileys/WAProto/index.d.ts'),
+      'utf8',
+    ).match(/enum AssociationType \{[^}]*\}/)?.[0];
+
+    for (const [name, value] of Object.entries(AssociationType)) {
+      expect(types).toMatch(new RegExp(String.raw`\b${name} = ${value},`));
+    }
+  });
+
+  it('maps a MEDIA_ALBUM association to the album id, with no index', () => {
+    const content = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM) };
+
+    expect(extractBaileysAlbum(content as proto.IMessage, content as proto.IMessage)).toEqual({ id: 'PARENT' });
+  });
+
+  it("reads it inside a disappearing chat's envelope", () => {
+    const inner = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM) };
+
+    expect(extractBaileysAlbum({ ephemeralMessage: { message: inner } }, inner)).toEqual({ id: 'PARENT' });
+  });
+
+  // The shape a phone's HD photo arrives in: the HD copy, wrapped, tied to its standard-quality photo, not an album.
+  it('gives an HD copy no album id', () => {
+    const inner = { imageMessage: {} };
+    const content = {
+      associatedChildMessage: { message: inner },
+      ...association(AssociationType.HD_IMAGE_DUAL_UPLOAD, 'STANDARD-PHOTO'),
+    };
+
+    expect(extractBaileysAlbum(content, inner)).toBeUndefined();
+  });
+
+  it('ignores every other association, an album one with no parent, and a message with none', () => {
+    const other = { imageMessage: {}, ...association(AssociationType.UNKNOWN) };
+    const orphan = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM, '') };
+
+    expect(extractBaileysAlbum(other, other)).toBeUndefined();
+    expect(extractBaileysAlbum(orphan, orphan)).toBeUndefined();
+    expect(extractBaileysAlbum({ conversation: 'hi' }, { conversation: 'hi' })).toBeUndefined();
+  });
+
+  it('is carried onto the neutral message', () => {
+    const message = buildIncomingMessageFromBaileys({
+      id: 'P1',
+      remoteJid: '628111@s.whatsapp.net',
+      fromMe: false,
+      body: '',
+      contentType: 'imageMessage',
+      timestamp: 1_700_000_000,
+      album: { id: 'PARENT' },
+    });
+
+    expect(message.album).toEqual({ id: 'PARENT' });
   });
 });

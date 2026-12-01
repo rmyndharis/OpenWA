@@ -34,6 +34,7 @@ import {
   extractBaileysCommerce,
   extractBaileysPoll,
   extractBaileysRawPoll,
+  extractBaileysAlbum,
   extractBaileysContext,
   extractBaileysLocation,
   isBaileysCatalogShare,
@@ -3573,6 +3574,7 @@ export class BaileysEvents {
         forwardingScore: context.forwardingScore,
         backgroundArgb: context.backgroundArgb,
         font: context.font,
+        album: extractBaileysAlbum(content, normalized),
       },
       jid => this.host.toNeutralJid(jid),
     );

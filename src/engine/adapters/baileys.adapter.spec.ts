@@ -3125,6 +3125,46 @@ describe('BaileysAdapter inbound fan-out', () => {
     expect(mapped[0]).toMatchObject({ id: 'H1', type: 'text', body: 'disappearing hello' });
   });
 
+  describe('a received album photo carries its album id on the live and history paths', () => {
+    const albumPhoto = (id: string) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+      message: {
+        imageMessage: { mimetype: 'image/jpeg' },
+        messageContextInfo: { messageAssociation: { associationType: 1, parentMessageKey: { id: 'HEADER' } } },
+      },
+      messageTimestamp: 1700000000,
+    });
+    const settled = async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('on the live path', async () => {
+      const onMessage = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onMessage });
+      baileys.getContentType.mockReturnValue('imageMessage');
+
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [albumPhoto('LIVE1')] });
+      await waitUntil(() => onMessage.mock.calls.length > 0, 2000);
+
+      expect((onMessage.mock.calls[0] as [{ album?: unknown }])[0].album).toEqual({ id: 'HEADER' });
+    });
+
+    it('on the history path', async () => {
+      const onHistoryMessages = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onHistoryMessages });
+      baileys.getContentType.mockReturnValue('imageMessage');
+
+      fakeSock.fire('messaging-history.set', { contacts: [], chats: [], messages: [albumPhoto('HIST1')] });
+      await settled();
+
+      const [mapped] = (onHistoryMessages.mock.calls[0] as [Array<{ album?: unknown }>])[0];
+      expect(mapped.album).toEqual({ id: 'HEADER' });
+    });
+  });
+
   describe('commerce messages map the same way on the live and history paths', () => {
     // An order in a disappearing chat, a shared product card, and a share of the whole catalog (the
     // `catalog` arm of productMessage, with no product id).
