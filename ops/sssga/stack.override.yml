@@ -14,8 +14,8 @@ services:
     image: ghcr.io/sudipta26889/openwa-api:latest
     container_name: openwa-sssga-api
     depends_on: !reset null
-    ports: !override
-      - '192.168.10.118:2787:2785'
+    # The MCP OAuth gateway owns the published port.
+    ports: !reset []
     volumes: !override
       - openwa-sssga-data:/app/data
     networks: !override
@@ -41,11 +41,35 @@ services:
       STORAGE_TYPE: local
       STORAGE_LOCAL_PATH: /app/data/media
       SESSION_DATA_PATH: /app/data/sessions
-      MCP_ENABLED: 'false'
+      MCP_ENABLED: 'true'
       # Paired numbers reconnect by themselves after a redeploy.
       AUTO_START_SESSIONS: 'true'
       # Blank: the base file points at docker-proxy, which this stack does not have.
       DOCKER_HOST: ''
+
+  # OAuth 2.1 for /mcp (ops/mcp-oauth-gateway/README.md). This stack's own instance, state and issuer; only the
+  # image is the shared build.
+  mcp-oauth-gateway:
+    image: ghcr.io/sudipta26889/openwa-mcp-oauth-gateway:latest
+    container_name: openwa-sssga-mcp-oauth-gateway
+    restart: unless-stopped
+    depends_on:
+      - openwa-api
+    ports:
+      - '192.168.10.118:2787:2785'
+    environment:
+      OAUTH_ISSUER: https://whatsapp.sssglobalapex.com
+      UPSTREAM_URL: http://openwa-api:2785
+    volumes:
+      - openwa-sssga-mcp-oauth-gateway-data:/data
+    networks:
+      - openwa-sssga-network
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - 'no-new-privileges:true'
+    mem_limit: 128m
 
 volumes:
   openwa-data: !reset null
@@ -56,6 +80,9 @@ volumes:
   openwa-sssga-data:
     name: openwa_sssga-data
     external: true
+  # Not external: losing it only signs MCP clients out.
+  openwa-sssga-mcp-oauth-gateway-data:
+    name: openwa_sssga-mcp-oauth-gateway-data
 
 networks:
   openwa-network: !reset null

@@ -4,7 +4,7 @@ A second, separate OpenWA at <https://whatsapp.sssglobalapex.com> for the SSS Gl
 
 **Rule: never connect these numbers to `wa.sudiptadhara.in` or any other address of the owner's own instance.** The owner's numbers are never connected here either.
 
-It is separate because one OpenWA instance cannot keep numbers apart: one database, one admin dashboard, shared webhooks and backups. This stack runs the API image alone, with its own database, volume, network and keys. It has no a2a-router, MCP gateway, watchdog, Redis or Docker socket, and nothing in it points at the owner's systems. The two stacks share the NUC, the db.lan server and the image.
+It is separate because one OpenWA instance cannot keep numbers apart: one database, one admin dashboard, shared webhooks and backups. This stack runs the API image and its own MCP OAuth gateway, with its own database, volumes, network and keys. It has no a2a-router, watchdog, Redis or Docker socket, and nothing in it points at the owner's systems. The two stacks share the NUC, the db.lan server and the images.
 
 ## Files
 
@@ -18,7 +18,7 @@ It is separate because one OpenWA instance cannot keep numbers apart: one databa
   - `DATABASE_PASSWORD`
   - `API_MASTER_KEY` (at least 32 characters; it becomes the first admin key)
   - `API_KEY_PEPPER` (set before the first boot and never change it: stored API keys stop working)
-  - `TRUSTED_PROXIES` (optional, not a secret: the proxy's address as the API sees it, so rate limits count real clients)
+  - `TRUSTED_PROXIES` (optional, not a secret: the `openwa-sssga-network` subnet, where the gateway sits, and the reverse proxy's address, so rate limits count real clients)
 - Nginx Proxy Manager host: `whatsapp.sssglobalapex.com` to `192.168.10.118:2787`, WebSocket support on, Let's Encrypt certificate, force SSL.
 
 `BOOTSTRAP_KEY_FILE` can stay unset: the key file is then `/app/data/.api-key`.
@@ -43,6 +43,12 @@ Do this once per SSS Global Apex or Revaticraft number.
 4. Wait for the session to show `ready`.
 
 Sessions reconnect by themselves after a redeploy (`AUTO_START_SESSIONS=true`).
+
+## MCP connector
+
+URL: <https://whatsapp.sssglobalapex.com/mcp>. Sign in with an API key of **this** instance only, never one of the owner's.
+
+The `mcp-oauth-gateway` service answers the OAuth routes and holds the published port; the API publishes none. Its state is in its own volume, `openwa_sssga-mcp-oauth-gateway-data`, created by the deploy. Losing it only signs clients out, so it needs no backup.
 
 ## Health
 

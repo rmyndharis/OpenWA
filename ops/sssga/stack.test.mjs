@@ -12,13 +12,26 @@ const keysOf = section => {
   return [...body.matchAll(/^ {2}([\w-]+):/gm)].map(m => m[1]);
 };
 
-test('only the API service, with its own container, volume and network', () => {
-  assert.deepEqual(keysOf('services'), ['openwa-api']);
-  assert.deepEqual(keysOf('volumes'), ['openwa-sssga-data']);
+// The block of one service.
+const service = name => stack.split(new RegExp(`^ {2}${name}:\\n`, 'm'))[1]?.split(/^ {0,2}\S/m)[0] ?? '';
+
+test('only the API and its MCP gateway, with their own containers, volumes and network', () => {
+  assert.deepEqual(keysOf('services'), ['mcp-oauth-gateway', 'openwa-api']);
+  assert.deepEqual(keysOf('volumes'), ['openwa-sssga-data', 'openwa-sssga-mcp-oauth-gateway-data']);
   assert.deepEqual(keysOf('networks'), ['openwa-sssga-network']);
   assert.match(stack, /^ +container_name: openwa-sssga-api$/m);
   assert.match(stack, /^ +name: openwa_sssga-data$/m);
   assert.match(stack, /source: openwa-sssga-data\n +target: \/app\/data$/m);
+});
+
+test('the gateway is this stack’s own', () => {
+  const gateway = service('mcp-oauth-gateway');
+  assert.match(gateway, /^ +container_name: openwa-sssga-mcp-oauth-gateway$/m);
+  assert.match(gateway, /OAUTH_ISSUER[:=] ?https:\/\/whatsapp\.sssglobalapex\.com$/m);
+  assert.match(gateway, /UPSTREAM_URL[:=] ?http:\/\/openwa-api:2785$/m);
+  assert.match(gateway, /networks:\n +openwa-sssga-network: null\n +ports:/);
+  assert.match(gateway, /source: openwa-sssga-mcp-oauth-gateway-data\n +target: \/data$/m);
+  assert.match(stack, /^ +name: openwa_sssga-mcp-oauth-gateway-data$/m);
 });
 
 test('nothing from openwa-prod', () => {
@@ -29,7 +42,8 @@ test('nothing from openwa-prod', () => {
     'openwa-network',
     'openwa-internal-docker',
     'a2a-router',
-    'mcp-oauth-gateway',
+    'container_name: openwa-mcp-oauth-gateway',
+    'openwa_mcp-oauth-gateway-data',
     'watchdog',
     'docker-proxy',
     'docker.sock',
@@ -55,7 +69,7 @@ test('its own identity and database', () => {
     REDIS_ENABLED: 'false',
     CACHE_ENABLED: 'false',
     STORAGE_TYPE: 'local',
-    MCP_ENABLED: 'false',
+    MCP_ENABLED: 'true',
     QUEUE_PREFIX: 'openwa-sssga',
     DOCKER_HOST: '',
   };
@@ -65,6 +79,8 @@ test('its own identity and database', () => {
 test('published on the reserved LAN port only', () => {
   assert.match(stack, /ports:\n +- host_ip: 192\.168\.10\.118\n.*\n.*\n +published: "2787"\n +target: 2785\n/);
   assert.equal(stack.match(/published:/g).length, 1);
+  assert.match(service('mcp-oauth-gateway'), /published: "2787"/);
+  assert.doesNotMatch(service('openwa-api'), /^ +ports:/m);
 });
 
 test('no secret values', () => {

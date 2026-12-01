@@ -4,6 +4,36 @@ networks:
   openwa-sssga-network:
     name: openwa-sssga-network
 services:
+  mcp-oauth-gateway:
+    cap_drop:
+      - ALL
+    container_name: openwa-sssga-mcp-oauth-gateway
+    depends_on:
+      openwa-api:
+        condition: service_started
+        required: true
+    environment:
+      OAUTH_ISSUER: https://whatsapp.sssglobalapex.com
+      UPSTREAM_URL: http://openwa-api:2785
+    image: ghcr.io/sudipta26889/openwa-mcp-oauth-gateway:latest
+    mem_limit: 128m
+    networks:
+      openwa-sssga-network: null
+    ports:
+      - host_ip: 192.168.10.118
+        mode: ingress
+        protocol: tcp
+        published: "2787"
+        target: 2785
+    read_only: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - source: openwa-sssga-mcp-oauth-gateway-data
+        target: /data
+        type: volume
+        volume: {}
   openwa-api:
     cap_add:
       - CHOWN
@@ -92,7 +122,7 @@ services:
       - STORE_EPHEMERAL_MESSAGES=${STORE_EPHEMERAL_MESSAGES:-}
       - RESOLVE_LID_TO_PHONE=${RESOLVE_LID_TO_PHONE:-}
       - SIMULATE_TYPING=${SIMULATE_TYPING:-}
-      - MCP_ENABLED=false
+      - MCP_ENABLED=true
       - SEARCH_ENABLED=${SEARCH_ENABLED:-}
       - SEARCH_CONTAINS_ENABLED=${SEARCH_CONTAINS_ENABLED:-}
       - SERVE_DASHBOARD=${SERVE_DASHBOARD:-}
@@ -234,12 +264,6 @@ services:
     networks:
       openwa-sssga-network: null
     pids_limit: ${OPENWA_PIDS_LIMIT:-2048}
-    ports:
-      - host_ip: 192.168.10.118
-        mode: ingress
-        protocol: tcp
-        published: "2787"
-        target: 2785
     read_only: true
     restart: unless-stopped
     security_opt:
@@ -256,3 +280,5 @@ volumes:
   openwa-sssga-data:
     external: true
     name: openwa_sssga-data
+  openwa-sssga-mcp-oauth-gateway-data:
+    name: openwa_sssga-mcp-oauth-gateway-data
