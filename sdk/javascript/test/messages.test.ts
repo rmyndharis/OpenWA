@@ -30,6 +30,7 @@ describe('MessagesResource idempotency keys', () => {
     ['send-audio', (c, key) => c.messages.sendAudio('s', { chatId: 'c@c.us', url: 'http://audio', ptt: true }, key)],
     ['send-document', (c, key) => c.messages.sendDocument('s', { chatId: 'c@c.us', base64: 'YQ==', mimetype: 'application/pdf', filename: 'a.pdf' }, key)],
     ['send-sticker', (c, key) => c.messages.sendSticker('s', { chatId: 'c@c.us', url: 'http://sticker', mimetype: 'image/webp' }, key)],
+    ['send-album', (c, key) => c.messages.sendAlbum('s', { chatId: 'c@c.us', items: [{ url: 'http://one' }, { url: 'http://two' }] }, key)],
     ['send-location', (c, key) => c.messages.sendLocation('s', { chatId: 'c@c.us', latitude: 1, longitude: 2 }, key)],
     ['send-contact', (c, key) => c.messages.sendContact('s', { chatId: 'c@c.us', contactName: 'A', contactNumber: '628' }, key)],
     ['send-template', (c, key) => c.messages.sendTemplate('s', { chatId: 'c@c.us', templateName: 'welcome', vars: { name: 'A' } }, key)],
@@ -130,6 +131,17 @@ describe('MessagesResource — exact paths', () => {
       allowMultipleAnswers: true,
     });
     expect(res.messageId).toBe('m2');
+  });
+
+  it('sendAlbum posts the photos to /messages/send-album and returns the album', async () => {
+    const album = { albumId: 'A1', messages: [{ messageId: 'm1', timestamp: 1 }, { messageId: 'm2', timestamp: 2 }] };
+    const t = new MockTransport().on('POST', /send-album$/, { body: album });
+    const items = [{ url: 'http://one', caption: 'one' }, { base64: 'YQ==', mimetype: 'image/jpeg' }];
+
+    await expect(client(t).messages.sendAlbum('s', { chatId: 'a@c.us', items })).resolves.toEqual(album);
+
+    expect(t.lastCall!.url).toBe('http://x/api/sessions/s/messages/send-album');
+    expect(t.lastCall!.body).toEqual({ chatId: 'a@c.us', items });
   });
 
   it('sendImage posts to /messages/send-image', async () => {

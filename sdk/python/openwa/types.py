@@ -377,6 +377,28 @@ class MessageResponse(TypedDict):
     timestamp: int
 
 
+class AlbumItem(TypedDict):
+    # One photo of a SendAlbumRequest: url or base64 (which needs mimetype, an image type).
+    url: NotRequired[str]
+    base64: NotRequired[str]
+    mimetype: NotRequired[str]
+    filename: NotRequired[str]
+    caption: NotRequired[str]
+
+
+class SendAlbumRequest(TypedDict):
+    chatId: Jid
+    # 2 to 30 photos, sent in this order.
+    items: list[AlbumItem]
+
+
+class AlbumResponse(TypedDict):
+    # The album's id, which every photo of it carries as album.id.
+    albumId: str
+    # One per photo, in the order of the request.
+    messages: list[MessageResponse]
+
+
 class SendTextRequest(TypedDict):
     # chatId/text required; mentions optional.
     chatId: Jid

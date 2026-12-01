@@ -259,7 +259,7 @@ func WithIdempotencyKey(ctx context.Context, key string) context.Context {
 // request that carries the header again after a dropped connection, which is only safe where the
 // gateway deduplicates, so the header goes nowhere else.
 var idempotentSendSegments = map[string]bool{
-	"send-text": true, "send-image": true, "send-video": true, "send-audio": true,
+	"send-text": true, "send-image": true, "send-album": true, "send-video": true, "send-audio": true,
 	"send-document": true, "send-sticker": true, "send-location": true, "send-contact": true,
 	"send-template": true, "send-poll": true, "reply": true, "click-button": true, "forward": true,
 }

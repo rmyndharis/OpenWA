@@ -12,6 +12,29 @@ type MessageResponse struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
+// AlbumItem is one photo of a SendAlbumRequest: URL or Base64, which needs Mimetype (an image type).
+type AlbumItem struct {
+	URL      string `json:"url,omitempty"`
+	Base64   string `json:"base64,omitempty"`
+	Mimetype string `json:"mimetype,omitempty"`
+	Filename string `json:"filename,omitempty"`
+	Caption  string `json:"caption,omitempty"`
+}
+
+// SendAlbumRequest sends 2 to 30 photos as one album, in order.
+type SendAlbumRequest struct {
+	ChatID string      `json:"chatId"`
+	Items  []AlbumItem `json:"items"`
+}
+
+// AlbumResponse is the answer of SendAlbum.
+type AlbumResponse struct {
+	// AlbumID is the album's id, which every photo of it carries as album.id.
+	AlbumID string `json:"albumId"`
+	// Messages holds one entry per photo, in the order of the request.
+	Messages []MessageResponse `json:"messages"`
+}
+
 // SendTextRequest sends a plain text message.
 type SendTextRequest struct {
 	ChatID string `json:"chatId"`

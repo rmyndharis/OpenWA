@@ -10,6 +10,7 @@ import { encodeSegment } from '../http.js';
 import type { BinaryResponse } from '../http.js';
 import type { OpenWAClient } from '../client.js';
 import type {
+  AlbumResponse,
   BatchCancelResponse,
   BatchStatusResponse,
   BulkMessageResponse,
@@ -30,6 +31,7 @@ import type {
   SendBulkRequest,
   SendContactRequest,
   SendLocationRequest,
+  SendAlbumRequest,
   SendAudioRequest,
   SendMediaRequest,
   StarMessageRequest,
@@ -65,6 +67,19 @@ export class MessagesResource {
   /** Send an image (url or base64). */
   sendImage(sessionId: string, body: SendMediaRequest, idempotencyKey?: string): Promise<MessageResponse> {
     return this.client.sendMedia(sessionId, 'send-image', body, idempotencyKey);
+  }
+
+  /**
+   * Send 2 to 30 photos as one album. Baileys only (whatsapp-web.js answers 501). On a 409 with code
+   * `ALBUM_PARTIALLY_SENT` the error's `body` lists the photos that went out: check the chat rather than sending the
+   * whole album again.
+   */
+  sendAlbum(sessionId: string, body: SendAlbumRequest, idempotencyKey?: string): Promise<AlbumResponse> {
+    return this.client.request<AlbumResponse>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-album`,
+      body,
+    }, idempotencyKey);
   }
 
   /** Send a video (url or base64). */

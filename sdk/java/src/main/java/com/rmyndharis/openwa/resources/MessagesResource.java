@@ -5,6 +5,7 @@ import static com.rmyndharis.openwa.http.Http.encodeSegment;
 import com.rmyndharis.openwa.OpenWAClient;
 import com.rmyndharis.openwa.http.BinaryResponse;
 import com.rmyndharis.openwa.http.HttpMethod;
+import com.rmyndharis.openwa.model.AlbumResponse;
 import com.rmyndharis.openwa.model.BatchCancelResponse;
 import com.rmyndharis.openwa.model.BatchStatusResponse;
 import com.rmyndharis.openwa.model.BulkMessageResponse;
@@ -22,6 +23,7 @@ import com.rmyndharis.openwa.model.ReactMessageRequest;
 import com.rmyndharis.openwa.model.ReactionRecord;
 import com.rmyndharis.openwa.model.ReplyMessageRequest;
 import com.rmyndharis.openwa.model.ClickButtonRequest;
+import com.rmyndharis.openwa.model.SendAlbumRequest;
 import com.rmyndharis.openwa.model.SendBulkRequest;
 import com.rmyndharis.openwa.model.SendContactRequest;
 import com.rmyndharis.openwa.model.SendLocationRequest;
@@ -80,6 +82,25 @@ public final class MessagesResource {
 
     public MessageResponse sendImage(String sessionId, SendMediaRequest body, String idempotencyKey) {
         return sendMedia(sessionId, "send-image", body, idempotencyKey);
+    }
+
+    /**
+     * Send 2 to 30 photos as one album. Baileys only (whatsapp-web.js answers 501). On a 409 with code
+     * {@code ALBUM_PARTIALLY_SENT} the error's body lists the photos that went out: check the chat rather than
+     * sending the whole album again.
+     */
+    public AlbumResponse sendAlbum(String sessionId, SendAlbumRequest body) {
+        return sendAlbum(sessionId, body, null);
+    }
+
+    public AlbumResponse sendAlbum(String sessionId, SendAlbumRequest body, String idempotencyKey) {
+        return client.request(
+            HttpMethod.POST,
+            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-album",
+            null,
+            body,
+            AlbumResponse.class,
+            idempotencyKey);
     }
 
     /** Send a video (url or base64). */
