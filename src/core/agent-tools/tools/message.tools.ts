@@ -371,7 +371,7 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
       name: 'MessageSendAlbum',
       chatScope: ['chatId'],
       description:
-        `Send ${ALBUM_MIN_ITEMS} to ${ALBUM_MAX_ITEMS} photos as one album (Baileys only). If it fails with ` +
+        `Send ${ALBUM_MIN_ITEMS} to ${ALBUM_MAX_ITEMS} photos as one album to a contact or group (Baileys only). If it fails with ` +
         'ALBUM_PARTIALLY_SENT, do not send the whole album again: check the chat first. Requires OPERATOR role.',
       tier: 'write',
       requiredRole: ApiKeyRole.OPERATOR,

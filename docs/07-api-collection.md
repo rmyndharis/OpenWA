@@ -452,7 +452,7 @@ curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/send-image" \
 
 #### POST /api/sessions/:sessionId/messages/send-album
 
-Send 2 to 30 photos as one album, each by URL or base64, with its own caption. Baileys only. If it answers `409` `ALBUM_PARTIALLY_SENT`, check the chat instead of sending the whole album again.
+Send 2 to 30 photos as one album, each by URL or base64, with its own caption, to a contact or a group. Baileys only. If it answers `409` `ALBUM_PARTIALLY_SENT`, check the chat instead of sending the whole album again.
 
 ```bash
 curl -X POST "$BASE/api/sessions/$SESSION_ID/messages/send-album" \

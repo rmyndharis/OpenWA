@@ -2168,7 +2168,7 @@ Send an image (by URL or base64) with an optional caption.
 
 #### POST /api/sessions/:sessionId/messages/send-album
 
-Send 2 to 30 photos as one WhatsApp album. Baileys only: whatsapp-web.js has no album send and answers `501`.
+Send 2 to 30 photos as one WhatsApp album to a contact or a group. Baileys only: whatsapp-web.js has no album send and answers `501`. A channel, `status@broadcast` or a broadcast list answers `400`.
 
 Each photo is handled as a single `send-image` would be, with its own send-pacing admission (an album of N photos counts N messages against the daily cap, and one new chat) and its own `message:sending` hook run (type `image`), all of them before anything goes out, so a refusal of any one sends nothing. Every photo is also fetched or decoded and checked to be a readable image first, so a bad one sends nothing either. The album then goes out as a header followed by each photo. Each photo is a message of its own, stored with `metadata.album` and announced as `message.sent` with `album: { id, index }`; the header is neither stored nor announced. Each caption belongs to its photo and shows when the photo is opened; which caption the grid shows is up to the WhatsApp app.
 
@@ -2218,6 +2218,8 @@ Each photo may be up to the media byte cap (`MEDIA_DOWNLOAD_MAX_BYTES`, 50 MiB b
 }
 ```
 
+`albumId` names the album's header, which holds no photo: forward, reply, react, delete, pin, star and a quoting send answer `404` for it. Use the `messageId` of a photo.
+
 **A failure part way:** once the header is out, any failure answers `409` with `code: ALBUM_PARTIALLY_SENT`, the `albumId`, and `sent`: the photos that went out, by their place in the request. The photos in `sent` are stored as sent, the failed one as `failed` when it reached the engine, and the rest are not stored. The failed one may have gone out too. **Do not send the whole album again:** check the chat, and send only what is missing (the gateway cannot add photos to an album already sent). A retry with the same `Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`.
 
 ```json
@@ -2234,7 +2236,7 @@ Each photo may be up to the media byte cap (`MEDIA_DOWNLOAD_MAX_BYTES`, 50 MiB b
 }
 ```
 
-**Errors:** `400` fewer than 2 or more than 30 photos, a photo with neither `url` nor `base64`, base64 without `mimetype`, a photo that is not a readable image, SSRF-blocked URL, a `url` that answers non-2xx (a redirect is not followed), times out or cannot be reached, a plugin veto, session not active, or unknown body field · `401` missing/invalid API key · `403` key role below OPERATOR · `409` `ALBUM_PARTIALLY_SENT` (above), or conflict or engine not ready · `413` a photo over the media cap, or all of them over twice it · `422` the `Idempotency-Key` was already used for a different request · `429` send pacing refused a photo (`SEND_PACING_LIMITED`) · `500` engine error · `501` not supported on the active engine (whatsapp-web.js) · `503` the same cases as `send-image`, before the header goes out
+**Errors:** `400` fewer than 2 or more than 30 photos, a channel, `status@broadcast` or broadcast list, a photo with neither `url` nor `base64`, base64 without `mimetype`, a photo that is not a readable image, SSRF-blocked URL, a `url` that answers non-2xx (a redirect is not followed), times out or cannot be reached, a plugin veto, session not active, or unknown body field · `401` missing/invalid API key · `403` key role below OPERATOR · `409` `ALBUM_PARTIALLY_SENT` (above), or conflict or engine not ready · `413` a photo over the media cap, or all of them over twice it · `422` the `Idempotency-Key` was already used for a different request · `429` send pacing refused a photo (`SEND_PACING_LIMITED`) · `500` engine error · `501` not supported on the active engine (whatsapp-web.js) · `503` the same cases as `send-image`, before the header goes out
 
 #### POST /api/sessions/:sessionId/messages/send-video
 

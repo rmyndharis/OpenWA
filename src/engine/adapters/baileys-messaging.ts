@@ -33,6 +33,7 @@ import { buildVCard, stripLineBreaks } from './vcard';
 import {
   BAILEYS_NON_CONTENT_TYPES,
   baileysChatJid,
+  isBaileysAlbumHeader,
   isBaileysCatalogShare,
   mapBaileysMessageType,
   resolveBaileysButtonClick,
@@ -890,6 +891,14 @@ export class BaileysMessaging {
    */
   async sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }> {
     const socket = this.ensureReadyToSend();
+    // Albums are proven for chats only. A channel is sent another way, and a status posted without its audience
+    // reaches only the account's own devices.
+    const { kind } = parseWaId(chatId);
+    if (kind === 'newsletter' || kind === 'status' || kind === 'broadcast') {
+      throw markNothingSent(
+        new BadRequestException('send-album goes to a contact or a group, not a channel, status or broadcast list'),
+      );
+    }
     const photos = await this.resolveAlbumPhotos(media);
     const header: { sent?: WAMessage; route?: SendRoute } = {};
     const announcement = { album: { expectedImageCount: photos.length, expectedVideoCount: 0 } };
@@ -1656,6 +1665,9 @@ export class BaileysMessaging {
    * edit. A message the session knows was deleted is treated the same while its stored copy still
    * holds the content, as it can when the delete overtook the original's own store write. An edit
    * that overtook it the same way is applied to a copy, so a quote or forward carries the edited text.
+   *
+   * An album header this session sent is stored too, so a recipient that could not decrypt it can ask
+   * for it again. It holds no content, so it is not found here, as a received header, never stored, is not.
    */
   private async requireStored(messageId: string, allowDeleted = false): Promise<WAMessage> {
     // A row an earlier version wrote may still hold a fast-ratchet distribution, which Baileys would quote and click by.
@@ -1665,6 +1677,7 @@ export class BaileysMessaging {
       // Every caller looks the message up before it writes anything, so nothing was sent.
       throw markNothingSent(new MessageNotFoundError(messageId));
     }
+    if (isBaileysAlbumHeader(found.message)) throw markNothingSent(new MessageNotFoundError(messageId));
     const edited = deleted ? undefined : this.host.pendingEditOf(messageId, found.key);
     if (edited === undefined) return found;
     const b = await this.host.loadLib();
