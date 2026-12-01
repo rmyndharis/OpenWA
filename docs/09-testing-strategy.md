@@ -96,6 +96,11 @@ Jest recycles a unit-test worker once its heap passes 1 GB after a test file (`w
 `package.json`). A worker runs hundreds of files and what they leave behind accumulates: on a four-vCPU CI
 runner a worker otherwise reaches the default 4 GB heap limit of Node and crashes the file it is running.
 
+Before each unit-test file, `test/setup/release-async-local-storage.ts` (`setupFiles` in `package.json`)
+disables the `AsyncLocalStorage` instances earlier files of the same worker used. On Node 22 every one that
+has run is walked by each new async resource until it is disabled, so without this a worker slows every file
+it runs later, and a long schedule walk late in a run can pass its test timeout.
+
 ### What Unit Tests Should Cover
 
 - Service behavior, validation, and error mapping.
