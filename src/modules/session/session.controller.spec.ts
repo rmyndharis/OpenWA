@@ -964,6 +964,21 @@ describe('SessionController OpenAPI error responses', () => {
   });
 });
 
+describe('SessionController: the group list takes the offset of its walk', () => {
+  it('reads the groups with the offset, so the later pages of a walk share one engine read', async () => {
+    const listGroups = jest.fn().mockResolvedValue([]);
+    const controller = new SessionControllerClass(
+      { listGroups } as unknown as SessionService,
+      {} as AuditService,
+      new ChatScopeService(),
+    );
+
+    await controller.getGroups('s1', undefined, '10', '1000');
+
+    expect(listGroups).toHaveBeenCalledWith('s1', 1000);
+  });
+});
+
 // getPresence answers a normal 200 with a JSON null body when nothing was reported, so the published
 // schema must admit null or a generated client rejects that answer.
 describe('SessionController.getPresence() OpenAPI response', () => {

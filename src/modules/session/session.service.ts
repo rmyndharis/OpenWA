@@ -1772,12 +1772,19 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     return this.engines.require(id);
   }
 
-  /** Every group for a session WITHOUT the response window, for callers that filter before paging. */
-  async listGroups(id: string): Promise<{ id: string; name: string; linkedParentJID?: string | null }[]> {
+  /**
+   * Every group for a session WITHOUT the response window, for callers that filter before paging.
+   * `offset` is the window the caller is about to take: a later page reuses the list its walk's
+   * first page read a few seconds ago (see ListingMemo).
+   */
+  async listGroups(
+    id: string,
+    offset?: number,
+  ): Promise<{ id: string; name: string; linkedParentJID?: string | null }[]> {
     await this.findOne(id); // Verify session exists
     const engine = this.requireEngine(id);
 
-    const groups = await engine.getGroups();
+    const groups = await this.engines.groupListings.read(id, offset, () => engine.getGroups());
     return groups.map(g => ({
       id: g.id,
       name: g.name,
@@ -2049,9 +2056,11 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     const engine = this.requireEngine(id);
 
     const cutoff = new Date();
-    const ok = await engine
-      .deleteChat(chatId, this.storedLastMessage(id, chatId, engine))
-      .finally(() => this.chatListings.drop(id));
+    const ok = await engine.deleteChat(chatId, this.storedLastMessage(id, chatId, engine)).finally(() => {
+      this.chatListings.drop(id);
+      // whatsapp-web.js builds the group list from the chat list, so a deleted group chat leaves it.
+      this.engines.groupListings.drop(id);
+    });
     if (ok) await this.purgeStoredChat(id, chatId, cutoff);
     return ok;
   }

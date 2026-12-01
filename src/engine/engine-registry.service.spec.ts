@@ -250,5 +250,15 @@ describe('EngineRegistry', () => {
 
       expect(seen).toEqual([['s1', 'first']]);
     });
+
+    it("drops a session's group listing when its engine is retired", async () => {
+      const load = jest.fn().mockResolvedValue([]);
+      registry.set('s1', engineStub('first'));
+      await registry.groupListings.read('s1', 0, load);
+      registry.set('s1', engineStub('second'));
+      await registry.groupListings.read('s1', 1000, load);
+
+      expect(load).toHaveBeenCalledTimes(2);
+    });
   });
 });
