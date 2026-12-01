@@ -17,6 +17,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource, type DataSourceOptions, Repository } from 'typeorm';
+import { waitUntil } from '../../../test/helpers/wait-until';
 import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
 import { SessionEngineLifecycle } from './session-engine-lifecycle.service';
@@ -275,9 +276,9 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
   const settle = async (): Promise<void> => {
     for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
   };
-  /** Turns of the event loop, its I/O included, until `ready` holds: PostgreSQL answers over the network. */
+  /** Until `ready` holds. By time, not event loop turns: how many turns a PostgreSQL round trip takes varies. */
   const until = async (ready: () => boolean | Promise<boolean>): Promise<void> => {
-    for (let turn = 0; turn < 5_000 && !(await ready()); turn++) await new Promise(resolve => setImmediate(resolve));
+    await waitUntil(ready, 4_000);
     expect(await ready()).toBe(true);
   };
   /** Resolves once a write that `match` picks, answered from now on, has landed and its caller has the answer. */
