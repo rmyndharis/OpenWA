@@ -111,7 +111,7 @@ export async function loadRemoteMediaBuffer(
       const mimetype = (response.headers.get('content-type') ?? '').split(';')[0].trim();
       return { data: Buffer.concat(chunks), mimetype };
     },
-    { proxyUrl },
+    { proxyUrl, followRedirects: true },
   ).catch((error: unknown) => {
     if (error instanceof HttpException || error instanceof SsrfBlockedError) throw markNothingSent(error);
     // Matched by name: the abort reason is a DOMException, which need not share this realm's Error.
