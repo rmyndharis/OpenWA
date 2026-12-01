@@ -903,7 +903,13 @@ export class BaileysMessaging {
       await progress.beforeTile(index, albumId);
       const result = await this.sendContent(
         chatId,
-        { image: photo.data, mimetype: photo.mimetype, caption: photo.caption, albumParentKey: parentKey },
+        {
+          image: photo.data,
+          mimetype: photo.mimetype,
+          caption: photo.caption,
+          ...this.withMentions(photo.mentions),
+          albumParentKey: parentKey,
+        },
         undefined,
         socket,
         // The album's key names the header's chat: a lookup answering otherwise now would send a photo outside it.
@@ -921,11 +927,11 @@ export class BaileysMessaging {
    */
   private async resolveAlbumPhotos(
     media: MediaInput[],
-  ): Promise<Array<{ data: Buffer; mimetype: string; caption?: string }>> {
+  ): Promise<Array<{ data: Buffer; mimetype: string; caption?: string; mentions?: string[] }>> {
     const perPhoto = inboundMediaMaxBytes();
     const total = 2 * perPhoto;
     let left = total;
-    const photos: Array<{ data: Buffer; mimetype: string; caption?: string }> = [];
+    const photos: Array<{ data: Buffer; mimetype: string; caption?: string; mentions?: string[] }> = [];
     for (const [index, item] of media.entries()) {
       const maxBytes = Math.min(perPhoto, left);
       const tooLarge = () =>
@@ -946,7 +952,7 @@ export class BaileysMessaging {
       }
       await assertReadableImage(data);
       left -= data.length;
-      photos.push({ data, mimetype, caption: item.caption });
+      photos.push({ data, mimetype, caption: item.caption, mentions: item.mentions });
     }
     return photos;
   }

@@ -120,6 +120,7 @@ A few refusals add a stable machine-readable `code`, so a client can branch with
 | `IDEMPOTENCY_KEY_REUSED`        | `422`  | The key was already used for another route or body                                                                                            |
 | `IDEMPOTENCY_KEY_IN_PROGRESS`   | `409`  | The first request with this key is still running; retry later with the same key                                                               |
 | `IDEMPOTENCY_OUTCOME_UNKNOWN`   | `409`  | A failure may have sent the message; check the chat before sending again with a new key                                                       |
+| `ALBUM_PARTIALLY_SENT`          | `409`  | `send-album` failed after the album header went out; the body carries `albumId` and `sent`. Check the chat; do not resend the whole album     |
 | `POLL_OPTION_NOT_FOUND`         | `400`  | None of the option texts match the poll; the body also carries `validOptions`, the texts it offers                                            |
 
 `ENGINE_PAGE_RELOADING` on a channel delete or a channel unsubscription does not rule out that the call was applied before the reload cut it. A repeated delete or unsubscription of what the first attempt already removed answers `403`.

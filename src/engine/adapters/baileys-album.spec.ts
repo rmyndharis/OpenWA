@@ -53,7 +53,7 @@ const lib = {
   USyncUser: User,
 };
 
-type Content = { album?: unknown; image?: Buffer; caption?: string; albumParentKey?: unknown };
+type Content = { album?: unknown; image?: Buffer; caption?: string; mentions?: string[]; albumParentKey?: unknown };
 
 function setup(over: { ephemeral?: number; registeredAs?: string; lid?: string } = {}) {
   const log: string[] = [];
@@ -300,6 +300,19 @@ describe('BaileysMessaging.sendAlbumMessage', () => {
       expect(sock.sendMessage.mock.calls.map(call => call[0])).toEqual([destination, destination, destination]);
     },
   );
+
+  it("keeps a photo's mentions, as a single image send does", async () => {
+    const { messaging, sock, progress } = setup();
+
+    await messaging.sendAlbumMessage(
+      CHAT,
+      [photo({ caption: '@628222', mentions: ['628222@c.us'] }), photo()],
+      progress,
+    );
+
+    expect(sock.sendMessage.mock.calls[1][1]).toMatchObject({ mentions: ['628222@s.whatsapp.net'] });
+    expect(sock.sendMessage.mock.calls[2][1]).not.toHaveProperty('mentions');
+  });
 
   it('stops at the first photo that fails to go out', async () => {
     const { messaging, sock, progress } = setup();

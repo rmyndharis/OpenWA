@@ -6,6 +6,7 @@ import {
   SendTextMessageDto,
   SendMediaMessageDto,
   SendAudioMessageDto,
+  SendAlbumMessageDto,
   SEND_TEXT_BODY_EXAMPLES,
   SEND_IMAGE_BODY_EXAMPLES,
   SEND_VIDEO_BODY_EXAMPLES,
@@ -394,5 +395,40 @@ describe('published schema bounds', () => {
   it('bounds the media filename and the custom preview url', () => {
     expect(published(SendMediaMessageDto, 'filename')?.maxLength).toBe(255);
     expect(published(CustomLinkPreviewDto, 'url')?.maxLength).toBe(2048);
+  });
+});
+
+describe('SendAlbumMessageDto', () => {
+  const photo = { url: 'https://example.com/a.jpg' };
+  const album = (items: unknown) => ({ chatId: '628111@c.us', items });
+  const failing = async (body: object) => (await validateDto(SendAlbumMessageDto, body)).map(error => error.property);
+
+  it('accepts 2 to 30 photos, each with its own caption', async () => {
+    await expect(failing(album([photo, { base64: 'AAAA', mimetype: 'image/png', caption: 'two' }]))).resolves.toEqual(
+      [],
+    );
+    await expect(failing(album(Array.from({ length: 30 }, () => photo)))).resolves.toEqual([]);
+  });
+
+  it('refuses 1 and 31 photos', async () => {
+    await expect(failing(album([photo]))).resolves.toEqual(['items']);
+    await expect(failing(album(Array.from({ length: 31 }, () => photo)))).resolves.toEqual(['items']);
+  });
+
+  it.each([
+    ['a string', 'https://example.com/a.jpg'],
+    ['an array', [photo]],
+    ['null', null],
+    ['a url that is not http', { url: 'file:///etc/passwd' }],
+    ['an over-long caption', { ...photo, caption: 'x'.repeat(1025) }],
+    ['a field an album photo has not', { ...photo, quotedMessageId: 'Q' }],
+  ])('refuses an item that is %s', async (_label, item) => {
+    await expect(failing(album([photo, item]))).resolves.toEqual(['items']);
+  });
+
+  it('lets base64 data win over a placeholder url, as on a single media send', async () => {
+    await expect(failing(album([photo, { url: 'string', base64: 'AAAA', mimetype: 'image/png' }]))).resolves.toEqual(
+      [],
+    );
   });
 });

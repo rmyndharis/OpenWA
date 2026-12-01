@@ -7,6 +7,7 @@ import {
   MaxLength,
   IsArray,
   ArrayMaxSize,
+  ArrayMinSize,
   IsBoolean,
   IsObject,
   Validate,
@@ -407,6 +408,86 @@ export class SendAudioMessageDto extends SendMediaMessageDto {
   ptt?: boolean;
 }
 
+/** WhatsApp shows two photos or more as an album; the upper bound is the gateway's own. */
+export const ALBUM_MIN_ITEMS = 2;
+export const ALBUM_MAX_ITEMS = 30;
+
+export class AlbumItemDto {
+  @ApiPropertyOptional({
+    description: 'Photo URL (http/https)',
+    example: 'https://example.com/photo.jpg',
+  })
+  @IsOptional()
+  // As on a single media send: base64 wins when it holds data, so a url next to it is not fetched and not checked.
+  @IsMediaUrl<AlbumItemDto>({ ignoreWhen: o => !!stripBase64DataUri(o.base64) })
+  url?: string;
+
+  @ApiPropertyOptional({ description: 'Base64 encoded photo data' })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  base64?: string;
+
+  @ApiPropertyOptional({
+    description: 'MIME type, an image type (required when using base64)',
+    example: 'image/jpeg',
+  })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  mimetype?: string;
+
+  @ApiPropertyOptional({ description: 'Filename', example: 'photo.jpg', maxLength: MEDIA_FILENAME_MAX_LENGTH })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  @MaxLength(MEDIA_FILENAME_MAX_LENGTH)
+  filename?: string;
+
+  @ApiPropertyOptional({
+    description: 'Caption of this photo',
+    example: 'The front door',
+    maxLength: MEDIA_CAPTION_MAX_LENGTH,
+  })
+  @IsOptional()
+  @ToStrictString()
+  @IsString()
+  @MaxLength(MEDIA_CAPTION_MAX_LENGTH)
+  caption?: string;
+}
+
+export class SendAlbumMessageDto {
+  @ApiProperty({
+    description: 'WhatsApp chat ID',
+    example: '628123456789@c.us',
+    maxLength: CHAT_ID_MAX_LENGTH,
+  })
+  @ToStrictString()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(CHAT_ID_MAX_LENGTH)
+  @Matches(CHAT_JID_PATTERN, { message: CHAT_JID_MESSAGE })
+  chatId!: string;
+
+  @ApiProperty({
+    description:
+      'The photos, in the order they are sent. Each stays within the media byte cap and all of them together within ' +
+      'twice it.',
+    type: [AlbumItemDto],
+    minItems: ALBUM_MIN_ITEMS,
+    maxItems: ALBUM_MAX_ITEMS,
+  })
+  @ToStrictArray()
+  @IsArray()
+  @ArrayMinSize(ALBUM_MIN_ITEMS)
+  @ArrayMaxSize(ALBUM_MAX_ITEMS)
+  // @ValidateNested accepts an entry that is itself an array, and its inner items escape both the cap and the checks.
+  @IsObject({ each: true })
+  @ValidateNested({ each: true })
+  @Type(() => AlbumItemDto)
+  items!: AlbumItemDto[];
+}
+
 export class MessageResponseDto {
   @ApiProperty({
     description:
@@ -425,4 +506,15 @@ export class MessageResponseDto {
     example: 1706868000,
   })
   timestamp!: number;
+}
+
+export class AlbumResponseDto {
+  @ApiProperty({
+    description: "The id of the album's header message, which every photo of the album carries as `album.id`.",
+    example: '3EB0A1B2C3D4E5F6',
+  })
+  albumId!: string;
+
+  @ApiProperty({ description: 'The photos, in the order of the request.', type: [MessageResponseDto] })
+  messages!: MessageResponseDto[];
 }

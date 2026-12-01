@@ -9,7 +9,15 @@ import { In, IsNull, LessThan, Not, Repository, QueryDeepPartialEntity, type Fin
 import { SessionService, linkPreviewDefault } from '../session/session.service';
 import { MessageProjector } from '../session/message-projector.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
-import { SendTextMessageDto, SendMediaMessageDto, SendAudioMessageDto, MessageResponseDto } from './dto';
+import { AlbumPartialSendError } from './album-partial-send.error';
+import {
+  SendTextMessageDto,
+  SendMediaMessageDto,
+  SendAudioMessageDto,
+  SendAlbumMessageDto,
+  MessageResponseDto,
+  AlbumResponseDto,
+} from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import { assertBase64WithinMediaCap, resolveMediaBody, stripBase64DataUri } from './media-cap.util';
 import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
@@ -24,6 +32,7 @@ import {
 import { Message, MessageDirection, MessageEngineRef, MessageStatus } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService, SettleAdmission, countsTowardSendBreaker } from './send-pacing.service';
+import type { AlbumProgress } from '../../engine/interfaces/whatsapp-engine.interface';
 import { TemplateService } from '../template/template.service';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
 import { createLogger } from '../../common/services/logger.service';
@@ -218,6 +227,21 @@ export interface SaveOutgoingMessageData {
   createdAt?: Date;
 }
 
+/** One photo of an album as the gate left it, and the media the engine is handed. */
+interface AlbumPhoto {
+  input: SendMediaMessageDto;
+  media: MediaInput;
+}
+
+/** How far an album got: its header's id once a photo started, the row of the photo going out, and what went out. */
+interface AlbumDelivery {
+  albumId?: string;
+  row?: Message;
+  /** The photo never reached the engine: its row could not be written, or the session was retired meanwhile. */
+  rowRefused?: boolean;
+  sent: Array<{ index: number; messageId: string }>;
+}
+
 /**
  * Outbound sends are executed directly against the WhatsApp engine, not via a BullMQ queue.
  *
@@ -292,11 +316,11 @@ export class MessageSendService {
    * fire-and-forget handlers stay covered), holds an echo-origin barrier across the engine call and
    * records `result.id` BEFORE releasing it so early `message_create` echoes always see the mark.
    */
-  private async runEngineSend(
+  private async runEngineSend<T extends MessageResult | { albumId: string }>(
     sessionId: string,
     initiatedDuringMessageSent: boolean,
-    invoke: () => Promise<MessageResult>,
-  ): Promise<MessageResult> {
+    invoke: () => Promise<T>,
+  ): Promise<T> {
     // Every sender reaches the engine here, so a keyed send's claim records the hand-over at this one point.
     await handOverSend();
     if (!initiatedDuringMessageSent) {
@@ -305,7 +329,7 @@ export class MessageSendService {
     const release = this.hookManager?.beginEchoOriginSend?.(sessionId);
     try {
       const result = await invoke();
-      if (result.id) {
+      if ('id' in result && result.id) {
         this.hookManager?.markEchoOrigin?.(sessionId, result.id);
       }
       return result;
@@ -488,46 +512,58 @@ export class MessageSendService {
       throw error;
     }
     try {
-      // Only failures that say something about the account's standing feed the breaker: adapters also
-      // raise client-fault and engine-state errors from inside this call (a blocked media URL, an
-      // unsupported capability, a disconnected socket), and counting those let a client sending bad
-      // requests trip the breaker on a healthy session.
-      if (countsTowardSendBreaker(error)) {
-        this.pacing.recordSendFailure(sessionId);
-        // The same classification picks the failures worth a log line. Otherwise an engine-side failure
-        // leaves only Nest's generic `[ExceptionsHandler]` line, with no session, chat or message type to
-        // correlate it with.
-        this.logger.warn(`Send failed in the engine (${type})`, {
-          sessionId,
-          chatId: message.chatId,
-          messageId: message.id,
-          error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
-          // An EnginePageError keeps the full in-page summary (stack, own properties) here only.
-          ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
-        });
-      }
-      await this.saveFailedMessage(message);
-      // Sanitize the hook payload: an SSRF block's raw .message names the resolved internal address
-      // (a recon/DNS-rebind oracle); the client-facing throw below already maps it to a generic
-      // message via clientFacingSsrfError, and the message:failed hook must not expose more than the
-      // client sees. Now that every media/extended sender routes here, this is the chokepoint that
-      // keeps SSRF detail out of plugin hands (bulk does the same via sanitizeBatchError).
-      const hookError =
-        error instanceof SsrfBlockedError
-          ? SSRF_BLOCKED_CLIENT_MESSAGE
-          : error instanceof Error
-            ? error.message
-            : String(error);
-      await this.hookManager.execute(
-        'message:failed',
-        { sessionId, error: hookError, input, type },
-        { sessionId, source: 'MessageService' },
-      );
+      await this.reportSendFailure(sessionId, type, error, input, message.chatId, message);
       throw clientFacingSsrfError(error);
     } catch (failure) {
       // HTTP status alone cannot prove whether an engine accepted the message before failing.
       throw markEngineSendFailure(failure);
     }
+  }
+
+  /** What every failed engine send records: the breaker and its log line, the FAILED row if one exists, the hook. */
+  private async reportSendFailure(
+    sessionId: string,
+    type: string,
+    error: unknown,
+    input: unknown,
+    chatId: string,
+    row?: Message,
+  ): Promise<void> {
+    // Only failures that say something about the account's standing feed the breaker: adapters also
+    // raise client-fault and engine-state errors from inside this call (a blocked media URL, an
+    // unsupported capability, a disconnected socket), and counting those let a client sending bad
+    // requests trip the breaker on a healthy session.
+    if (countsTowardSendBreaker(error)) {
+      this.pacing.recordSendFailure(sessionId);
+      // The same classification picks the failures worth a log line. Otherwise an engine-side failure
+      // leaves only Nest's generic `[ExceptionsHandler]` line, with no session, chat or message type to
+      // correlate it with.
+      this.logger.warn(`Send failed in the engine (${type})`, {
+        sessionId,
+        chatId,
+        messageId: row?.id,
+        error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+        // An EnginePageError keeps the full in-page summary (stack, own properties) here only.
+        ...(error instanceof Error && error.cause instanceof Error ? { cause: error.cause.message } : {}),
+      });
+    }
+    if (row) await this.saveFailedMessage(row);
+    // Sanitize the hook payload: an SSRF block's raw .message names the resolved internal address
+    // (a recon/DNS-rebind oracle); the client-facing answer already maps it to a generic
+    // message via clientFacingSsrfError, and the message:failed hook must not expose more than the
+    // client sees. Now that every media/extended sender routes here, this is the chokepoint that
+    // keeps SSRF detail out of plugin hands (bulk does the same via sanitizeBatchError).
+    const hookError =
+      error instanceof SsrfBlockedError
+        ? SSRF_BLOCKED_CLIENT_MESSAGE
+        : error instanceof Error
+          ? error.message
+          : String(error);
+    await this.hookManager.execute(
+      'message:failed',
+      { sessionId, error: hookError, input, type },
+      { sessionId, source: 'MessageService' },
+    );
   }
 
   /**
@@ -593,6 +629,160 @@ export class MessageSendService {
       },
       initiatedDuringMessageSent,
     );
+  }
+
+  /**
+   * One request, one message per photo. Each photo passes the pacing governor, then the `message:sending` gate, all
+   * before anything goes out, so a refusal of either sends nothing. A photo's row is written just before the photo
+   * goes out. A failure once the album's header is out is answered 409 ALBUM_PARTIALLY_SENT.
+   */
+  async sendAlbum(sessionId: string, dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
+    const initiatedDuringMessageSent = this.isInitiatedDuringMessageSent();
+    const lifetime = captureSessionWrites(
+      this.messageRepository.manager?.connection ?? this.messageRepository,
+      sessionId,
+    );
+    // The pacing admissions still held, by photo: each is spent once its photo has a row, and given back otherwise.
+    const admissions: Array<SettleAdmission | undefined> = [];
+    const spend = (index: number): void => {
+      admissions[index]?.(true);
+      admissions[index] = undefined;
+    };
+    try {
+      // Nothing is handed to the engine while the album is gated, whatever fails: a keyed send frees its key.
+      const gated = await this.gateAlbum(sessionId, dto, lifetime, admissions).catch((error: unknown) => {
+        throw markNothingSent(error);
+      });
+      return await this.deliverAlbum(sessionId, dto.chatId, gated, lifetime, spend, initiatedDuringMessageSent);
+    } finally {
+      for (const release of admissions) release?.(false);
+      lifetime.close();
+    }
+  }
+
+  /** Every photo's admission, then every photo's gate and media, before anything goes out. */
+  private async gateAlbum(
+    sessionId: string,
+    dto: SendAlbumMessageDto,
+    lifetime: SessionWriteScope,
+    admissions: Array<SettleAdmission | undefined>,
+  ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
+    for (const index of dto.items.keys()) {
+      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, { whilePreparing: true });
+      admissions[index] = release;
+      if (release) lifetime.onRetire(release);
+      lifetime.assertCurrent();
+    }
+    // Each photo is gated as a single image send would be; the gate keeps every one in the album's chat.
+    const inputs: SendMediaMessageDto[] = [];
+    for (const item of dto.items) {
+      const input: SendMediaMessageDto = { ...item, chatId: dto.chatId };
+      inputs.push(await applySendingGate(this.hookManager, sessionId, 'image', input, 'MessageService'));
+      lifetime.assertCurrent();
+    }
+    const engine = this.getEngine(sessionId);
+    return { engine, photos: inputs.map(input => ({ input, media: this.buildMediaInput(input) })) };
+  }
+
+  private async deliverAlbum(
+    sessionId: string,
+    chatId: string,
+    { engine, photos }: { engine: IWhatsAppEngine; photos: AlbumPhoto[] },
+    lifetime: SessionWriteScope,
+    spend: (index: number) => void,
+    initiatedDuringMessageSent: boolean,
+  ): Promise<AlbumResponseDto> {
+    const state: AlbumDelivery = { sent: [] };
+    const messages: MessageResponseDto[] = [];
+    // Held per photo, not for the whole album, so the echo of no other send waits behind these uploads.
+    let releaseEcho: (() => void) | undefined;
+    const progress: AlbumProgress = {
+      beforeTile: async (index, albumId) => {
+        state.albumId = albumId;
+        const { input, media } = photos[index];
+        releaseEcho = initiatedDuringMessageSent ? this.hookManager?.beginEchoOriginSend?.(sessionId) : undefined;
+        try {
+          state.row = await this.saveOutgoingMessage(
+            sessionId,
+            {
+              chatId,
+              body: input.caption || '',
+              type: 'image',
+              metadata: {
+                media: { mimetype: input.mimetype, filename: input.filename, data: media.data },
+                album: { id: albumId, index },
+              },
+            },
+            lifetime,
+          );
+          // As on a single send: a session retired while the row was written sends nothing more.
+          lifetime.assertCurrent();
+        } catch (error) {
+          state.rowRefused = true;
+          throw error;
+        }
+        spend(index);
+      },
+      tileSent: async (index, result) => {
+        if (releaseEcho) {
+          this.hookManager?.markEchoOrigin?.(sessionId, result.id);
+          releaseEcho();
+          releaseEcho = undefined;
+        }
+        const row = state.row!;
+        state.row = undefined;
+        state.sent.push({ index, messageId: result.id });
+        messages.push(await this.persistSentState(row, result));
+      },
+    };
+    try {
+      const media = photos.map(photo => photo.media);
+      const { albumId } = await this.runEngineSend(sessionId, false, () =>
+        engine.sendAlbumMessage(chatId, media, progress),
+      );
+      return { albumId, messages };
+    } catch (error) {
+      return await this.failAlbum(sessionId, chatId, photos, state, error);
+    } finally {
+      releaseEcho?.();
+    }
+  }
+
+  private async failAlbum(
+    sessionId: string,
+    chatId: string,
+    photos: AlbumPhoto[],
+    { albumId, row, rowRefused, sent }: AlbumDelivery,
+    error: unknown,
+  ): Promise<never> {
+    if (isHandOverRefusal(error)) throw error;
+    if (albumId === undefined) {
+      // No photo was started, so the engine's own answer stands, as for a single send.
+      try {
+        const input = { chatId, items: photos.map(photo => photo.input) };
+        await this.reportSendFailure(sessionId, 'album', error, input, chatId);
+        throw clientFacingSsrfError(error);
+      } catch (failure) {
+        throw markEngineSendFailure(failure);
+      }
+    }
+    this.logger.warn('An album failed after its header went out', {
+      sessionId,
+      chatId,
+      albumId,
+      sent: sent.length,
+      of: photos.length,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+    // As on a single send, a row the database refused is no send failure: no breaker, no `message:failed`.
+    if (!rowRefused) {
+      // Recording the failure must not replace the answer that names what went out. A row left PENDING is reaped.
+      await this.reportSendFailure(sessionId, 'image', error, photos[sent.length]?.input, chatId, row).catch(
+        (reportError: unknown) =>
+          this.logger.warn('Could not record a failed album photo', { sessionId, error: String(reportError) }),
+      );
+    }
+    throw markEngineSendFailure(new AlbumPartialSendError(albumId, sent, photos.length));
   }
 
   async sendImage(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
