@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Messages: `send-album` sends 2 to 30 photos as one WhatsApp album on Baileys, also over MCP (`MessageSendAlbum`) and as `sendAlbum` in the five SDKs ([#2138](https://github.com/rmyndharis/OpenWA/issues/2138)). Thanks @rivenash for the report and the library investigation.
 - Messages: a Baileys photo or video that belongs to an album carries `album.id` in `message.received`, `message.sent` and `metadata.album`.
+- Messages: on Baileys, an HD copy of a photo or video carries `hdCopyOf`, the id of the message it copies, so a client can skip it.
 - Sessions: the liveness watchdog logs `watchdog_probe_slow` with `durationMs` when a live answer to its probe takes 5 s or more, so a slow stretch leaves a trace before any probe fails ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
 
 ### Changed

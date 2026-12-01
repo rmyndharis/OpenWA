@@ -1343,8 +1343,10 @@ export interface BaileysIncomingFields {
   backgroundArgb?: number;
   /** Styling of an extended-text (status) message: proto `font` (WhatsApp font index). */
   font?: number;
-  /** The album a photo belongs to; see {@link extractBaileysAlbum}. */
+  /** The album a photo or video belongs to; see {@link extractBaileysAlbum}. */
   album?: IncomingMessage['album'];
+  /** The message an HD copy copies; see {@link extractBaileysHdCopy}. */
+  hdCopyOf?: string;
 }
 
 /**
@@ -1401,22 +1403,39 @@ export function keyParticipant(key: { participant?: string | null }): string | u
   return key.participant ? key.participant : undefined;
 }
 
-/** `proto.MessageAssociation.AssociationType.MEDIA_ALBUM`. */
+/** `proto.MessageAssociation.AssociationType` values: what ties one message to another. */
 const MEDIA_ALBUM_ASSOCIATION = 1;
+const HD_COPY_ASSOCIATIONS = [5, 10]; // HD_VIDEO_DUAL_UPLOAD, HD_IMAGE_DUAL_UPLOAD
 
 /**
- * The album a photo belongs to: its MEDIA_ALBUM association to the album's header. A received one carries no place in
- * the album. Other associations (the HD copy of a photo, tied to the photo itself) name no album. Read from the
- * normalized content, where a disappearing chat's envelope leaves it, else from the message as it arrived.
+ * The id the first association of one of `types` names, looked for on the message and on each envelope around its
+ * content: a disappearing chat's envelope puts an HD copy's association one level inside it, beside the copy's own
+ * wrapper, where neither the raw nor the normalized message carries it.
  */
-export function extractBaileysAlbum(
-  content: proto.IMessage | null | undefined,
-  normalized: proto.IMessage | null | undefined,
-): IncomingMessage['album'] {
-  const association =
-    normalized?.messageContextInfo?.messageAssociation ?? content?.messageContextInfo?.messageAssociation;
-  const id = association?.parentMessageKey?.id;
-  return Number(association?.associationType) === MEDIA_ALBUM_ASSOCIATION && id ? { id } : undefined;
+function associationParent(message: proto.IMessage | null | undefined, types: number[]): string | undefined {
+  let node = message as Record<string, { message?: unknown } | null | undefined> | null | undefined;
+  for (let depth = 0; depth <= 5 && node; depth++) {
+    const association = (node as proto.IMessage).messageContextInfo?.messageAssociation;
+    const id = association?.parentMessageKey?.id;
+    if (id && types.includes(Number(association.associationType))) return id;
+    const wrapper = CONTENT_WRAPPERS.find(name => node?.[name]);
+    node = wrapper ? (node[wrapper]?.message as typeof node) : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * The album a photo or video belongs to: its MEDIA_ALBUM association to the album's header. The association names no
+ * place in the album.
+ */
+export function extractBaileysAlbum(message: proto.IMessage | null | undefined): IncomingMessage['album'] {
+  const id = associationParent(message, [MEDIA_ALBUM_ASSOCIATION]);
+  return id ? { id } : undefined;
+}
+
+/** The id of the message an HD copy copies, from its HD association (see `hdCopyOf`). */
+export function extractBaileysHdCopy(message: proto.IMessage | null | undefined): string | undefined {
+  return associationParent(message, HD_COPY_ASSOCIATIONS);
 }
 
 /**
@@ -1489,6 +1508,8 @@ export function buildIncomingMessageFromBaileys(
   if (fields.poll) incoming.poll = fields.poll;
 
   if (fields.album) incoming.album = fields.album;
+
+  if (fields.hdCopyOf) incoming.hdCopyOf = fields.hdCopyOf;
 
   if (fields.location) {
     incoming.location = fields.location;

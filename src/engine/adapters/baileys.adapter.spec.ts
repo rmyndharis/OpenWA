@@ -3163,6 +3163,33 @@ describe('BaileysAdapter inbound fan-out', () => {
       const [mapped] = (onHistoryMessages.mock.calls[0] as [Array<{ album?: unknown }>])[0];
       expect(mapped.album).toEqual({ id: 'HEADER' });
     });
+
+    it('and an HD copy the id of the message it copies, live and from history', async () => {
+      const onMessage = jest.fn();
+      const onHistoryMessages = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onMessage, onHistoryMessages });
+      const inner = { imageMessage: { mimetype: 'image/jpeg' } };
+      baileys.normalizeMessageContent.mockReturnValue(inner);
+      baileys.getContentType.mockReturnValue('imageMessage');
+      const copy = (id: string) => ({
+        key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+        message: {
+          associatedChildMessage: { message: inner },
+          messageContextInfo: { messageAssociation: { associationType: 10, parentMessageKey: { id: 'STANDARD' } } },
+        },
+        messageTimestamp: 1700000000,
+      });
+
+      fakeSock.fire('messages.upsert', { type: 'notify', messages: [copy('HDLIVE1')] });
+      await waitUntil(() => onMessage.mock.calls.length > 0, 2000);
+      fakeSock.fire('messaging-history.set', { contacts: [], chats: [], messages: [copy('HDHIST1')] });
+      await settled();
+
+      const live = (onMessage.mock.calls[0] as [{ hdCopyOf?: string; album?: unknown }])[0];
+      const [stored] = (onHistoryMessages.mock.calls[0] as [Array<{ hdCopyOf?: string }>])[0];
+      expect([live.hdCopyOf, live.album, stored.hdCopyOf]).toEqual(['STANDARD', undefined, 'STANDARD']);
+    });
   });
 
   describe('commerce messages map the same way on the live and history paths', () => {

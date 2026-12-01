@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { POLL_MAX_OPTIONS, POLL_TEXT_MAX_LENGTH } from './message-mapper';
 import {
   extractBaileysAlbum,
+  extractBaileysHdCopy,
   BaileysBodyContent,
   BaileysContextContent,
   BaileysIncomingFields,
@@ -1895,12 +1896,31 @@ describe('what is no message of its own', () => {
   });
 });
 
-describe('extractBaileysAlbum', () => {
-  // proto.MessageAssociation.AssociationType, by value: the library is mocked under jest (see the next test).
-  const AssociationType = { UNKNOWN: 0, MEDIA_ALBUM: 1, HD_IMAGE_DUAL_UPLOAD: 10 };
+describe('the associations a Baileys message names', () => {
+  // proto.MessageAssociation.AssociationType, by value: the library is mocked under jest (see the first test).
+  const AssociationType = { UNKNOWN: 0, MEDIA_ALBUM: 1, HD_VIDEO_DUAL_UPLOAD: 5, HD_IMAGE_DUAL_UPLOAD: 10 };
   const association = (associationType: number, id = 'PARENT') => ({
     messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id } } },
   });
+  const albumPhoto = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM) };
+  // The shape an HD copy arrives in: wrapped, with its association to the standard-quality message beside the wrapper.
+  const hdCopy = (type = AssociationType.HD_IMAGE_DUAL_UPLOAD, id = 'STANDARD') => ({
+    associatedChildMessage: { message: { imageMessage: {} } },
+    ...association(type, id),
+  });
+  /** The envelope a disappearing chat puts around any message. */
+  const disappearing = (message: object) => ({ ephemeralMessage: { message } });
+  const read = (message: object) => message as proto.IMessage;
+  const neutral = (extra: Partial<BaileysIncomingFields>) =>
+    buildIncomingMessageFromBaileys({
+      id: 'P1',
+      remoteJid: '628111@s.whatsapp.net',
+      fromMe: false,
+      body: '',
+      contentType: 'imageMessage',
+      timestamp: 1_700_000_000,
+      ...extra,
+    });
 
   it("uses the values the installed library's proto declares", () => {
     const types = readFileSync(
@@ -1913,49 +1933,39 @@ describe('extractBaileysAlbum', () => {
     }
   });
 
-  it('maps a MEDIA_ALBUM association to the album id, with no index', () => {
-    const content = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM) };
-
-    expect(extractBaileysAlbum(content as proto.IMessage, content as proto.IMessage)).toEqual({ id: 'PARENT' });
+  it("maps a photo's MEDIA_ALBUM association to the album id, with no index, in or out of an envelope", () => {
+    expect(extractBaileysAlbum(read(albumPhoto))).toEqual({ id: 'PARENT' });
+    expect(extractBaileysAlbum(read(disappearing(albumPhoto)))).toEqual({ id: 'PARENT' });
   });
 
-  it("reads it inside a disappearing chat's envelope", () => {
-    const inner = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM) };
-
-    expect(extractBaileysAlbum({ ephemeralMessage: { message: inner } }, inner)).toEqual({ id: 'PARENT' });
+  it.each([
+    ['a photo', AssociationType.HD_IMAGE_DUAL_UPLOAD],
+    ['a video', AssociationType.HD_VIDEO_DUAL_UPLOAD],
+  ])('names the message the HD copy of %s copies, in or out of an envelope', (_label, type) => {
+    expect(extractBaileysHdCopy(read(hdCopy(type)))).toBe('STANDARD');
+    expect(extractBaileysHdCopy(read(disappearing(hdCopy(type))))).toBe('STANDARD');
   });
 
-  // The shape a phone's HD photo arrives in: the HD copy, wrapped, tied to its standard-quality photo, not an album.
-  it('gives an HD copy no album id', () => {
-    const inner = { imageMessage: {} };
-    const content = {
-      associatedChildMessage: { message: inner },
-      ...association(AssociationType.HD_IMAGE_DUAL_UPLOAD, 'STANDARD-PHOTO'),
-    };
-
-    expect(extractBaileysAlbum(content, inner)).toBeUndefined();
+  it('gives an HD copy no album id, and an album photo no copy', () => {
+    expect(extractBaileysAlbum(read(hdCopy()))).toBeUndefined();
+    expect(extractBaileysAlbum(read(disappearing(hdCopy())))).toBeUndefined();
+    expect(extractBaileysHdCopy(read(albumPhoto))).toBeUndefined();
   });
 
-  it('ignores every other association, an album one with no parent, and a message with none', () => {
-    const other = { imageMessage: {}, ...association(AssociationType.UNKNOWN) };
-    const orphan = { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM, '') };
-
-    expect(extractBaileysAlbum(other, other)).toBeUndefined();
-    expect(extractBaileysAlbum(orphan, orphan)).toBeUndefined();
-    expect(extractBaileysAlbum({ conversation: 'hi' }, { conversation: 'hi' })).toBeUndefined();
+  it('ignores every other association, one that names no parent, and a message with none', () => {
+    for (const message of [
+      { imageMessage: {}, ...association(AssociationType.UNKNOWN) },
+      { imageMessage: {}, ...association(AssociationType.MEDIA_ALBUM, '') },
+      hdCopy(AssociationType.HD_IMAGE_DUAL_UPLOAD, ''),
+      { conversation: 'hi' },
+    ]) {
+      expect(extractBaileysAlbum(read(message))).toBeUndefined();
+      expect(extractBaileysHdCopy(read(message))).toBeUndefined();
+    }
   });
 
-  it('is carried onto the neutral message', () => {
-    const message = buildIncomingMessageFromBaileys({
-      id: 'P1',
-      remoteJid: '628111@s.whatsapp.net',
-      fromMe: false,
-      body: '',
-      contentType: 'imageMessage',
-      timestamp: 1_700_000_000,
-      album: { id: 'PARENT' },
-    });
-
-    expect(message.album).toEqual({ id: 'PARENT' });
+  it('carries both onto the neutral message', () => {
+    expect(neutral({ album: { id: 'PARENT' } }).album).toEqual({ id: 'PARENT' });
+    expect(neutral({ hdCopyOf: 'STANDARD' }).hdCopyOf).toBe('STANDARD');
   });
 });

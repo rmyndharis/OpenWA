@@ -241,6 +241,11 @@ export interface IncomingMessage {
    * place in the request. whatsapp-web.js does not set it.
    */
   album?: { id: string; index?: number };
+  /**
+   * Set on an HD copy of a photo or video: the id of the standard-quality message it copies, which arrives as a
+   * message of its own. A consumer that wants each picture once skips a message that carries it. Baileys only.
+   */
+  hdCopyOf?: string;
   media?: {
     mimetype: string;
     filename?: string;

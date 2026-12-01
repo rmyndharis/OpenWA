@@ -20,6 +20,10 @@ describe('buildMessageMetadata', () => {
     expect(buildMessageMetadata(msg({ quotedMessage } as Partial<IncomingMessage>))).toEqual({ quotedMessage });
   });
 
+  it('stores which message an HD copy copies', () => {
+    expect(buildMessageMetadata(msg({ type: 'image', hdCopyOf: 'STANDARD' }))).toEqual({ hdCopyOf: 'STANDARD' });
+  });
+
   it('stores the album a photo belongs to', () => {
     const album = { id: 'HEADER', index: 2 };
 

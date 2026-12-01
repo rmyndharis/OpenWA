@@ -407,6 +407,8 @@ export interface ChatMessage {
     buttons?: Array<{ id: string; text: string }>;
     /** The album a photo or video belongs to (Baileys); `index` only on an album this gateway sent. */
     album?: { id: string; index?: number };
+    /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
+    hdCopyOf?: string;
   };
 }
 
