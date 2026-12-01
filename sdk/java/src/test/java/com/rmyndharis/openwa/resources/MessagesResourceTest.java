@@ -27,6 +27,9 @@ import com.rmyndharis.openwa.model.ClickButtonRequest;
 import com.rmyndharis.openwa.model.SendBulkRequest;
 import com.rmyndharis.openwa.model.SendContactRequest;
 import com.rmyndharis.openwa.model.SendLocationRequest;
+import com.rmyndharis.openwa.model.AlbumItem;
+import com.rmyndharis.openwa.model.AlbumResponse;
+import com.rmyndharis.openwa.model.SendAlbumRequest;
 import com.rmyndharis.openwa.model.SendMediaRequest;
 import com.rmyndharis.openwa.model.SendAudioRequest;
 import com.rmyndharis.openwa.model.SendPollRequest;
@@ -64,6 +67,8 @@ class MessagesResourceTest {
             "s", SendMediaRequest.builder().chatId("c@c.us").base64("YQ==")
                 .mimetype("application/pdf").filename("a.pdf").build(), key));
         sends.put("send-sticker", key -> client.messages.sendSticker("s", media, key));
+        sends.put("send-album", key -> client.messages.sendAlbum("s", new SendAlbumRequest("c@c.us", List.of(
+            AlbumItem.builder().url("http://one").build(), AlbumItem.builder().url("http://two").build())), key));
         sends.put("send-location", key -> client.messages.sendLocation(
             "s", SendLocationRequest.builder().chatId("c@c.us").latitude(1.0).longitude(2.0).build(), key));
         sends.put("send-contact", key -> client.messages.sendContact(
@@ -199,6 +204,21 @@ class MessagesResourceTest {
         assertTrue(tx.lastRequest().body().contains("\"name\":\"Where?\""));
         assertTrue(tx.lastRequest().body().contains("\"options\":[\"Park\",\"Beach\"]"));
         assertTrue(tx.lastRequest().body().contains("\"allowMultipleAnswers\":true"));
+    }
+
+    @Test
+    void sendAlbumPostsThePhotosAndReadsTheAlbum() {
+        tx.respond(200, "{\"albumId\":\"A1\",\"messages\":[" + MSG + "]}");
+
+        AlbumResponse album = client.messages.sendAlbum("s", new SendAlbumRequest("628@c.us", List.of(
+            AlbumItem.builder().url("http://one").caption("one").build(),
+            AlbumItem.builder().base64("YQ==").mimetype("image/jpeg").build())));
+
+        assertEquals("http://h/api/sessions/s/messages/send-album", tx.lastRequest().url());
+        assertEquals("A1", album.albumId());
+        assertEquals("m1", album.messages().get(0).messageId());
+        assertTrue(tx.lastRequest().body().contains("\"caption\":\"one\""));
+        assertTrue(tx.lastRequest().body().contains("\"mimetype\":\"image/jpeg\""));
     }
 
     @Test

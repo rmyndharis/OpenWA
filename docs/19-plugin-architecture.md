@@ -494,7 +494,17 @@ and fires `message:failed` for an item that fails for any reason other than a pl
 refusal. Both carry the item's content with its recipient `chatId` added as `input`, so a handler that
 reads `input.chatId` on a single send reads it here too. A handler may rewrite the content, but a
 rewritten `chatId` is ignored: the item always goes to its own recipient. On a single send the rewritten
-`input` is what gets sent, `chatId` included.
+`input` is what gets sent, but not where it goes: the gate puts back the caller's `chatId`, `toChatId`,
+`fromChatId`, `quotedMessageId` and `messageId` (and a status post's `options.recipients`), and drops any of
+them the caller did not send, so a handler can rewrite content but never retarget a send.
+
+An album send (`POST /api/sessions/:sessionId/messages/send-album`) runs `message:sending` once per photo,
+with type `image` and the `input` a single `send-image` has, all of them before anything goes out, so a veto of
+one photo blocks the whole album with `400`. `message:failed` fires once with type `album` and `input`
+`{ chatId, items }` when the engine fails the album before any photo starts (a photo it cannot fetch or read, or
+one over the size cap, or the header), and once with type `image` and that photo's `input` when a photo fails after
+the album header went out. It does not fire for a refusal before the engine is called (pacing, a veto, an invalid
+photo field), or for a photo whose row could not be written.
 
 A product send (`POST /api/sessions/:sessionId/messages/send-product`) runs `message:sending` with type
 `product`, source `CatalogService` and `input` `{ chatId, productId, body }`. A handler may rewrite

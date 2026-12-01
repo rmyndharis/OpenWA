@@ -671,6 +671,28 @@ describe('MessageProjector (inbound projection)', () => {
       expect(webhookService.dispatch).not.toHaveBeenCalled();
     });
 
+    // docs/06 promises both on the webhook, the websocket event and the stored row, whichever side sent the message.
+    it.each([
+      ['message.received', false],
+      ['message.sent', true],
+    ])('carries album and hdCopyOf to the %s webhook, websocket event and row', async (event, fromMe) => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      const message = makeIncoming({ fromMe, type: 'image', album: { id: 'HEADER', index: 1 }, hdCopyOf: 'STANDARD' });
+
+      if (fromMe) projector.handleOwnSendEcho(SESSION_ID, engine, message);
+      else projector.handleInboundMessage(SESSION_ID, engine, message);
+      await new Promise(resolve => setImmediate(resolve));
+
+      const marks = { album: { id: 'HEADER', index: 1 }, hdCopyOf: 'STANDARD' };
+      expect(webhookService.dispatch).toHaveBeenCalledWith(SESSION_ID, event, expect.objectContaining(marks));
+      const socket = fromMe ? eventsGateway.emitMessageSent : eventsGateway.emitMessage;
+      expect(socket).toHaveBeenCalledWith(SESSION_ID, expect.objectContaining(marks));
+      expect(messageRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining(marks) as unknown }),
+      );
+    });
+
     // handleInboundMessage (:114-140) has no `fromMe` gate of its own — only handleOwnSendEcho
     // (:328-334) drops a non-fromMe event. In production this method is wired to the engine's
     // inbound-only `message`/`onMessage` callback (session-engine-event-wiring.ts:102), which by

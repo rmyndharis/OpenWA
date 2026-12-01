@@ -251,6 +251,17 @@ export const BULK_MEDIA_TOO_LARGE_413 =
   'results (`GET /messages/batch/{batchId}`) instead. The whole request is separately bounded by ' +
   '`BODY_SIZE_LIMIT` (25 mb by default).';
 
+/** send-album's 413: each photo against the media byte cap, and all of them against twice it. */
+export const ALBUM_TOO_LARGE_413 =
+  'A photo is over the media byte cap (`MEDIA_DOWNLOAD_MAX_BYTES`, 50 MiB by default), or all of them together are over ' +
+  'twice it. A whole request is separately bounded by `BODY_SIZE_LIMIT` (25 mb by default). Nothing was sent.';
+
+/** send-album's own 409, after the shared not-ready one. */
+export const ALBUM_PARTIALLY_SENT_409 =
+  'With `code: ALBUM_PARTIALLY_SENT`, the album failed after its header had gone out: `sent` lists the photos that ' +
+  'went out, and the failed one may have too. Do not send the whole album again; a retry with the same ' +
+  '`Idempotency-Key` answers `IDEMPOTENCY_OUTCOME_UNKNOWN`.';
+
 /**
  * `ServiceUnavailableException` (503), thrown by `loadRemoteMediaBuffer` when a `url` fetched through
  * the session's egress proxy fails before any response arrives. undici cannot tell a dead proxy from

@@ -451,6 +451,12 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
     evidence:
       "wwjs Message.vote(selectedOptions: string[]) (index.d.ts) matches poll options BY NAME against msg.pollOptions and throws a bare STRING on a non-poll target (Message.js); baileys has no vote-send helper at all — only decryptPollVote for RECEIVING (Utils/process-message.d.ts), so sending needs a hand-built proto.Message.PollUpdateMessage with HMAC-SHA256 vote encryption keyed by the poll creation's messageSecret",
   },
+  sendAlbumMessage: {
+    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    baileys: { status: 'supported' },
+    evidence:
+      'wwjs 1.34.8 builds no album header or media association (0 hits for albumMessage in src/ and index.d.ts); baileys sendMessage({ album: { expectedImageCount, expectedVideoCount } }) sends the header, and a photo sent with albumParentKey (Types/Message.d.ts) gets a MEDIA_ALBUM messageAssociation to it (Utils/messages.js)',
+  },
   clickButton: {
     wwjs: { status: 'not-available', rootCause: 'library-limitation' },
     baileys: { status: 'supported' },

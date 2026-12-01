@@ -16,6 +16,7 @@ import { BaileysLifecycle } from './baileys-lifecycle';
 import { BaileysMessaging, blockSvgDecoding, mapSendRefusal } from './baileys-messaging';
 import { BaileysStatus } from './baileys-status';
 import {
+  AlbumProgress,
   CallLinkType,
   ChatState,
   Channel,
@@ -458,6 +459,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     return this.messaging.sendStickerMessage(chatId, media);
+  }
+
+  async sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }> {
+    return this.messaging.sendAlbumMessage(chatId, media, progress);
   }
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {

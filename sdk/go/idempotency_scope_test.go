@@ -18,6 +18,7 @@ func TestIdempotencyKeyReachesOnlyRoutesThatHonorIt(t *testing.T) {
 		want string
 	}{
 		{"send-text", func() error { _, err := c.Messages.SendText(ctx, "s", SendTextRequest{}); return err }, "order-1"},
+		{"send-album", func() error { _, err := c.Messages.SendAlbum(ctx, "s", SendAlbumRequest{}); return err }, "order-1"},
 		{"reply", func() error { _, err := c.Messages.Reply(ctx, "s", ReplyMessageRequest{}); return err }, "order-1"},
 		{"forward", func() error { _, err := c.Messages.Forward(ctx, "s", ForwardMessageRequest{}); return err }, "order-1"},
 		{"send-bulk", func() error { _, err := c.Messages.SendBulk(ctx, "s", SendBulkRequest{}); return err }, ""},

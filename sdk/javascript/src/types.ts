@@ -342,6 +342,33 @@ export interface SendTextRequest {
   quotedMessageId?: string;
 }
 
+/** One photo of a {@link SendAlbumRequest}. */
+export interface AlbumItem {
+  /** Mutually exclusive with `base64`. */
+  url?: string;
+  /** Requires `mimetype`. */
+  base64?: string;
+  /** An image type. */
+  mimetype?: string;
+  /** Max 255 chars. */
+  filename?: string;
+  /** Max 1024 chars. */
+  caption?: string;
+}
+
+export interface SendAlbumRequest {
+  chatId: Jid;
+  /** 2 to 30 photos, sent in this order. */
+  items: AlbumItem[];
+}
+
+export interface AlbumResponse {
+  /** The album's id, which every photo of it carries as `album.id`. */
+  albumId: string;
+  /** One per photo, in the order of the request. */
+  messages: MessageResponse[];
+}
+
 export interface SendMediaRequest {
   chatId: Jid;
   /** Mutually exclusive with `base64`. */

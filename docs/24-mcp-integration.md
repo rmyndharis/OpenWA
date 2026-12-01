@@ -16,7 +16,7 @@
 | **Tool registry (`ToolDescriptor`)**                                      | ✅ Implemented | `src/core/agent-tools/tool-descriptor.ts`            |
 | **Tool invoker (auth → chat gate → validate → chat arguments → service)** | ✅ Implemented | `src/core/agent-tools/tool-invoker.ts`               |
 | **Registry service**                                                      | ✅ Implemented | `src/core/agent-tools/tool-registry.service.ts`      |
-| **Curated tool tables (52 tools)**                                        | ✅ Implemented | `src/core/agent-tools/tools/*.tools.ts`              |
+| **Curated tool tables (53 tools)**                                        | ✅ Implemented | `src/core/agent-tools/tools/*.tools.ts`              |
 | **MCP transport adapter**                                                 | ✅ Implemented | `src/modules/mcp/mcp.server.ts`                      |
 | **Opt-in module gate**                                                    | ✅ Implemented | `src/modules/mcp/mcp.module.ts`, `src/app.module.ts` |
 | **Per-key rate limiter**                                                  | ✅ Implemented | `src/modules/mcp/mcp-rate-limit.ts`                  |
@@ -89,7 +89,7 @@ flowchart TB
 flowchart LR
     Client[MCP client] -->|POST /mcp| Adapter
     subgraph Core["src/core/agent-tools (SDK-free)"]
-        Registry[ToolRegistryService<br/>52 ToolDescriptors]
+        Registry[ToolRegistryService<br/>53 ToolDescriptors]
         Invoker[invokeTool<br/>auth → chat gate → validate → chat arguments → handler]
     end
     subgraph Adapter["src/modules/mcp (SDK, opt-in)"]
@@ -255,7 +255,7 @@ A tool error carries the `code` its REST answer has, and its `retryAfterSeconds`
 
 ### Retrying a send
 
-Each send tool (`MessageSendText`, `MessageSendImage`, `MessageSendVideo`, `MessageSendAudio`,
+Each send tool (`MessageSendText`, `MessageSendImage`, `MessageSendAlbum`, `MessageSendVideo`, `MessageSendAudio`,
 `MessageSendDocument`, `MessageSendLocation`, `MessageSendContact`, `MessageSendSticker`,
 `MessageSendTemplate`, `MessageReply`, `MessageForward`) takes an optional `idempotencyKey`, 1 to 255
 visible ASCII characters, which works as the `Idempotency-Key` header does on the matching REST route. The

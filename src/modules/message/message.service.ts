@@ -5,7 +5,14 @@ import { Readable } from 'stream';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import { MessageProjector } from '../session/message-projector.service';
-import { SendTextMessageDto, SendMediaMessageDto, SendAudioMessageDto, MessageResponseDto } from './dto';
+import {
+  SendTextMessageDto,
+  SendMediaMessageDto,
+  SendAudioMessageDto,
+  SendAlbumMessageDto,
+  MessageResponseDto,
+  AlbumResponseDto,
+} from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import { ReplyMessageDto, ClickButtonDto } from './dto/message-actions.dto';
 import { Message } from './entities/message.entity';
@@ -269,6 +276,10 @@ export class MessageService implements PluginMessagePort {
 
   sendImage(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {
     return this.sender.sendImage(sessionId, dto);
+  }
+
+  sendAlbum(sessionId: string, dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
+    return this.sender.sendAlbum(sessionId, dto);
   }
 
   sendVideo(sessionId: string, dto: SendMediaMessageDto): Promise<MessageResponseDto> {

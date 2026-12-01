@@ -55,7 +55,13 @@ import { ChannelNotFoundError } from '../../common/errors/channel-not-found.erro
 import { ChannelMediaNotSupportedError } from '../../common/errors/channel-media-not-supported.error';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { EditedMessage, EngineStatus, GroupEvent, IncomingCallEvent } from '../interfaces/whatsapp-engine.interface';
+import {
+  EditedMessage,
+  EngineStatus,
+  GroupEvent,
+  IncomingCallEvent,
+  type IWhatsAppEngine,
+} from '../interfaces/whatsapp-engine.interface';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
@@ -8591,6 +8597,20 @@ describe('WhatsAppWebJsAdapter group join + settings + own profile', () => {
         expect((err as Error).message).toMatch(/WhatsApp refused it \(403\)/);
       },
     );
+  });
+
+  describe('sendAlbumMessage (no album send in wwjs 1.34.8 → honest 501)', () => {
+    it('rejects with EngineNotSupportedError (501) before reading any photo', async () => {
+      const engine: IWhatsAppEngine = readyAdapter({});
+      const err = await engine
+        .sendAlbumMessage('628111@c.us', [{ data: 'https://example.com/1.jpg', mimetype: 'image/jpeg' }], {
+          beforeTile: jest.fn(),
+          tileSent: jest.fn(),
+        })
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(EngineNotSupportedError);
+      expect((err as EngineNotSupportedError).getStatus()).toBe(501);
+    });
   });
 
   describe('setGroupEphemeral (no wwjs 1.34.8 API → honest 501)', () => {

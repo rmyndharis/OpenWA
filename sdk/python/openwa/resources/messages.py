@@ -15,6 +15,7 @@ from ..types import (
     StarMessageRequest,
     VotePollRequest,
     UnpinMessageRequest,
+    AlbumResponse,
     BatchCancelResponse,
     BatchStatusResponse,
     BulkMessageResponse,
@@ -34,6 +35,7 @@ from ..types import (
     SendBulkRequest,
     SendContactRequest,
     SendLocationRequest,
+    SendAlbumRequest,
     SendAudioRequest,
     SendMediaRequest,
     SendPollRequest,
@@ -58,6 +60,14 @@ class MessagesResource:
 
     def send_image(self, session_id: str, body: SendMediaRequest, *, idempotency_key: str | None = None) -> MessageResponse:
         return self._send_media(session_id, "send-image", body, idempotency_key=idempotency_key)
+
+    def send_album(self, session_id: str, body: SendAlbumRequest, *, idempotency_key: str | None = None) -> AlbumResponse:
+        """Send 2 to 30 photos as one album. Baileys only (whatsapp-web.js answers 501).
+
+        On a 409 with code ALBUM_PARTIALLY_SENT the error's body lists the photos that went out: check the chat rather
+        than sending the whole album again.
+        """
+        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/messages/send-album", body=body, idempotency_key=idempotency_key)
 
     def send_video(self, session_id: str, body: SendMediaRequest, *, idempotency_key: str | None = None) -> MessageResponse:
         return self._send_media(session_id, "send-video", body, idempotency_key=idempotency_key)

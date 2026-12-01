@@ -11,7 +11,13 @@ import { ApiKeyRole } from './../src/modules/auth/entities/api-key.entity';
 import { Session } from './../src/modules/session/entities/session.entity';
 import { SessionOwnershipService } from './../src/modules/session/session-ownership.service';
 import { EngineRegistry } from './../src/engine/engine-registry.service';
-import type { IWhatsAppEngine, MessageResult } from './../src/engine/interfaces/whatsapp-engine.interface';
+import type {
+  AlbumProgress,
+  IWhatsAppEngine,
+  MessageResult,
+} from './../src/engine/interfaces/whatsapp-engine.interface';
+import { markNothingSent } from './../src/common/errors/engine-not-sent.error';
+import { EngineNotSupportedError } from './../src/common/errors/engine-not-supported.error';
 
 /**
  * The send-* endpoints had no runtime exercise at all: the OpenAPI snapshot pins their route shape
@@ -49,6 +55,13 @@ describe('Message send endpoints (e2e)', () => {
     sendPollMessage: jest.fn().mockResolvedValue(result),
     replyToMessage: jest.fn().mockResolvedValue(result),
     forwardMessage: jest.fn().mockResolvedValue(result),
+    sendAlbumMessage: jest.fn(async (_chatId: string, media: unknown[], progress: AlbumProgress) => {
+      for (const index of media.keys()) {
+        await progress.beforeTile(index, 'wamid.e2e-album');
+        await progress.tileSent(index, { id: `wamid.e2e-photo-${index}`, timestamp: result.timestamp });
+      }
+      return { albumId: 'wamid.e2e-album' };
+    }),
   };
 
   const post = (verb: string, body: object, session: string = sessionId) =>
@@ -157,6 +170,48 @@ describe('Message send endpoints (e2e)', () => {
       '628123@c.us',
       expect.objectContaining({ data: base64, mimetype: 'image/gif', caption: 'a gif' }),
     );
+  });
+
+  it('send-album returns 201 with one message per photo', async () => {
+    const base64 = Buffer.from('GIF89a').toString('base64');
+    const res = await post('send-album', {
+      chatId: '628123@c.us',
+      items: [
+        { base64, mimetype: 'image/gif', caption: 'one' },
+        { base64, mimetype: 'image/gif' },
+      ],
+    }).expect(201);
+
+    expect(res.body).toEqual({
+      albumId: 'wamid.e2e-album',
+      messages: [0, 1].map(n => ({ messageId: `wamid.e2e-photo-${n}`, timestamp: result.timestamp })),
+    });
+    expect(engine.sendAlbumMessage).toHaveBeenCalledWith(
+      '628123@c.us',
+      [
+        expect.objectContaining({ data: base64, mimetype: 'image/gif', caption: 'one' }),
+        expect.objectContaining({ data: base64, mimetype: 'image/gif' }),
+      ],
+      expect.anything(),
+    );
+  });
+
+  it('send-album refuses a single photo with a 400', async () => {
+    const base64 = Buffer.from('GIF89a').toString('base64');
+    await post('send-album', { chatId: '628123@c.us', items: [{ base64, mimetype: 'image/gif' }] }).expect(400);
+  });
+
+  it('send-album on an engine without albums is a 501', async () => {
+    engine.sendAlbumMessage.mockRejectedValueOnce(markNothingSent(new EngineNotSupportedError('sendAlbumMessage')));
+    const base64 = Buffer.from('GIF89a').toString('base64');
+
+    await post('send-album', {
+      chatId: '628123@c.us',
+      items: [
+        { base64, mimetype: 'image/gif' },
+        { base64, mimetype: 'image/gif' },
+      ],
+    }).expect(501);
   });
 
   it('send-video returns 201 and invokes the engine', async () => {

@@ -140,6 +140,7 @@ const ERROR_RESPONSE: SchemaObject = {
         'EXPORT_TIMED_OUT, EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), ' +
         'IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), ' +
         'IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ' +
+        'ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), ' +
         'POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll).',
     },
     retryAfterSeconds: {
@@ -147,6 +148,20 @@ const ERROR_RESPONSE: SchemaObject = {
       description:
         'With SEND_PACING_LIMITED: seconds until the session accepts sends again. ' +
         'With ENGINE_PAGE_RELOADING: the interval, in seconds, to ask again at until the page is back.',
+    },
+    albumId: {
+      type: 'string',
+      description: "With ALBUM_PARTIALLY_SENT: the album's id, which every photo that went out carries as album.id.",
+    },
+    sent: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['index', 'messageId'],
+        properties: { index: { type: 'integer' }, messageId: { type: 'string' } },
+      },
+      description:
+        'With ALBUM_PARTIALLY_SENT: the photos that went out, by their place in the request. The failed one may have too.',
     },
     validOptions: {
       type: 'array',

@@ -143,6 +143,9 @@ const MAPPINGS = {
     SendContactRequest: 'SendContactDto',
     SendImageStatusRequest: 'SendImageStatusDto',
     SendLocationRequest: 'SendLocationDto',
+    AlbumItem: 'AlbumItemDto',
+    AlbumResponse: 'AlbumResponseDto',
+    SendAlbumRequest: 'SendAlbumMessageDto',
     SendMediaRequest: 'SendMediaMessageDto',
     SendPollRequest: 'SendPollDto',
     SendProductRequest: 'SendProductDto',
@@ -241,11 +244,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 123,
+  'sdk/javascript/src/types.ts': 126,
   'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 134,
-  'sdk/go': 135,
-  'sdk/java': 140,
+  'sdk/python/openwa/types.py': 137,
+  'sdk/go': 138,
+  'sdk/java': 143,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -446,6 +449,9 @@ const PYTHON_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',
@@ -583,6 +589,9 @@ const GO_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',
@@ -728,6 +737,9 @@ const JAVA_MAPPING = {
   SendContactRequest: 'SendContactDto',
   SendImageStatusRequest: 'SendImageStatusDto',
   SendLocationRequest: 'SendLocationDto',
+  AlbumItem: 'AlbumItemDto',
+  AlbumResponse: 'AlbumResponseDto',
+  SendAlbumRequest: 'SendAlbumMessageDto',
   SendMediaRequest: 'SendMediaMessageDto',
   SendPollRequest: 'SendPollDto',
   SendProductRequest: 'SendProductDto',

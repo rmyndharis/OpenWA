@@ -18,6 +18,9 @@ import {
   SEND_LOCATION_BODY_EXAMPLES,
   SEND_CONTACT_BODY_EXAMPLES,
   SEND_POLL_BODY_EXAMPLES,
+  SendAlbumMessageDto,
+  AlbumResponseDto,
+  SEND_ALBUM_BODY_EXAMPLES,
 } from './dto';
 import { SendTemplateMessageDto } from './dto/send-template.dto';
 import {
@@ -65,6 +68,8 @@ import {
   ENGINE_NOT_READY_409,
   ENGINE_NOT_SUPPORTED_501,
   MEDIA_TOO_LARGE_413,
+  ALBUM_TOO_LARGE_413,
+  ALBUM_PARTIALLY_SENT_409,
   BULK_MEDIA_TOO_LARGE_413,
   MEDIA_URL_PROXY_503,
   MESSAGE_NOT_FOUND_404,
@@ -300,6 +305,35 @@ export class MessageController {
     @Body() dto: SendMediaMessageDto,
   ): Promise<MessageResponseDto> {
     return this.messageService.sendImage(sessionId, dto);
+  }
+
+  @ChatScoped('fenced')
+  @Capability(ApiKeyCapability.MESSAGES_SEND)
+  @Post('send-album')
+  @IdempotentSend()
+  @RequireRole(ApiKeyRole.OPERATOR)
+  @ApiOperation({
+    summary: 'Send photos as one album',
+    description:
+      'Baileys only. Every photo is paced and passes the message:sending hook as a single image send would, and is ' +
+      'fetched and checked, before anything goes out. Each photo is its own message, with `album.id` and `album.index`.',
+  })
+  @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  @ApiBody({ type: SendAlbumMessageDto, examples: SEND_ALBUM_BODY_EXAMPLES })
+  @ApiResponse({ status: 201, description: 'Album sent', type: AlbumResponseDto })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Session not active or invalid request: fewer than 2 or more than 30 photos, a photo that is not a readable ' +
+      'image, a plugin veto, or a url that answers non-2xx, times out or cannot be reached. Nothing was sent.',
+  })
+  @ApiResponse({ status: 409, description: `${ENGINE_NOT_READY_409} ${ALBUM_PARTIALLY_SENT_409}` })
+  @ApiResponse({ status: 413, description: ALBUM_TOO_LARGE_413 })
+  @ApiResponse({ status: 429, description: 'Send pacing refused one of the photos; nothing was sent.' })
+  @ApiResponse({ status: 501, description: 'The whatsapp-web.js engine cannot send an album.' })
+  @ApiResponse({ status: 503, description: `${MEDIA_URL_PROXY_503} ${SEND_503}` })
+  async sendAlbum(@Param('sessionId') sessionId: string, @Body() dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
+    return this.messageService.sendAlbum(sessionId, dto);
   }
 
   @ChatScoped('fenced')

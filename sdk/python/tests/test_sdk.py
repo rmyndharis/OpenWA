@@ -27,6 +27,7 @@ from openwa.errors import OpenWAServiceUnavailableError
 from openwa.resources.catalog import CatalogResource
 from openwa.resources.messages import MessagesResource
 from openwa.types import (
+    SendAlbumRequest,
     AuthValidateResponse,
     BatchCancelResponse,
     ClickButtonRequest,
@@ -624,6 +625,7 @@ class TestMessages:
         poll: SendPollRequest = {"chatId": "a@c.us", "name": "Q", "options": ["A", "B"]}
         reply: ReplyMessageRequest = {"chatId": "a@c.us", "quotedMessageId": "q", "text": "reply"}
         click: ClickButtonRequest = {"chatId": "a@c.us", "messageId": "p", "buttonId": "yes", "text": "Yes"}
+        album: SendAlbumRequest = {"chatId": "a@c.us", "items": [{"url": "https://media/1"}, {"url": "https://media/2"}]}
         forward: ForwardMessageRequest = {"fromChatId": "a@c.us", "toChatId": "b@c.us", "messageId": "m"}
 
         client.messages.send_text("s", text, idempotency_key=key)
@@ -639,12 +641,13 @@ class TestMessages:
         client.messages.reply("s", reply, idempotency_key=key)
         client.messages.click_button("s", click, idempotency_key=key)
         client.messages.forward("s", forward, idempotency_key=key)
+        client.messages.send_album("s", album, idempotency_key=key)
 
         expected = [
             ("send-text", text), ("send-image", media), ("send-video", media), ("send-audio", audio),
             ("send-document", media), ("send-sticker", media), ("send-location", location),
             ("send-contact", contact), ("send-template", template), ("send-poll", poll),
-            ("reply", reply), ("click-button", click), ("forward", forward),
+            ("reply", reply), ("click-button", click), ("forward", forward), ("send-album", album),
         ]
         assert len(backend.calls) == len(expected)
         for call, (segment, body) in zip(backend.calls, expected):
@@ -655,6 +658,15 @@ class TestMessages:
                 assert "idempotency-key" not in call.headers
             else:
                 assert call.headers["idempotency-key"] == key
+
+    def test_send_album_returns_the_album(self) -> None:
+        answer = {"albumId": "A1", "messages": [{"messageId": "m1", "timestamp": 1}]}
+        backend = MockBackend().on("POST", "/send-album", body=answer)
+        body: SendAlbumRequest = {"chatId": "a@c.us", "items": [{"url": "u1", "caption": "one"}, {"url": "u2"}]}
+
+        assert make_client(backend).messages.send_album("s", body) == answer
+        assert backend.calls[0].url.endswith("/api/sessions/s/messages/send-album")
+        assert backend.calls[0].body == body
 
     def test_send_keys_stay_local_to_each_request(self) -> None:
         backend = MockBackend().on("POST", "/send-text", body={"messageId": "m", "timestamp": 1})

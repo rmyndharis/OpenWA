@@ -55,6 +55,17 @@ export interface MessageResult {
 }
 
 /**
+ * Callbacks around each photo of an album send, so the caller can keep its own record of each one. Declared as
+ * properties: the parity gate reads call-shaped members of this file as engine methods (see {@link Quotable}).
+ */
+export interface AlbumProgress {
+  /** Before photo `index` goes out; the album's header already has. A throw stops the album there. */
+  beforeTile: (index: number, albumId: string) => Promise<void>;
+  /** Photo `index` went out. */
+  tileSent: (index: number, result: MessageResult) => Promise<void>;
+}
+
+/**
  * A send payload that can quote an earlier message, turning the send into a reply.
  *
  * Deliberately a PROPERTY on the payload rather than a parameter on the engine methods: the parity
@@ -224,6 +235,17 @@ export interface IncomingMessage {
   /** Styling of a text status/story: the WhatsApp font index. Only set by engines that expose it. */
   font?: number;
   poll?: PollDetails;
+  /**
+   * The WhatsApp album a photo or video belongs to. `id` is the id of the album's header message, which carries no
+   * content and is neither stored nor announced. Only a photo of an album this gateway sent also has `index`, its
+   * place in the request. whatsapp-web.js does not set it.
+   */
+  album?: { id: string; index?: number };
+  /**
+   * Set on an HD copy of a photo or video: the id of the standard-quality message it copies, which arrives as a
+   * message of its own. A consumer that wants each picture once skips a message that carries it. Baileys only.
+   */
+  hdCopyOf?: string;
   media?: {
     mimetype: string;
     filename?: string;
@@ -1376,6 +1398,13 @@ export interface MessagingCapability {
   sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult>;
 
   sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
+
+  /**
+   * Send photos as one WhatsApp album: a header announcing them, then each photo tied to it, in order. Every photo
+   * is fetched and checked before the header goes out, so a bad one sends nothing. Each stays within
+   * MEDIA_DOWNLOAD_MAX_BYTES and all together within twice that. `albumId` is the header's message id.
+   */
+  sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }>;
 
   sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult>;
 

@@ -405,6 +405,10 @@ export interface ChatMessage {
     call?: { video: boolean; missed: boolean };
     /** Business prompt choices (Baileys). Present on inbound prompts that offer buttons. */
     buttons?: Array<{ id: string; text: string }>;
+    /** The album a photo or video belongs to (Baileys); `index` only on an album this gateway sent. */
+    album?: { id: string; index?: number };
+    /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
+    hdCopyOf?: string;
   };
 }
 
