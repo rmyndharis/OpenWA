@@ -984,6 +984,10 @@ value is. There is no measurement in this repo saying how large an account has t
 is too small, so treat any value above it as an escape hatch you reached for after seeing the error
 above, not as a default worth pre-emptively setting.
 
+A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
+`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
+busy gateway process both show in it.
+
 > Do not set it to `0`, and do not reach for a row of nines. The gateway refuses to boot on either.
 > Puppeteer only arms its timer for a truthy value, so `0` drops the bound altogether and a wedged
 > renderer will hold the command, and the request waiting on it, forever — a hung request is worse

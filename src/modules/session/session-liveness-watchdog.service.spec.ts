@@ -3,10 +3,12 @@ import {
   SESSION_WATCHDOG_INTERVAL_MS,
   SESSION_WATCHDOG_MAX_FAILURES,
   SESSION_WATCHDOG_PROBE_TIMEOUT_MS,
+  SESSION_WATCHDOG_SLOW_PROBE_MS,
 } from './session-liveness-watchdog.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { EngineStatus, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import type { ShutdownService } from '../../common/services/shutdown.service';
+import { LoggerService } from '../../common/services/logger.service';
 
 type FakeEngine = {
   getStatus: jest.Mock;
@@ -149,6 +151,40 @@ describe('SessionLivenessWatchdog', () => {
       } finally {
         jest.useRealTimers();
       }
+    });
+  });
+
+  describe('slow answers', () => {
+    /** Probe an engine that answers alive after `ms`, and return the slow-answer warnings it left. */
+    const slowWarningsAfter = async (ms: number): Promise<unknown[]> => {
+      jest.useFakeTimers();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        const probe = jest.fn(() => new Promise<boolean>(resolve => setTimeout(() => resolve(true), ms)));
+        const engine = engineOf(EngineStatus.READY, probe);
+        engines.set('s1', engine as unknown as IWhatsAppEngine);
+
+        const pending = watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        await jest.advanceTimersByTimeAsync(ms);
+        await pending;
+
+        return warn.mock.calls
+          .map(([, meta]) => meta as { action?: string } | undefined)
+          .filter(meta => meta?.action === 'watchdog_probe_slow');
+      } finally {
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    };
+
+    it('logs a live answer that took the slow threshold, with the time taken', async () => {
+      expect(await slowWarningsAfter(SESSION_WATCHDOG_SLOW_PROBE_MS)).toEqual([
+        { sessionId: 's1', durationMs: SESSION_WATCHDOG_SLOW_PROBE_MS, action: 'watchdog_probe_slow' },
+      ]);
+    });
+
+    it('stays silent for a live answer just under the threshold', async () => {
+      expect(await slowWarningsAfter(SESSION_WATCHDOG_SLOW_PROBE_MS - 1)).toEqual([]);
     });
   });
 
