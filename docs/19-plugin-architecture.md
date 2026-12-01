@@ -494,7 +494,9 @@ and fires `message:failed` for an item that fails for any reason other than a pl
 refusal. Both carry the item's content with its recipient `chatId` added as `input`, so a handler that
 reads `input.chatId` on a single send reads it here too. A handler may rewrite the content, but a
 rewritten `chatId` is ignored: the item always goes to its own recipient. On a single send the rewritten
-`input` is what gets sent, `chatId` included.
+`input` is what gets sent, but not where it goes: the gate puts back the caller's `chatId`, `toChatId`,
+`fromChatId`, `quotedMessageId` and `messageId` (and a status post's `options.recipients`), and drops any of
+them the caller did not send, so a handler can rewrite content but never retarget a send.
 
 A product send (`POST /api/sessions/:sessionId/messages/send-product`) runs `message:sending` with type
 `product`, source `CatalogService` and `input` `{ chatId, productId, body }`. A handler may rewrite
