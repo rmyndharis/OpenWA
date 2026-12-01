@@ -100,7 +100,7 @@ export class OpenWAAuthError extends OpenWAApiError {}
 export class OpenWAForbiddenError extends OpenWAApiError {}
 /** 404 Not Found. */
 export class OpenWANotFoundError extends OpenWAApiError {}
-/** 409 Conflict: a conflicting state, typically a session that is not ready for the operation, or a keyed send that is pending or may already have been sent (see `code`). */
+/** 409 Conflict: a conflicting state, typically a session that is not ready for the operation, or a keyed send that is pending or may already have been sent (see `code`). An album that went out in part is also a 409 (`ALBUM_PARTIALLY_SENT`): do not send it again whole. */
 export class OpenWAConflictError extends OpenWAApiError {}
 /**
  * 429 Too Many Requests: rate limited. The global rate limiter's 429 lifts when its window

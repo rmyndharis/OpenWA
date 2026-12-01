@@ -30,7 +30,8 @@ var (
 	// ErrNotFound is returned for a 404.
 	ErrNotFound = errors.New("openwa: not found")
 	// ErrConflict is returned for a 409: a conflicting state, typically a session that is not ready for the
-	// operation, or a keyed send that is pending or may already have been sent (see the error code).
+	// operation, or a keyed send that is pending or may already have been sent (see the error code). An album that
+	// went out in part is also a 409 (ALBUM_PARTIALLY_SENT): do not send it again whole.
 	ErrConflict = errors.New("openwa: conflict")
 	// ErrRateLimited is returned for a 429 (too many requests). The global rate
 	// limiter's 429 lifts when its window expires (seconds for the per-second

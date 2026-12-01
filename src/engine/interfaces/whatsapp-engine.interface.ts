@@ -1400,9 +1400,10 @@ export interface MessagingCapability {
   sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult>;
 
   /**
-   * Send photos as one WhatsApp album: a header announcing them, then each photo tied to it, in order. Every photo
-   * is fetched and checked before the header goes out, so a bad one sends nothing. Each stays within
-   * MEDIA_DOWNLOAD_MAX_BYTES and all together within twice that. `albumId` is the header's message id.
+   * Send photos as one WhatsApp album to a contact or group (a channel, status or broadcast list is refused): a
+   * header announcing them, then each photo tied to it, in order. Every photo is fetched and checked before the
+   * header goes out, so a bad one sends nothing. Each stays within MEDIA_DOWNLOAD_MAX_BYTES and all together
+   * within twice that. `albumId` is the header's message id.
    */
   sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }>;
 

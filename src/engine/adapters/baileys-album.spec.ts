@@ -2,6 +2,8 @@ import type { WASocket } from '@whiskeysockets/baileys';
 import { BadRequestException } from '@nestjs/common';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import * as loadRemoteMedia from '../../common/media/load-remote-media';
+import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
 import { createLogger } from '../../common/services/logger.service';
 import type { AlbumProgress, MediaInput, MessageResult } from '../interfaces/whatsapp-engine.interface';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
@@ -346,5 +348,76 @@ describe('BaileysMessaging.sendAlbumMessage', () => {
     await expect(messaging.sendAlbumMessage(CHAT, [photo(), photo()], progress)).rejects.toThrow(/album header/);
     expect(sock.sendMessage).toHaveBeenCalledTimes(1);
     expect(progress.beforeTile).not.toHaveBeenCalled();
+  });
+});
+
+describe('BaileysMessaging album destinations', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(['120363000000000000@newsletter', 'status@broadcast', '628111-1500000000@broadcast'])(
+    'refuses %s before anything is fetched or sent',
+    async chatId => {
+      const loader = jest.spyOn(loadRemoteMedia, 'loadRemoteMediaBuffer');
+      const { messaging, sock, progress } = setup();
+
+      const error: unknown = await messaging
+        .sendAlbumMessage(chatId, [photo({ data: 'https://example.com/a.jpg' }), photo()], progress)
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(loader).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([CHAT, '120363000000000000@g.us', '999000@lid'])('sends an album to %s', async chatId => {
+    const { messaging, sock, progress } = setup();
+
+    await expect(messaging.sendAlbumMessage(chatId, [photo(), photo()], progress)).resolves.toEqual({
+      albumId: 'HEADER',
+    });
+
+    expect(sock.sendMessage).toHaveBeenCalledTimes(3);
+  });
+});
+
+// The sent header is stored so that a recipient that could not decrypt it can ask for it again. It holds no content,
+// so, as for a received header, which is never stored, it is no message the API can act on.
+describe('BaileysMessaging acting on a stored album header', () => {
+  const header = {
+    key: { id: 'HEADER', remoteJid: '628111@s.whatsapp.net', fromMe: true },
+    message: { albumMessage: { expectedImageCount: 2, expectedVideoCount: 0 } },
+  };
+  const withStoredHeader = () => {
+    const rig = setup();
+    Object.assign(rig.host, {
+      getStoredMessage: jest.fn(() => Promise.resolve(structuredClone(header))),
+      wasDeletedForEveryone: () => false,
+      pendingEditOf: () => undefined,
+      recordMessageEdit: jest.fn(),
+      markDeletedForEveryone: jest.fn(),
+      updateStoredMessage: jest.fn(() => Promise.resolve()),
+      loadLib: () => Promise.resolve({ ...lib, proto: { PinInChat: { Type: { PIN_FOR_ALL: 1 } } } } as never),
+    });
+    Object.assign(rig.sock, { star: jest.fn(() => Promise.resolve()), chatModify: jest.fn(() => Promise.resolve()) });
+    return rig;
+  };
+
+  it.each<[string, (messaging: BaileysMessaging) => Promise<unknown>]>([
+    ['forward', messaging => messaging.forwardMessage(CHAT, '628222@c.us', 'HEADER')],
+    ['delete', messaging => messaging.deleteMessage(CHAT, 'HEADER')],
+    ['reaction', messaging => messaging.reactToMessage(CHAT, 'HEADER', '+1')],
+    ['pin', messaging => messaging.pinMessage(CHAT, 'HEADER', 86400)],
+    ['star', messaging => messaging.starMessage(CHAT, 'HEADER', true)],
+    ['quoted photo', messaging => messaging.sendImageMessage(CHAT, photo({ quotedMessageId: 'HEADER' }))],
+  ])('answers a %s of the header not found, and sends nothing', async (_label, act) => {
+    const { messaging, sock } = withStoredHeader();
+
+    const error: unknown = await act(messaging).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(MessageNotFoundError);
+    expect(provesNothingSent(error)).toBe(true);
+    expect(sock.sendMessage).not.toHaveBeenCalled();
   });
 });

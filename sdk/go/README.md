@@ -102,7 +102,8 @@ case errors.Is(err, openwa.ErrConflict):
 	// 409 — a conflicting state, typically a session that is not "ready" yet:
 	// retry once it is. A keyed send can also answer 409 for a pending or
 	// uncertain outcome; APIError.Code tells them apart ("Send idempotency"
-	// below says what to do).
+	// below says what to do). ALBUM_PARTIALLY_SENT means part of an album went
+	// out: check the chat instead of sending the album again.
 case errors.Is(err, openwa.ErrNotFound):
 	// 404 — unknown session/resource.
 case err != nil:

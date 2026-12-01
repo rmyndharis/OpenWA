@@ -5011,7 +5011,7 @@
     },
     "/api/sessions/{sessionId}/messages/send-album": {
       "post": {
-        "description": "Baileys only. Every photo is paced and passes the message:sending hook as a single image send would, and is fetched and checked, before anything goes out. Each photo is its own message, with `album.id` and `album.index`.",
+        "description": "Baileys only, to a contact or a group. Every photo is paced and passes the message:sending hook as a single image send would, and is fetched and checked, before anything goes out. Each photo is its own message, with `album.id` and `album.index`.",
         "operationId": "MessageController_sendAlbum",
         "parameters": [
           {
@@ -5072,7 +5072,7 @@
             }
           },
           "400": {
-            "description": "Session not active or invalid request: fewer than 2 or more than 30 photos, a photo that is not a readable image, a plugin veto, or a url that answers non-2xx, times out or cannot be reached. Nothing was sent.",
+            "description": "Session not active or invalid request: fewer than 2 or more than 30 photos, a channel, status or broadcast list, a photo that is not a readable image, a plugin veto, or a url that answers non-2xx, times out or cannot be reached. Nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {

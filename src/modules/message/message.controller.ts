@@ -315,7 +315,7 @@ export class MessageController {
   @ApiOperation({
     summary: 'Send photos as one album',
     description:
-      'Baileys only. Every photo is paced and passes the message:sending hook as a single image send would, and is ' +
+      'Baileys only, to a contact or a group. Every photo is paced and passes the message:sending hook as a single image send would, and is ' +
       'fetched and checked, before anything goes out. Each photo is its own message, with `album.id` and `album.index`.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
@@ -324,7 +324,8 @@ export class MessageController {
   @ApiResponse({
     status: 400,
     description:
-      'Session not active or invalid request: fewer than 2 or more than 30 photos, a photo that is not a readable ' +
+      'Session not active or invalid request: fewer than 2 or more than 30 photos, a channel, status or broadcast list, ' +
+      'a photo that is not a readable ' +
       'image, a plugin veto, or a url that answers non-2xx, times out or cannot be reached. Nothing was sent.',
   })
   @ApiResponse({ status: 409, description: `${ENGINE_NOT_READY_409} ${ALBUM_PARTIALLY_SENT_409}` })

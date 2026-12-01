@@ -115,7 +115,8 @@ try {
     client.messages.sendText(sessionId, body);
 } catch (OpenWAConflictError e) {
     // 409 — a conflicting state: typically the engine is not ready, or a keyed send is pending or uncertain;
-    // e.code() tells them apart (see Send idempotency)
+    // e.code() tells them apart (see Send idempotency). ALBUM_PARTIALLY_SENT: part of an album went out, so
+    // check the chat instead of sending the album again
 } catch (OpenWANotFoundError e) {
     // 404 — session or chat not found
 }
