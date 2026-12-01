@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Media: follow redirects manually while validating every destination with the SSRF guard, and refuse blocked destinations or chains over five hops.
+
 ## [0.34.0] - 2026-12-01
 
 ### Upgrade notes (behavior changes)

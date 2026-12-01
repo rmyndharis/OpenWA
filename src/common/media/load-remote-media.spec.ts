@@ -37,6 +37,12 @@ describe('loadRemoteMediaBuffer', () => {
     },
   });
 
+  const redirectResponse = (location: string) => ({
+    ...fakeResponse([], { location }),
+    ok: false,
+    status: 302,
+  });
+
   it('blocks an internal URL via the SSRF guard before any fetch', async () => {
     const fetchMock = undiciFetch as jest.Mock;
     const error = await loadRemoteMediaBuffer('http://127.0.0.1/x.png', undefined).catch((e: unknown) => e);
@@ -51,8 +57,45 @@ describe('loadRemoteMediaBuffer', () => {
     const res = await loadRemoteMediaBuffer('http://8.8.8.8/x.png', undefined);
     expect(res.mimetype).toBe('image/png');
     expect(Array.from(res.data)).toEqual([1, 2, 3]);
-    // Never follow redirects (a 3xx could reach an internal host the guard never validated).
     expect(fetchMock).toHaveBeenCalledWith('http://8.8.8.8/x.png', expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it('follows a public redirect and returns the final response body', async () => {
+    const fetchMock = undiciFetch as jest.Mock;
+    fetchMock
+      .mockResolvedValueOnce(redirectResponse('http://1.1.1.1/final.png'))
+      .mockResolvedValueOnce(fakeResponse([4, 5, 6], { 'content-type': 'image/png', 'content-length': '3' }));
+
+    const res = await loadRemoteMediaBuffer('http://8.8.8.8/start.png', undefined);
+
+    expect(res.mimetype).toBe('image/png');
+    expect(Array.from(res.data)).toEqual([4, 5, 6]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      'http://8.8.8.8/start.png',
+      'http://1.1.1.1/final.png',
+    ]);
+    expect(fetchMock.mock.calls.every(([, init]) => init.redirect === 'manual')).toBe(true);
+  });
+
+  it('blocks a redirect to a loopback IP before requesting that destination', async () => {
+    const fetchMock = undiciFetch as jest.Mock;
+    fetchMock.mockResolvedValueOnce(redirectResponse('http://127.0.0.1/private.png'));
+
+    const error = await loadRemoteMediaBuffer('http://8.8.8.8/start.png', undefined).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(SsrfBlockedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('http://8.8.8.8/start.png');
+  });
+
+  it('refuses a redirect chain over the hop limit', async () => {
+    const fetchMock = undiciFetch as jest.Mock;
+    fetchMock.mockImplementation(() => Promise.resolve(redirectResponse('http://1.1.1.1/next.png')));
+
+    await expect(loadRemoteMediaBuffer('http://8.8.8.8/start.png', undefined)).rejects.toThrow(/too many redirects/i);
+    // Five hops may be followed; the sixth 3xx is refused without requesting a seventh URL.
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 
   it('rejects a body that exceeds the byte cap', async () => {

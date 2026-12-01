@@ -1005,10 +1005,10 @@ busy gateway process both show in it.
 - A send with a `url` answers `400` `Destination address is not allowed` for an address that is public
 
 **A `url` that redirects:** that text is also what a `url` gets when it answers with a redirect (`3xx`, such as http to
-https, a CDN or a link shortener). Redirects are never followed, and `SSRF_ALLOWED_HOSTS` does not lift the refusal: send
-the address the redirect leads to. On a send, a status post, a picture, a group picture, a conversion or a bulk item, the
-server log line `Outbound media fetch blocked by SSRF guard` names the reason, and `Refusing to follow redirect from <url>`
-is a redirect.
+https, a CDN or a link shortener). OpenWA follows each redirect manually and checks its destination with the SSRF guard
+before connecting. A redirect to a destination blocked by that guard, or a chain longer than five hops, fails. A matching
+`SSRF_ALLOWED_HOSTS` entry remains an explicit exception to address blocking; it does not turn off validation of later
+redirect destinations. These rules apply to sends, status posts, pictures, group pictures, conversions and bulk items.
 
 **Solutions:**
 
