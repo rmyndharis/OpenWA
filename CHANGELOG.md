@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-02
+
 ### Added
 
 - Docs: a Grafana dashboard for the Prometheus metrics at `GET /api/metrics`, `docs/examples/grafana/openwa-overview.json`, with import and provisioning notes in its README ([#2189](https://github.com/rmyndharis/OpenWA/pull/2189)). Thanks @saraivaruas.
@@ -25,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Image: CVE-2026-140252 (`tar` 7.5.22) in the npm CLI's own bundle is accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+- Image: the `tar` 7.5.22 advisories in the npm CLI's own bundle (CVE-2026-140252 and the 16 published with it) are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
 
 ### Dependencies
 
