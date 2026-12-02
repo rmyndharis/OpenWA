@@ -44,3 +44,7 @@ Built for Grafana 10 and tested on Grafana 10.1.0 with Prometheus 2.47.0 against
 - **The Overview shows `STALE` for database stats** when `openwa_stats_available` is `0`: the sessions and message counts could not be read and may be missing or up to five minutes old.
 - **Counters start at zero when a process restarts.** The panels use `rate()` and `increase()`, which handle that, so a restart does not show up as a negative spike.
 - **HTTP routes are patterns, not URLs.** `/api/sessions/:sessionId` groups every session; requests that match no route appear as `(unmatched)`. The Bull Board queue dashboard is not counted.
+
+## Keeping it in sync
+
+`src/common/docs-grafana-dashboard.spec.ts` (part of `npm run test:docs`) reads every query in the dashboard and checks it against the series `MetricsService` emits. Run it after you rename or add a metric, or after you edit the dashboard in Grafana and export it again. It rejects a series OpenWA does not emit, `rate()` over a gauge, and a data source uid pinned to your Grafana, so keep the **Data source** variable when you export.
