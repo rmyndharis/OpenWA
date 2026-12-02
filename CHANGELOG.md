@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Dependencies
+
+- Override `ws` to `^8.23.0` in the dashboard (8.23.1 installed), closing GHSA-37g9-w4hg-h9qr there; `engine.io-client` 6.6.8 still pins `ws` to 8.21.x.
+
 ## [0.34.0] - 2026-12-01
 
 ### Upgrade notes (behavior changes)
