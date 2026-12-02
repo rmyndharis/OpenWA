@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Docs: a Grafana dashboard for the Prometheus metrics at `GET /api/metrics`, `docs/examples/grafana/openwa-overview.json`, with import and provisioning notes in its README ([#2189](https://github.com/rmyndharis/OpenWA/pull/2189)). Thanks @saraivaruas.
+- Tests: `docs-grafana-dashboard.spec.ts` (in `test:docs`) checks every query of that dashboard against the series `MetricsService` emits, so a renamed metric no longer leaves a panel empty. Thanks @saraivaruas.
+
 ### Fixed
 
 - Media: a `url` that answers with a redirect, as Chatwoot attachment links do, is followed instead of refused, up to five hops, each checked like the first URL; a hop to a blocked address still answers `400` `Destination address is not allowed` ([#2187](https://github.com/rmyndharis/OpenWA/issues/2187)). Thanks @BabyLoves for the report and the fix.
