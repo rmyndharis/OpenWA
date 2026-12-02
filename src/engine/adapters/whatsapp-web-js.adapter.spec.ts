@@ -7248,35 +7248,6 @@ describe('WhatsAppWebJsAdapter message_ack (unreadable id)', () => {
   });
 });
 
-describe('WhatsAppWebJsAdapter createGroup (not available on this engine)', () => {
-  const readyAdapter = (client: unknown): WhatsAppWebJsAdapter => {
-    const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
-    (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
-    (adapter as unknown as { client: unknown }).client = client;
-    return adapter;
-  };
-
-  // The library's own method is typed and present, so the only thing that shows it cannot work is a
-  // live call: on a fresh page its job `WAWebGroupCreateJob` is not defined, and #1261 measured a
-  // `findImpl` TypeError that reached callers as a bare 500. The adapter keeps the 501 until a group
-  // has been created through a preload on a real account (#2186).
-  it('throws EngineNotSupportedError instead of calling the library', async () => {
-    const createGroup = jest.fn();
-
-    await expect(readyAdapter({ createGroup }).createGroup('team', ['628123456789@c.us'])).rejects.toBeInstanceOf(
-      EngineNotSupportedError,
-    );
-    // The point of the demotion: the caller gets a 501 and the broken page call is never made.
-    expect(createGroup).not.toHaveBeenCalled();
-  });
-
-  it('refuses before the engine is ready, like every other guarded method', async () => {
-    const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
-
-    await expect(adapter.createGroup('team', ['628123456789@c.us'])).rejects.toBeInstanceOf(EngineNotReadyError);
-  });
-});
-
 describe('WhatsAppWebJsAdapter puppeteer death detection (browser/page silent death)', () => {
   type PuppeteerFakeClient = EventEmitter & {
     getState: jest.Mock;

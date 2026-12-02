@@ -249,9 +249,7 @@ describe('docs/29 counts match the capability matrix', () => {
     const inventory = section(/^### 29\.5\.2 /m, /^### 29\.5\.3 /m);
     const wired = (inventory.match(/^\| `[^|]+\| *✅/gm) ?? []).length;
     const unexposed = (inventory.match(/^\| `[^|]+\| *❌/gm) ?? []).length;
-    const split = doc.match(
-      /wwjs \*\*\d+\*\* Client methods — (\d+) wired,[\s\S]{0,60}?\*\*(\d+) ❌ not\s+exposed\*\*/,
-    );
+    const split = doc.match(/wwjs \*\*\d+\*\* Client methods: (\d+) wired,[\s\S]{0,60}?\*\*(\d+) ❌ not\s+exposed\*\*/);
     if (!split) wrong.push('29.5.2 split: phrasing no longer found');
     else {
       if (Number(split[1]) !== wired) wrong.push(`29.5.2 wired: says ${split[1]}, the table has ${wired}`);

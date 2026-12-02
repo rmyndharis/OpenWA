@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, NotFoundException, PayloadTooLargeException } from '@nestjs/common';
 import { GroupService } from './group.service';
-import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { SSRF_BLOCKED_CLIENT_MESSAGE } from '../../common/security/ssrf-guard';
 import { resolveMediaBuffer } from '../../engine/adapters/baileys-messaging';
 import { toMessageMedia } from '../../engine/adapters/wwebjs-messaging';
@@ -303,7 +303,7 @@ describe('GroupService', () => {
     expect(pacing.refundGroupReachouts).toHaveBeenCalledWith('s1', reservation);
   });
 
-  it('refunds the reservation when createGroup fails (whatsapp-web.js always 501s)', async () => {
+  it('refunds the reservation when the engine has no job to create a group with (501)', async () => {
     const createGroup = jest.fn().mockRejectedValue(new EngineNotSupportedError('createGroup'));
     const reservation = { coldCount: 2, dayStartMs: 1 };
     const { svc, pacing } = makeServiceWithPacing(
@@ -314,6 +314,21 @@ describe('GroupService', () => {
       },
     );
     await expect(svc.createGroup('s1', 'G', ['628111111@c.us', '628222222@c.us'])).rejects.toThrow();
+    expect(pacing.refundGroupReachouts).toHaveBeenCalledWith('s1', reservation);
+  });
+
+  // A page that did not load the bundle the create needs asked nothing of WhatsApp, so nobody was contacted.
+  it('refunds the reservation when createGroup fails before anything was handed to WhatsApp', async () => {
+    const error = new EngineNotSentError('WhatsApp Web did not load the new group bundle');
+    const reservation = { coldCount: 1, dayStartMs: 1 };
+    const { svc, pacing } = makeServiceWithPacing(
+      { createGroup: jest.fn().mockRejectedValue(error) },
+      {
+        assertReachoutAllowed: jest.fn().mockResolvedValue(reservation),
+        refundGroupReachouts: jest.fn(),
+      },
+    );
+    await expect(svc.createGroup('s1', 'G', ['628111111@c.us'])).rejects.toBe(error);
     expect(pacing.refundGroupReachouts).toHaveBeenCalledWith('s1', reservation);
   });
 
