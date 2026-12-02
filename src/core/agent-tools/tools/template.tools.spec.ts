@@ -126,6 +126,21 @@ describe('template tools', () => {
     expect(findBySession).toHaveBeenCalledWith('s1');
   });
 
+  // A result past MCP_MAX_RESULT_BYTES is cut, so a long list has to be readable a page at a time: the ids that
+  // TemplateFindOne, TemplateUpdate and TemplateDelete take come from nowhere else.
+  it('TemplateFindAll pages the list with limit and offset', async () => {
+    const rows = ['t1', 't2', 't3'].map(id => ({ ...TEMPLATE, id }));
+    const findBySession = jest.fn().mockResolvedValue(rows);
+    const ids = async (input: object) =>
+      ((await run({ findBySession }, 'TemplateFindAll', { sessionId: 's1', ...input })) as { id: string }[]).map(
+        t => t.id,
+      );
+
+    await expect(ids({ limit: 2 })).resolves.toEqual(['t1', 't2']);
+    await expect(ids({ limit: 2, offset: 2 })).resolves.toEqual(['t3']);
+    await expect(ids({ offset: 3 })).resolves.toEqual([]);
+  });
+
   it('TemplateFindOne reads one template by id within the session', async () => {
     const findOne = jest.fn().mockResolvedValue(TEMPLATE);
 

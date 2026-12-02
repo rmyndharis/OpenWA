@@ -9,6 +9,8 @@ import {
   type TemplateResponseDto,
   type UpdateTemplateDto,
 } from '../../../modules/template/dto/template.dto';
+import { paginate } from '../../../common/utils/paginate';
+import { listLimitSchema } from '../list-limit-schema';
 import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 
 const sessionId = sessionIdSchema;
@@ -45,7 +47,8 @@ const toTemplate = (template: Template): TemplateResponseDto => ({
  * Templates are rows OpenWA keeps itself, so these tools behave the same on both engines and do not need the session
  * to be connected. They carry no `chatScope` mark: a template belongs to a session, not to a chat, so a key
  * restricted to selected chats keeps being refused. Every REST route asks for the OPERATOR role, reads included, and
- * so does each tool.
+ * so does each tool. The reads are framed as untrusted content: with the write tools mounted an agent can store text
+ * here, and a later read must not hand it to an agent as instructions.
  */
 export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
   return [
@@ -54,12 +57,17 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
       description:
         'List the message templates stored for a session, newest first, each with its id, name, body, header, ' +
         'footer and timestamps. Use it to find the templateId or templateName that MessageSendTemplate takes. ' +
-        'Requires OPERATOR role.',
+        'Use limit/offset to page. Requires OPERATOR role.',
       tier: 'read',
       requiredRole: ApiKeyRole.OPERATOR,
       sessionScoped: true,
-      inputSchema: z.object({ sessionId }),
-      handler: input => templates.findBySession(input.sessionId).then(found => found.map(toTemplate)),
+      returnsUntrustedContent: true,
+      inputSchema: z.object({ sessionId, limit: listLimitSchema, offset: z.number().int().min(0).optional() }),
+      // A result is cut at MCP_MAX_RESULT_BYTES, and get, update and delete need an id only this list gives.
+      handler: input =>
+        templates
+          .findBySession(input.sessionId)
+          .then(found => paginate(found, input.limit, input.offset).map(toTemplate)),
     }),
     defineTool({
       name: 'TemplateFindOne',
@@ -69,6 +77,7 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
       tier: 'read',
       requiredRole: ApiKeyRole.OPERATOR,
       sessionScoped: true,
+      returnsUntrustedContent: true,
       inputSchema: z.object({ sessionId, templateId }),
       handler: input => templates.findOne(input.sessionId, input.templateId).then(toTemplate),
     }),

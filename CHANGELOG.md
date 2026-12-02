@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- MCP: five tools manage message templates, `TemplateFindAll` and `TemplateFindOne` (read tier) and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` (write tier). They take the fields, length caps and role of the REST routes, and an explicit `null` header or footer on `TemplateUpdate` clears it, as on REST ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). The default read-only mount grows from 25 to 27 tools and the full mount from 53 to 58.
+- MCP: five tools manage message templates with the fields, length caps and OPERATOR role of the REST routes: `TemplateFindAll` and `TemplateFindOne` on the default read-only mount (25 to 27 tools), and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` on a write mount (53 to 58) ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). Thanks @saraivaruas.
 
 ## [0.34.1] - 2026-12-02
 

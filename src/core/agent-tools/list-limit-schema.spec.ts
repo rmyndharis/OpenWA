@@ -15,7 +15,7 @@ describe('list tools that answer a bare array', () => {
     return schema.properties.limit;
   };
 
-  it.each(['SessionFindAll', 'SessionGetChats', 'ContactFindAll', 'GroupFindAll', 'WebhooksList'])(
+  it.each(['SessionFindAll', 'SessionGetChats', 'ContactFindAll', 'GroupFindAll', 'WebhooksList', 'TemplateFindAll'])(
     '%s says how many rows a call returns and that a full page may not be the whole list',
     name => {
       const limit = limitOf(name);

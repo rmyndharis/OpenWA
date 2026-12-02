@@ -145,6 +145,9 @@ describe('v1 tool surface snapshot', () => {
       'ContactFindOne',
       'GroupFindAll',
       'GroupFindOne',
+      // Not WhatsApp text, but text an agent on a write mount can store for a later agent to read.
+      'TemplateFindAll',
+      'TemplateFindOne',
     ];
     for (const name of untrustedToolNames) {
       expect(reg.get(name)?.returnsUntrustedContent).toBe(true);

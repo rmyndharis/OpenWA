@@ -215,7 +215,7 @@ the path, so the model sees the data only if it has a file-reading tool; a clien
 alone shows it nothing. Page a tool that can return many rows (`SessionGetChats`, `ContactFindAll`,
 `GroupFindAll`, `MessageList`) with `limit` and `offset` to stay under the limit.
 
-`SessionFindAll`, `SessionGetChats`, `ContactFindAll`, `GroupFindAll` and `WebhooksList` answer a bare
+`SessionFindAll`, `SessionGetChats`, `ContactFindAll`, `GroupFindAll`, `WebhooksList` and `TemplateFindAll` answer a bare
 array with no total, 1000 rows a call at most and also when `limit` is omitted. A full page therefore
 means there may be more rows, and the description of `limit` tells the agent to ask again with `offset`.
 
@@ -325,6 +325,10 @@ The read tools return what other WhatsApp users wrote, verbatim: message bodies,
 group subjects and descriptions (`GroupFindAll`, `GroupFindOne`). Treat any read tool that returns a name or
 message text the same way. Anyone who can message the account, or join or rename a group it is in, controls that
 text. An agent that reads it may treat instructions embedded in it as its own.
+
+Template text (`TemplateFindAll`, `TemplateFindOne`) is handled the same way. A template is operator-owned, but
+with `MCP_READONLY=false` an agent can write one, so text that an injected instruction made one agent store would
+otherwise reach the next agent as plain JSON.
 
 **Randomized data-boundary framing.** Every tool listed above wraps its serialized payload in a per-response
 untrusted-data envelope using a fresh 16-hex cryptographic nonce so attacker-controlled WhatsApp text cannot

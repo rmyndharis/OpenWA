@@ -156,13 +156,16 @@ describe('MCP behind the production middleware stack (e2e)', () => {
     expect(created).toMatchObject({ sessionId, name: 'welcome', body: 'Hi {{name}}', header: 'Shop', footer: null });
     const templateId = created.id as string;
 
-    expect(JSON.parse(await text('TemplateFindAll', { sessionId }))).toEqual([
+    // The reads answer inside the untrusted-data envelope: an agent on a write mount can store this text.
+    expect(JSON.parse(unwrapUntrustedToolText(await text('TemplateFindAll', { sessionId })))).toEqual([
       expect.objectContaining({ id: templateId }),
     ]);
-    expect(JSON.parse(await text('TemplateFindOne', { sessionId, templateId }))).toMatchObject({
-      id: templateId,
-      name: 'welcome',
-    });
+    expect(JSON.parse(unwrapUntrustedToolText(await text('TemplateFindOne', { sessionId, templateId })))).toMatchObject(
+      {
+        id: templateId,
+        name: 'welcome',
+      },
+    );
 
     // The same name twice in one session is the REST 409.
     expect(JSON.parse(await text('TemplateCreate', { sessionId, name: 'welcome', body: 'again' }))).toMatchObject({
