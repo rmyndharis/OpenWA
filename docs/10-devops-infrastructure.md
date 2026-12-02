@@ -1025,6 +1025,8 @@ The last two are deliberately **unprefixed** so a generic RED dashboard or alert
 without knowing anything about OpenWA. They come from `src/common/metrics/request-metrics.ts`, which
 `render()` splices into the same output.
 
+A ready-made Grafana dashboard for these series is in [`examples/grafana/`](./examples/grafana/README.md).
+
 The `status` label is the status the gateway sent. A request that ends without one is counted under the status
 below, so a dropped upload is not mistaken for a success: `499` when the client closed the connection while the
 gateway was still working on the request and had sent nothing (this replaces the status that was set on the response

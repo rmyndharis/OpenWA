@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Docs: a Grafana dashboard, `docs/examples/grafana/openwa-overview.json`, for the Prometheus metrics at `GET /api/metrics`. It shows instance health, sessions, messages, webhooks and queues, HTTP request rate, errors and duration, and process memory and event-loop delay, with variables for the data source, job and instance. Import and reading notes are in `docs/examples/grafana/README.md`.
+
 ## [0.34.0] - 2026-12-01
 
 ### Upgrade notes (behavior changes)

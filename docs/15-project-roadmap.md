@@ -87,7 +87,7 @@ timeline
 
 > SDK / docs-site / observability features are delivered **incrementally** as they're additive — they no
 > longer gate a single version. The five client SDKs landed this way across `0.7.3`–`0.8.19`; the docs
-> site, a Postman export, Grafana and OpenTelemetry remain open (see §15.6). The version **number**
+> site, a Postman export and OpenTelemetry remain open (see §15.6). The version **number**
 > follows SemVer (see §15.2), not the theme.
 
 ### Risk Buffer
@@ -591,7 +591,7 @@ in `0.2.2` and the five client SDKs across `0.7.3`–`0.8.19`; the rest remain o
 | Feature                | Priority | Status                                      | Description                      |
 | ---------------------- | -------- | ------------------------------------------- | -------------------------------- |
 | Prometheus Metrics     | P1       | ✅ Shipped (`GET /api/metrics`, `openwa_*`) | /metrics endpoint for monitoring |
-| Grafana Dashboard      | P2       | ☐ Open                                      | Pre-built monitoring dashboard   |
+| Grafana Dashboard      | P2       | ✅ Shipped (`docs/examples/grafana/`)       | Pre-built monitoring dashboard   |
 | OpenTelemetry Tracing  | P2       | ☐ Open                                      | Distributed tracing support      |
 | Performance Benchmarks | P1       | ☐ Open                                      | Documented performance metrics   |
 | Memory Optimization    | P1       | ☐ Open                                      | Reduced memory per session       |
