@@ -57,6 +57,7 @@
   },
   "overrides": {
     "brace-expansion": "^5.0.12",
-    "socket.io-parser": "^4.2.7"
+    "socket.io-parser": "^4.2.7",
+    "ws": "^8.23.0"
   }
 }

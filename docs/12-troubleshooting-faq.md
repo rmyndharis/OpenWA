@@ -1004,11 +1004,14 @@ busy gateway process both show in it.
 - Upload timeout
 - A send with a `url` answers `400` `Destination address is not allowed` for an address that is public
 
-**A `url` that redirects:** that text is also what a `url` gets when it answers with a redirect (`3xx`, such as http to
-https, a CDN or a link shortener). Redirects are never followed, and `SSRF_ALLOWED_HOSTS` does not lift the refusal: send
-the address the redirect leads to. On a send, a status post, a picture, a group picture, a conversion or a bulk item, the
-server log line `Outbound media fetch blocked by SSRF guard` names the reason, and `Refusing to follow redirect from <url>`
-is a redirect.
+**A `url` that redirects:** OpenWA follows a redirect (`3xx`, such as http to https, a CDN or an attachment store) up to
+five hops and checks every hop as it checks the first URL, so a redirect that leads to a public address works. A hop to a
+blocked address answers `400` `Destination address is not allowed`; a host named in `SSRF_ALLOWED_HOSTS` is exempt from
+that check at any hop. A chain of more than five hops, a hop from `https` to `http` (unless
+`PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true`) and a redirect to a URL with credentials answer `400` `Media URL
+redirect refused`. These rules apply to sends, status posts, pictures, group pictures, conversions and bulk items. The
+server log line `Outbound media fetch blocked by SSRF guard` names a blocked address, and `Media redirect refused` names
+the other cases.
 
 **Solutions:**
 

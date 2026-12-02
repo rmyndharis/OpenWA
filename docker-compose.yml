@@ -290,7 +290,7 @@ services:
       # Plugins
       - PLUGINS_DIR=${PLUGINS_DIR:-/app/data/plugins}
       - PLUGIN_STATE_DIR=${PLUGIN_STATE_DIR:-}
-      # Plugin install-from-URL redirect policy (ssrf-guard): off unless the exact string 'true'.
+      # https-to-http redirect policy (ssrf-guard) for plugin installs, media URLs and link previews: off unless the exact string 'true'.
       - PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=${PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS:-false}
       # Security
       - API_MASTER_KEY=${API_MASTER_KEY:-}
