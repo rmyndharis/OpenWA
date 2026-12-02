@@ -6,6 +6,7 @@ import {
   isIpOrCidrEntry,
   invalidTrustedProxies,
   parseTrustedProxies,
+  ipEntryWithin,
 } from './ip';
 
 describe('normalizeIp', () => {
@@ -161,5 +162,38 @@ describe('parseTrustedProxies', () => {
 
   it.each([undefined, '', '  ', ' , , '])('reads %p as no proxies', raw => {
     expect(parseTrustedProxies(raw)).toEqual([]);
+  });
+});
+
+describe('ipEntryWithin', () => {
+  it.each([
+    ['203.0.113.7', '203.0.113.7'],
+    ['203.0.113.7', '203.0.113.0/24'],
+    ['203.0.113.0/24', '203.0.113.0/24'],
+    ['203.0.113.128/25', '203.0.113.0/24'],
+    ['203.0.113.7/32', '203.0.113.7'],
+    // A range written with host bits set names the same range.
+    ['10.5.5.5/16', '10.5.0.0/16'],
+    ['fd00:1::/32', 'fd00::/8'],
+  ])('reads %s as within %s', (entry, target) => {
+    expect(ipEntryWithin(entry, target)).toBe(true);
+  });
+
+  it.each([
+    ['203.0.113.7', '203.0.113.8'],
+    ['198.51.100.7', '203.0.113.0/24'],
+    // Wider than the target, although the target sits inside it.
+    ['203.0.0.0/16', '203.0.113.0/24'],
+    ['203.0.113.0/24', '203.0.113.7'],
+    // As wide as the target, but another range.
+    ['10.1.0.0/16', '10.2.0.0/16'],
+    ['0.0.0.0/0', '10.0.0.0/8'],
+    ['fd00::1', '10.0.0.0/8'],
+    ['10.0.0.1', 'fd00::/8'],
+    ['not-an-ip', '10.0.0.0/8'],
+    ['10.0.0.1', 'not-a-range'],
+    ['', ''],
+  ])('reads %s as not within %s', (entry, target) => {
+    expect(ipEntryWithin(entry, target)).toBe(false);
   });
 });

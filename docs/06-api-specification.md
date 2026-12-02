@@ -5349,7 +5349,7 @@ No content (empty body; explicit `@HttpCode(204)`).
 
 ### 6.4.9 API Keys
 
-API keys are managed under `/api/auth/api-keys`. All management routes require an **ADMIN** key without a session or chat scope and with `apikeys:manage` available. A capability-restricted ADMIN may still list and manage keys. On create, the server unions the caller's `deniedPermissions` into the new key. On update, the target must already block everything the caller blocks and the resulting list must keep those blocks; otherwise the update is refused with `403`, as is a change to the caller's own list. Thus a delegated admin cannot grant a capability it lacks. The dashboard shows inherited restrictions selected and locked, and offers Edit only on keys that carry all of them. The plaintext key string is returned **only once**, at creation. Validation of the caller's own key lives at `POST /api/auth/validate` and remains an explicit capability-agnostic self-check; normal IP validation still applies.
+API keys are managed under `/api/auth/api-keys`. All management routes require an **ADMIN** key without a session or chat scope and with `apikeys:manage` available. A capability-restricted ADMIN may still list and manage keys, within its own limits. On create, the server unions the caller's `deniedPermissions` into the new key and gives it the caller's `allowedIps` and `expiresAt`, unless the request names an IP list inside the caller's or an earlier expiry; a wider list or a later expiry is refused with `403`. On update, revoke and delete, the target must already block everything the caller blocks, be limited to addresses within the caller's `allowedIps` when the caller has a list, and expire no later than the caller when the caller expires; an update must also leave the key within those limits. Anything else is refused with `403`, as is a change to the caller's own blocklist, and a wider IP list or a later expiry for the caller itself. A key may revoke or delete itself. Thus a delegated admin cannot grant a capability it lacks, cannot reach past its own IP list or expiry through a key it manages, and cannot remove a key less limited than itself. An ADMIN key that blocks no capability is not limited this way: its `allowedIps` and `expiresAt` govern where and until when it works, not which keys it manages. The dashboard shows inherited restrictions selected and locked, and offers Edit, Revoke and Delete only on keys that block everything the caller blocks (plus Revoke and Delete on the caller's own key). The plaintext key string is returned **only once**, at creation. Validation of the caller's own key lives at `POST /api/auth/validate` and remains an explicit capability-agnostic self-check; normal IP validation still applies.
 
 There is no rotate route: rotate a key by creating a new one, moving its clients to it, then revoking the old one with `POST /api/auth/api-keys/:id/revoke`.
 
@@ -5463,7 +5463,7 @@ Same shape as the read DTO **plus** an `apiKey` field carrying the full plaintex
 }
 ```
 
-**Errors:** `400` validation (bad `name` length, invalid `role` enum, non-IPv4 `allowedIps` entry, more than 2000 `allowedChats` entries, bad `expiresAt`, or any non-whitelisted body field) · `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`
+**Errors:** `400` validation (bad `name` length, invalid `role` enum, non-IPv4 `allowedIps` entry, more than 2000 `allowedChats` entries, bad `expiresAt`, or any non-whitelisted body field) · `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`, or the key has blocked capabilities and the request names an `allowedIps` entry outside its own list or an `expiresAt` later than its own
 
 #### PUT /api/auth/api-keys/:id
 
@@ -5516,7 +5516,7 @@ Returns the updated key (no plaintext).
 }
 ```
 
-**Errors:** `400` validation (incl. `forbidNonWhitelisted` for unknown fields such as `isActive`, and more than 2000 `allowedChats` entries), or an `expiresAt` that does not parse as a date · `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`, or the key has blocked capabilities and the target lacks one of them, the change would drop one, or it changes the caller's own list · `404` not found · `409` change would remove the last usable admin key, or no other usable admin key lasts at least as long
+**Errors:** `400` validation (incl. `forbidNonWhitelisted` for unknown fields such as `isActive`, and more than 2000 `allowedChats` entries), or an `expiresAt` that does not parse as a date · `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`, or the key has blocked capabilities and the target lacks one of them, the change would drop one, or it changes the caller's own list, or the target or the change reaches outside the caller's `allowedIps` or past its `expiresAt` · `404` not found · `409` change would remove the last usable admin key, or no other usable admin key lasts at least as long
 
 #### POST /api/auth/api-keys/:id/revoke
 
@@ -5546,7 +5546,7 @@ Sets `isActive` to `false` and returns the key with explicit HTTP `200`. After r
 }
 ```
 
-**Errors:** `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats` · `404` not found · `409` target is the last usable admin key, or no other usable admin key lasts at least as long
+**Errors:** `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`, or the key has blocked capabilities and the target, other than the caller itself, does not carry all of the caller's limits (blocked capabilities, `allowedIps`, `expiresAt`) · `404` not found · `409` target is the last usable admin key, or no other usable admin key lasts at least as long
 
 #### DELETE /api/auth/api-keys/:id
 
@@ -5564,7 +5564,7 @@ Permanently delete an API key (hard delete). Also drops any un-flushed usage acc
 
 `@HttpCode(204)` — no response body.
 
-**Errors:** `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats` · `404` `"API key with id '<id>' not found"` · `409` target is the last usable admin key, or no other usable admin key lasts at least as long
+**Errors:** `401` missing/invalid key · `403` key role below ADMIN, or the key is session-scoped or restricted with `allowedChats`, or the key has blocked capabilities and the target, other than the caller itself, does not carry all of the caller's limits (blocked capabilities, `allowedIps`, `expiresAt`) · `404` `"API key with id '<id>' not found"` · `409` target is the last usable admin key, or no other usable admin key lasts at least as long
 
 #### POST /api/auth/validate
 

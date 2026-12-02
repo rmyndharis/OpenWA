@@ -658,18 +658,22 @@ export function ApiKeys() {
           header: () => t('apiKeys.columns.actions'),
           cell: info => {
             const apiKey = info.row.original;
+            // A restricted key may change or remove only keys that block everything it blocks, and remove itself. The
+            // API refuses the rest; it also checks the key's IP list and expiry, which are not judged here.
+            const blocksAll = inheritedDeniedPermissions.every(capability =>
+              apiKey.deniedPermissions?.includes(capability),
+            );
+            const mayRemove = blocksAll || apiKey.id === signedInApiKeyId;
             return (
               <span className="actions-cell">
                 {/* No per-row copy: the full key only exists once (post-creation modal); the row
                     only has the prefix, so a copy button here could only copy a useless fragment. */}
-                {/* A restricted key may change only keys that block everything it blocks; the API refuses the rest. */}
-                {apiKey.isActive &&
-                  inheritedDeniedPermissions.every(capability => apiKey.deniedPermissions?.includes(capability)) && (
-                    <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
-                      <Pencil size={16} />
-                    </button>
-                  )}
-                {apiKey.isActive && (
+                {apiKey.isActive && blocksAll && (
+                  <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
+                    <Pencil size={16} />
+                  </button>
+                )}
+                {apiKey.isActive && mayRemove && (
                   <button
                     className="icon-btn"
                     onClick={() => setConfirmAction({ type: 'revoke', id: apiKey.id, name: apiKey.name })}
@@ -678,19 +682,21 @@ export function ApiKeys() {
                     <RefreshCw size={16} />
                   </button>
                 )}
-                <button
-                  className="icon-btn danger"
-                  onClick={() => setConfirmAction({ type: 'delete', id: apiKey.id, name: apiKey.name })}
-                  title={t('apiKeys.actions.delete')}
-                >
-                  <Trash2 size={16} />
-                </button>
+                {mayRemove && (
+                  <button
+                    className="icon-btn danger"
+                    onClick={() => setConfirmAction({ type: 'delete', id: apiKey.id, name: apiKey.name })}
+                    title={t('apiKeys.actions.delete')}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                )}
               </span>
             );
           },
         }),
       ]),
-    [t, sessions, openEdit, inheritedDeniedPermissions],
+    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId],
   );
 
   const table = useTable({
