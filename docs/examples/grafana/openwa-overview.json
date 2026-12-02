@@ -73,7 +73,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Scrape targets of the selected job(s) whose last scrape failed (`up == 0`). `openwa_up` is always 1 when scraped, so a dead process shows up here, not in that metric.",
+      "description": "Scrape targets of the selected job(s) whose last scrape failed (`up == 0`). With All, the default, this counts every job Prometheus scrapes, a node exporter included, so a healthy OpenWA can sit beside a red tile; pick the OpenWA job in Job to count only its targets. A target that was never scraped successfully still counts, because `up` has a series for it. `openwa_up` is always 1 when scraped, so a dead process shows up here, not in that metric.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -132,7 +132,7 @@
           "range": true
         }
       ],
-      "title": "Instances down",
+      "title": "Scrape targets down",
       "type": "stat"
     },
     {

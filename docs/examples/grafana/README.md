@@ -14,7 +14,18 @@ Built for Grafana 10 and tested on Grafana 10.1.0 with Prometheus 2.47.0 against
 
 **From the UI.** Open **Dashboards → New → Import**, upload [`openwa-overview.json`](./openwa-overview.json) and pick your Prometheus data source. The dashboard keeps the uid `openwa-overview`, so importing a newer copy over it updates the same dashboard.
 
-**By provisioning.** Put the file in the folder a [dashboards provider](https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards) reads (`/var/lib/grafana/dashboards` in the Compose stack of the infrastructure guide). No data source uid needs editing: the **Data source** variable at the top of the dashboard picks one.
+**By provisioning.** The Compose stack in the [infrastructure guide](../../10-devops-infrastructure.md) mounts `./monitoring/grafana/dashboards` at `/var/lib/grafana/dashboards` and `./monitoring/grafana/provisioning` at `/etc/grafana/provisioning`, but defines no dashboards provider. Copy [`openwa-overview.json`](./openwa-overview.json) into `monitoring/grafana/dashboards/` and add a [dashboards provider](https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards) as `monitoring/grafana/provisioning/dashboards/openwa.yml`:
+
+```yaml
+apiVersion: 1
+providers:
+  - name: openwa
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
+```
+
+No data source uid needs editing: the **Data source** variable at the top of the dashboard picks one.
 
 ## Variables
 
@@ -26,18 +37,18 @@ Built for Grafana 10 and tested on Grafana 10.1.0 with Prometheus 2.47.0 against
 
 ## What it shows
 
-| Section                          | Panels                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Overview**                     | Instances down, ready and configured sessions, restricted sessions, failed messages, webhook failures, whether the database series could be read |
-| **Sessions**                     | Sessions by status, reconnect attempts and reconnect-loop alerts, restricted sessions over time                                                  |
-| **Messages**                     | Stored messages by direction, failed messages, send-pacing refusals by reason                                                                    |
-| **Webhooks, ingress and queues** | Webhook delivery failures, ingress dedup body mismatches, BullMQ jobs by queue and state                                                         |
-| **HTTP API**                     | Requests per second by status class, 5xx ratio, p50/p95/p99 duration, busiest routes, slowest routes, errors by route and status                 |
-| **Process**                      | Resident memory and heap, event-loop delay, unhandled promise rejections, uptime                                                                 |
+| Section                          | Panels                                                                                                                                                |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Overview**                     | Scrape targets down, ready and configured sessions, restricted sessions, failed messages, webhook failures, whether the database series could be read |
+| **Sessions**                     | Sessions by status, reconnect attempts and reconnect-loop alerts, restricted sessions over time                                                       |
+| **Messages**                     | Stored messages by direction, failed messages, send-pacing refusals by reason                                                                         |
+| **Webhooks, ingress and queues** | Webhook delivery failures, ingress dedup body mismatches, BullMQ jobs by queue and state                                                              |
+| **HTTP API**                     | Requests per second by status class, 5xx ratio, p50/p95/p99 duration, busiest routes, slowest routes, errors by route and status                      |
+| **Process**                      | Resident memory and heap, event-loop delay, unhandled promise rejections, uptime                                                                      |
 
 ## Reading the panels
 
-- **Instances down uses `up`, not `openwa_up`.** `openwa_up` is always `1` when it is scraped, so a dead process is only visible through the scrape itself.
+- **Scrape targets down uses `up`, not `openwa_up`.** `openwa_up` is always `1` when it is scraped, so a dead process is only visible through the scrape itself. With **All** selected the panel counts every scrape job of the Prometheus server, not only OpenWA; choose the OpenWA job in the **Job** variable to count only its targets. A target that was never scraped successfully still counts, because `up` has a series for it.
 - **Database and Redis series are the same on every replica, so those panels take the `max`.** Sessions, stored messages and queue jobs are read from the shared database or Redis; summing them across replicas would multiply the real value. Counters that belong to one process (webhook failures, reconnects, rejections, restricted sessions) are summed.
 - **`openwa_messages_total` and `openwa_messages_failed_total` are gauges** of the rows currently stored, despite the `_total` suffix. Retention and deletes lower them, so the Messages panels show a level, not a send rate. For traffic, use the HTTP section.
 - **Some panels are empty by design.** _Queue jobs by state_ needs Redis and the queue enabled. _Send pacing refusals_ needs `SEND_PACING_ENABLED=true` and only gets a series once a send has been refused.
