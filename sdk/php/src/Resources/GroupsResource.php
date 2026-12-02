@@ -36,7 +36,7 @@ class GroupsResource
     }
 
     /**
-     * Create a group. Baileys only; whatsapp-web.js answers 501.
+     * Create a group.
      *
      * @param array<string,mixed> $body
      * @return array<string,mixed>

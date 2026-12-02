@@ -344,12 +344,15 @@ export class GroupController {
     status: 503,
     description:
       'WhatsApp rate-limited the create (code 429); nothing was created, so retrying after a pause is safe. ' +
-      'A timed-out create is not answered 503, because the group may have been created.',
+      'A timed-out create is not answered 503, because the group may have been created. On whatsapp-web.js, also ' +
+      "when the page's New group bundle fails to load or stays pending for ten seconds: nothing was asked of " +
+      'WhatsApp, so retry after a pause.',
   })
   @ApiResponse({
     status: 501,
     description:
-      'Not supported by the active engine: whatsapp-web.js reaches a WhatsApp Web internal that no longer exists, so group creation is Baileys-only.',
+      'On whatsapp-web.js, answered when the WhatsApp Web build the session runs has no job to create a group with. ' +
+      'Nothing was asked of WhatsApp.',
   })
   async create(@Param('sessionId') sessionId: string, @Body() dto: CreateGroupDto) {
     return this.groupService.createGroup(sessionId, dto.name, dto.participants);

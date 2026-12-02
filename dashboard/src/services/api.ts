@@ -1064,7 +1064,7 @@ export const sessionApi = {
   getStats: () => request<SessionStats>('/sessions/stats/overview'),
   getGroups: (id: string) =>
     request<{ id: string; name?: string; linkedParentJID?: string | null }[]>(`/sessions/${enc(id)}/groups`),
-  // Operator route, Baileys only: whatsapp-web.js answers 501. Participants are WhatsApp ids (`…@c.us`).
+  // Operator route, on both engines. Participants are WhatsApp ids (`…@c.us`).
   createGroup: (id: string, name: string, participants: string[]) =>
     request<{ id: string; name: string }>(`/sessions/${enc(id)}/groups`, {
       method: 'POST',

@@ -75,7 +75,7 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
       name: 'GroupCreate',
       description:
         'Create a new WhatsApp group with a name and initial participants. ' +
-        'Requires the Baileys engine; whatsapp-web.js answers 501 and a retry cannot succeed. Requires OPERATOR role.',
+        'A participant whose privacy settings refuse the add is left out and not invited. Requires OPERATOR role.',
       tier: 'write',
       requiredRole: ApiKeyRole.OPERATOR,
       sessionScoped: true,

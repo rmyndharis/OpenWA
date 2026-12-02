@@ -126,10 +126,10 @@ export const CURATED_CAPABILITY_EXCEPTIONS: Record<string, MethodCapability> = {
       "wwjs Chat.clearMessages() → boolean (index.d.ts); the injected sendClearChat returns false for an unknown chat (Injected/Utils.js); baileys chatModify({clear:true,lastMessages}, jid) (Types/Chat.d.ts) — keyed to the chat's last message in memory or stored, so a chat with neither resolves false",
   },
   createGroup: {
-    wwjs: { status: 'not-available', rootCause: 'library-limitation' },
+    wwjs: { status: 'supported' },
     baileys: { status: 'supported' },
     evidence:
-      'baileys groupCreate(subject, participants) → GroupMetadata (Socket/groups.d.ts). wwjs Client.createGroup exists and is typed Promise<CreateGroupResult | string> (index.d.ts) but fails on a fresh page: on WhatsApp Web 2.3000.1056699981 its job WAWebGroupCreateJob is not defined until WAWebNewGroupFlowLoadable has loaded (about 160 ms), and #1261 measured TypeError "this.findImpl is not a function" reaching the caller as a bare 500 on 2.3000.1044858477-alpha and 2.3000.1044770897-alpha. findImpl belongs to the page, not to the library, and Client.createGroup reaches Chat.find only in its invite branch (a participant whose add answers 403); the current build has Chat.find and no findImpl. Loading the bundle first and passing autoSendInviteV4 false should go around both, but no group has been created that way on a real account, so the adapter answers 501 until one has. Baileys creates groups normally on the same account',
+      'baileys groupCreate(subject, participants) → GroupMetadata (Socket/groups.d.ts). wwjs Client.createGroup(title, participants, {autoSendInviteV4: false}) → CreateGroupResult | string (index.d.ts); on WhatsApp Web 2.3000.1056699981 its job WAWebGroupCreateJob is defined only once WAWebNewGroupFlowLoadable has loaded, which the adapter loads in the page first, and the invitation branch the option skips reaches Chat.find, whose findImpl that build lacks (the TypeError #1261 measured). Measured live for #2186: the group was created with its participant added',
   },
   deleteContact: {
     wwjs: { status: 'supported' },

@@ -1149,32 +1149,25 @@ test('privacy ids the page already holds answers for are kept for a day and neit
 });
 
 for (const reactStrictMode of [false, true]) {
-  test(`a group is created with the picked contacts on Baileys, and whatsapp-web.js is not offered one${reactStrictMode ? ' (StrictMode)' : ''}`, async () => {
-    const { screen, fireEvent, waitFor, within } = rtl;
-    const { container } = renderPage({ reactStrictMode });
-    await screen.findByText('Alice');
-    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    fireEvent.click(screen.getByRole('button', { name: 'New group' }));
-    fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Team' } });
-    fireEvent.click(await screen.findByRole('button', { name: /Bob/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
+  // Both engines create groups (whatsapp-web.js since #2186), so both offer one.
+  for (const engine of ['baileys', 'whatsapp-web.js']) {
+    test(`a group is created with the picked contacts on ${engine}${reactStrictMode ? ' (StrictMode)' : ''}`, async () => {
+      const { screen, fireEvent, waitFor, within } = rtl;
+      window.sessionStorage.setItem('openwa_engine_type', engine);
+      const { container } = renderPage({ reactStrictMode });
+      await screen.findByText('Alice');
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+      fireEvent.click(screen.getByRole('button', { name: 'New group' }));
+      fireEvent.change(screen.getByLabelText('Group name'), { target: { value: 'Team' } });
+      fireEvent.click(await screen.findByRole('button', { name: /Bob/ }));
+      fireEvent.click(screen.getByRole('button', { name: 'Create group' }));
 
-    await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the new group did not open'));
-    const create = fetchCalls.find(c => c.method === 'POST' && c.path === `/api/sessions/${SESSION.id}/groups`);
-    assert.deepEqual(create?.body, { name: 'Team', participants: [CONTACT.id] });
-    await within(container.querySelector('.room-header') as HTMLElement).findByText('Team');
-    rtl.cleanup();
-
-    window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
-    renderPage({ reactStrictMode });
-    await screen.findByText('Alice');
-    fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
-    await screen.findByText('Bob');
-    assert.ok(
-      !screen.queryByRole('button', { name: 'New group' }),
-      'whatsapp-web.js, which answers 501, offered a group',
-    );
-  });
+      await waitFor(() => assert.ok(container.querySelector('.room-header'), 'the new group did not open'));
+      const create = fetchCalls.find(c => c.method === 'POST' && c.path === `/api/sessions/${SESSION.id}/groups`);
+      assert.deepEqual(create?.body, { name: 'Team', participants: [CONTACT.id] });
+      await within(container.querySelector('.room-header') as HTMLElement).findByText('Team');
+    });
+  }
 }
 
 test('the session switcher lists every session with its state, and only a connected one can be picked', async () => {

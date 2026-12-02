@@ -44,7 +44,7 @@ func (s *GroupsService) JoinInfo(ctx context.Context, sessionID, code string) (*
 	return &out, nil
 }
 
-// Create makes a new group. Baileys only; whatsapp-web.js answers 501. It answers the group SUMMARY, not the detail shape Get returns — there is
+// Create makes a new group. It answers the group SUMMARY, not the detail shape Get returns: there is
 // no participant list, description, owner or creation time on a create response.
 func (s *GroupsService) Create(ctx context.Context, sessionID string, body CreateGroupRequest) (*GroupSummary, error) {
 	var out GroupSummary
