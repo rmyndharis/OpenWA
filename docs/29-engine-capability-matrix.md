@@ -1256,8 +1256,11 @@ adapter boundary — none silently stubs.
   job in the page: `resetGroupInviteCode` of `WAWebGroupInviteJob`, where the build keeps it, or of
   `WAWebGroupQueryJob` on a build that still does (the library's own `revokeInvite` reads only the second). Both
   take the same group id, built by `createWid` of `WAWebWidFactory`, and resolve the same `{code}`, and a refusal is the
-  `403` as before. A build with neither job, or without the factory, answers `501` before anything is asked of
-  WhatsApp, so the current code stays valid.
+  `403` as before. On WhatsApp Web `2.3000.1056699981` `WAWebGroupInviteJob` is defined only once the bundle of the
+  invite link drawer (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page that answers neither job loads that
+  bundle in the page, bounded at ten seconds, and runs the job again; a run that finds no job asked nothing of
+  WhatsApp, so the second cannot rotate the code twice. A build with neither job after that load, or without the
+  factory, answers `501` before anything is asked of WhatsApp, so the current code stays valid.
 - **The group and profile writes (wwjs) need a WhatsApp Web build that has the job each one sends.** The subject and
   description go through `WAWebGroupModifyInfoJob` (the description also takes its id from `WARandomHex`), the group and
   profile picture through `sendSetPicture` of `WAWebContactProfilePicThumbBridge`, and the announce, locked and member
@@ -1268,13 +1271,20 @@ adapter boundary — none silently stubs.
   `getChat` for the description and the settings and `cropAndResizeImage` for a picture) is a page that is reloading, and
   answers the retryable `409` whichever job it lacks. Every job exists on every build examined.
 - **`getGroupInviteCode` (wwjs) needs a WhatsApp Web build that has the invite code job.** The adapter reads
-  `fetchMexGroupInviteCode` of `WAWebMexFetchGroupInviteCodeJob` in the page and answers by the status WhatsApp gives. A
-  page with no such job runs the library's own `getInviteCode`, which reads the same module, so where that call fails
-  for want of the job (the module answers `undefined`, lacks the call, or is not defined) the answer is `501`, before
-  anything is asked of WhatsApp, where it was a bare `500`. A reload during the read is the retryable `409`.
+  `fetchMexGroupInviteCode` of `WAWebMexFetchGroupInviteCodeJob` in the page and answers by the status WhatsApp gives.
+  On WhatsApp Web `2.3000.1056699981` that module is defined only once the bundle of the invite link drawer
+  (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page with no such job loads the bundle in the page, bounded at
+  ten seconds, and reads again. A page that still has no such job runs the library's own `getInviteCode`, which reads
+  the same module, so where that call fails for want of the job (the module answers `undefined`, lacks the call, or is
+  not defined) the answer is `501`, before anything is asked of WhatsApp, where it was a bare `500`. A reload during the
+  read is the retryable `409`.
 - **`joinGroupViaInviteCode` (wwjs) needs a WhatsApp Web build that has the join job.** The adapter runs
   `joinGroupViaInvite` of `WAWebGroupInviteJob` in the page, calling it with the invite code alone as
-  `Client.acceptInvite` does, and answers `501` where the build has no such job, before anything is asked of WhatsApp. The
+  `Client.acceptInvite` does. That job is defined only once the bundle of the invite link drawer
+  (`WAWebGroupInviteLinkDrawerLoadable`) has loaded on WhatsApp Web `2.3000.1056699981`, so a page with no such job
+  loads the bundle in the page, bounded at ten seconds, and runs the join again; a run that finds no job asked nothing
+  of WhatsApp, so the second cannot join twice. A build that still has no such job answers `501`, before anything is
+  asked of WhatsApp. The
   library's own call died in the page there, which the adapter read as a refused invite and answered `400`, so a valid
   link was reported as bad. A refused invite is still the `400`. A group that has an admin approve new members answers the
   join with a request, which the job reports as an unexpected response: the adapter tells it apart in the page and says
