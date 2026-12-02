@@ -7257,9 +7257,9 @@ describe('WhatsAppWebJsAdapter createGroup (not available on this engine)', () =
   };
 
   // The library's own method is typed and present, so the only thing that shows it cannot work is a
-  // live call: its injected evaluate reaches a WhatsApp Web internal with no `findImpl`
-  // (in `Client.createGroup`), which reached callers as a bare 500. Measured on two builds — one
-  // auto-resolved, one pinned — so this is a library limitation, not registry pin drift.
+  // live call: on a fresh page its job `WAWebGroupCreateJob` is not defined, and #1261 measured a
+  // `findImpl` TypeError that reached callers as a bare 500. The adapter keeps the 501 until a group
+  // has been created through a preload on a real account (#2186).
   it('throws EngineNotSupportedError instead of calling the library', async () => {
     const createGroup = jest.fn();
 
