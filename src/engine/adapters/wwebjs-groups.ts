@@ -50,6 +50,44 @@ export function extractLinkedParentJID(groupMetadata?: GroupMetadataRaw): string
 }
 
 /**
+ * The loadable that holds WhatsApp Web's invite jobs. `WAWebGroupInviteJob` (reset and join) and
+ * `WAWebMexFetchGroupInviteCodeJob` (read the code) are not in the main bundle: the page defines them when
+ * `requireBundle()` of this loadable settles, which it does the first time the invite link drawer opens.
+ */
+const INVITE_BUNDLE = 'WAWebGroupInviteLinkDrawerLoadable';
+
+/** How long the page may take to load a lazy bundle (about a second on the live build) before the load is given up. */
+const BUNDLE_LOAD_MS = 10_000;
+
+/**
+ * Load a lazy WhatsApp Web bundle IN-PAGE, and answer whether it settled. A page that nobody opened the invite link
+ * drawer on has not defined the invite jobs, and from a page.evaluate Meta's `require` answers `undefined` for a module
+ * the page has not defined, so such a page read as a build without the jobs and the invite routes answered 501. Never
+ * throws, so the caller keeps the answer it had: a document with no `require`, a build without the loadable, a load
+ * that rejects and one still pending after `timeoutMs` all answer `false`. Self-contained, since Puppeteer ships it to
+ * the page as source.
+ */
+export async function loadBundleInPage(loadable: string, timeoutMs: number): Promise<boolean> {
+  try {
+    const loader = (window as unknown as { require: (m: string) => unknown }).require(loadable) as
+      { requireBundle?: () => unknown } | undefined;
+    if (typeof loader?.requireBundle !== 'function') return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<false>(resolve => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      return await Promise.race([Promise.resolve(loader.requireBundle()).then(() => true as const), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // No `require`, an unknown loadable or a failed load: the module stays undefined and the caller's own answer stands.
+    return false;
+  }
+}
+
+/**
  * GroupChat.revokeInvite, run IN-PAGE with the refusal handling its siblings already have. Upstream's
  * getInviteCode and the admin-only setters catch WA Web's `ServerStatusCodeError` (a non-admin
  * refusal) and resolve nothing; revokeInvite alone lets it reject, so a refusal reached the caller as
@@ -774,6 +812,23 @@ export class WwebjsGroups {
   }
 
   /**
+   * One in-page run of an invite job, run again once when the page had none and then loaded the bundle that defines
+   * them (see {@link loadBundleInPage}). A run that answers `'missing'` asked nothing of WhatsApp, so the second cannot
+   * apply anything twice. A bundle that does not load leaves the first answer in place, and a failure of either
+   * evaluate reaches the caller's own handling, as the first run's would. The page is taken once: asking for it again
+   * after a navigation would throw the not-ready 409 inside callers that read every failure of the run as a refusal. A
+   * navigation during the first run means the document is still booting, which the caller answers as the 409 itself, so
+   * nothing is loaded into it.
+   */
+  private async withInviteBundle<R>(run: (page: EvaluatePage) => Promise<R | 'missing'>): Promise<R | 'missing'> {
+    const page = this.page();
+    const since = navigationsSeen(this.host);
+    const answer = await run(page);
+    if (answer !== 'missing' || navigationsSeen(this.host) !== since) return answer;
+    return (await page.evaluate(loadBundleInPage, INVITE_BUNDLE, BUNDLE_LOAD_MS)) ? run(page) : answer;
+  }
+
+  /**
    * One write of the group settings, sent IN-PAGE so that WhatsApp's own status decides the answer: whatsapp-web.js
    * reads every status as `false`, which this adapter read as missing admin rights, so a rate limit or a server error
    * (nothing was changed, the same request may pass later) was a 403. A page that cannot run the write answers before
@@ -838,7 +893,7 @@ export class WwebjsGroups {
     // Read in the page, so that WhatsApp's own status decides the answer: a rate limit or a server error is a 503, a
     // refusal a 403. A page with no job to read it with is the library's own call, as it always was.
     const answer = await withPageWrite(this.host, 'getGroupInviteCode', () =>
-      this.page().evaluate(readInviteCodeInPage, groupId),
+      this.withInviteBundle(page => page.evaluate(readInviteCodeInPage, groupId)),
     );
     let inviteCode: string | undefined;
     if (answer === 'missing') {
@@ -878,7 +933,7 @@ export class WwebjsGroups {
     await this.requireGroupChat(groupId, 'revokeGroupInviteCode');
     const since = navigationsSeen(this.host);
     const answer = await reportPageDeath(this.host, 'revokeGroupInviteCode', () =>
-      this.page().evaluate(revokeInviteInPage, groupId),
+      this.withInviteBundle(page => page.evaluate(revokeInviteInPage, groupId)),
     ).catch((error: unknown) => {
       // The page function reads `require` first, so a document that has none ends it before anything was asked of
       // WhatsApp: the one failure here that proves the code was not rotated, and so the retryable 409. Every other
@@ -1003,7 +1058,7 @@ export class WwebjsGroups {
     let answer: Awaited<ReturnType<typeof joinInviteInPage>> | undefined;
     const since = navigationsSeen(this.host);
     try {
-      answer = await this.page().evaluate(joinInviteInPage, inviteCode);
+      answer = await this.withInviteBundle(page => page.evaluate(joinInviteInPage, inviteCode));
     } catch (error) {
       // A refused invite and a broken page both land here, and only the first is the caller's
       // fault. A transport death must not be reported as "invalid invite" (400): report the death
