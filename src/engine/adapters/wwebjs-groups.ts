@@ -642,20 +642,18 @@ export class WwebjsGroups {
    * Not available on this engine, despite `Client.createGroup` existing and being typed
    * `Promise<CreateGroupResult | string>` (`index.d.ts`).
    *
-   * Its page body reaches a WhatsApp Web internal that no longer exposes `findImpl`
-   * (inside the evaluate of `Client.createGroup`). Measured against a live session on two
-   * different WhatsApp Web builds — `2.3000.1044858477-alpha` auto-resolved from the registry, and
-   * `2.3000.1044770897-alpha` pinned explicitly — with identical results:
-   * `TypeError: this.findImpl is not a function`, reaching the caller as a bare 500. Bare and
-   * `@c.us`-qualified participant ids fail the same way, so the id shape is not the variable.
+   * On a fresh page the library's call fails and answers an error string. On WhatsApp Web `2.3000.1056699981` its job
+   * `WAWebGroupCreateJob` is not defined until `WAWebNewGroupFlowLoadable` has loaded (`requireBundle()` defines it in
+   * about 160 ms). #1261 measured `TypeError: this.findImpl is not a function`, reaching the caller as a bare 500,
+   * against a live session on two builds, `2.3000.1044858477-alpha` auto-resolved from the registry and
+   * `2.3000.1044770897-alpha` pinned explicitly, with bare and `@c.us`-qualified participant ids alike. `findImpl`
+   * belongs to the page, not to whatsapp-web.js; `Client.createGroup` reaches `Chat.find` only in its invite branch,
+   * for a participant whose add answers 403 while `autoSendInviteV4` is on, and the current build has `Chat.find` but
+   * no `findImpl`.
    *
-   * The build was varied deliberately because this registry pin moves on its own between restarts;
-   * two builds failing the same way is what separates a library limitation from build drift. The
-   * Baileys engine creates groups normally on the same account.
-   *
-   * Nothing here can be patched around: `findImpl` belongs to the page, not to whatsapp-web.js —
-   * it appears in neither the installed `Client.js` nor any OpenWA patcher. Restore this method
-   * when upstream adopts a page API that WhatsApp Web still provides.
+   * Loading the bundle first, as the invite routes do (see {@link loadBundleInPage}), and passing
+   * `autoSendInviteV4: false` should go around both. No group has been created that way on a real account yet, so this
+   * stays a 501 until one has (#2186). The Baileys engine creates groups normally on the same account.
    */
   /* eslint-disable-next-line @typescript-eslint/require-await, @typescript-eslint/no-unused-vars */
   async createGroup(_name: string, _participants: string[]): Promise<Group> {
