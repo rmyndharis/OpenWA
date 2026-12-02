@@ -56,8 +56,23 @@ describe('a media conversion whose url the SSRF guard refuses', () => {
     logged.flatMap(spy => (spy.mock.calls as unknown[][]).map(call => String(call[0])));
 
   beforeAll(async () => {
-    server = createServer((_req, res) => {
-      res.writeHead(302, { location: 'https://example.invalid/final.mp3' }).end();
+    server = createServer((req, res) => {
+      switch (req.url) {
+        case '/moved.mp3':
+          res.writeHead(302, { location: 'http://10.0.0.3/final.mp3' }).end();
+          break;
+        case '/loop.mp3':
+          res.writeHead(302, { location: '/loop.mp3' }).end();
+          break;
+        case '/start.mp3':
+          res.writeHead(302, { location: '/final.mp3' }).end();
+          break;
+        case '/final.mp3':
+          res.writeHead(200, { 'content-type': 'audio/mpeg' }).end('abc');
+          break;
+        default:
+          res.writeHead(404).end();
+      }
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -105,11 +120,37 @@ describe('a media conversion whose url the SSRF guard refuses', () => {
     expect(loggedLines().some(line => line.includes('10.0.0.2'))).toBe(true);
   });
 
-  it('keeps the reason for a redirect in the server log', async () => {
+  it('refuses a redirect to a blocked address and keeps the reason in the server log', async () => {
     const error = await failureOf(`${base}/moved.mp3`);
 
     expect((error as BadRequestException).message).toBe(SSRF_BLOCKED_CLIENT_MESSAGE);
-    expect(loggedLines().some(line => line.includes('Refusing to follow redirect'))).toBe(true);
+    expect(JSON.stringify((error as BadRequestException).getResponse())).not.toContain('10.0.0.3');
+    expect(loggedLines().some(line => line.includes('Blocked internal address: 10.0.0.3'))).toBe(true);
+    expect(ffmpeg.runFfmpeg).not.toHaveBeenCalled();
+  });
+
+  it('refuses a redirect loop with a fixed 400 that repeats no URL, and keeps the reason in the server log', async () => {
+    const error = await failureOf(`${base}/loop.mp3`);
+
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect((error as BadRequestException).getStatus()).toBe(400);
+    expect(JSON.stringify((error as BadRequestException).getResponse())).not.toContain(base);
+    expect(loggedLines().some(line => line.includes('Too many redirects while fetching'))).toBe(true);
+    expect(ffmpeg.runFfmpeg).not.toHaveBeenCalled();
+  });
+
+  // The refusal is per hop: a redirect that leads somewhere allowed is followed and converted.
+  it('converts what a redirect to an allowed destination leads to', async () => {
+    const converted = await service().convertToVoice(SESSION, { url: `${base}/start.mp3` });
+
+    expect(converted.base64).toBe(Buffer.from('converted').toString('base64'));
+    expect(ffmpeg.runFfmpeg).toHaveBeenCalledWith(
+      Buffer.from('abc'),
+      'bin',
+      'ogg',
+      expect.any(Array),
+      expect.any(Object),
+    );
   });
 
   it('keeps the reason for a name that does not resolve in the server log', async () => {

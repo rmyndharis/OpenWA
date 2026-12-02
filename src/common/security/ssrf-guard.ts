@@ -16,6 +16,19 @@ export class SsrfBlockedError extends Error {
 }
 
 /**
+ * Thrown when a guarded fetch that follows redirects refuses the chain itself: too many hops, a hop that downgrades
+ * from https to http, or a Location that carries credentials. Not an SsrfBlockedError: no address was blocked, and a
+ * plugin download shows the operator its text as it is. A media route maps it to a fixed 400, because the text repeats
+ * the URL that was fetched or the redirect target.
+ */
+export class RedirectRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'RedirectRefusedError';
+  }
+}
+
+/**
  * Generic, non-revealing message to return to an API caller when an outbound URL is SSRF-blocked. The
  * raw SsrfBlockedError message names the resolved internal IP ("… resolves to a blocked internal address:
  * 10.0.0.5"), which is a recon / DNS-rebind oracle, so it must never reach a client — log the detail
@@ -356,8 +369,8 @@ export function isBlockedAddress(ip: string): boolean {
 /**
  * Reject a response obtained with `redirect: 'manual'` that turned out to be a redirect.
  * The pre-fetch SSRF check only validates the original URL, so a followed 3xx to an
- * internal host would bypass it. We never follow redirects on guarded
- * fetches; a redirect is treated as a delivery failure.
+ * internal host would bypass it. A guarded fetch that does not set `followRedirects`
+ * never follows one; a redirect is treated as a delivery failure.
  */
 export function assertNoRedirect(response: { status: number; type?: string }, url: string): void {
   if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
@@ -533,10 +546,11 @@ async function useAndSettleBody<T>(response: Response, use: (response: Response)
 }
 
 /**
- * Escape hatch for deployments whose plugin vendor / release host legitimately redirects an https
- * URL to a plain-http hop (e.g. behind TLS-terminating infrastructure). Default OFF: an https→http
- * downgrade hop is refused because the payload on this path is executable code and an http hop
- * exposes it to on-path substitution. Set PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true to allow.
+ * Escape hatch for deployments whose plugin vendor / release host (or media host) legitimately redirects
+ * an https URL to a plain-http hop (e.g. behind TLS-terminating infrastructure). Default OFF: an
+ * https→http downgrade hop is refused because an http hop exposes the payload (executable code for a
+ * plugin, the media itself for a send) to on-path substitution. Set PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true
+ * to allow; it governs every path that follows redirects.
  */
 function isInsecureRedirectHopAllowed(): boolean {
   return process.env.PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS === 'true';
@@ -605,8 +619,8 @@ function requestDispatcher(proxyUrl: string | undefined, target: LookupAddress[]
  * TLS SNI and the Host header, so virtual hosting and certificate validation are unaffected, and ALL
  * vetted addresses are offered so A-record failover still works (behind a SOCKS proxy the same list
  * is dialled in order). Behind an HTTP/HTTPS proxy nothing is pinned: the name goes to the proxy,
- * which resolves it itself, so that path keeps the check but not the rebind protection. Redirects
- * are refused (the guard only validated the original host).
+ * which resolves it itself, so that path keeps the check but not the rebind protection. A redirect
+ * is refused (the guard only validated the original host) unless `opts.followRedirects` is set.
  *
  * `use` must read everything it needs from the response before returning — the dispatcher (and its
  * sockets) is destroyed once `use` settles, so a still-streaming body would be cut off. Unread
@@ -617,12 +631,18 @@ function requestDispatcher(proxyUrl: string | undefined, target: LookupAddress[]
  *   performs a plain redirect-following fetch. Defaults to true (always guard).
  * @param opts.proxyUrl - the egress proxy every request of this fetch must leave through; see
  *   {@link requestDispatcher} for what the guard can still enforce behind one.
+ * @param opts.followRedirects - follow up to {@link MAX_REDIRECT_HOPS} redirects, validating every hop as the first
+ *   URL is. A chain that is too long, downgrades from https to http or names credentials throws
+ *   {@link RedirectRefusedError}.
+ * @param opts.onResponse - called when a hop's response arrives (a redirect included), before anything is read from
+ *   it, and only with `followRedirects`. A caller behind a session proxy uses it to tell a failure before any answer
+ *   from a failure of a later hop, which the proxy has already shown it can reach.
  */
 export async function withSafeFetch<T>(
   rawUrl: string,
   init: RequestInit,
   use: (response: Response) => Promise<T> | T,
-  opts: { guard?: boolean; followRedirects?: boolean; proxyUrl?: string } = {},
+  opts: { guard?: boolean; followRedirects?: boolean; proxyUrl?: string; onResponse?: () => void } = {},
 ): Promise<T> {
   // undici would refuse the URL itself, with a text that repeats the credentials, and the callers carry the text of a
   // failure into a response body or a stored delivery failure. Refuse it first, with a text that repeats nothing.
@@ -648,9 +668,10 @@ export async function withSafeFetch<T>(
   }
 
   if (opts.followRedirects) {
-    // Download path (plugin .zip / catalog JSON): public release hosts legitimately 302 to a CDN, so
-    // refusing every redirect breaks them. Follow them manually and re-validate EVERY hop with
-    // resolveSafeFetchTarget, which rejects blocked IP literals directly.
+    // Download paths (plugin .zip / catalog JSON, link previews, media a caller names by URL): public release
+    // hosts, CDNs and attachment stores legitimately 302 to the file, so refusing every redirect breaks them.
+    // Follow them manually and re-validate EVERY hop with resolveSafeFetchTarget, which rejects blocked IP
+    // literals directly.
     //
     // Do NOT delegate hop checking to an Agent's `connect.lookup`: Node skips DNS entirely for an
     // IP-literal host, so a custom lookup is never invoked for `Location: http://127.0.0.1/` and the
@@ -664,15 +685,16 @@ export async function withSafeFetch<T>(
       // Parsed already by resolveSafeFetchTarget above, so this cannot throw.
       const current = new URL(currentUrl);
       initialOrigin ??= current.origin;
-      // A hop that downgrades https→http exposes the (executable) download to on-path substitution.
+      // A hop that downgrades https→http exposes the download (code, for a plugin) to on-path substitution.
       // Chains that STARTED on plain http are unaffected — they were never secure to begin with.
       if (current.protocol === 'http:' && sawSecureHop && !isInsecureRedirectHopAllowed()) {
-        throw new Error(`Refusing redirect that downgrades from https to http: ${currentUrl}`);
+        throw new RedirectRefusedError(`Refusing redirect that downgrades from https to http: ${currentUrl}`);
       }
       if (current.protocol === 'https:') sawSecureHop = true;
       const dispatcher = requestDispatcher(opts.proxyUrl, target);
       try {
         const response = await undiciFetch(currentUrl, { ...hopInit, redirect: 'manual', dispatcher });
+        opts.onResponse?.();
         if (!REDIRECT_STATUSES.has(response.status)) {
           return await useAndSettleBody(response, use);
         }
@@ -684,16 +706,16 @@ export async function withSafeFetch<T>(
         if (hop >= MAX_REDIRECT_HOPS) {
           // Deliberately NOT an SsrfBlockedError: this is an actionable operator error, not a
           // blocked-address rejection, so it must survive redactSsrfError verbatim.
-          throw new Error(`Too many redirects while fetching ${rawUrl}`);
+          throw new RedirectRefusedError(`Too many redirects while fetching ${rawUrl}`);
         }
-        if (urlCarriesCredentials(location)) throw new Error(URL_CREDENTIALS_MESSAGE);
+        if (urlCarriesCredentials(location)) throw new RedirectRefusedError(URL_CREDENTIALS_MESSAGE);
         let nextUrl: string;
         try {
           nextUrl = new URL(location, currentUrl).toString();
         } catch {
           throw new SsrfBlockedError('Invalid redirect URL');
         }
-        if (urlCarriesCredentials(nextUrl)) throw new Error(URL_CREDENTIALS_MESSAGE);
+        if (urlCarriesCredentials(nextUrl)) throw new RedirectRefusedError(URL_CREDENTIALS_MESSAGE);
         hopInit = nextRedirectHopInit(hopInit, response.status, nextUrl, initialOrigin);
         currentUrl = nextUrl;
       } finally {
