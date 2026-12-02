@@ -32,7 +32,7 @@ interface Dashboard {
 /**
  * `docs/examples/grafana/openwa-overview.json` is a dashboard an operator imports into Grafana, and
  * every panel in it is a PromQL string. Nothing in the build reads a PromQL string, so a metric
- * renamed or dropped in `MetricsService` would leave a panel that quietly shows "No data" — the
+ * renamed or dropped in `MetricsService` would leave a panel that quietly shows "No data", a
  * failure an operator notices only during the incident the dashboard exists for.
  *
  * This gate reads the dashboard's queries against the renderer's own emission sites, the same way
