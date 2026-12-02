@@ -1259,8 +1259,10 @@ adapter boundary — none silently stubs.
   `403` as before. On WhatsApp Web `2.3000.1056699981` `WAWebGroupInviteJob` is defined only once the bundle of the
   invite link drawer (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page that answers neither job loads that
   bundle in the page, bounded at ten seconds, and runs the job again; a run that finds no job asked nothing of
-  WhatsApp, so the second cannot rotate the code twice. A build with neither job after that load, or without the
-  factory, answers `501` before anything is asked of WhatsApp, so the current code stays valid.
+  WhatsApp, so the second cannot rotate the code twice. A load that fails or stays pending past the bound is the
+  retryable `503`, again before anything is asked of WhatsApp. A build without that loadable, a bundle that defines
+  neither job, or a build without the factory answers `501` before anything is asked of WhatsApp, so the current code
+  stays valid.
 - **The group and profile writes (wwjs) need a WhatsApp Web build that has the job each one sends.** The subject and
   description go through `WAWebGroupModifyInfoJob` (the description also takes its id from `WARandomHex`), the group and
   profile picture through `sendSetPicture` of `WAWebContactProfilePicThumbBridge`, and the announce, locked and member
@@ -1274,26 +1276,27 @@ adapter boundary — none silently stubs.
   `fetchMexGroupInviteCode` of `WAWebMexFetchGroupInviteCodeJob` in the page and answers by the status WhatsApp gives.
   On WhatsApp Web `2.3000.1056699981` that module is defined only once the bundle of the invite link drawer
   (`WAWebGroupInviteLinkDrawerLoadable`) has loaded, so a page with no such job loads the bundle in the page, bounded at
-  ten seconds, and reads again. A page that still has no such job runs the library's own `getInviteCode`, which reads
-  the same module, so where that call fails for want of the job (the module answers `undefined`, lacks the call, or is
-  not defined) the answer is `501`, before anything is asked of WhatsApp, where it was a bare `500`. A reload during the
-  read is the retryable `409`.
+  ten seconds, and reads again; a load that fails or stays pending past the bound is the retryable `503`, before
+  anything is asked of WhatsApp. A page that still has no such job, because the build has no such loadable or the
+  bundle defines none, runs the library's own `getInviteCode`, which reads the same module, so where that call fails
+  for want of the job (the module answers `undefined`, lacks the call, or is not defined) the answer is `501`, before
+  anything is asked of WhatsApp, where it was a bare `500`. A reload during the read is the retryable `409`.
 - **`joinGroupViaInviteCode` (wwjs) needs a WhatsApp Web build that has the join job.** The adapter runs
   `joinGroupViaInvite` of `WAWebGroupInviteJob` in the page, calling it with the invite code alone as
   `Client.acceptInvite` does. That job is defined only once the bundle of the invite link drawer
   (`WAWebGroupInviteLinkDrawerLoadable`) has loaded on WhatsApp Web `2.3000.1056699981`, so a page with no such job
   loads the bundle in the page, bounded at ten seconds, and runs the join again; a run that finds no job asked nothing
-  of WhatsApp, so the second cannot join twice. A build that still has no such job answers `501`, before anything is
-  asked of WhatsApp. The
-  library's own call died in the page there, which the adapter read as a refused invite and answered `400`, so a valid
-  link was reported as bad. A refused invite is still the `400`. A group that has an admin approve new members answers the
-  join with a request, which the job reports as an unexpected response: the adapter tells it apart in the page and says
-  that a request to join was sent and the account has not joined, still as a `400`, where it said the invite was
-  invalid. Baileys reads the same answer as no group id, so it still answers the invalid-invite text. The status the job
-  rejects with is read in the page too: a timeout, a rate limit or a server error (`408`, `423`, `429`, `5xx`) joined
-  nothing and is the retryable `503`, where every status was the `400`, and any other status is the `400`. Baileys
-  answers `503` for `408` and `429`, reads every other `4xx`, `423` included, as the invalid invite, and rethrows a `5xx`
-  as it came (a `500`).
+  of WhatsApp, so the second cannot join twice. A load that fails or stays pending past the bound is the retryable
+  `503`, before anything is asked of WhatsApp. A build without that loadable, or a bundle that defines no such job,
+  answers `501`, before anything is asked of WhatsApp. The library's own call died in the page there, which the adapter
+  read as a refused invite and answered `400`, so a valid link was reported as bad. A refused invite is still the `400`.
+  A group that has an admin approve new members answers the join with a request, which the job reports as an unexpected
+  response: the adapter tells it apart in the page and says that a request to join was sent and the account has not
+  joined, still as a `400`, where it said the invite was invalid. Baileys reads the same answer as no group id, so it
+  still answers the invalid-invite text. The status the job rejects with is read in the page too: a timeout, a rate
+  limit or a server error (`408`, `423`, `429`, `5xx`) joined nothing and is the retryable `503`, where every status was
+  the `400`, and any other status is the `400`. Baileys answers `503` for `408` and `429`, reads every other `4xx`,
+  `423` included, as the invalid invite, and rethrows a `5xx` as it came (a `500`).
 - **`getGroupJoinInfo` (wwjs) answers by WhatsApp's status.** The preview runs `queryGroupInvite` of `WAWebGroupQueryJob`
   in the page, as `Client.getInviteInfo` calls it, so that the status the job rejects with decides the answer: a timeout,
   a rate limit or a server error (`408`, `423`, `429`, `5xx`) is the retryable `503`, and any other status the `404` of an

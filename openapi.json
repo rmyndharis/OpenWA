@@ -10693,7 +10693,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the join with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): the account joined nothing, so retry after a pause.",
+            "description": "WhatsApp did not answer within the request budget. The change may or may not have been applied — the gateway stopped waiting for a confirmation that never came. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the join with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): the account joined nothing, so retry after a pause. On whatsapp-web.js, also when the page's invite link bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12589,7 +12589,7 @@
             }
           },
           "503": {
-            "description": "WhatsApp did not answer the invite-code query — retry shortly. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the read with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): no code was returned, so retry after a pause.",
+            "description": "WhatsApp did not answer the invite-code query — retry shortly. On Baileys, also answered when WhatsApp rate-limits or times out the request (code 429 or 408); retry after a pause. On whatsapp-web.js, also when WhatsApp answers the read with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): no code was returned, so retry after a pause. On whatsapp-web.js, also when the page's invite link bundle fails to load or stays pending for ten seconds: nothing was asked of WhatsApp, so retry after a pause.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12700,7 +12700,7 @@
             }
           },
           "503": {
-            "description": "On Baileys, WhatsApp did not answer the invite-code revocation in time, or rate-limited or timed it out (code 429 or 408); retry after a pause. On whatsapp-web.js, only when WhatsApp answers the revoke with a rate limit, a timeout or a server error (408, 423, 429 or 5xx): the current code is unchanged, so retry after a pause. On whatsapp-web.js a protocol timeout or a page that died mid-call answers 500 instead, since the revoke may already have rotated the code: read the current code before repeating it.",
+            "description": "On Baileys, WhatsApp did not answer the invite-code revocation in time, or rate-limited or timed it out (code 429 or 408); retry after a pause. On whatsapp-web.js, when WhatsApp answers the revoke with a rate limit, a timeout or a server error (408, 423, 429 or 5xx), or when the page's invite link bundle fails to load or stays pending for ten seconds (nothing was asked of WhatsApp): the current code is unchanged, so retry after a pause. On whatsapp-web.js a protocol timeout or a page that died mid-call answers 500 instead, since the revoke may already have rotated the code: read the current code before repeating it.",
             "content": {
               "application/json": {
                 "schema": {

@@ -85,6 +85,13 @@ const WWJS_INVITE_PREVIEW_503 =
   'no group was returned, so retry after a pause. A 500 that carries no text, which the job in the page makes up when ' +
   'its query returns no group and no error, answers 404.';
 
+// The invite code read, the revoke and the join need jobs that sit in a lazy bundle, which the adapter loads when the
+// page has none. A load that fails or stays pending says nothing of the build, so it is this 503 and not the 501 of a
+// build without the jobs. Nothing was asked of WhatsApp, so the revoke and the join are safe to repeat.
+const WWJS_INVITE_BUNDLE_503 =
+  " On whatsapp-web.js, also when the page's invite link bundle fails to load or stays pending for ten seconds: " +
+  'nothing was asked of WhatsApp, so retry after a pause.';
+
 // The subject, description and picture are the group's info: WhatsApp lets an admin edit them and, unless the group
 // restricts its info to admins, any member too. The settings and the invite routes below stay admin-only.
 const INFO_EDIT_403 =
@@ -240,7 +247,8 @@ export class GroupController {
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
       'the gateway stopped waiting for a confirmation that never came.' +
       THROTTLED_503 +
-      WWJS_INVITE_JOIN_503,
+      WWJS_INVITE_JOIN_503 +
+      WWJS_INVITE_BUNDLE_503,
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({
@@ -810,7 +818,7 @@ export class GroupController {
   @ApiParam({ name: 'groupId', description: 'Group ID' })
   @ApiResponse({ status: 200, description: 'Group invite code', type: GroupInviteCodeResponseDto })
   @ApiResponse({ status: 403, description: INVITE_CODE_403 })
-  @ApiResponse({ status: 503, description: INVITE_CODE_503 + WWJS_INVITE_READ_503 })
+  @ApiResponse({ status: 503, description: INVITE_CODE_503 + WWJS_INVITE_READ_503 + WWJS_INVITE_BUNDLE_503 })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 + NOT_A_GROUP_400 })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 404, description: GROUP_NOT_FOUND_404 })
@@ -841,9 +849,11 @@ export class GroupController {
     status: 503,
     description:
       'On Baileys, WhatsApp did not answer the invite-code revocation in time, or rate-limited or timed it out ' +
-      '(code 429 or 408); retry after a pause. On whatsapp-web.js, only when WhatsApp answers the revoke with a rate ' +
-      'limit, a timeout or a server error (408, 423, 429 or 5xx): the current code is unchanged, so retry after a pause. On ' +
-      'whatsapp-web.js a protocol timeout or a page that died mid-call answers 500 instead, since the revoke may ' +
+      '(code 429 or 408); retry after a pause. On whatsapp-web.js, when WhatsApp answers the revoke with a rate ' +
+      "limit, a timeout or a server error (408, 423, 429 or 5xx), or when the page's invite link bundle fails to " +
+      'load or stays pending for ten seconds (nothing was asked of WhatsApp): the current code is unchanged, so ' +
+      'retry after a pause. On whatsapp-web.js a protocol timeout or a page that died mid-call answers 500 ' +
+      'instead, since the revoke may ' +
       'already have rotated the code: read the current code before repeating it.',
   })
   @ApiResponse({ status: 400, description: SESSION_NOT_STARTED_400 + NOT_A_GROUP_400 })

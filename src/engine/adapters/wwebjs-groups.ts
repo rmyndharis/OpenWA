@@ -59,31 +59,39 @@ const INVITE_BUNDLE = 'WAWebGroupInviteLinkDrawerLoadable';
 /** How long the page may take to load a lazy bundle (about a second on the live build) before the load is given up. */
 const BUNDLE_LOAD_MS = 10_000;
 
+/** What became of a lazy bundle's load: it settled, the build has no such loadable, or the load did not come through. */
+export type BundleLoad = 'loaded' | 'absent' | 'failed';
+
 /**
- * Load a lazy WhatsApp Web bundle IN-PAGE, and answer whether it settled. A page that nobody opened the invite link
+ * Load a lazy WhatsApp Web bundle IN-PAGE, and answer what became of it. A page that nobody opened the invite link
  * drawer on has not defined the invite jobs, and from a page.evaluate Meta's `require` answers `undefined` for a module
- * the page has not defined, so such a page read as a build without the jobs and the invite routes answered 501. Never
- * throws, so the caller keeps the answer it had: a document with no `require`, a build without the loadable, a load
- * that rejects and one still pending after `timeoutMs` all answer `false`. Self-contained, since Puppeteer ships it to
- * the page as source.
+ * the page has not defined, so such a page read as a build without the jobs and the invite routes answered 501. Only
+ * `'absent'` says something of the build: it has no such loadable. A load that rejects or throws, one still pending
+ * after `timeoutMs`, and a document with no `require` (a page that is reloading) answer `'failed'`, which says nothing
+ * of the build and may come through on the next call. Never throws. Self-contained, since Puppeteer ships it to the
+ * page as source.
  */
-export async function loadBundleInPage(loadable: string, timeoutMs: number): Promise<boolean> {
+export async function loadBundleInPage(loadable: string, timeoutMs: number): Promise<BundleLoad> {
+  const w = window as unknown as { require?: (m: string) => unknown };
+  if (typeof w.require !== 'function') return 'failed';
+  let loader: { requireBundle?: () => unknown } | undefined;
   try {
-    const loader = (window as unknown as { require: (m: string) => unknown }).require(loadable) as
-      { requireBundle?: () => unknown } | undefined;
-    if (typeof loader?.requireBundle !== 'function') return false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<false>(resolve => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
-    });
-    try {
-      return await Promise.race([Promise.resolve(loader.requireBundle()).then(() => true as const), late]);
-    } finally {
-      clearTimeout(timer);
-    }
+    loader = w.require(loadable) as typeof loader;
   } catch {
-    // No `require`, an unknown loadable or a failed load: the module stays undefined and the caller's own answer stands.
-    return false;
+    // Meta's `require` throws for a module the page has not defined only inside a guard: this page has no such loadable.
+    return 'absent';
+  }
+  if (typeof loader?.requireBundle !== 'function') return 'absent';
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<'failed'>(resolve => {
+    timer = setTimeout(() => resolve('failed'), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve(loader.requireBundle()).then(() => 'loaded' as const), late]);
+  } catch {
+    return 'failed';
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -814,18 +822,35 @@ export class WwebjsGroups {
   /**
    * One in-page run of an invite job, run again once when the page had none and then loaded the bundle that defines
    * them (see {@link loadBundleInPage}). A run that answers `'missing'` asked nothing of WhatsApp, so the second cannot
-   * apply anything twice. A bundle that does not load leaves the first answer in place, and a failure of either
-   * evaluate reaches the caller's own handling, as the first run's would. The page is taken once: asking for it again
-   * after a navigation would throw the not-ready 409 inside callers that read every failure of the run as a refusal. A
-   * navigation during the first run means the document is still booting, which the caller answers as the 409 itself, so
-   * nothing is loaded into it.
+   * apply anything twice. A build without that loadable leaves the first answer in place. A bundle whose load fails or
+   * stays pending says nothing of the build, so it answers `'unloaded'` for the caller to turn into
+   * {@link bundleNotLoaded}: a value and not a throw, since join's catch-all would read a throw from here as a refused
+   * invite. A failure of either evaluate reaches the caller's own handling, as the first run's would. The page is taken
+   * once: asking for it again after a navigation would throw the not-ready 409 inside callers that read every failure of
+   * the run as a refusal. A navigation during the first run means the document is still booting, which the caller
+   * answers as the 409 itself, so nothing is loaded into it.
    */
-  private async withInviteBundle<R>(run: (page: EvaluatePage) => Promise<R | 'missing'>): Promise<R | 'missing'> {
+  private async withInviteBundle<R>(
+    run: (page: EvaluatePage) => Promise<R | 'missing'>,
+  ): Promise<R | 'missing' | 'unloaded'> {
     const page = this.page();
     const since = navigationsSeen(this.host);
     const answer = await run(page);
     if (answer !== 'missing' || navigationsSeen(this.host) !== since) return answer;
-    return (await page.evaluate(loadBundleInPage, INVITE_BUNDLE, BUNDLE_LOAD_MS)) ? run(page) : answer;
+    const load = await page.evaluate(loadBundleInPage, INVITE_BUNDLE, BUNDLE_LOAD_MS);
+    if (load === 'failed') return 'unloaded';
+    return load === 'loaded' ? run(page) : answer;
+  }
+
+  /**
+   * The answer for an invite bundle that did not load. Nothing was asked of WhatsApp and the load may come through next
+   * time, so it is the retryable 503, safe for the revoke and the join too, or the retryable 409 when the page reloaded
+   * since `since` and the load met a document that is still booting.
+   */
+  private bundleNotLoaded(since: number): Error {
+    return navigationsSeen(this.host) !== since
+      ? new EnginePageReloadingError()
+      : new EngineTransportError('WhatsApp Web did not load the invite link bundle');
   }
 
   /**
@@ -895,6 +920,9 @@ export class WwebjsGroups {
     const answer = await withPageWrite(this.host, 'getGroupInviteCode', () =>
       this.withInviteBundle(page => page.evaluate(readInviteCodeInPage, groupId)),
     );
+    // The bundle that holds the job did not load, so the library's call would only fail on the same module: nothing was
+    // asked of WhatsApp, and the next call may load it.
+    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
     let inviteCode: string | undefined;
     if (answer === 'missing') {
       inviteCode = await withPageWrite(this.host, 'getGroupInviteCode', () => chat.getInviteCode()).catch(
@@ -941,6 +969,9 @@ export class WwebjsGroups {
       if (isMissingRequireError(error)) throw new EnginePageReloadingError();
       throw error;
     });
+    // The bundle that holds the job did not load: nothing was asked of WhatsApp, the current code stays valid, and the
+    // next call may load it.
+    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
     // A build with no job to reset a code: nothing was asked of WhatsApp, so this is no refusal and no failure. A
     // document a reload has just opened finds no job either, and that is the retryable 409.
     if (answer === 'missing') {
@@ -1055,7 +1086,7 @@ export class WwebjsGroups {
     // The job answers a refused invite (invalid/expired/revoked) by rejecting page-side, and otherwise resolves the joined
     // group's id (`res.gid._serialized || res.gid.$1`) - already the neutral `<id>@g.us` dialect. A gid-less result is
     // the same client-facing outcome as a thrown refusal: no such invite (400, not a 500).
-    let answer: Awaited<ReturnType<typeof joinInviteInPage>> | undefined;
+    let answer: Awaited<ReturnType<typeof joinInviteInPage>> | 'unloaded' | undefined;
     const since = navigationsSeen(this.host);
     try {
       answer = await this.withInviteBundle(page => page.evaluate(joinInviteInPage, inviteCode));
@@ -1079,6 +1110,9 @@ export class WwebjsGroups {
       }
       this.host.logger.warn(`Failed to accept group invite: ${String(error)}`);
     }
+    // The bundle that holds the job did not load: nothing was asked of WhatsApp, so the invite is not judged and the
+    // next call may load it. Settled here and not thrown in the try, whose catch-all reads a failure as a refused invite.
+    if (answer === 'unloaded') throw this.bundleNotLoaded(since);
     // A build with no job to join with: nothing was asked of WhatsApp, so this is no refused invite and no failure. A
     // document a reload has just opened finds no job either, and that is the retryable 409.
     if (answer === 'missing') {
