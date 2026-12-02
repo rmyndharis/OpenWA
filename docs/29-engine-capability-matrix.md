@@ -869,7 +869,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | `message_revoke_me`         | ❌ candidate |     | `loading_screen`       | ❌                                                                              |
 | `message_ciphertext`        | ✅           |     | `media_uploaded`       | ❌                                                                              |
 | `message_ciphertext_failed` | ❌           |     | `remote_session_saved` | ❌                                                                              |
-| `call`                      | ✅           |     | `unread_count`         | ❌ candidate                                                                    |
+| `call`                      | ✅           |     | `unread_count`         | ❌ candidate (bridge turned off: it cost a full chat read per message)          |
 | `qr`                        | ✅           |     | `vote_update`          | ✅                                                                              |
 | `ready`                     | ✅           |     | `authenticated`        | ✅                                                                              |
 | `auth_failure`              | ✅           |     | `code`                 | ❌ — the pairing code is the return value of `requestPairingCode`, not an event |

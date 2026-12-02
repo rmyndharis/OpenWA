@@ -21,6 +21,7 @@ import {
 import { extractWwebjsCall, plannedInboundDownload, wwebjsAckToDeliveryStatus } from './wwebjs-messaging';
 import { admitInboundSafely, inboundMediaTimeoutMs, withInboundDownloadTimeout } from './inbound-media-cap';
 import { type WwebjsEngineHost } from './wwebjs-host';
+import { inboundLatenessReporter } from './wwebjs-inbound-lateness';
 
 /** How many messages being processed have their changes kept at once, and how many changes one message keeps. */
 const MAX_MESSAGES_IN_PROCESSING = 5_000;
@@ -298,10 +299,14 @@ export function registerWwebjsMessageEvents(client: Client, host: WwebjsEngineHo
     if (decryptedLater.size > MAX_MESSAGES_IN_PROCESSING) decryptedLater.delete(decryptedLater.keys().next().value!);
   });
 
+  const lateness = inboundLatenessReporter(host.logger, host.config?.sessionId);
+  client.on('ready', lateness.ready);
+
   // Checked before anything is built for the message, so a notice or unlisted contentless entry is
   // admitted nowhere: no ticket, no room held in the chat's order and no page lookup.
   client.on('message', msg => {
     if (isNotice(msg, host.logger) || isUnlistedContentless(msg, host.logger)) return;
+    lateness.seen(msg.timestamp, decryptedLater.has(readWid(msg.id) ?? ''));
     let base: IncomingMessage;
     try {
       base = buildIncomingMessageBase(msg);
