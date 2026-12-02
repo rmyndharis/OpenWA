@@ -2,9 +2,16 @@
 # Everything else — anything in the application's own dependency tree, and every OS package —
 # still blocks promotion (see the image-scan job in .github/workflows/release.yml).
 
-# No ID is accepted at the moment. One goes here, above these notes, only with its reason and the
-# condition for removing it. The file stays even when empty because both scan workflows pass it to
-# the scan.
+# An ID goes here, above these notes, only with its reason and the condition for removing it. The file
+# stays even when empty because both scan workflows pass it to the scan.
+#
+# CVE-2026-140252 (node-tar 7.5.22, HIGH, fixed in 8.0.0): the copy bundled in the image's npm CLI
+# (/usr/local/lib/node_modules/npm). npm is not on the request path (the entrypoint runs `node dist/main`);
+# the image keeps it for `npm run migration:run:prod`, and nothing in the CLI's tree outside tar itself asks
+# for the synchronous extraction the advisory covers. No npm release bundles a fixed tar yet (12.2.3 asks for
+# ^7.5.22), and replacing the bundled package with tar 8.0.5 breaks npm 12.2.1: `npm pack` fails with
+# `source.once is not a function`. Remove it when an npm release bundles tar 8.0.0 or later.
+CVE-2026-140252
 
 # Chromium: no entry, and the two architectures are not scanned alike.
 #
