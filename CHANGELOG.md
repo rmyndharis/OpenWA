@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-02
+
 ### Added
 
 - Docs: a Grafana dashboard for the Prometheus metrics at `GET /api/metrics`, `docs/examples/grafana/openwa-overview.json`, with import and provisioning notes in its README ([#2189](https://github.com/rmyndharis/OpenWA/pull/2189)). Thanks @saraivaruas.
