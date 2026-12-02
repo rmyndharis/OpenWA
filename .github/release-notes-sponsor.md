@@ -1,0 +1,1 @@
+Sponsored by Wati, an official WhatsApp API option. Want to send WhatsApp stably, without unofficial-client risks? Use Wati's official WhatsApp API: a managed cloud API with no self-hosting required. [Start for free →](https://affiliates.wati.io/k2dy1omdu3we)

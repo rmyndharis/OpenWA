@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -51,5 +51,47 @@ describe('Release note extraction', () => {
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  describe('sponsor note', () => {
+    const append = steps.find(step => step.name === 'Append the sponsor note')!;
+    const notes = '### Fixed\n\n- Preserve message order.\n';
+
+    const run = (sponsor?: string): string => {
+      const directory = mkdtempSync(join(tmpdir(), 'openwa-release-sponsor-'));
+      try {
+        writeFileSync(join(directory, 'release-notes.md'), notes);
+        if (sponsor !== undefined) {
+          mkdirSync(join(directory, '.github'));
+          writeFileSync(join(directory, '.github', 'release-notes-sponsor.md'), sponsor);
+        }
+        const result = spawnSync('/bin/bash', ['-e', '-o', 'pipefail', '-c', append.run!], {
+          cwd: directory,
+          encoding: 'utf8',
+          timeout: 5000,
+          env: { PATH: process.env.PATH, RUNNER_TEMP: directory },
+        });
+        expect(result.status).toBe(0);
+        expect(result.stderr).toBe('');
+        return readFileSync(join(directory, 'release-notes.md'), 'utf8');
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    };
+
+    it('runs after the notes are extracted and before the release is created', () => {
+      expect(steps.indexOf(extract)).toBeLessThan(steps.indexOf(append));
+      expect(steps.indexOf(append)).toBeLessThan(steps.indexOf(publish));
+    });
+
+    it('closes the notes with the sponsor file under a rule', () => {
+      expect(run('Sponsored by Example. ${HOME} $(false) stays text.\n')).toBe(
+        `${notes}\n---\n\nSponsored by Example. \${HOME} $(false) stays text.\n`,
+      );
+    });
+
+    it('leaves the notes alone when there is no sponsor file', () => {
+      expect(run()).toBe(notes);
+    });
   });
 });
