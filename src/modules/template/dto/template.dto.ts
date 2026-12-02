@@ -4,9 +4,9 @@ import { MaxCodePoints } from '../../../common/validation/max-code-points';
 import { NoNulCharacter } from '../../../common/validation/no-nul-character';
 import { ToStrictString } from '../../../common/utils/strict-boolean';
 
-const NAME_MAX_LENGTH = 100;
-const BODY_MAX_LENGTH = 4096;
-const HEADER_FOOTER_MAX_LENGTH = 1024;
+export const NAME_MAX_LENGTH = 100;
+export const BODY_MAX_LENGTH = 4096;
+export const HEADER_FOOTER_MAX_LENGTH = 1024;
 
 export class CreateTemplateDto {
   @ApiProperty({
