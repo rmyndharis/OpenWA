@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-02
+
 ### Added
 
 - Docs: a Grafana dashboard for the Prometheus metrics at `GET /api/metrics`, `docs/examples/grafana/openwa-overview.json`, with import and provisioning notes in its README ([#2189](https://github.com/rmyndharis/OpenWA/pull/2189)). Thanks @saraivaruas.
 - Tests: `docs-grafana-dashboard.spec.ts` (in `test:docs`) checks every query of that dashboard against the series `MetricsService` emits, so a renamed metric no longer leaves a panel empty. Thanks @saraivaruas.
 - MCP: five tools manage message templates, `TemplateFindAll` and `TemplateFindOne` (read tier) and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` (write tier). They take the fields, length caps and role of the REST routes, and an explicit `null` header or footer on `TemplateUpdate` clears it, as on REST ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). The default read-only mount grows from 25 to 27 tools and the full mount from 53 to 58.
+
+### Changed
+
+- The amd64 image's Chrome for Testing 158.0.8127.88 to 158.0.8127.91, the current Stable; the arm64 image keeps the chromium package Debian ships.
 
 ### Fixed
 
@@ -22,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Image: CVE-2026-140252 (`tar` 7.5.22) in the npm CLI's own bundle is accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+- Image: the `tar` 7.5.22 advisories in the npm CLI's own bundle (CVE-2026-140252 and the 16 published with it) are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
 
 ### Dependencies
 

@@ -711,7 +711,8 @@ Then in `CHANGELOG.md`, insert the new heading directly under the retained, now-
 
 `## [<version>]` is not cosmetic: `npm run check:versions` fails without it, and the GitHub Release
 body is extracted from this heading to the next `## [`. An absent or misspelled heading silently
-degrades the release notes to a bare `Release v<version>`.
+degrades the release notes to a bare `Release v<version>`. While `.github/release-notes-sponsor.md`
+exists, the release job appends it under a rule, so a sponsorship's note closes every release body.
 
 ### Verify, commit, tag
 

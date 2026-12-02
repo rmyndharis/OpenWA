@@ -457,6 +457,15 @@ jobs:
           fi
           printf '%s\n' "$NOTES" > "$RUNNER_TEMP/release-notes.md"
 
+      # While a sponsorship runs, its note closes every release body under a rule. Delete the file when
+      # it ends; without it the body is the CHANGELOG section alone.
+      - name: Append the sponsor note
+        run: |
+          if [ -f .github/release-notes-sponsor.md ]; then
+            printf '\n---\n\n' >> "$RUNNER_TEMP/release-notes.md"
+            cat .github/release-notes-sponsor.md >> "$RUNNER_TEMP/release-notes.md"
+          fi
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3
         with:
