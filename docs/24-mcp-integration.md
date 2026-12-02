@@ -175,9 +175,8 @@ WhatsApp users, and the reads return text they wrote (see the
 > a transient failure and retry something that cannot succeed on that engine. Labels are a WhatsApp
 > Business feature throughout.
 
-> **Three more tools answer `501` on one engine**, and their descriptions say so. `MessageHistory`
+> **Two more tools answer `501` on one engine**, and their descriptions say so. `MessageHistory`
 > and `MessageGetReactions` need whatsapp-web.js; on Baileys use `MessageList` for stored messages.
-> `GroupCreate` needs Baileys; whatsapp-web.js cannot create a group.
 
 `MessageList` takes the filters of `GET /sessions/{sessionId}/messages`: `chatId`, `from`, `direction`, `type`,
 `since` and `until` (message time in epoch milliseconds), `orderBy`, an exact `messageId`, and `after`, the id of

@@ -745,7 +745,7 @@ curl -X GET "$BASE/api/sessions/$SESSION_ID/groups/120363021234567890@g.us/invit
 
 #### POST /api/sessions/:sessionId/groups
 
-Create a new group with an initial set of participants (OPERATOR). Baileys only: whatsapp-web.js answers `501`.
+Create a new group with an initial set of participants (OPERATOR). On whatsapp-web.js a participant whose privacy settings refuse the add is left out and not invited, as on Baileys.
 
 ```bash
 curl -X POST "$BASE/api/sessions/$SESSION_ID/groups" \
