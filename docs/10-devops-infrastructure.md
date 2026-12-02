@@ -1089,60 +1089,7 @@ seen, so keep new renderers on that composition.
 
 ### Grafana Dashboard Definition
 
-```json
-// monitoring/grafana/dashboards/openwa.json — panels use the openwa_* metrics OpenWA exports
-{
-  "title": "OpenWA Dashboard",
-  "uid": "openwa-main",
-  "panels": [
-    {
-      "title": "Active Sessions",
-      "type": "stat",
-      "gridPos": { "x": 0, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_sessions_active" }]
-    },
-    {
-      "title": "Stored Outgoing Messages",
-      "type": "stat",
-      "gridPos": { "x": 6, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_messages_total{direction=\"outgoing\"}" }]
-    },
-    {
-      "title": "Failed Messages",
-      "type": "stat",
-      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 4 },
-      "targets": [{ "expr": "openwa_messages_failed_total" }]
-    },
-    {
-      "title": "Sessions by Status",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_sessions", "legendFormat": "{{status}}" }]
-    },
-    {
-      "title": "Stored Messages by Direction",
-      "type": "timeseries",
-      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_messages_total", "legendFormat": "{{direction}}" }]
-    },
-    {
-      "title": "Process Memory",
-      "type": "timeseries",
-      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 8 },
-      "targets": [
-        { "expr": "openwa_process_resident_memory_bytes / 1024 / 1024", "legendFormat": "RSS (MB)" },
-        { "expr": "openwa_process_heap_used_bytes / 1024 / 1024", "legendFormat": "Heap used (MB)" }
-      ]
-    },
-    {
-      "title": "Uptime",
-      "type": "stat",
-      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 8 },
-      "targets": [{ "expr": "openwa_process_uptime_seconds" }]
-    }
-  ]
-}
-```
+The dashboard is [`examples/grafana/openwa-overview.json`](./examples/grafana/openwa-overview.json). Its [README](./examples/grafana/README.md) covers the import and the dashboards provider the Compose stack above does not define.
 
 ### Structured Logging
 
