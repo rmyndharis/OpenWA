@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Media: a `url` that answers with a redirect, as Chatwoot attachment links do, is followed instead of refused, up to five hops, each checked like the first URL; a hop to a blocked address still answers `400` `Destination address is not allowed` ([#2187](https://github.com/rmyndharis/OpenWA/issues/2187)). Thanks @BabyLoves for the report and the fix.
 - Media: a redirect chain of more than five hops, an `https` to `http` hop (unless `PLUGIN_DOWNLOAD_ALLOW_INSECURE_REDIRECTS=true`) or a redirect to a URL with credentials answers `400` with a fixed text.
 
+### Security
+
+- Image: CVE-2026-140252 (`tar` 7.5.22) in the npm CLI's own bundle is accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+
 ### Dependencies
 
 - Override `ws` to `^8.23.0` in the dashboard (8.23.1 installed), closing GHSA-37g9-w4hg-h9qr there; `engine.io-client` 6.6.8 still pins `ws` to 8.21.x.
