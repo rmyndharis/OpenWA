@@ -4,7 +4,6 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Check, Loader2, Phone, Search, Users, X } from 'lucide-react';
 import { contactApi, sessionApi, type Chat, type Contact } from '../../services/api';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
-import { useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import ChatAvatar from './ChatAvatar';
 import { normalizePhoneDigits, normalizePhoneText, phoneQueryDigits } from '../../utils/phone';
@@ -70,13 +69,11 @@ const draftChat = (id: string, name: string, kind: Chat['kind'], timestamp = 0):
 
 /**
  * Sidebar sub-view for starting a 1:1 chat or creating a group. The page mounts it only for a key that
- * can write; group creation is offered on Baileys only, since whatsapp-web.js answers it with 501.
+ * can write.
  */
 function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewChatPanelProps) {
   const { t } = useTranslation();
   const { error: showErrorToast, success: showSuccessToast } = useToast();
-  const { engineType } = useRole();
-  const groupsSupported = engineType === 'baileys';
 
   const [mode, setMode] = useState<Mode>('chat');
   const [query, setQuery] = useState('');
@@ -311,7 +308,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
       {showNumberHint && <p className="new-chat-hint">{t('chats.newChat.numberHint')}</p>}
 
       <div className="chats-list new-chat-list">
-        {!isGroupMode && groupsSupported && !normalizedQuery && (
+        {!isGroupMode && !normalizedQuery && (
           <button
             type="button"
             className="chat-item-card action-row"
