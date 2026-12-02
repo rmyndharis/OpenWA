@@ -16,7 +16,7 @@
 | **Tool registry (`ToolDescriptor`)**                                      | ✅ Implemented | `src/core/agent-tools/tool-descriptor.ts`            |
 | **Tool invoker (auth → chat gate → validate → chat arguments → service)** | ✅ Implemented | `src/core/agent-tools/tool-invoker.ts`               |
 | **Registry service**                                                      | ✅ Implemented | `src/core/agent-tools/tool-registry.service.ts`      |
-| **Curated tool tables (53 tools)**                                        | ✅ Implemented | `src/core/agent-tools/tools/*.tools.ts`              |
+| **Curated tool tables (58 tools)**                                        | ✅ Implemented | `src/core/agent-tools/tools/*.tools.ts`              |
 | **MCP transport adapter**                                                 | ✅ Implemented | `src/modules/mcp/mcp.server.ts`                      |
 | **Opt-in module gate**                                                    | ✅ Implemented | `src/modules/mcp/mcp.module.ts`, `src/app.module.ts` |
 | **Per-key rate limiter**                                                  | ✅ Implemented | `src/modules/mcp/mcp-rate-limit.ts`                  |
@@ -30,7 +30,7 @@
 | **Env-tunable rate limits**       | ✅ Implemented | `MCP_RATE_LIMIT_MAX` / `MCP_RATE_LIMIT_WINDOW_MS`                              |
 | **Result size cap**               | ✅ Implemented | `MCP_MAX_RESULT_BYTES` (default `100000`; `0` opts out): text only, cut at cap |
 | **Untrusted content framing**     | ✅ Implemented | Randomized per-response nonce boundary on user-authored WhatsApp text tools    |
-| **Additional tool domains**       | 🔜 Planned     | template management / channels / catalog / status (labels/automation now ship) |
+| **Additional tool domains**       | 🔜 Planned     | channels / catalog / status (labels, automation and templates now ship)        |
 
 ---
 
@@ -89,7 +89,7 @@ flowchart TB
 flowchart LR
     Client[MCP client] -->|POST /mcp| Adapter
     subgraph Core["src/core/agent-tools (SDK-free)"]
-        Registry[ToolRegistryService<br/>53 ToolDescriptors]
+        Registry[ToolRegistryService<br/>58 ToolDescriptors]
         Invoker[invokeTool<br/>auth → chat gate → validate → chat arguments → handler]
     end
     subgraph Adapter["src/modules/mcp (SDK, opt-in)"]
@@ -147,7 +147,7 @@ The surface is an **allowlist by construction** — a capability is exposed only
 `ToolDescriptor` is written for it. There is no automatic route reflection. Each tool
 declares a `tier` (`read` | `write`) and a `requiredRole` when the call warrants one: every
 write carries its privilege level, and a read carries the role its REST twin requires. The reads at OPERATOR are `MessageSearch`, `WebhooksList`, `WebhookFindBySession` and `WebhookFindOne`,
-`AutomationRuleFindAll` and `AutomationRuleFindOne`, and `ContactCheckNumber` (each call queries WhatsApp
+`AutomationRuleFindAll` and `AutomationRuleFindOne`, `TemplateFindAll` and `TemplateFindOne`, and `ContactCheckNumber` (each call queries WhatsApp
 about a third party). `GroupGetInviteCode` sits in the **write tier** at OPERATOR (excluded from default
 `MCP_READONLY=true` mounts): the invite code is a transferable join capability, not plain read data.
 
@@ -160,6 +160,7 @@ about a third party). `GroupGetInviteCode` sits in the **write tier** at OPERATO
 | **Webhook**    | list, get (OPERATOR)                                               | —                                                                                             |
 | **Label**      | list, get, chats for a label, labels on a chat                     | upsert, delete, add to chat, remove from chat                                                 |
 | **Automation** | rules list, get (OPERATOR)                                         | —                                                                                             |
+| **Template**   | list, get (OPERATOR)                                               | create, update, delete                                                                        |
 
 Each tool is advertised with a `title` and the MCP annotations `readOnlyHint`, `destructiveHint` and
 `idempotentHint`. The `title` is the human name a client shows, the tool name split into words
@@ -174,6 +175,11 @@ WhatsApp users, and the reads return text they wrote (see the
 > works on both. An agent told this can pick the right call; one that is not will read the `501` as
 > a transient failure and retry something that cannot succeed on that engine. Labels are a WhatsApp
 > Business feature throughout.
+
+> **Templates are stored by OpenWA**, so their five tools behave the same on both engines and work whether or
+> not the session is connected. They carry no chat scope: a template belongs to a session, so a key restricted to
+> selected chats is refused. On `TemplateUpdate`, an explicit `null` header or footer clears it, as on the REST route;
+> a `null` name or body is refused.
 
 > **Two more tools answer `501` on one engine**, and their descriptions say so. `MessageHistory`
 > and `MessageGetReactions` need whatsapp-web.js; on Baileys use `MessageList` for stored messages.
@@ -338,8 +344,8 @@ defense-in-depth and does not replace least-privilege configuration:
 
 - In the default read-only mode, injected text can at most steer what the agent reads and
   reports back.
-- With `MCP_READONLY=false`, the same text can steer the agent into sends, replies, forwards
-  or group changes on the key's behalf.
+- With `MCP_READONLY=false`, the same text can steer the agent into sends, replies, forwards,
+  group changes or edits and deletions of message templates on the key's behalf.
 
 Keep the blast radius small:
 
@@ -409,7 +415,7 @@ Guidelines:
   can leak fields the REST API deliberately strips.
 - Mark writes (and capability-granting tools such as `GroupGetInviteCode`) with `tier: 'write'`
   and the appropriate `requiredRole`. Give a read the same `requiredRole` as the REST route it
-  mirrors: the webhook and automation-rule reads and `ContactCheckNumber` sit at OPERATOR because
+  mirrors: the webhook, automation-rule and template reads and `ContactCheckNumber` sit at OPERATOR because
   their REST routes do.
 - Leave `title` unset unless the name split into words reads badly.
 - Use `sessionScoped: true` and `sessionIdSchema` (exported by `src/core/agent-tools/tool-descriptor.ts`)
@@ -424,8 +430,8 @@ Guidelines:
   intended for self-hosted/internal use).
 - **Agent-action audit provenance** — record that an audited action was agent-initiated
   and by which key.
-- **Expansion-pack tool domains** — template management (create, list, update, delete),
-  channels, catalog, and status are not in the default surface yet. Sending from a template
+- **Expansion-pack tool domains** — channels, catalog, and status are not in the default
+  surface yet. Template management (list, get, create, update, delete), sending from a template
   (`MessageSendTemplate`), labels, and automation-rule reads already are.
 - **Multi-node.** A tool call runs on the node that received it. REST session routes are forwarded
   to the node that owns the session; tool calls are not. See
