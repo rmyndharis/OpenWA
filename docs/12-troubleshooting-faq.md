@@ -1014,11 +1014,13 @@ One cause of a page holding messages is the browser's storage. Chrome for Testin
 new profile in SQLite, where one write transaction blocks every other write of the same database, so one
 long write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser
 profile on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
-to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself. A session linked before
-that keeps its SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB
-uses `https_web.whatsapp.com_0.indexeddb.leveldb/`) until it is logged out and linked again, which starts
-a new profile. Do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser
-then deletes the existing store on start, which logs the session out.
+to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself or the profile already
+holds a SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB uses
+`https_web.whatsapp.com_0.indexeddb.leveldb/`). Such a profile, a session linked before this, keeps its
+store until it is logged out and linked again, which starts a new profile. It gets no flag because Chrome
+for Testing 156 deletes an existing SQLite store when given that stage, which logs the session out. For the
+same reason, do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser then
+deletes the existing store on start.
 
 ### Issue: Media Upload Fails
 
