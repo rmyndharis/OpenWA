@@ -14,6 +14,14 @@ import { registerWwebjsMessageEvents } from './wwebjs-message-events';
  */
 describe('whatsapp-web.js inbound lateness', () => {
   const READY_AT = 1_800_000_000_000;
+
+  // The summary of a burst is written by a timer. The clock the reporter reads is the one each test sets.
+  beforeEach(() => {
+    jest.useFakeTimers({ doNotFake: ['Date'] });
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
   const setup = () => {
     let clock = READY_AT;
     const warn = jest.fn();
@@ -49,7 +57,7 @@ describe('whatsapp-web.js inbound lateness', () => {
     });
   });
 
-  it('reports the rest of a burst once, when the window has run its time', () => {
+  it('reports the rest of a burst once, when its minute ends', () => {
     const { warn, reporter, at, sent } = setup();
     at(20 * 60_000);
     reporter.seen(sent(20 * 60_000 - 700_000), false);
@@ -57,11 +65,11 @@ describe('whatsapp-web.js inbound lateness', () => {
       at(20 * 60_000 + i * 10);
       reporter.seen(sent(20 * 60_000 - 700_000 + i * 1_000), false);
     }
+    jest.advanceTimersByTime(INBOUND_LATE_REPORT_EVERY_MS - 1);
     expect(warn).toHaveBeenCalledTimes(1);
 
-    // The next message of any kind after the window closes it: here one that is on time.
-    at(20 * 60_000 + INBOUND_LATE_REPORT_EVERY_MS);
-    reporter.seen(sent(20 * 60_000 + INBOUND_LATE_REPORT_EVERY_MS - 500), false);
+    // No further message is needed: a burst followed by silence still gets its count.
+    jest.advanceTimersByTime(1);
 
     expect(warn).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenLastCalledWith(expect.any(String), {
@@ -85,9 +93,21 @@ describe('whatsapp-web.js inbound lateness', () => {
     const { warn, reporter, at, sent } = setup();
     at(10 * 60_000);
     reporter.seen(sent(10 * 60_000 - 120_000), false);
-    at(15 * 60_000);
-    reporter.seen(sent(15 * 60_000 - 1_000), false);
+    jest.advanceTimersByTime(5 * INBOUND_LATE_REPORT_EVERY_MS);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not keep the process alive for a summary', () => {
+    const { reporter, at, sent } = setup();
+    const unref = jest.fn();
+    const setTimeoutSpy = jest.spyOn(global, 'setTimeout').mockReturnValue({ unref } as unknown as NodeJS.Timeout);
+    try {
+      at(10 * 60_000);
+      reporter.seen(sent(10 * 60_000 - 120_000), false);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+    expect(unref).toHaveBeenCalledTimes(1);
   });
 
   it('does not count the backlog a start or a reload delivers', () => {
