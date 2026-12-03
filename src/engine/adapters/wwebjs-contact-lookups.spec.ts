@@ -91,7 +91,7 @@ describe('WwebjsContacts lookups that outrun the protocol budget', () => {
 
 // WhatsApp Web throws on such digits before it asks anything, and the route answered a bare 500.
 describe('WwebjsContacts lookups of digits that can be no phone number', () => {
-  it.each(['08123456789', '08123456789@c.us', '1234', '1'.repeat(21)])(
+  it.each(['08123456789', '08123456789@c.us', '1234', '1'.repeat(21), '1012345678', '1012345678@c.us'])(
     'answers %s as not registered without asking the page',
     async typed => {
       const getNumberId = jest.fn().mockRejectedValue(new Error('t'));

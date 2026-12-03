@@ -115,7 +115,8 @@ const PARTICIPANTS_503 =
 // is rejected here rather than handed to the engine, where it produced an unnamed page-side failure.
 const PARTICIPANT_ID_400 =
   'A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or ' +
-  '`<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected.';
+  '`<lid>@lid`; a group id, free text, or a number starting with 0 or 10 or holding more than 20 digits is ' +
+  'rejected.';
 
 // Only the two routes that add people to a group are paced; remove, promote and demote are not.
 const PACED_PARTICIPANT_400 =
