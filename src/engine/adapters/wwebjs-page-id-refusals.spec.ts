@@ -123,6 +123,8 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
       'demoteParticipants participant': (a, id) => a.demoteParticipants(GROUP, [id]),
       'approveGroupMembershipRequests participant': (a, id) => a.approveGroupMembershipRequests(GROUP, [id]),
       'rejectGroupMembershipRequests participant': (a, id) => a.rejectGroupMembershipRequests(GROUP, [id]),
+      'demoteChannelAdmin user': (a, id) => a.demoteChannelAdmin(CHANNEL, id),
+      'transferChannelOwnership new owner': (a, id) => a.transferChannelOwnership(CHANNEL, id),
     }),
     ...rows(GROUPS, {
       getGroupInfo: (a, id) => a.getGroupInfo(id),
@@ -150,6 +152,8 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
       getChannelMessages: (a, id) => a.getChannelMessages(id),
       deleteChannel: (a, id) => a.deleteChannel(id),
       muteChannel: (a, id) => a.muteChannel(id, true),
+      demoteChannelAdmin: (a, id) => a.demoteChannelAdmin(id, PHONE),
+      transferChannelOwnership: (a, id) => a.transferChannelOwnership(id, PHONE),
     }),
   ];
 

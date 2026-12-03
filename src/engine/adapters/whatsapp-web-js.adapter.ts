@@ -544,12 +544,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.channels.muteChannel(pageId(channelId), mute);
   }
 
-  demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
-    return this.channels.demoteChannelAdmin(channelId, userId);
+  async demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
+    return this.channels.demoteChannelAdmin(pageId(channelId), pageId(userId));
   }
 
-  transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
-    return this.channels.transferChannelOwnership(channelId, newOwnerId);
+  async transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
+    return this.channels.transferChannelOwnership(pageId(channelId), pageId(newOwnerId));
   }
 
   getChatsByLabel(labelId: string): Promise<ChatSummary[]> {

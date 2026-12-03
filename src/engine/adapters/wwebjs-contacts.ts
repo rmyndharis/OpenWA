@@ -336,7 +336,7 @@ export class WwebjsContacts {
     // evaluation error, rate limit) for "this contact has no phone" and clobber a valid stored
     // mapping with it. The HTTP route that promises null-on-failure swallows at its boundary
     // (contact.service.resolveContactPhone).
-    const [result] = await this.client().getContactLidAndPhone([contactId]);
+    const [result] = await this.client().getContactLidAndPhone([`${parsed.userPart}@lid`]);
     const pn = result?.pn;
     return pn ? pn.replace(/@c\.us$/i, '').replace(/\D/g, '') || null : null;
   }

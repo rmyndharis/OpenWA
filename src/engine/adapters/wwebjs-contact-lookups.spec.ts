@@ -50,6 +50,17 @@ describe('WwebjsContacts.resolveContactPhone', () => {
     expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
   });
 
+  // WhatsApp Web builds a wid from an id in lower case only, and threw on the id as written.
+  it.each(['159442138038327@LID', ' 159442138038327@lid ', '159442138038327:5@lid'])(
+    'asks the page about %j as the privacy id it builds a wid from',
+    async id => {
+      const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid', pn: '628111@c.us' }]);
+
+      await expect(setup({ getContactLidAndPhone }).resolveContactPhone(id)).resolves.toBe('628111');
+      expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
+    },
+  );
+
   it('answers null for a privacy id the page holds no phone for', async () => {
     const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid' }]);
 
