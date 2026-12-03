@@ -57,7 +57,7 @@ import {
   markOutcomeUnknown,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
-import { canBePhoneNumber, isIndividualWid, parseWaId, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
 import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline } from './baileys-query-deadline';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -700,9 +700,11 @@ export class BaileysMessaging {
     this.host.ensureReady();
     // An id of another kind names no phone, and Baileys would ask WhatsApp about its digits as a phone number.
     if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
+    // Baileys asks about everything before the `@`, which keeps the `.0` agent suffix as part of the number.
+    const asked = number.includes('@') ? `${phoneDigits(number)}@s.whatsapp.net` : number;
     const results = await guardLookup(
       withQueryDeadline(
-        this.sock().onWhatsApp(number),
+        this.sock().onWhatsApp(asked),
         this.queryBudgetMs,
         'WhatsApp did not answer the number-check query in time',
       ),
@@ -1303,7 +1305,7 @@ export class BaileysMessaging {
     const pn = this.host.toEngineJid(chatId);
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.
-    if (!canBePhoneNumber(user.replace(/\D/g, ''))) return pn;
+    if (!canBePhoneNumber(phoneDigits(chatId))) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),

@@ -9,6 +9,7 @@ import {
   messageIdByAuthor,
   messageIdInChat,
   parseWaId,
+  phoneDigits,
   rememberChatOfPage,
   toNeutralJid,
   toParticipantWid,
@@ -361,6 +362,23 @@ describe('wa-id', () => {
       `10${'1'.repeat(18)}`,
     ])('refuses %j', digits => {
       expect(canBePhoneNumber(digits)).toBe(false);
+    });
+  });
+
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the digits of the whole user part named another number.
+  describe('phoneDigits', () => {
+    it.each([
+      ['628123456789@c.us', '628123456789'],
+      ['628123456789.0@c.us', '628123456789'],
+      ['628123456789.0:12@s.whatsapp.net', '628123456789'],
+      ['628123456789:12@c.us', '628123456789'],
+      ['+62 812-3456-789@c.us', '628123456789'],
+      ['628123456789.01@c.us', '62812345678901'],
+      ['+62 812-3456-789', '628123456789'],
+      ['628123456789.0', '6281234567890'],
+      ['@c.us', ''],
+    ])('reads %j as %j', (value, digits) => {
+      expect(phoneDigits(value)).toBe(digits);
     });
   });
 

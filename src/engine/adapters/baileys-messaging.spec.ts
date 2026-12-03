@@ -130,6 +130,15 @@ describe('BaileysMessaging number check of an id that names no phone', () => {
       expect(sock.onWhatsApp).toHaveBeenCalledTimes(1);
     },
   );
+
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, while Baileys put `+<n>.0` in its contact query.
+  it('asks WhatsApp about the number of a phone id with the .0 agent suffix', async () => {
+    const sock = makeFakeSock();
+
+    await new BaileysMessaging(makeHost(() => sock)).checkNumberExists('6281234567890.0@c.us');
+
+    expect(sock.onWhatsApp.mock.calls).toEqual([['6281234567890@s.whatsapp.net']]);
+  });
 });
 
 describe('BaileysMessaging onWhatsApp send cache', () => {

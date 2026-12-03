@@ -25,6 +25,7 @@ import {
   canBePhoneNumber,
   chatKind,
   parseWaId,
+  phoneDigits,
   rememberChatOfPage,
   toNeutralJid,
   toParticipantWid,
@@ -631,7 +632,7 @@ export class WwebjsMessaging {
     const failed = (): void => {
       if (this.resolvedSendIds.get(chatId) === wid) this.unreportedLids.add(chatId);
     };
-    const phone = userPart(chatId);
+    const phone = phoneDigits(chatId);
     void Promise.resolve(store.findPhoneForLid?.(wid))
       .then(reported =>
         reported && reported !== phone ? true : store.remember(userPart(wid), phone, this.host.config.sessionId),
@@ -693,7 +694,7 @@ export class WwebjsMessaging {
   ): Promise<T> {
     if (quotedMessageId) ensureSendable(chatId, 'reply');
     // WhatsApp Web builds no id from such digits and throws inside the page, so nothing is sent.
-    if (parseWaId(chatId).kind === 'user' && !canBePhoneNumber(userPart(chatId).replace(/\D/g, ''))) {
+    if (parseWaId(chatId).kind === 'user' && !canBePhoneNumber(phoneDigits(chatId))) {
       throw markNothingSent(
         new RecipientUnreachableError(
           chatId,

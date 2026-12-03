@@ -57,7 +57,7 @@ describe('BaileysContacts.getContactLid', () => {
     expect(query.users.map(user => user.id)).toEqual([`${PHONE}@s.whatsapp.net`]);
   });
 
-  it.each(['+60 123-456-789', `${PHONE}@c.us`, `${PHONE}@s.whatsapp.net`, `  ${PHONE}  `])(
+  it.each(['+60 123-456-789', `${PHONE}@c.us`, `${PHONE}@s.whatsapp.net`, `  ${PHONE}  `, `${PHONE}.0@c.us`])(
     'asks about the phone number whatever spelling %j was typed in',
     async typed => {
       const execute = jest.fn().mockResolvedValue({ list: [{ id: `${PHONE}@s.whatsapp.net`, lid: LID }] });

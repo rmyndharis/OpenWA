@@ -1,5 +1,5 @@
 import { MessageDirection, type MessageEngineRef } from '../message/entities/message.entity';
-import { parseWaId } from '../../engine/identity/wa-id';
+import { parseWaId, phoneDigits } from '../../engine/identity/wa-id';
 import { type ContactDirectory, resolveJidCandidates } from '../../engine/identity/jid-candidates';
 
 /** What a stored row says about whose message it is and where it lives. */
@@ -86,7 +86,7 @@ export async function storedSpellings(jid: string, directory?: ContactDirectory)
   for (const id of [...ids]) {
     const parsed = parseWaId(id);
     if (parsed.kind !== 'user') continue;
-    for (const spelling of phoneSpellings(parsed.userPart)) {
+    for (const spelling of phoneSpellings(phoneDigits(id))) {
       for (const other of await resolveJidCandidates(`${spelling}@c.us`, lid ? undefined : directory)) ids.add(other);
     }
   }
@@ -105,7 +105,7 @@ export async function storedSpellings(jid: string, directory?: ContactDirectory)
  */
 function entityOf(jid: string): { kind: string; id: string } | null {
   const parsed = parseWaId(jid);
-  if (parsed.kind === 'user') return { kind: 'user', id: phoneKey(parsed.userPart) };
+  if (parsed.kind === 'user') return { kind: 'user', id: phoneKey(phoneDigits(jid)) };
   if (parsed.kind !== 'unknown') return { kind: parsed.kind, id: parsed.userPart };
   return !jid.includes('@') && /^\+?\d[\d -]*$/.test(jid.trim()) ? { kind: 'user', id: phoneKey(jid) } : null;
 }

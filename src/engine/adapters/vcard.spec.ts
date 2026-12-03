@@ -19,6 +19,11 @@ describe('buildVCard', () => {
     expect(vcard).toContain('waid=12345678900:');
   });
 
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, and a device suffix names one of its devices.
+  it.each(['628123456789.0@c.us', '628123456789:12@s.whatsapp.net'])('takes the waid of %s from its number', number => {
+    expect(buildVCard({ name: 'Dan', number })).toContain('waid=628123456789:');
+  });
+
   it('produces a VERSION:3.0 vCard with FN and TEL', () => {
     const vcard = buildVCard({ name: 'Carol', number: '628123' });
     expect(vcard.split('\n')).toEqual([

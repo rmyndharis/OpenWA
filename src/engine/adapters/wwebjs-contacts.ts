@@ -4,7 +4,7 @@ import { Contact } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { canBePhoneNumber, parseWaId, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPage, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
@@ -287,7 +287,7 @@ export class WwebjsContacts {
     if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
     // Digits WhatsApp Web makes no id from name no account, and asking would die in the page as a bare 500. The page
     // builds its id from digits only, so a number is handed on as its digits.
-    const digits = userPart(number).replace(/\D/g, '');
+    const digits = phoneDigits(number);
     if (!canBePhoneNumber(digits)) return null;
     const numberId = await this.askPage('getNumberId', () => this.client().getNumberId(digits));
     // Read both property names: a WA Web build that renamed `_serialized` would otherwise make
@@ -305,7 +305,7 @@ export class WwebjsContacts {
     // it re-resolves to the lid. That read runs a second existence query when the page holds no phone for the
     // lid, so its failure answers the typed number too: the lookup above already settled that the number
     // exists. A session or page that died meanwhile still answers 409 or 503, as every read does.
-    const typed = `${userPart(number).replace(/\D/g, '')}@c.us`;
+    const typed = `${phoneDigits(number)}@c.us`;
     try {
       const phone = await withPage(this.host, 'getNumberId', () => this.resolveContactPhone(wid));
       return phone ? `${phone}@c.us` : typed;
@@ -329,7 +329,7 @@ export class WwebjsContacts {
     // holds no LID): the check `GET contacts/check/{number}` reserves for OPERATOR keys, run for any key through
     // this route. Any other kind names no phone at all.
     const parsed = parseWaId(contactId);
-    if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
+    if (parsed.kind === 'user') return phoneDigits(contactId) || null;
     if (parsed.kind !== 'lid') return null;
     // Queried one id at a time: the batch form is prone to "Evaluation failed" and rate-limiting
     // (whatsapp-web.js #3857/#3969). `pn` is the phone JID (`<digits>@c.us`) when the account knows
@@ -349,7 +349,7 @@ export class WwebjsContacts {
    */
   async getContactLid(number: string): Promise<string | null> {
     this.host.ensureReady();
-    const phone = userPart(number).replace(/\D/g, '');
+    const phone = phoneDigits(number);
     if (!canBePhoneNumber(phone)) return null;
     const [result] = await this.askPage('getContactLid', () => this.client().getContactLidAndPhone([`${phone}@c.us`]));
     const lid = result?.lid;

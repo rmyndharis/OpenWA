@@ -105,6 +105,14 @@ export function canBePhoneNumber(digits: string): boolean {
 }
 
 /**
+ * The digits of the number `value` names. Of an id, those of its user part without the `.0` agent suffix WhatsApp Web
+ * reads as the account itself (`<n>.0@c.us` is `<n>`, not `<n>0`); of a number written without a server, every digit.
+ */
+export function phoneDigits(value: string): string {
+  return (value.includes('@') ? userPart(value).replace(/\.0$/, '') : value).replace(/\D/g, '');
+}
+
+/**
  * The pattern WhatsApp Web's wid validator holds the part of an id before its last `@` to, by host, as its build
  * 2.3000.1057109637 ships them. It knows no other host, takes no host in upper case and no surrounding space, and
  * refuses an id by throwing inside the page.

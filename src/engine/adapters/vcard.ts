@@ -1,4 +1,5 @@
 import { ContactCard } from '../interfaces/whatsapp-engine.interface';
+import { phoneDigits } from '../identity/wa-id';
 
 /** A value with each run of CR and LF read as one space: the way a contact card shows a name with a line break. */
 export const stripLineBreaks = (s: string): string => s.replace(/[\r\n]+/g, ' ');
@@ -18,7 +19,7 @@ export function buildVCard(contact: ContactCard): string {
   const esc = (s: string): string => s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,');
   const name = stripLineBreaks(contact.name);
   const number = stripLineBreaks(contact.number);
-  const waid = number.replace(/\D/g, '');
+  const waid = phoneDigits(number);
   return [
     'BEGIN:VCARD',
     'VERSION:3.0',
