@@ -114,8 +114,11 @@ only a key that already carries those limits (it blocks everything the admin blo
 fall within the admin's list, it expires no later), and an update must leave the key within them. Any
 other request is refused with `403`, as is a change to its own blocklist and a wider IP list or later
 expiry for itself; it may revoke or delete itself. It therefore cannot mint, widen or remove
-credentials beyond its own confinement. An ADMIN that blocks no capability is not fenced this way:
-its IP list and expiry govern where and until when the key works, not which keys it manages. The
+credentials beyond its own confinement. Narrowing its own IP list or bringing its own expiry forward
+is allowed, and it costs the admin the keys it created before: they keep the wider list or the later
+expiry, so they no longer carry its limits and it can no longer change or remove them. An ADMIN that
+blocks no capability can, as it is not fenced this way: its IP list and expiry govern where and until
+when the key works, not which keys it manages. The
 session-scope fence also covers other routes that act on the whole deployment:
 every `/api/infra` route, the plugin routes (except the per-session config override), `GET /api/settings`,
 `GET /api/stats/overview` and `/messages`, `POST /api/sessions` and the proxy setter. `SECURITY.md` lists them.
