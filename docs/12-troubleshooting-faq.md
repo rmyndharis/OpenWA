@@ -996,7 +996,12 @@ ready, the backlog of every start and reload, are not counted, nor is one that a
 delivered once decrypted. The lag compares WhatsApp's timestamp with the host clock, so a host clock more
 than a minute fast reports every message.
 
-One cause of late messages is the browser's storage. Chrome for Testing keeps the IndexedDB of a new
+WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`):
+`OPENING` while it reconnects, `CONNECTED` once it is back. It can change while the session status stays
+`ready`. Late messages next to such lines mean the connection dropped and came back; late messages with no
+state line in the gap mean the page held them while connected.
+
+One cause of the second case is the browser's storage. Chrome for Testing keeps the IndexedDB of a new
 profile in SQLite, where one write transaction blocks every other write of the same database, so one long
 write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser profile
 on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`

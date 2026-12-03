@@ -942,6 +942,16 @@ export class WwebjsLifecycle {
       this.markReadyFromClientInfo();
     });
 
+    // WhatsApp Web's own connection state. It can leave CONNECTED and come back with the session status unmoved, and
+    // nothing else records it: next to a late message, these lines tell a dropped connection from a held page (#2174).
+    this.client.on('change_state', state => {
+      this.host.logger.log(`WhatsApp Web connection state: ${state}`, {
+        sessionId: this.host.config.sessionId,
+        action: 'wa_state_changed',
+        state,
+      });
+    });
+
     // Message/group/call domain events: registered through the adapter's attachDomainEvents seam,
     // which wires ./wwebjs-message-events, ./wwebjs-group-events and the call-cache delegate.
     this.host.attachDomainEvents(this.client);
