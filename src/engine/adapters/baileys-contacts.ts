@@ -15,7 +15,7 @@ import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
-import { chatKind, parseWaId, toNeutralJid, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, chatKind, parseWaId, toNeutralJid, userPart } from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
 import { refusedStatusCode } from './baileys-groups';
 
@@ -418,7 +418,9 @@ export class BaileysContacts {
   async getContactLid(number: string): Promise<string | null> {
     this.host.ensureReady();
     const phone = userPart(number).replace(/\D/g, '');
-    if (!phone) return null;
+    // WhatsApp leaves the query for a number written with a leading 0 unanswered, which held the caller until the
+    // deadline and then read as a lookup to retry.
+    if (!canBePhoneNumber(phone)) return null;
     const socket = this.sock();
     const library = await this.host.loadLib?.();
     if (!library) throw new EngineNotReadyError();

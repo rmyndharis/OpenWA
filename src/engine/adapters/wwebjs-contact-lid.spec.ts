@@ -43,6 +43,17 @@ describe('WwebjsContacts.getContactLid', () => {
     expect(lookup).not.toHaveBeenCalled();
   });
 
+  // WhatsApp Web throws on such digits before it asks anything, and the route answered a bare 500.
+  it.each(['08123456789', '08123456789@c.us', '1234'])(
+    'answers null without asking the page when %j can be no phone number',
+    async typed => {
+      const lookup = jest.fn().mockRejectedValue(new Error('t'));
+
+      await expect(setup(lookup).contacts.getContactLid(typed)).resolves.toBeNull();
+      expect(lookup).not.toHaveBeenCalled();
+    },
+  );
+
   it('answers a dead page with the 503 the route documents', async () => {
     const { contacts, reportIfPageTransportError } = setup(jest.fn().mockRejectedValue(transportError));
 

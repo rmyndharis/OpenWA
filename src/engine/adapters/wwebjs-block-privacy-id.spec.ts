@@ -58,6 +58,19 @@ describe('block and unblock of a number by the privacy id WhatsApp holds for it'
     expect(contact[op]).not.toHaveBeenCalled();
   });
 
+  // WhatsApp Web throws on such digits before it asks anything, which reached the caller as a bare 500.
+  it.each(OPS)('refuses to %s digits that can be no phone number with 400, without a lookup', async (op, run) => {
+    const { contacts, client, contact } = wire([{ lid: LID }]);
+
+    const refusal = run(contacts, '08123456789@c.us');
+
+    await expect(refusal).rejects.toBeInstanceOf(RecipientUnreachableError);
+    await expect(refusal).rejects.toMatchObject({ status: 400 });
+    expect(client.getContactLidAndPhone).not.toHaveBeenCalled();
+    expect(client.getContactById).not.toHaveBeenCalled();
+    expect(contact[op]).not.toHaveBeenCalled();
+  });
+
   it.each(OPS)('%ss a contact named by its privacy id without a lookup', async (op, run) => {
     const { contacts, client, contact } = wire([{}]);
 

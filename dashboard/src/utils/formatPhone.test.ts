@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parsePhoneFromJid, formatPhoneForDisplay, isolateNumber, chatTitle, savedChatName } from './formatPhone.ts';
+import {
+  parsePhoneFromJid,
+  formatPhoneForDisplay,
+  isolateNumber,
+  chatTitle,
+  savedChatName,
+  checkedNumber,
+} from './formatPhone.ts';
 
 test('parsePhoneFromJid extracts digits from a personal @c.us JID', () => {
   assert.equal(parsePhoneFromJid('628123456789@c.us'), '628123456789');
@@ -171,4 +178,17 @@ test('a privacy id written as the name, bare or with its suffix, is no name', ()
   assert.equal(savedChatName({ id: LID, name: '262813461250072' }), undefined);
   assert.equal(savedChatName({ id: LID, name: LID }), undefined);
   assert.equal(savedChatName({ id: LID, name: 'Lia' }), 'Lia');
+});
+
+// WhatsApp can hold an account under other digits than were typed: a number written without its country code can
+// be answered under the full one.
+test('checkedNumber is the number WhatsApp answered, when it answered one', () => {
+  assert.equal(checkedNumber({ number: '91234567', whatsappId: '85291234567@c.us' }), '85291234567');
+  assert.equal(checkedNumber({ number: '628123456789', whatsappId: '628123456789@c.us' }), '628123456789');
+});
+
+test('checkedNumber stays the digits that were checked when WhatsApp answered no phone id', () => {
+  assert.equal(checkedNumber({ number: '91234567', whatsappId: null }), '91234567');
+  assert.equal(checkedNumber({ number: '91234567' }), '91234567');
+  assert.equal(checkedNumber({ number: '91234567', whatsappId: '262813461250071@lid' }), '91234567');
 });

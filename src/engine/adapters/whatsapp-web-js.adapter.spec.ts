@@ -6054,15 +6054,15 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
   it('falls back to the original id when getNumberId returns null (unregistered/unmigrated)', async () => {
     const getNumberId = jest.fn().mockResolvedValue(null);
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ getNumberId, sendMessage }).sendTextMessage('628@c.us', 'hi');
-    expect(sendMessage).toHaveBeenCalledWith('628@c.us', 'hi');
+    await ready({ getNumberId, sendMessage }).sendTextMessage('628123456789@c.us', 'hi');
+    expect(sendMessage).toHaveBeenCalledWith('628123456789@c.us', 'hi');
   });
 
   it('never blocks the send when resolution throws (best-effort)', async () => {
     const getNumberId = jest.fn().mockRejectedValue(new Error('network'));
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ getNumberId, sendMessage }).sendTextMessage('628@c.us', 'hi');
-    expect(sendMessage).toHaveBeenCalledWith('628@c.us', 'hi');
+    await ready({ getNumberId, sendMessage }).sendTextMessage('628123456789@c.us', 'hi');
+    expect(sendMessage).toHaveBeenCalledWith('628123456789@c.us', 'hi');
   });
 
   it('resolves the recipient on media sends too (sendImageMessage)', async () => {
@@ -6105,24 +6105,24 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     const getNumberId = jest.fn().mockResolvedValue(null);
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
     const adapter = ready({ getNumberId, sendMessage });
-    await adapter.sendTextMessage('628@c.us', 'a');
-    await adapter.sendTextMessage('628@c.us', 'b');
+    await adapter.sendTextMessage('628123456789@c.us', 'a');
+    await adapter.sendTextMessage('628123456789@c.us', 'b');
     expect(getNumberId).toHaveBeenCalledTimes(2);
-    expect(sendMessage).toHaveBeenNthCalledWith(1, '628@c.us', 'a');
-    expect(sendMessage).toHaveBeenNthCalledWith(2, '628@c.us', 'b');
+    expect(sendMessage).toHaveBeenNthCalledWith(1, '628123456789@c.us', 'a');
+    expect(sendMessage).toHaveBeenNthCalledWith(2, '628123456789@c.us', 'b');
   });
 
   it('caches a confirmed non-migrated @c.us so repeat sends do not re-probe getNumberId (#580 perf)', async () => {
     // getNumberId confirms the contact is not migrated (echoes the @c.us). That is a stable fact,
     // so it must be cached — otherwise every ordinary send re-runs the rate-limited existence probe.
-    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628@c.us' });
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628123456789@c.us' });
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
     const adapter = ready({ getNumberId, sendMessage });
-    await adapter.sendTextMessage('628@c.us', 'a');
-    await adapter.sendTextMessage('628@c.us', 'b');
+    await adapter.sendTextMessage('628123456789@c.us', 'a');
+    await adapter.sendTextMessage('628123456789@c.us', 'b');
     expect(getNumberId).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenNthCalledWith(1, '628@c.us', 'a');
-    expect(sendMessage).toHaveBeenNthCalledWith(2, '628@c.us', 'b');
+    expect(sendMessage).toHaveBeenNthCalledWith(1, '628123456789@c.us', 'a');
+    expect(sendMessage).toHaveBeenNthCalledWith(2, '628123456789@c.us', 'b');
   });
 
   it('re-resolves and retries once when a send fails with "No LID for user" (contact migrated mid-session)', async () => {
@@ -6130,15 +6130,15 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     // send fails with `No LID for user`. The adapter evicts, re-resolves to the new @lid, and retries.
     const getNumberId = jest
       .fn()
-      .mockResolvedValueOnce({ _serialized: '628@c.us' })
+      .mockResolvedValueOnce({ _serialized: '628123456789@c.us' })
       .mockResolvedValueOnce({ _serialized: '999@lid' });
     const sendMessage = jest
       .fn()
       .mockRejectedValueOnce(new Error('No LID for user'))
       .mockResolvedValueOnce(sentMessage);
     const adapter = ready({ getNumberId, sendMessage });
-    const res = await adapter.sendTextMessage('628@c.us', 'x');
-    expect(sendMessage).toHaveBeenNthCalledWith(1, '628@c.us', 'x');
+    const res = await adapter.sendTextMessage('628123456789@c.us', 'x');
+    expect(sendMessage).toHaveBeenNthCalledWith(1, '628123456789@c.us', 'x');
     expect(sendMessage).toHaveBeenNthCalledWith(2, '999@lid', 'x');
     expect(getNumberId).toHaveBeenCalledTimes(2);
     expect(res.id).toBe('OUT1');
@@ -6151,21 +6151,21 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     const getNumberId = jest.fn().mockResolvedValue(null); // unresolvable → fallback stays @c.us
     const sendMessage = jest.fn().mockRejectedValue(new Error('No LID for user'));
     const adapter = ready({ getNumberId, sendMessage });
-    await expect(adapter.sendTextMessage('628@c.us', 'x')).rejects.toBeInstanceOf(RecipientUnreachableError);
-    await expect(adapter.sendTextMessage('628@c.us', 'x')).rejects.toMatchObject({ status: 400 });
+    await expect(adapter.sendTextMessage('628123456789@c.us', 'x')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    await expect(adapter.sendTextMessage('628123456789@c.us', 'x')).rejects.toMatchObject({ status: 400 });
     // The raw engine wording must not reach the caller — it named neither the recipient nor the cause.
-    await expect(adapter.sendTextMessage('628@c.us', 'x')).rejects.not.toThrow('No LID for user');
+    await expect(adapter.sendTextMessage('628123456789@c.us', 'x')).rejects.not.toThrow('No LID for user');
     expect(sendMessage).toHaveBeenCalledTimes(3); // one per attempt above, never a retry within one
   });
 
   it('reports a 400 when the RETRY against a re-resolved id is also unreachable', async () => {
     const getNumberId = jest
       .fn()
-      .mockResolvedValueOnce({ _serialized: '628@c.us' })
+      .mockResolvedValueOnce({ _serialized: '628123456789@c.us' })
       .mockResolvedValueOnce({ _serialized: '999@lid' });
     const sendMessage = jest.fn().mockRejectedValue(new Error('No LID for user'));
     const adapter = ready({ getNumberId, sendMessage });
-    await expect(adapter.sendTextMessage('628@c.us', 'x')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    await expect(adapter.sendTextMessage('628123456789@c.us', 'x')).rejects.toBeInstanceOf(RecipientUnreachableError);
     expect(sendMessage).toHaveBeenCalledTimes(2); // original + the one re-resolved retry
   });
 
@@ -6173,7 +6173,7 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     const getNumberId = jest.fn().mockResolvedValue({ _serialized: '999@lid' });
     const sendMessage = jest.fn().mockRejectedValue(new Error('rate limited'));
     const adapter = ready({ getNumberId, sendMessage });
-    await expect(adapter.sendTextMessage('628@c.us', 'x')).rejects.toThrow('rate limited');
+    await expect(adapter.sendTextMessage('628123456789@c.us', 'x')).rejects.toThrow('rate limited');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(getNumberId).toHaveBeenCalledTimes(1);
   });
@@ -6191,24 +6191,24 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     const reply = jest.fn().mockResolvedValue(sentMessage);
     const quoted = { id: { _serialized: 'Q1' }, reply };
     const getChatById = jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue([quoted]) });
-    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628@c.us' });
-    await ready({ getChatById, getNumberId }).replyToMessage('628@c.us', 'Q1', 'hi');
-    expect(reply).toHaveBeenCalledWith('hi', '628@c.us');
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628123456789@c.us' });
+    await ready({ getChatById, getNumberId }).replyToMessage('628123456789@c.us', 'Q1', 'hi');
+    expect(reply).toHaveBeenCalledWith('hi', '628123456789@c.us');
   });
 
   it('reply passes the tag list through as send options, and omits the options bag without one', async () => {
     const reply = jest.fn().mockResolvedValue(sentMessage);
     const quoted = { id: { _serialized: 'Q1' }, reply };
     const getChatById = jest.fn().mockResolvedValue({ fetchMessages: jest.fn().mockResolvedValue([quoted]) });
-    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628@c.us' });
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628123456789@c.us' });
 
-    await ready({ getChatById, getNumberId }).replyToMessage('628@c.us', 'Q1', 'hi @62811', ['62811@c.us']);
-    expect(reply).toHaveBeenCalledWith('hi @62811', '628@c.us', { mentions: ['62811@c.us'] });
+    await ready({ getChatById, getNumberId }).replyToMessage('628123456789@c.us', 'Q1', 'hi @62811', ['62811@c.us']);
+    expect(reply).toHaveBeenCalledWith('hi @62811', '628123456789@c.us', { mentions: ['62811@c.us'] });
 
     // Control: an empty list must not start passing an options bag to every untagged reply.
     reply.mockClear();
-    await ready({ getChatById, getNumberId }).replyToMessage('628@c.us', 'Q1', 'hi', []);
-    expect(reply).toHaveBeenCalledWith('hi', '628@c.us');
+    await ready({ getChatById, getNumberId }).replyToMessage('628123456789@c.us', 'Q1', 'hi', []);
+    expect(reply).toHaveBeenCalledWith('hi', '628123456789@c.us');
   });
 
   it('forward routes to the resolved @lid and recovers the id from that chat (#583 R1)', async () => {
