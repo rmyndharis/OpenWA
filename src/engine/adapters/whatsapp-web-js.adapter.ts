@@ -123,12 +123,12 @@ function checkPageIds(ids: unknown): void {
 }
 
 function unbuildableId(id: string): BadRequestException {
-  return markNothingSent(
-    new BadRequestException(
-      `${id} is not an id WhatsApp accepts: a phone id is the number with its country code in digits, as in ` +
-        '628123456789@c.us',
-    ),
-  );
+  const handed = id.trim().toLowerCase();
+  const at = handed.lastIndexOf('@');
+  // A list entry without a server is completed to a phone id, so it gets the phone id form too.
+  const phone = at < 0 || ['c.us', 's.whatsapp.net'].includes(handed.slice(at + 1));
+  const hint = phone ? ': a phone id is the number with its country code in digits, as in 628123456789@c.us' : '';
+  return markNothingSent(new BadRequestException(`${id} is not an id WhatsApp accepts${hint}`));
 }
 
 // WhatsApp Web version resolution (the #488 auto-resolve) lives in a dependency-free module so infra

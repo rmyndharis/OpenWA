@@ -176,6 +176,28 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
     expect(reached.length).toBeGreaterThan(0);
   });
 
+  const PHONE_FORM = ': a phone id is the number with its country code in digits, as in 628123456789@c.us';
+
+  // The phone id form helps only where a phone id was meant: a group, privacy or channel id is refused without it.
+  it.each([
+    ['abc@g.us', ''],
+    ['01234@lid', ''],
+    ['abc@newsletter', ''],
+    ['628123@nohost', ''],
+    ['+6281234567890@c.us', PHONE_FORM],
+    ['1012345678@s.whatsapp.net', PHONE_FORM],
+  ])('refuses %j naming the phone id form only for a phone id', async (id, hint) => {
+    const error = await outcome(ready().sendSeen(id));
+
+    expect((error as BadRequestException).message).toBe(`${id} is not an id WhatsApp accepts${hint}`);
+  });
+
+  it('names the phone id form for a participant written as bare digits', async () => {
+    const error = await outcome(ready().addParticipants(GROUP, ['0812345']));
+
+    expect((error as BadRequestException).message).toBe(`0812345 is not an id WhatsApp accepts${PHONE_FORM}`);
+  });
+
   it('hands the page an id in the lower case it builds a wid from', async () => {
     const getChatById = jest.fn().mockResolvedValue({ sendSeen: jest.fn().mockResolvedValue(true) });
 
