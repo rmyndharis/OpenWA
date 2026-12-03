@@ -57,7 +57,7 @@ function degraded(result: { text?: string; error?: unknown }) {
 }
 
 describe('MetricsService bounded degraded renders', () => {
-  beforeEach(() => jest.useFakeTimers({ now: 1000000 }));
+  beforeEach(() => jest.useFakeTimers({ now: 1000000, doNotFake: ['setInterval'] }));
   afterEach(() => {
     for (const service of services.splice(0)) service.onModuleDestroy();
     jest.clearAllTimers();
