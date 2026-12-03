@@ -173,9 +173,14 @@ describe('MCP behind the production middleware stack (e2e)', () => {
       name: 'ConflictException',
     });
 
-    // An explicit null header clears it, as on the REST route; the other fields keep their value.
+    // An explicit null header clears it, as on the REST route; the other fields keep their value. The answer is the
+    // whole row, stored fields included, so it comes in the envelope of the reads.
     expect(
-      JSON.parse(await text('TemplateUpdate', { sessionId, templateId, body: 'Hello {{name}}', header: null })),
+      JSON.parse(
+        unwrapUntrustedToolText(
+          await text('TemplateUpdate', { sessionId, templateId, body: 'Hello {{name}}', header: null }),
+        ),
+      ),
     ).toMatchObject({ id: templateId, name: 'welcome', body: 'Hello {{name}}', header: null });
 
     expect(JSON.parse(await text('TemplateDelete', { sessionId, templateId }))).toEqual({ success: true });
