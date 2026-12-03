@@ -65,6 +65,7 @@ import { logSsrfRefusal } from '../../common/media/client-facing-ssrf-error';
 import { SsrfBlockedError, SSRF_BLOCKED_CLIENT_MESSAGE, urlCarriesCredentials } from '../../common/security/ssrf-guard';
 import { renderedLength, renderTemplate, TemplateRenderError } from '../../common/utils/template-render';
 import { IWhatsAppEngine, MessageResult } from '../../engine/interfaces/whatsapp-engine.interface';
+import { sendChatId } from '../../engine/identity/wa-id';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent } from '../../common/errors/engine-not-sent.error';
@@ -456,7 +457,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // (a text followed by an image, say) must all be sent.
     const seenEntries = new Set<string>();
     const messages: SendBulkMessageDto['messages'] = [];
-    for (const message of dto.messages) {
+    for (const entry of dto.messages) {
+      const chatId = sendChatId(entry.chatId);
+      const message = chatId === entry.chatId ? entry : { ...entry, chatId };
       // Hashed, not retained verbatim: the raw JSON of a 100-item media batch is a second copy of
       // the whole payload (up to the body limit) held for the length of the loop.
       const fingerprint = createHash('sha256')

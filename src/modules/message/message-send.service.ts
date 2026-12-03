@@ -42,6 +42,7 @@ import { isUniqueViolation } from '../../common/utils/db-errors';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { resolveJidCandidates } from '../../engine/identity/jid-candidates';
+import { sendChatId } from '../../engine/identity/wa-id';
 import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
 import { MEDIA_MESSAGE_TYPES, OMITTED_MEDIA } from '../session/message-row.mapper';
 import { provablyDifferent } from '../session/message-mutation-guard';
@@ -86,6 +87,16 @@ function addressedRef(filed: string, engineChatId: string | undefined): MessageE
   return engineChatId && provablyDifferent(filed, engineChatId)
     ? { chatId: engineChatId, direction: MessageDirection.OUTGOING, addressed: true }
     : undefined;
+}
+
+/** `input` with the chat it sends to (`chatId`, or a forward's `toChatId`) in the form {@link sendChatId} files it. */
+function withSendChatId<T extends object>(input: T): T {
+  const target = input as { chatId?: unknown; toChatId?: unknown };
+  const field = typeof target.chatId === 'string' ? 'chatId' : 'toChatId';
+  const chatId = target[field];
+  return typeof chatId === 'string' && sendChatId(chatId) !== chatId
+    ? { ...input, [field]: sendChatId(chatId) }
+    : input;
 }
 
 /** Columns a sender changed in memory after its PENDING insert (see MessageSendService.persistSentState). */
@@ -449,7 +460,8 @@ export class MessageSendService {
     // `toChatId` — without the fallback a forward skipped the cold-reachout gate entirely, while
     // its persisted row still drained the cold budget. Edit carries a chatId too; the edited
     // message's own row already makes that chat warm, so the gate is a no-op there.
-    const target = input as { chatId?: string; toChatId?: string };
+    const routed = withSendChatId(input);
+    const target = routed as { chatId?: string; toChatId?: string };
     const lifetime = captureSessionWrites(
       this.messageRepository.manager?.connection ?? this.messageRepository,
       sessionId,
@@ -465,7 +477,7 @@ export class MessageSendService {
       });
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
-      const finalDto = await applySendingGate(this.hookManager, sessionId, type, input, 'MessageService');
+      const finalDto = await applySendingGate(this.hookManager, sessionId, type, routed, 'MessageService');
       lifetime.assertCurrent();
       const engine = this.getEngine(sessionId);
       const prepared = prepare?.(finalDto) as P;
@@ -636,8 +648,9 @@ export class MessageSendService {
    * before anything goes out, so a refusal of either sends nothing. A photo's row is written just before the photo
    * goes out. A failure once the album's header is out is answered 409 ALBUM_PARTIALLY_SENT.
    */
-  async sendAlbum(sessionId: string, dto: SendAlbumMessageDto): Promise<AlbumResponseDto> {
+  async sendAlbum(sessionId: string, request: SendAlbumMessageDto): Promise<AlbumResponseDto> {
     const initiatedDuringMessageSent = this.isInitiatedDuringMessageSent();
+    const dto = withSendChatId(request);
     const lifetime = captureSessionWrites(
       this.messageRepository.manager?.connection ?? this.messageRepository,
       sessionId,

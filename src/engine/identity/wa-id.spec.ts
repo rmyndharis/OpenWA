@@ -11,6 +11,7 @@ import {
   parseWaId,
   phoneDigits,
   rememberChatOfPage,
+  sendChatId,
   toNeutralJid,
   toParticipantWid,
   userPart,
@@ -379,6 +380,23 @@ describe('wa-id', () => {
       ['@c.us', ''],
     ])('reads %j as %j', (value, digits) => {
       expect(phoneDigits(value)).toBe(digits);
+    });
+  });
+
+  describe('sendChatId', () => {
+    it.each([
+      ['120363401234567890@G.US', '120363401234567890@g.us'],
+      [' 120363401234567890@g.us ', '120363401234567890@g.us'],
+      ['484848484848@LID', '484848484848@lid'],
+      ['484848484848:5@lid', '484848484848@lid'],
+      ['6281234567890.0@c.us', '6281234567890@c.us'],
+      ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@c.us'],
+      ['6281234567890@C.US', '6281234567890@C.US'],
+      ['6281234567890@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['120363401234567890@NEWSLETTER', '120363401234567890@NEWSLETTER'],
+      ['6281234567890', '6281234567890'],
+    ])('files a send to %j under %j', (chatId, filed) => {
+      expect(sendChatId(chatId)).toBe(filed);
     });
   });
 

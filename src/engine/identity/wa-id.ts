@@ -113,6 +113,17 @@ export function phoneDigits(value: string): string {
 }
 
 /**
+ * The chat a send addresses, as its row and every key derived from it are filed: a group or a lid in the neutral lower
+ * case WhatsApp writes and the chat filters read, and a phone id without the `.0` agent suffix. Any other id is left
+ * as written. Baileys reads a group by its exact server, so it sent a group written `@G.US` as a one-to-one message.
+ */
+export function sendChatId(chatId: string): string {
+  const { kind, userPart: user } = parseWaId(chatId);
+  if (kind === 'group' || kind === 'lid') return toNeutralJid(chatId);
+  return kind === 'user' && user.endsWith('.0') ? `${user.slice(0, -2)}@c.us` : chatId;
+}
+
+/**
  * The pattern WhatsApp Web's wid validator holds the part of an id before its last `@` to, by host, as its build
  * 2.3000.1057109637 ships them. It knows no other host, takes no host in upper case and no surrounding space, and
  * refuses an id by throwing inside the page.

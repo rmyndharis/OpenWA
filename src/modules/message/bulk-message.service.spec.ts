@@ -2979,6 +2979,21 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     expect(batch.progress.pending).toBe(2);
   });
 
+  // WhatsApp writes a group and a lid in lower case, and every chat filter reads them so.
+  it('files each entry under its chat as WhatsApp writes it, and collapses two spellings of one chat', async () => {
+    const dto = {
+      messages: [
+        { chatId: '120363401234567890@G.US', type: 'text' as const, content: { text: 'hi' } },
+        { chatId: '120363401234567890@g.us', type: 'text' as const, content: { text: 'hi' } },
+        { chatId: '484848484848@LID', type: 'text' as const, content: { text: 'hi' } },
+      ],
+    } as unknown as SendBulkMessageDto;
+
+    const batch = await service.createBatch('s1', dto);
+
+    expect(batch.messages.map(m => m.chatId)).toEqual(['120363401234567890@g.us', '484848484848@lid']);
+  });
+
   it('keeps distinct messages to the same chatId (different type/content/variables are not duplicates)', async () => {
     const dto = {
       messages: [

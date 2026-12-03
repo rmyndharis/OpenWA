@@ -140,4 +140,20 @@ describe('a whatsapp-web.js send to a phone id written with the .0 agent suffix'
     expect(await thread(`${NUMBER}@c.us`)).toEqual(['M1']);
     expect(await pair()).toBe(answer === LID ? NUMBER : null);
   });
+
+  // The send then goes to the id as the caller wrote it, which has to be the number too.
+  it.each([
+    ['answers no account', () => Promise.resolve(null)],
+    ['fails', () => Promise.reject(new Error('Evaluation failed'))],
+  ])('sends to the number and files the row in its thread when the lookup %s', async (_outcome, answer) => {
+    askPage.mockImplementation(answer);
+
+    await sender.sendText(sessionId, { chatId: `${NUMBER}.0@c.us`, text: 'hello' });
+    await settle();
+
+    expect(askPage.mock.calls).toEqual([[NUMBER]]);
+    expect(sendMessage.mock.calls.map(([to]) => to as unknown)).toEqual([`${NUMBER}@c.us`]);
+    expect(await rows()).toEqual([['M1', `${NUMBER}@c.us`]]);
+    expect(await thread(`${NUMBER}@c.us`)).toEqual(['M1']);
+  });
 });
