@@ -144,6 +144,8 @@ describe.each([
     ['a channel in upper case', '120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
     ['a phone id with the .0 agent suffix', '6281234567890.0@c.us', '6281234567890@c.us'],
     ['a phone id in upper case', '6281234567890@C.US', '6281234567890@c.us'],
+    ['a broadcast list in upper case', '1700000000@BROADCAST', '1700000000@broadcast'],
+    ['the status broadcast in upper case', 'STATUS@BROADCAST', 'status@broadcast'],
   ])('sends to %s, paces it and files its row under the id WhatsApp writes', async (_case, written, id) => {
     await sender.sendText(sessionId, { chatId: written, text: 'hello' });
 

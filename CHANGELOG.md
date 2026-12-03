@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a privacy id written in upper case resolves to its phone instead of `null`, and channel admin demote and ownership transfer answer `400` for an id WhatsApp Web refuses.
 - Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id on both engines instead of asking WhatsApp about its digits as a phone number.
 - Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and whatsapp-web.js sends, which went to `<n>0`.
-- Messages: a send to a phone, group, privacy or channel id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
+- Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
 - Baileys: a message to a group or channel id written in upper case reaches it instead of going out as a one-to-one message.
 - Baileys: a reaction, edit, delete, pin, unpin, typing state or presence subscription addressed to a group id in upper case reaches the group.
 - Baileys: a group, privacy, channel or broadcast id written in upper case reaches its chat in chat actions, contact picture and phone lookups, status audiences, plugin group reads, and sends and message actions to a broadcast list, status or channel.
