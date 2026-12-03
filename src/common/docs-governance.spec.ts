@@ -413,7 +413,11 @@ describe('governance docs match the repository', () => {
     expect(read('charts/openwa/templates/NOTES.txt')).toContain('default "/app/data/.api-key"');
     expect(recovery).toContain('`kubectl exec openwa-0 -- cat /app/data/.api-key`');
     expect(recovery).toMatch(/demoted from `admin`[\s\S]+go on to step 2 or 3/);
-    expect(recovery).toMatch(/given any `allowedSessions` or `allowedChats`, or given `allowedIps` that exclude/);
+    expect(recovery).toMatch(
+      /given any `allowedSessions` or `allowedChats`, given `allowedIps` that exclude your address, or\s+blocked from `apikeys:manage`/,
+    );
+    // A restricted admin passes its limits to the replacement it mints and cannot revoke a less limited key.
+    expect(recovery).toMatch(/without `allowedSessions`,\s+`allowedChats` or `deniedPermissions`/);
     expect(recovery).toMatch(/`allowedIps` \(when set\) admits/);
     expect(recovery).toContain('`kubectl exec openwa-0 -- node -e "$GEN"`');
     expect(recovery).toContain('`kubectl exec openwa-restore --`');
