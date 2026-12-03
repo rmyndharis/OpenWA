@@ -20,7 +20,7 @@ import { apiKeyDeniedCapabilities, ApiKeyCapability, normalizeDeniedCapabilities
 import { type ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from './../audit/entities/audit-log.entity';
-import { ipEntryWithin } from '../../common/utils/ip';
+import { ipEntriesWithin } from '../../common/utils/ip';
 
 // A key stored before expiresAt was validated can hold an unparseable expiry, which SQLite reads back as
 // an Invalid Date. The gateway refuses such a key as expired, but JSON would serialize the expiry as null
@@ -99,12 +99,7 @@ export class AuthController {
     if (!own.every(c => key.blocks.includes(c))) return 'blocks';
     const ownIps = actor.allowedIps ?? [];
     const ips = key.allowedIps ?? [];
-    if (
-      ownIps.length > 0 &&
-      !(ips.length > 0 && ips.every(ip => ownIps.some(mine => ip === mine || ipEntryWithin(ip, mine))))
-    ) {
-      return 'ips';
-    }
+    if (ownIps.length > 0 && !(ips.length > 0 && ipEntriesWithin(ips, ownIps))) return 'ips';
     const expiresAt = readableExpiry(key.expiresAt ?? null);
     if (actor.expiresAt && !(expiresAt && expiresAt.getTime() <= actor.expiresAt.getTime())) return 'expiry';
     return undefined;
