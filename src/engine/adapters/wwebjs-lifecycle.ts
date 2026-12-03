@@ -25,6 +25,17 @@ import { AUTH_FAILURE_REASON, STALE_PROFILE_ADVICE } from '../terminal-engine-fa
 import { wwjsAuthDir } from '../auth-dir-paths';
 
 /**
+ * Runs in the page on every new document, before WhatsApp Web loads. whatsapp-web.js answers each unread-count
+ * change, so each inbound message, with a full chat read from the page (for a group: a metadata refresh and every
+ * participant, serialized back to Node) and emits `unread_count`, which nothing here listens to. It installs that
+ * bridge only when the page has no function of this name (`exposeFunctionIfAbsent`), so this no-op takes its place
+ * and the read never starts. Drop it when `unread_count` gets a consumer.
+ */
+export const disableUnreadCountBridge = (): void => {
+  (window as unknown as { onChatUnreadCountEvent: () => void }).onChatUnreadCountEvent = () => undefined;
+};
+
+/**
  * Detect Puppeteer's "Execution context was destroyed" error. During `Client.inject()` this is most
  * often a persistent browser profile left stale by an OpenWA upgrade that changed the Chromium/Chrome
  * binary (e.g. the v0.8.12 amd64 Debian Chromium → Chrome for Testing switch, #663 / #708) — but it is
@@ -620,6 +631,7 @@ export class WwebjsLifecycle {
       },
       ...(authTimeoutMs !== undefined ? { authTimeoutMs } : {}),
       ...(proxyAuthentication ? { proxyAuthentication } : {}),
+      evalOnNewDoc: disableUnreadCountBridge,
       // Unpinned, whatsapp-web.js defaults to a local HTML cache at the cwd-relative
       // './.wwebjs_cache/' and writes it after the link, before `ready`. The image's /app is not
       // writable (root-owned, read-only in compose and Helm), so that write throws and the session

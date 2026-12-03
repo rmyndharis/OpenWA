@@ -988,6 +988,14 @@ A probe that answers alive but takes 5 s or more is logged (`action: watchdog_pr
 `durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
 busy gateway process both show in it.
 
+The probe cannot see a session that answers but receives its inbound messages late. That shows when the
+messages arrive: one that reaches the gateway more than 60 s after it was sent is logged
+(`action: inbound_message_late`, with `lagSeconds`), and the rest of a burst as one line per minute
+(`action: inbound_messages_late`, with `count` and `maxLagSeconds`). Messages sent before the page was last
+ready, the backlog of every start and reload, are not counted, nor is one that arrived unreadable and was
+delivered once decrypted. The lag compares WhatsApp's timestamp with the host clock, so a host clock more
+than a minute fast reports every message.
+
 > Do not set it to `0`, and do not reach for a row of nines. The gateway refuses to boot on either.
 > Puppeteer only arms its timer for a truthy value, so `0` drops the bound altogether and a wedged
 > renderer will hold the command, and the request waiting on it, forever — a hung request is worse
