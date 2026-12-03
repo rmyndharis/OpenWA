@@ -114,8 +114,8 @@ const PARTICIPANTS_503 =
 // Shared by group creation and the four participant writes: an entry that does not name an individual
 // is rejected here rather than handed to the engine, where it produced an unnamed page-side failure.
 const PARTICIPANT_ID_400 =
-  'A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; ' +
-  'a group id or free text is rejected.';
+  'A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or ' +
+  '`<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected.';
 
 // Only the two routes that add people to a group are paced; remove, promote and demote are not.
 const PACED_PARTICIPANT_400 =

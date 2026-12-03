@@ -2085,7 +2085,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; a group id or free text is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9860,7 +9860,7 @@
     },
     "/api/sessions/{sessionId}/contacts/check/{number}": {
       "get": {
-        "description": "Returns whether the number is a registered WhatsApp account and its canonical id. Use this to pre-validate a recipient before sending. Only the digits of `number` are queried, so a `+`, spaces or an `@c.us` suffix are tolerated. Write the number with its country code: digits that can be no phone number in that form (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` without a query. Baileys also checks unmapped phone destinations before sending: a number reported as unregistered is rejected with 400. A successful check does not confirm message delivery. Requires an OPERATOR key.",
+        "description": "Returns whether the number is a registered WhatsApp account and its canonical id. Use this to pre-validate a recipient before sending. Only the digits of `number` are queried, so a `+`, spaces or an `@c.us` suffix are tolerated. Write the number with its country code. On whatsapp-web.js, digits that can be no phone number in that form (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` without a query, as WhatsApp Web builds no id from them; Baileys asks WhatsApp about them as typed. Baileys also checks unmapped phone destinations before sending: a number reported as unregistered is rejected with 400. A successful check does not confirm message delivery. Requires an OPERATOR key.",
         "operationId": "ContactController_checkNumber",
         "parameters": [
           {
@@ -10974,7 +10974,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; a group id or free text is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected. With send pacing on, also answered (without `retryAfterSeconds`) when the request names more new contacts than the whole day's cold-reachout allowance; split it into smaller batches. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11083,7 +11083,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; a group id or free text is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11194,7 +11194,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; a group id or free text is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11305,7 +11305,7 @@
             }
           },
           "400": {
-            "description": "A participant does not name an individual. Pass a phone number, `<phone>@c.us` or `<lid>@lid`; a group id or free text is rejected. Also answered when the group id in the path does not name a group.",
+            "description": "A participant does not name an individual. Pass a phone number with its country code, `<phone>@c.us` or `<lid>@lid`; a group id, free text, or a number with a leading 0 or more than 20 digits is rejected. Also answered when the group id in the path does not name a group.",
             "content": {
               "application/json": {
                 "schema": {

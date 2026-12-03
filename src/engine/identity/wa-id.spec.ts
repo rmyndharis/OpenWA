@@ -134,8 +134,29 @@ describe('wa-id', () => {
       ['0@c.us', false],
       ['-1@c.us', false],
       ['+628123456789@c.us', false],
+      // Digits that can be no phone number with its country code: WhatsApp Web builds no id from them.
+      ['08123456789', false],
+      ['08123456789@c.us', false],
+      ['08123456789@s.whatsapp.net', false],
+      ['1'.repeat(21), false],
+      [`${'1'.repeat(21)}@c.us`, false],
+      // A privacy id is not a phone number, and the phone rule is not applied to it.
+      ['0123456789@lid', true],
     ])('classifies %s as %s', (value, expected) => {
       expect(isAddressableParticipant(value)).toBe(expected);
+    });
+  });
+
+  describe('isIndividualWid', () => {
+    it.each([
+      ['628123456789@c.us', true],
+      ['628123456789:3@s.whatsapp.net', true],
+      ['12345678901234567890@lid', true],
+      ['08123456789@c.us', false],
+      [`${'1'.repeat(21)}@s.whatsapp.net`, false],
+      ['628123456789', false],
+    ])('classifies %s as %s', (value, expected) => {
+      expect(isIndividualWid(value)).toBe(expected);
     });
   });
 

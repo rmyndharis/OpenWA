@@ -65,7 +65,7 @@ export class GroupService {
     const invalid = participants.filter(p => !isAddressableParticipant(p));
     if (invalid.length) {
       throw new BadRequestException(
-        `Not an individual participant id: ${invalid.join(', ')} — pass a phone number, <phone>@c.us or <lid>@lid`,
+        `Not an individual participant id: ${invalid.join(', ')} — pass a phone number with its country code, <phone>@c.us or <lid>@lid`,
       );
     }
   }

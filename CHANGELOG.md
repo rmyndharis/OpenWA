@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes (behavior changes)
 
 - An ADMIN key with blocked capabilities (`deniedPermissions`) is refused with `403` when it revokes or deletes a key that does not carry all of its limits, clears or widens its own `allowedIps`, clears or extends its own `expiresAt`, or creates or updates a key that reaches outside either. A key it creates takes its IP list and expiry when the request names none. Keys that block no capability are unaffected.
+- An id or number with a leading 0 or more than 20 digits is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes); Baileys passed them on, so a request naming one alongside valid ids now fails as a whole.
 
 ### Added
 
@@ -27,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Dashboard: the Number Checker shows the number WhatsApp answered when it differs from the digits typed (a number entered without its country code can come back under the full one), instead of the typed digits behind a `+` ([#2208](https://github.com/rmyndharis/OpenWA/issues/2208)). Thanks @pmhksteve for the report.
-- Contacts: digits that can be no phone number with its country code (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}` and `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds.
+- Contacts: digits that can be no phone number with its country code (a leading 0, fewer than 5 digits or more than 20) answer `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query, and on whatsapp-web.js `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}`. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds.
 - Contacts: blocking or unblocking such digits on whatsapp-web.js answers `400` instead of `500`.
+- whatsapp-web.js: a send to a phone id whose digits can be no phone number (a leading 0, fewer than 5 digits or more than 20) answers `400` before anything is sent, instead of failing inside WhatsApp Web.
 
 ### Security
 

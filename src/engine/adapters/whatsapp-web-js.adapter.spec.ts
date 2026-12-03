@@ -976,7 +976,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     const chat = { fetchMessages: jest.fn().mockResolvedValue([]) };
     const client = { getChatById: jest.fn().mockResolvedValue(chat) };
 
-    await readyAdapter(client).getChatHistory('621@c.us', limit as number, false);
+    await readyAdapter(client).getChatHistory('6281200000001@c.us', limit as number, false);
 
     expect(chat.fetchMessages).toHaveBeenCalledWith({ limit: 50 });
   });
@@ -985,7 +985,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     const chat = { fetchMessages: jest.fn().mockResolvedValue([]) };
     const client = { getChatById: jest.fn().mockResolvedValue(chat) };
 
-    await readyAdapter(client).getChatHistory('621@c.us', 7.9, false);
+    await readyAdapter(client).getChatHistory('6281200000001@c.us', 7.9, false);
 
     expect(chat.fetchMessages).toHaveBeenCalledWith({ limit: 7 });
   });
@@ -993,7 +993,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
   it('populates location coordinates and resolves the quoted message for historical messages', async () => {
     const locMsg = {
       id: { _serialized: 'M1' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '',
       type: 'location',
@@ -1005,7 +1005,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     };
     const replyMsg = {
       id: { _serialized: 'M2' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '..',
       type: 'chat',
@@ -1018,7 +1018,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     const chat = { fetchMessages: jest.fn().mockResolvedValue([locMsg, replyMsg]) };
     const client = { getChatById: jest.fn().mockResolvedValue(chat) };
 
-    const out = await readyAdapter(client).getChatHistory('621@c.us', 50, false);
+    const out = await readyAdapter(client).getChatHistory('6281200000001@c.us', 50, false);
 
     expect(out[0].location).toEqual({
       latitude: -6.2,
@@ -1037,7 +1037,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     // was actually called with — can produce the correct chat-level fields.
     const statusMsg = {
       id: { _serialized: 'M3' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'status@broadcast',
       body: 'status update',
       type: 'chat',
@@ -1060,7 +1060,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
   it('derives chatId-derived fields for a group chat from the requested chatId', async () => {
     const groupMsg = {
       id: { _serialized: 'M4' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: '120363000@g.us',
       body: 'hi all',
       type: 'chat',
@@ -1162,7 +1162,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     // override (not the default) did the gating, and the blob is never downloaded.
     const mediaMsg = {
       id: { _serialized: 'M5' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'status@broadcast',
       body: '',
       type: 'image',
@@ -1192,7 +1192,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
 
     const mediaMsg = (id: string, data: string) => ({
       id: { _serialized: id },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '',
       type: 'image',
@@ -1212,7 +1212,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       const m1 = mediaMsg('M6', 'QUJD');
       const m2 = mediaMsg('M7', 'QUJDRA');
 
-      const out = await readyAdapter(clientFor(m1, m2)).getChatHistory('621@c.us', 50, true);
+      const out = await readyAdapter(clientFor(m1, m2)).getChatHistory('6281200000001@c.us', 50, true);
 
       expect(m1.downloadMedia).toHaveBeenCalled();
       expect(m2.downloadMedia).toHaveBeenCalled();
@@ -1226,7 +1226,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       const m2 = mediaMsg('M9', 'QUJD');
       const m3 = mediaMsg('M10', 'QUJD');
 
-      const out = await readyAdapter(clientFor(m1, m2, m3)).getChatHistory('621@c.us', 50, true);
+      const out = await readyAdapter(clientFor(m1, m2, m3)).getChatHistory('6281200000001@c.us', 50, true);
 
       // The message that consumes the last of the budget stays inline (check-then-spend); only the
       // messages AFTER the budget is exhausted degrade to the declared-only marker.
@@ -1284,7 +1284,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       const m2 = mediaMsg('M12', 'QUJD');
 
       const out = await readyAdapter(clientFor(m1, m2)).getChatHistory(
-        '621@c.us',
+        '6281200000001@c.us',
         50,
         true,
         undefined,
@@ -1300,7 +1300,13 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       controller.abort();
       const m1 = mediaMsg('M13', 'QUJD');
 
-      const out = await readyAdapter(clientFor(m1)).getChatHistory('621@c.us', 50, true, undefined, controller.signal);
+      const out = await readyAdapter(clientFor(m1)).getChatHistory(
+        '6281200000001@c.us',
+        50,
+        true,
+        undefined,
+        controller.signal,
+      );
 
       expect(out).toEqual([]);
       expect(m1.downloadMedia).not.toHaveBeenCalled();
@@ -1312,7 +1318,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       id: { _serialized: 'N_GP2' },
       from: '120363000@g.us',
       to: 'me',
-      author: '621@c.us',
+      author: '6281200000001@c.us',
       body: 'Alice added Bob',
       type: 'gp2',
       timestamp: 100,
@@ -1341,7 +1347,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       id: { _serialized: 'N_UNLISTED' },
       from: '120363000@g.us',
       to: 'me',
-      author: '621@c.us',
+      author: '6281200000001@c.us',
       body: '',
       type: 'future_group_notice',
       timestamp: 102,
@@ -1366,7 +1372,13 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       getContact: jest.fn().mockResolvedValue({ pushname: 'Bob' }),
     };
     // The header of an album: its photos are entries of their own.
-    const album = { ...e2e, id: { _serialized: 'N_ALBUM' }, type: 'album', author: '621@c.us', ...onPage(jest.fn()) };
+    const album = {
+      ...e2e,
+      id: { _serialized: 'N_ALBUM' },
+      type: 'album',
+      author: '6281200000001@c.us',
+      ...onPage(jest.fn()),
+    };
     // A listed kind the gateway maps to nothing stays, as an empty `unknown` message.
     const interactive = { ...real, id: { _serialized: 'M_INTERACTIVE' }, body: '', type: 'interactive' };
     const chat = { fetchMessages: jest.fn().mockResolvedValue([gp2, e2e, unlistedEmpty, album, interactive, real]) };
@@ -1409,7 +1421,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
   it('keeps listed empty-body types and unlisted entries that carry a body or media in history', async () => {
     const entry = (id: string, type: string, body: string, hasMedia: boolean) => ({
       id: { _serialized: id },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body,
       type,
@@ -1430,7 +1442,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     };
 
     const out = await readyAdapter({ getChatById: jest.fn().mockResolvedValue(chat) }).getChatHistory(
-      '621@c.us',
+      '6281200000001@c.us',
       50,
       false,
     );
@@ -1460,7 +1472,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     const directTombstone = {
       id: { _serialized: 'false_621@c.us_REVOKE1' },
       protocolMessageKey: { _serialized: 'false_621@c.us_ORIG1' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '',
       type: 'revoked',
@@ -1474,7 +1486,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
       protocolMessageKey: { _serialized: 'false_120363000@g.us_ORIG2_621@c.us' },
       from: '120363000@g.us',
       to: 'me',
-      author: '621@c.us',
+      author: '6281200000001@c.us',
       body: '',
       type: 'revoked',
       timestamp: 301,
@@ -1485,7 +1497,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     const renamedKeyTombstone = {
       id: { _serialized: 'false_621@c.us_REVOKE3' },
       protocolMessageKey: { $1: 'false_621@c.us_ORIG3' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '',
       type: 'revoked',
@@ -1496,7 +1508,7 @@ describe('WhatsAppWebJsAdapter.getChatHistory enrichment (parity with the live p
     };
     const withoutKeyTombstone = {
       id: { _serialized: 'false_621@c.us_TOMB4' },
-      from: '621@c.us',
+      from: '6281200000001@c.us',
       to: 'me',
       body: '',
       type: 'revoked',
@@ -1597,12 +1609,12 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
         ]),
     };
     const client = {
-      getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : sourceChat)),
+      getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
     };
 
-    const result = await readyAdapter(client).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
+    const result = await readyAdapter(client).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
 
-    expect(forward).toHaveBeenCalledWith('dest@c.us');
+    expect(forward).toHaveBeenCalledWith('6281200000002@c.us');
     expect(result.id).toBe('REAL_FWD');
     expect(result.id).not.toMatch(/^fwd_/);
     // No limit on either read: with one, whatsapp-web.js pages earlier history in until it has that
@@ -1617,10 +1629,10 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
     const destChat = { fetchMessages: jest.fn().mockResolvedValue([]) };
     const client = {
-      getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : sourceChat)),
+      getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
     };
 
-    const result = await readyAdapter(client).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
+    const result = await readyAdapter(client).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
 
     expect(result.id).toBe('');
     expect(result.id).not.toMatch(/^fwd_/);
@@ -1631,13 +1643,13 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
     const client = {
       getChatById: jest.fn((id: string) =>
-        id === 'dest@c.us' ? Promise.reject(new Error('puppeteer detached')) : Promise.resolve(sourceChat),
+        id === '6281200000002@c.us' ? Promise.reject(new Error('puppeteer detached')) : Promise.resolve(sourceChat),
       ),
     };
 
-    const result = await readyAdapter(client).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
+    const result = await readyAdapter(client).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
 
-    expect(forward).toHaveBeenCalledWith('dest@c.us');
+    expect(forward).toHaveBeenCalledWith('6281200000002@c.us');
     expect(result.id).toBe('');
   });
 
@@ -1648,10 +1660,10 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
     const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
     const destChat = { fetchMessages: jest.fn().mockResolvedValueOnce(beforeRows).mockResolvedValueOnce(afterRows) };
     const client = {
-      getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : sourceChat)),
+      getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
     };
-    const result = await readyAdapter(client).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
-    expect(forward).toHaveBeenCalledWith('dest@c.us');
+    const result = await readyAdapter(client).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
+    expect(forward).toHaveBeenCalledWith('6281200000002@c.us');
     return result.id;
   };
   const row = (id: string, isForwarded = false) => ({ id: { _serialized: id }, timestamp: 1000, isForwarded });
@@ -1685,12 +1697,12 @@ describe('WhatsAppWebJsAdapter.forwardMessage (returns the real sent id, not a s
         .mockResolvedValueOnce([row('FWD', true)]),
     };
     const client = {
-      getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : sourceChat)),
+      getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
     };
 
-    const result = await readyAdapter(client).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
+    const result = await readyAdapter(client).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
 
-    expect(forward).toHaveBeenCalledWith('dest@c.us');
+    expect(forward).toHaveBeenCalledWith('6281200000002@c.us');
     expect(result.id).toBe('');
   });
 });
@@ -5614,13 +5626,13 @@ describe('outbound voice note (PTT)', () => {
 
   it('sendAudioMessage with ptt passes sendAudioAsVoice:true', async () => {
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ sendMessage }).sendAudioMessage('628@c.us', {
+    await ready({ sendMessage }).sendAudioMessage('628123456789@c.us', {
       mimetype: 'audio/ogg; codecs=opus',
       data: Buffer.from([1]).toString('base64'),
       ptt: true,
     });
     expect(sendMessage).toHaveBeenCalledWith(
-      '628@c.us',
+      '628123456789@c.us',
       expect.anything(),
       expect.objectContaining({ sendAudioAsVoice: true }),
     );
@@ -5628,12 +5640,12 @@ describe('outbound voice note (PTT)', () => {
 
   it('sendAudioMessage without ptt passes no sendAudioAsVoice option', async () => {
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ sendMessage }).sendAudioMessage('628@c.us', {
+    await ready({ sendMessage }).sendAudioMessage('628123456789@c.us', {
       mimetype: 'audio/mpeg',
       data: Buffer.from([1]).toString('base64'),
     });
     expect(sendMessage).toHaveBeenCalledWith(
-      '628@c.us',
+      '628123456789@c.us',
       expect.anything(),
       expect.not.objectContaining({ sendAudioAsVoice: true }),
     );
@@ -5654,13 +5666,13 @@ describe('outbound document mode (#989)', () => {
   // bubble, so the flag — not the mimetype — has to decide that this is a document.
   it('sendDocumentMessage forces sendMediaAsDocument even for an image mimetype', async () => {
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ sendMessage }).sendDocumentMessage('628@c.us', {
+    await ready({ sendMessage }).sendDocumentMessage('628123456789@c.us', {
       mimetype: 'image/png',
       data: bytes,
       filename: 'chart.png',
     });
     expect(sendMessage).toHaveBeenCalledWith(
-      '628@c.us',
+      '628123456789@c.us',
       expect.objectContaining({ mimetype: 'image/png', filename: 'chart.png' }),
       expect.objectContaining({ sendMediaAsDocument: true }),
     );
@@ -5684,9 +5696,9 @@ describe('outbound document mode (#989)', () => {
 
   it('defaults a nameless document to "file" (WA Web would otherwise label it "undefined")', async () => {
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ sendMessage }).sendDocumentMessage('628@c.us', { mimetype: 'application/pdf', data: bytes });
+    await ready({ sendMessage }).sendDocumentMessage('628123456789@c.us', { mimetype: 'application/pdf', data: bytes });
     expect(sendMessage).toHaveBeenCalledWith(
-      '628@c.us',
+      '628123456789@c.us',
       expect.objectContaining({ filename: 'file' }),
       expect.objectContaining({ sendMediaAsDocument: true }),
     );
@@ -5694,8 +5706,8 @@ describe('outbound document mode (#989)', () => {
 
   it('leaves the other media senders off the document path', async () => {
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await ready({ sendMessage }).sendImageMessage('628@c.us', { mimetype: 'image/png', data: bytes });
-    expect(sendMessage).toHaveBeenCalledWith('628@c.us', expect.anything(), { caption: undefined });
+    await ready({ sendMessage }).sendImageMessage('628123456789@c.us', { mimetype: 'image/png', data: bytes });
+    expect(sendMessage).toHaveBeenCalledWith('628123456789@c.us', expect.anything(), { caption: undefined });
   });
 
   // A URL fetch can only describe the bytes from the response — content-type and the URL basename —
@@ -5733,14 +5745,14 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'image/jpeg' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendDocumentMessage('628@c.us', {
+      await ready({ sendMessage }).sendDocumentMessage('628123456789@c.us', {
         mimetype: 'application/pdf',
         filename: 'report.pdf',
         data: 'https://files.example.com/generated',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'application/pdf', filename: 'report.pdf' }),
         expect.objectContaining({ sendMediaAsDocument: true }),
       );
@@ -5780,13 +5792,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'image/png' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendStickerMessage('628@c.us', {
+      await ready({ sendMessage }).sendStickerMessage('628123456789@c.us', {
         mimetype: 'image/webp',
         data: 'https://files.example.com/not-really-a-webp',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'image/png' }),
         expect.objectContaining({ sendMediaAsSticker: true }),
       );
@@ -5799,13 +5811,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'image/jpeg' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendStickerMessage('628@c.us', {
+      await ready({ sendMessage }).sendStickerMessage('628123456789@c.us', {
         mimetype: 'image/png',
         data: 'https://files.example.com/actually-a-jpeg',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'image/jpeg' }),
         expect.objectContaining({ sendMediaAsSticker: true }),
       );
@@ -5847,13 +5859,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': fetchedContentType }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendStickerMessage('628@c.us', {
+      await ready({ sendMessage }).sendStickerMessage('628123456789@c.us', {
         mimetype: declaredMimetype,
         data: 'https://files.example.com/sticker-source',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: expectedMimetype }),
         expect.objectContaining({ sendMediaAsSticker: true }),
       );
@@ -5871,7 +5883,7 @@ describe('outbound document mode (#989)', () => {
 
       // The placeholder sticks, and whatsapp-web.js cannot convert it, so the send is refused before it.
       await expect(
-        ready({ sendMessage }).sendStickerMessage('628@c.us', {
+        ready({ sendMessage }).sendStickerMessage('628123456789@c.us', {
           mimetype: declaredMimetype,
           data: 'https://files.example.com/sticker-source',
         }),
@@ -5885,14 +5897,14 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'application/octet-stream' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendDocumentMessage('628@c.us', {
+      await ready({ sendMessage }).sendDocumentMessage('628123456789@c.us', {
         mimetype: 'application/pdf',
         filename: 'report.pdf',
         data: 'https://files.example.com/report',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'application/pdf', filename: 'report.pdf' }),
         expect.objectContaining({ sendMediaAsDocument: true }),
       );
@@ -5913,7 +5925,7 @@ describe('outbound document mode (#989)', () => {
       (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
       (adapter as unknown as { client: unknown }).client = { sendMessage: jest.fn().mockResolvedValue(sentMessage) };
 
-      await adapter.sendImageMessage('628@c.us', {
+      await adapter.sendImageMessage('628123456789@c.us', {
         mimetype: 'image/png',
         data: 'https://files.example.com/photo.jpg',
       });
@@ -5928,13 +5940,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'image/jpeg' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendImageMessage('628@c.us', {
+      await ready({ sendMessage }).sendImageMessage('628123456789@c.us', {
         mimetype: 'application/octet-stream',
         data: 'https://files.example.com/photo.jpg',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'image/jpeg' }),
         expect.anything(),
       );
@@ -5957,13 +5969,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': fetched }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage })[send]('628@c.us', {
+      await ready({ sendMessage })[send]('628123456789@c.us', {
         mimetype: 'application/octet-stream',
         data: 'https://files.example.com/media',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: expected }),
         expect.anything(),
       );
@@ -5973,13 +5985,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'video/webm' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendVideoMessage('628@c.us', {
+      await ready({ sendMessage }).sendVideoMessage('628123456789@c.us', {
         mimetype: 'application/octet-stream',
         data: 'https://files.example.com/clip',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'video/webm' }),
         expect.anything(),
       );
@@ -6012,13 +6024,13 @@ describe('outbound document mode (#989)', () => {
       (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': 'binary/octet-stream' }));
       const sendMessage = jest.fn().mockResolvedValue(sentMessage);
 
-      await ready({ sendMessage }).sendDocumentMessage('628@c.us', {
+      await ready({ sendMessage }).sendDocumentMessage('628123456789@c.us', {
         mimetype: 'application/octet-stream',
         data: 'https://files.example.com/blob',
       });
 
       expect(sendMessage).toHaveBeenCalledWith(
-        '628@c.us',
+        '628123456789@c.us',
         expect.objectContaining({ mimetype: 'binary/octet-stream' }),
         expect.objectContaining({ sendMediaAsDocument: true }),
       );
@@ -6245,7 +6257,7 @@ describe('editMessage', () => {
   it('edits a message found by _serialized id and returns its (unchanged) id', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, edit }]));
-    const res = await adapter.editMessage('628@c.us', 'M1', 'new body');
+    const res = await adapter.editMessage('628123456789@c.us', 'M1', 'new body');
     expect(edit).toHaveBeenCalledWith('new body');
     expect(res).toEqual({ id: 'M1', timestamp: 1700000002 });
   });
@@ -6253,7 +6265,7 @@ describe('editMessage', () => {
   it('reports the chat the edited message is stored under, as the inbound mapper derives it', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const own = { id: { _serialized: 'M1', id: 'RAW1' }, fromMe: true, from: '628000@c.us', to: '99887766@lid', edit };
-    const res = await ready(chatWith([own])).editMessage('628@c.us', 'M1', 'new body');
+    const res = await ready(chatWith([own])).editMessage('628123456789@c.us', 'M1', 'new body');
     expect(res).toEqual({ id: 'M1', timestamp: 1700000002, engineChatId: '99887766@lid' });
   });
 
@@ -6261,32 +6273,32 @@ describe('editMessage', () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, edit }]));
 
-    await adapter.editMessage('628@c.us', 'M1', 'new @62811', ['62811@c.us']);
+    await adapter.editMessage('628123456789@c.us', 'M1', 'new @62811', ['62811@c.us']);
     expect(edit).toHaveBeenCalledWith('new @62811', { mentions: ['62811@c.us'] });
 
     // Control: without tags the library call keeps its single-argument shape.
     edit.mockClear();
-    await adapter.editMessage('628@c.us', 'M1', 'new body', []);
+    await adapter.editMessage('628123456789@c.us', 'M1', 'new body', []);
     expect(edit).toHaveBeenCalledWith('new body');
   });
 
   it('also matches the bare id.id fallback (like deleteMessage)', async () => {
     const edit = jest.fn().mockResolvedValue({ id: { _serialized: 'true_628@c.us_RAW1' }, timestamp: 1700000002 });
     const adapter = ready(chatWith([{ id: { _serialized: 'true_628@c.us_RAW1', id: 'RAW1' }, edit }]));
-    const res = await adapter.editMessage('628@c.us', 'RAW1', 'new body');
+    const res = await adapter.editMessage('628123456789@c.us', 'RAW1', 'new body');
     expect(edit).toHaveBeenCalledWith('new body');
     expect(res.id).toBe('true_628@c.us_RAW1');
   });
 
   it('throws MessageNotFoundError when the message is outside the fetch window', async () => {
     const adapter = ready(chatWith([]));
-    await expect(adapter.editMessage('628@c.us', 'GONE', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
+    await expect(adapter.editMessage('628123456789@c.us', 'GONE', 'x')).rejects.toBeInstanceOf(MessageNotFoundError);
   });
 
   it('propagates an engine edit failure unchanged', async () => {
     const edit = jest.fn().mockRejectedValue(new Error('Evaluation failed'));
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, edit }]));
-    await expect(adapter.editMessage('628@c.us', 'M1', 'x')).rejects.toThrow('Evaluation failed');
+    await expect(adapter.editMessage('628123456789@c.us', 'M1', 'x')).rejects.toThrow('Evaluation failed');
   });
 
   it('throws MessageNotFoundError when the chat id itself is unknown (getChatById resolves undefined)', async () => {
@@ -6297,7 +6309,7 @@ describe('editMessage', () => {
   it('treats a null edit result as a refusal (EngineRefusedError, 403), not a phantom success', async () => {
     const edit = jest.fn().mockResolvedValue(null);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, edit }]));
-    const err = await adapter.editMessage('628@c.us', 'M1', 'x').catch((e: unknown) => e);
+    const err = await adapter.editMessage('628123456789@c.us', 'M1', 'x').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(EngineRefusedError);
     expect((err as Error).message).toMatch(/was rejected/);
   });
@@ -6317,14 +6329,14 @@ describe('votePoll', () => {
   it('passes the option TEXTS straight through — wwjs matches by name, not id', async () => {
     const vote = jest.fn().mockResolvedValue(undefined);
     const adapter = ready(chatWith([{ id: { _serialized: 'P1' }, vote }]));
-    await adapter.votePoll('628@c.us', 'P1', ['Pizza', 'Sushi']);
+    await adapter.votePoll('628123456789@c.us', 'P1', ['Pizza', 'Sushi']);
     expect(vote).toHaveBeenCalledWith(['Pizza', 'Sushi']);
   });
 
   it('passes an empty array through to clear the vote', async () => {
     const vote = jest.fn().mockResolvedValue(undefined);
     const adapter = ready(chatWith([{ id: { _serialized: 'P1' }, vote }]));
-    await adapter.votePoll('628@c.us', 'P1', []);
+    await adapter.votePoll('628123456789@c.us', 'P1', []);
     expect(vote).toHaveBeenCalledWith([]);
   });
 
@@ -6333,7 +6345,7 @@ describe('votePoll', () => {
     // non-Error and surface as a 500 for what is really a client mistake.
     const vote = jest.fn().mockRejectedValue('Invalid usage! Can only be used with a pollCreation message');
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, vote }]));
-    const err = await adapter.votePoll('628@c.us', 'M1', ['x']).catch((e: unknown) => e);
+    const err = await adapter.votePoll('628123456789@c.us', 'M1', ['x']).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(BadRequestException);
     expect((err as Error).message).toMatch(/is not a poll/);
   });
@@ -6341,7 +6353,7 @@ describe('votePoll', () => {
   it('propagates a genuine Error unchanged rather than calling it a client mistake', async () => {
     const vote = jest.fn().mockRejectedValue(new Error('Evaluation failed'));
     const adapter = ready(chatWith([{ id: { _serialized: 'P1' }, vote }]));
-    const err = await adapter.votePoll('628@c.us', 'P1', ['x']).catch((e: unknown) => e);
+    const err = await adapter.votePoll('628123456789@c.us', 'P1', ['x']).catch((e: unknown) => e);
     // Asserting the TYPE, not the message: a wrapped error would still contain the original text,
     // so a message match alone would not notice a real engine fault being downgraded to a 400.
     expect(err).not.toBeInstanceOf(BadRequestException);
@@ -6350,7 +6362,7 @@ describe('votePoll', () => {
 
   it('404s for a poll outside the 100-message fetch window', async () => {
     const adapter = ready(chatWith([]));
-    await expect(adapter.votePoll('628@c.us', 'OLD', ['x'])).rejects.toBeInstanceOf(MessageNotFoundError);
+    await expect(adapter.votePoll('628123456789@c.us', 'OLD', ['x'])).rejects.toBeInstanceOf(MessageNotFoundError);
   });
 
   describe('option texts checked against the poll', () => {
@@ -6369,7 +6381,7 @@ describe('votePoll', () => {
       const vote = jest.fn().mockResolvedValue(undefined);
       const adapter = ready(chatWith([poll(vote)]));
 
-      const err = await adapter.votePoll('628@c.us', 'P1', ['pizza', 'Burger']).catch((e: unknown) => e);
+      const err = await adapter.votePoll('628123456789@c.us', 'P1', ['pizza', 'Burger']).catch((e: unknown) => e);
 
       expect(err).toBeInstanceOf(BadRequestException);
       expect((err as BadRequestException).getResponse()).toEqual(
@@ -6383,7 +6395,7 @@ describe('votePoll', () => {
       const vote = jest.fn().mockResolvedValue(undefined);
       const adapter = ready(chatWith([poll(vote)]));
 
-      await adapter.votePoll('628@c.us', 'P1', ['Pizza', 'Burger']);
+      await adapter.votePoll('628123456789@c.us', 'P1', ['Pizza', 'Burger']);
 
       expect(vote).toHaveBeenCalledWith(['Pizza', 'Burger']);
     });
@@ -6392,7 +6404,7 @@ describe('votePoll', () => {
       const vote = jest.fn().mockResolvedValue(undefined);
       const adapter = ready(chatWith([poll(vote)]));
 
-      await adapter.votePoll('628@c.us', 'P1', []);
+      await adapter.votePoll('628123456789@c.us', 'P1', []);
 
       expect(vote).toHaveBeenCalledWith([]);
     });
@@ -6416,14 +6428,14 @@ describe('pinMessage / unpinMessage', () => {
   it('pins a message found by _serialized id, passing the duration through', async () => {
     const pin = jest.fn().mockResolvedValue(true);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1', id: 'RAW1' }, pin }]));
-    await adapter.pinMessage('628@c.us', 'M1', 604800);
+    await adapter.pinMessage('628123456789@c.us', 'M1', 604800);
     expect(pin).toHaveBeenCalledWith(604800);
   });
 
   it('also matches the bare id.id fallback (like deleteMessage)', async () => {
     const pin = jest.fn().mockResolvedValue(true);
     const adapter = ready(chatWith([{ id: { _serialized: 'true_628@c.us_RAW1', id: 'RAW1' }, pin }]));
-    await adapter.pinMessage('628@c.us', 'RAW1', 86400);
+    await adapter.pinMessage('628123456789@c.us', 'RAW1', 86400);
     expect(pin).toHaveBeenCalledWith(86400);
   });
 
@@ -6432,14 +6444,14 @@ describe('pinMessage / unpinMessage', () => {
     // duration WhatsApp will not accept — so a truthiness check is the ONLY signal there is.
     const pin = jest.fn().mockResolvedValue(false);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, pin }]));
-    const err = await adapter.pinMessage('628@c.us', 'M1', 86400).catch((e: unknown) => e);
+    const err = await adapter.pinMessage('628123456789@c.us', 'M1', 86400).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(EngineRefusedError);
     expect((err as Error).message).toMatch(/was rejected/);
   });
 
   it('throws MessageNotFoundError when the message is outside the fetch window', async () => {
     const adapter = ready(chatWith([]));
-    await expect(adapter.pinMessage('628@c.us', 'GONE', 86400)).rejects.toBeInstanceOf(MessageNotFoundError);
+    await expect(adapter.pinMessage('628123456789@c.us', 'GONE', 86400)).rejects.toBeInstanceOf(MessageNotFoundError);
   });
 
   it('throws MessageNotFoundError when the chat id itself is unknown (getChatById resolves undefined)', async () => {
@@ -6450,14 +6462,14 @@ describe('pinMessage / unpinMessage', () => {
   it('unpins without passing any duration', async () => {
     const unpin = jest.fn().mockResolvedValue(true);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, unpin }]));
-    await adapter.unpinMessage('628@c.us', 'M1');
+    await adapter.unpinMessage('628123456789@c.us', 'M1');
     expect(unpin).toHaveBeenCalledWith();
   });
 
   it('treats a false unpin result as a refusal too', async () => {
     const unpin = jest.fn().mockResolvedValue(false);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, unpin }]));
-    await expect(adapter.unpinMessage('628@c.us', 'M1')).rejects.toBeInstanceOf(EngineRefusedError);
+    await expect(adapter.unpinMessage('628123456789@c.us', 'M1')).rejects.toBeInstanceOf(EngineRefusedError);
   });
 });
 
@@ -6476,7 +6488,7 @@ describe('starMessage', () => {
     const star = jest.fn().mockResolvedValue(undefined);
     const unstar = jest.fn().mockResolvedValue(undefined);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, star, unstar }]));
-    await adapter.starMessage('628@c.us', 'M1', true);
+    await adapter.starMessage('628123456789@c.us', 'M1', true);
     expect(star).toHaveBeenCalled();
     expect(unstar).not.toHaveBeenCalled();
   });
@@ -6485,14 +6497,14 @@ describe('starMessage', () => {
     const star = jest.fn().mockResolvedValue(undefined);
     const unstar = jest.fn().mockResolvedValue(undefined);
     const adapter = ready(chatWith([{ id: { _serialized: 'M1' }, star, unstar }]));
-    await adapter.starMessage('628@c.us', 'M1', false);
+    await adapter.starMessage('628123456789@c.us', 'M1', false);
     expect(unstar).toHaveBeenCalled();
     expect(star).not.toHaveBeenCalled();
   });
 
   it('throws MessageNotFoundError when the message is outside the fetch window', async () => {
     const adapter = ready(chatWith([]));
-    await expect(adapter.starMessage('628@c.us', 'GONE', true)).rejects.toBeInstanceOf(MessageNotFoundError);
+    await expect(adapter.starMessage('628123456789@c.us', 'GONE', true)).rejects.toBeInstanceOf(MessageNotFoundError);
   });
 });
 
@@ -6521,9 +6533,9 @@ describe('LID mapping persistence to LidMappingStore (#583 R3)', () => {
 
   it('does not persist a confirmed non-migrated (@c.us) resolution', async () => {
     const remember = jest.fn().mockResolvedValue(undefined);
-    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628@c.us' });
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '628123456789@c.us' });
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
-    await readyWithStore({ getNumberId, sendMessage }, makeStore(remember)).sendTextMessage('628@c.us', 'hi');
+    await readyWithStore({ getNumberId, sendMessage }, makeStore(remember)).sendTextMessage('628123456789@c.us', 'hi');
     expect(remember).not.toHaveBeenCalled();
   });
 
@@ -7148,11 +7160,13 @@ describe('WhatsAppWebJsAdapter send-result contract', () => {
     // reported as success. A false negative is retryable; a 201 for a message that never left is not.
     const sendMessage = jest.fn().mockResolvedValue(undefined);
 
-    await expect(readyAdapter({ sendMessage }).sendTextMessage('621@c.us', 'hi')).rejects.toThrow(
+    await expect(readyAdapter({ sendMessage }).sendTextMessage('6281200000001@c.us', 'hi')).rejects.toThrow(
       /may not have been delivered/,
     );
     // Regression guard: the old code dereferenced `msg.id` and surfaced an opaque TypeError instead.
-    await expect(readyAdapter({ sendMessage }).sendTextMessage('621@c.us', 'hi')).rejects.not.toThrow(TypeError);
+    await expect(readyAdapter({ sendMessage }).sendTextMessage('6281200000001@c.us', 'hi')).rejects.not.toThrow(
+      TypeError,
+    );
   });
 
   it('returns the empty no-id sentinel when the message exists but its id is unreadable', async () => {
@@ -7160,7 +7174,7 @@ describe('WhatsAppWebJsAdapter send-result contract', () => {
     // unknown" — the shape a future WhatsApp Web re-mangle of `$1` would produce. Never fabricate one.
     const sendMessage = jest.fn().mockResolvedValue({ id: { someFutureName: 'x' }, timestamp: 1700000000 });
 
-    const res = await readyAdapter({ sendMessage }).sendTextMessage('621@c.us', 'hi');
+    const res = await readyAdapter({ sendMessage }).sendTextMessage('6281200000001@c.us', 'hi');
 
     expect(res).toEqual({ id: '', timestamp: 1700000000 });
   });
@@ -7168,7 +7182,7 @@ describe('WhatsAppWebJsAdapter send-result contract', () => {
   it('reads a renamed $1 id when the dependency has not normalized it', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { $1: 'true_621@c.us_ABC' }, timestamp: 1700000001 });
 
-    const res = await readyAdapter({ sendMessage }).sendTextMessage('621@c.us', 'hi');
+    const res = await readyAdapter({ sendMessage }).sendTextMessage('6281200000001@c.us', 'hi');
 
     expect(res).toEqual({ id: 'true_621@c.us_ABC', timestamp: 1700000001 });
   });
@@ -7178,7 +7192,7 @@ describe('WhatsAppWebJsAdapter send-result contract', () => {
       .fn()
       .mockResolvedValue({ id: { _serialized: 'true_621@c.us_XYZ' }, timestamp: 1700000002 });
 
-    const res = await readyAdapter({ sendMessage }).sendTextMessage('621@c.us', 'hi');
+    const res = await readyAdapter({ sendMessage }).sendTextMessage('6281200000001@c.us', 'hi');
 
     expect(res).toEqual({ id: 'true_621@c.us_XYZ', timestamp: 1700000002 });
   });
@@ -7220,10 +7234,14 @@ describe('WhatsAppWebJsAdapter message_ack (unreadable id)', () => {
       { id: { _serialized: 'ACKED_OUT' }, fromMe: true, from: 'me@c.us', to: '120363000@g.us' },
       3,
     );
-    client.emit('message_ack', { id: { _serialized: 'ACKED_DM' }, fromMe: true, from: 'me@c.us', to: '621@c.us' }, 2);
+    client.emit(
+      'message_ack',
+      { id: { _serialized: 'ACKED_DM' }, fromMe: true, from: 'me@c.us', to: '6281200000001@c.us' },
+      2,
+    );
 
     expect(onMessageAck).toHaveBeenCalledWith('ACKED_OUT', expect.any(String), '120363000@g.us');
-    expect(onMessageAck).toHaveBeenCalledWith('ACKED_DM', expect.any(String), '621@c.us');
+    expect(onMessageAck).toHaveBeenCalledWith('ACKED_DM', expect.any(String), '6281200000001@c.us');
   });
 
   it('reads a renamed `$1` id when the dependency has not normalized it', () => {
@@ -10409,7 +10427,7 @@ describe('WhatsAppWebJsAdapter link preview', () => {
   it('forwards an explicit suppression', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1 });
 
-    await readyAdapter({ sendMessage }).sendTextMessage('c@c.us', 'hi', undefined, { linkPreview: false });
+    await readyAdapter({ sendMessage }).sendTextMessage('6281200000003@c.us', 'hi', undefined, { linkPreview: false });
 
     expect(sentOptions(sendMessage)).toEqual({ linkPreview: false });
   });
@@ -10419,7 +10437,7 @@ describe('WhatsAppWebJsAdapter link preview', () => {
   it('sends no options object when the preview is merely allowed', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1 });
 
-    await readyAdapter({ sendMessage }).sendTextMessage('c@c.us', 'hi', undefined, { linkPreview: true });
+    await readyAdapter({ sendMessage }).sendTextMessage('6281200000003@c.us', 'hi', undefined, { linkPreview: true });
 
     expect(sentOptions(sendMessage)).toBeUndefined();
   });
@@ -10427,9 +10445,11 @@ describe('WhatsAppWebJsAdapter link preview', () => {
   it('keeps mentions working alongside a suppression', async () => {
     const sendMessage = jest.fn().mockResolvedValue({ id: { _serialized: 'M1' }, timestamp: 1 });
 
-    await readyAdapter({ sendMessage }).sendTextMessage('c@c.us', 'hi', ['628@c.us'], { linkPreview: false });
+    await readyAdapter({ sendMessage }).sendTextMessage('6281200000003@c.us', 'hi', ['628123456789@c.us'], {
+      linkPreview: false,
+    });
 
-    expect(sentOptions(sendMessage)).toEqual({ mentions: ['628@c.us'], linkPreview: false });
+    expect(sentOptions(sendMessage)).toEqual({ mentions: ['628123456789@c.us'], linkPreview: false });
   });
 });
 
@@ -10443,7 +10463,7 @@ describe('WhatsAppWebJsAdapter custom link preview', () => {
     (adapter as unknown as { client: unknown }).client = { sendMessage };
 
     await expect(
-      adapter.sendTextMessage('c@c.us', 'hi', undefined, {
+      adapter.sendTextMessage('6281200000003@c.us', 'hi', undefined, {
         customPreview: { url: 'https://example.com', title: 'Example' },
       }),
     ).rejects.toThrow(/customPreview/);

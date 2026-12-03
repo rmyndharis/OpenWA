@@ -152,9 +152,10 @@ export class ContactController {
     description:
       'Returns whether the number is a registered WhatsApp account and its canonical id. Use this to ' +
       'pre-validate a recipient before sending. Only the digits of `number` are queried, so a `+`, spaces ' +
-      'or an `@c.us` suffix are tolerated. Write the number with its country code: digits that can be no phone ' +
-      'number in that form (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` without a ' +
-      'query. Baileys also checks unmapped phone destinations before ' +
+      'or an `@c.us` suffix are tolerated. Write the number with its country code. On whatsapp-web.js, digits ' +
+      'that can be no phone number in that form (a leading 0, fewer than 5 digits or more than 20) answer ' +
+      '`exists: false` without a query, as WhatsApp Web builds no id from them; Baileys asks WhatsApp about them ' +
+      'as typed. Baileys also checks unmapped phone destinations before ' +
       'sending: a number reported as unregistered is rejected with 400. A successful check does not ' +
       'confirm message delivery. Requires an OPERATOR key.',
   })
