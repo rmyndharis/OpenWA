@@ -22,8 +22,8 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import {
   SERIALIZED_MESSAGE_ID,
+  canBePhoneNumber,
   chatKind,
-  namesNoPhoneAccount,
   parseWaId,
   rememberChatOfPage,
   toNeutralJid,
@@ -40,7 +40,7 @@ import {
 import { buildIncomingMessageBase, mapContactFields, wwebjsBody } from './message-mapper';
 import { buildVCard } from './vcard';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
-import { noPhoneAccount, RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EnginePageReloadingError } from '../../common/errors/engine-page-reloading.error';
 import { EngineNotSentError, markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
@@ -692,7 +692,15 @@ export class WwebjsMessaging {
     handed?: { to?: string },
   ): Promise<T> {
     if (quotedMessageId) ensureSendable(chatId, 'reply');
-    if (namesNoPhoneAccount(chatId)) throw markNothingSent(noPhoneAccount(chatId));
+    // WhatsApp Web builds no id from such digits and throws inside the page, so nothing is sent.
+    if (parseWaId(chatId).kind === 'user' && !canBePhoneNumber(userPart(chatId).replace(/\D/g, ''))) {
+      throw markNothingSent(
+        new RecipientUnreachableError(
+          chatId,
+          `${chatId} names no WhatsApp account: write the number starting with its country code`,
+        ),
+      );
+    }
     const to = await this.resolveSendId(chatId);
     // The lookup is an await a teardown can land in, and resolveSendId answers a failed lookup with the
     // unresolved id. The reply and forward legs send through the Message's own client, which the host's

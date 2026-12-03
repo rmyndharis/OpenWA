@@ -47,7 +47,7 @@ import { inboundMediaMaxBytes } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { MessageNotFoundError } from '../../common/errors/message-not-found.error';
-import { noPhoneAccount, RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
+import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { type createLogger } from '../../common/services/logger.service';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
@@ -57,7 +57,7 @@ import {
   markOutcomeUnknown,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
-import { canBePhoneNumber, isIndividualWid, namesNoPhoneAccount, parseWaId, userPart } from '../identity/wa-id';
+import { isIndividualWid, parseWaId, userPart } from '../identity/wa-id';
 import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline } from './baileys-query-deadline';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -698,8 +698,6 @@ export class BaileysMessaging {
 
   async getNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
-    // No account has such digits, so WhatsApp is not asked.
-    if (!canBePhoneNumber(userPart(number).replace(/\D/g, ''))) return null;
     const results = await guardLookup(
       withQueryDeadline(
         this.sock().onWhatsApp(number),
@@ -1549,7 +1547,6 @@ export class BaileysMessaging {
     if (recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@')) {
       throw markNothingSent(new BadRequestException(`Recipient ${jid} is not a valid WhatsApp id`));
     }
-    if (namesNoPhoneAccount(jid)) throw markNothingSent(noPhoneAccount(jid));
     let numberIdCacheKey: string | undefined;
     let resolvedCacheKey: string | undefined;
     if (recipient.kind === 'user' && !recipientChecked) {

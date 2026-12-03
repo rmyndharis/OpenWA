@@ -102,15 +102,6 @@ export function canBePhoneNumber(digits: string): boolean {
 }
 
 /**
- * Whether a recipient is a phone id whose digits can be no phone number (see {@link canBePhoneNumber}), so no
- * account has it. Only its digits are read, as a send reads them; ids of every other kind are not phone ids.
- */
-export function namesNoPhoneAccount(jid: string): boolean {
-  const { kind, userPart } = parseWaId(jid);
-  return kind === 'user' && !canBePhoneNumber(userPart.replace(/\D/g, ''));
-}
-
-/**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
  * twin `@s.whatsapp.net`), `<lid>@lid`, or the Meta-hosted dialect of either. A `:<device>` suffix is fine — {@link parseWaId} strips it.
  *

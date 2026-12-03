@@ -30,15 +30,3 @@ export class RecipientUnreachableError extends BadRequestException {
     );
   }
 }
-
-/**
- * The refusal of a send to a phone id whose digits can be no phone number written with its country code: no
- * account has it, so WhatsApp is not asked. Baileys asked and answered it as an unregistered number, and
- * whatsapp-web.js failed inside the page, which builds no id from such digits.
- */
-export function noPhoneAccount(chatId: string): RecipientUnreachableError {
-  return new RecipientUnreachableError(
-    chatId,
-    `${chatId} names no WhatsApp account: write the number with its country code and without a leading 0`,
-  );
-}

@@ -55,33 +55,19 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
   };
 }
 
-// WhatsApp has no account under such digits, so neither a check nor a send asks it.
-describe('BaileysMessaging and digits that can be no phone number', () => {
-  it.each(['08123456789@c.us', `${'1'.repeat(21)}@s.whatsapp.net`])(
-    'refuses a send to %s with a 400 that proves nothing was sent, without a query',
-    async chatId => {
-      const sock = makeFakeSock();
-      const messaging = new BaileysMessaging(makeHost(() => sock));
-
-      const error = await messaging.sendTextMessage(chatId, 'hi').then(
-        () => undefined,
-        (e: unknown) => e,
-      );
-
-      expect(error).toBeInstanceOf(RecipientUnreachableError);
-      expect(provesNothingSent(error)).toBe(true);
-      expect(sock.onWhatsApp).not.toHaveBeenCalled();
-      expect(sock.sendMessage).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(['08123456789', '1234', '1'.repeat(21)])('answers %s as not registered without a query', async number => {
+// WhatsApp can answer a number typed without its country code under the linked account's (#2208), and whether it does
+// for a national number that keeps its leading 0 is WhatsApp's to say, so Baileys asks rather than refusing it.
+describe('BaileysMessaging and a number with a leading 0', () => {
+  it('asks WhatsApp about it and sends to the number WhatsApp answers', async () => {
     const sock = makeFakeSock();
+    sock.onWhatsApp.mockResolvedValueOnce([{ jid: '2250712345678@s.whatsapp.net', exists: true }]);
     const messaging = new BaileysMessaging(makeHost(() => sock));
 
-    await expect(messaging.getNumberId(number)).resolves.toBeNull();
-    await expect(messaging.checkNumberExists(number)).resolves.toBe(false);
-    expect(sock.onWhatsApp).not.toHaveBeenCalled();
+    await messaging.sendTextMessage('0712345678@c.us', 'hi');
+
+    expect(sock.onWhatsApp).toHaveBeenCalledTimes(1);
+    const [sentTo] = sock.sendMessage.mock.calls[0] as [string];
+    expect(sentTo).toBe('2250712345678@s.whatsapp.net');
   });
 });
 
