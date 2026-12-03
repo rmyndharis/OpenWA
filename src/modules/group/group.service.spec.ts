@@ -276,6 +276,24 @@ describe('GroupService', () => {
     await expect(svc.getGroupInfo('s1', G1)).resolves.toEqual({ id: 'g1', name: 'G' });
   });
 
+  // WhatsApp Web builds no id from such digits, and Baileys would put them on the wire.
+  it.each(['08123456789', '08123456789@c.us', `${'1'.repeat(21)}@c.us`])(
+    'refuses %s as a participant with a 400 before the engine or pacing is asked',
+    async participant => {
+      const addParticipants = jest.fn();
+      const { svc, pacing } = makeServiceWithPacing(
+        { addParticipants },
+        { assertReachoutAllowed: jest.fn(), refundGroupReachouts: jest.fn() },
+      );
+
+      await expect(svc.addParticipants('s1', G1, ['628111111@c.us', participant])).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(addParticipants).not.toHaveBeenCalled();
+      expect(pacing.assertReachoutAllowed).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps the reserved cold-reachout budget when the engine call resolves', async () => {
     const addParticipants = jest.fn().mockResolvedValue(undefined);
     const { svc, pacing } = makeServiceWithPacing(

@@ -92,7 +92,7 @@ export class ChannelService {
   private addressableUser(userId: string): string {
     if (!isAddressableParticipant(userId)) {
       throw new BadRequestException(
-        `Not an individual user id: ${userId} — pass a phone number, <phone>@c.us or <lid>@lid`,
+        `Not an individual user id: ${userId} — pass a phone number with its country code, <phone>@c.us or <lid>@lid`,
       );
     }
     return toParticipantWid(userId);

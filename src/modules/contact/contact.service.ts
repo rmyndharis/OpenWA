@@ -5,7 +5,7 @@ import { Contact, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engin
 import { paginate, ListOptions } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { isIndividualWid, parseWaId, toNeutralJid, userPart } from '../../engine/identity/wa-id';
+import { canBePhoneNumber, isIndividualWid, parseWaId, toNeutralJid, userPart } from '../../engine/identity/wa-id';
 
 /**
  * Owns engine access for contact operations so the "session not started" guard and
@@ -210,7 +210,7 @@ export class ContactService {
   private assertBlockable(contactId: string): void {
     if (isIndividualWid(contactId) || this.isBareNumber(contactId)) return;
     throw new BadRequestException(
-      `Contact ${contactId} does not name an individual; block and unblock act on a person, so pass a phone-based or privacy (@lid) contact id instead`,
+      `Contact ${contactId} does not name an individual; block and unblock act on a person, so pass a phone number with its country code or a privacy (@lid) contact id instead`,
     );
   }
 
@@ -241,13 +241,13 @@ export class ContactService {
       );
     }
     throw new BadRequestException(
-      `Contact ${contactId} does not name a person; the addressbook is keyed by phone number, so pass a phone-based contact id instead`,
+      `Contact ${contactId} does not name a person; the addressbook is keyed by phone number, so pass one with its country code instead`,
     );
   }
 
   /** A digits-only id, e.g. `628123456789` — accepted for convenience and qualified below. */
   private isBareNumber(contactId: string): boolean {
-    return parseWaId(contactId).kind === 'unknown' && /^\d{5,}$/.test(contactId.trim());
+    return parseWaId(contactId).kind === 'unknown' && canBePhoneNumber(contactId.trim());
   }
 
   /**

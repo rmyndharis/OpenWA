@@ -111,13 +111,15 @@ describe('WwebjsMessaging bare message ID parity and history page death', () => 
         .mockResolvedValueOnce([{ id: { _serialized: 'FWD-1' }, timestamp: 1_700_000_000 }]),
     };
     const { messaging } = makeMsgHost(srcChat, {
-      getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : srcChat)),
+      getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : srcChat)),
     });
 
     await expect(messaging.replyToMessage('628111@c.us', 'BARE1', 'reply')).resolves.toMatchObject({
       id: 'SENT-REPLY',
     });
-    await expect(messaging.forwardMessage('628111@c.us', 'dest@c.us', 'BARE1')).resolves.toMatchObject({ id: 'FWD-1' });
+    await expect(messaging.forwardMessage('628111@c.us', '6281200000002@c.us', 'BARE1')).resolves.toMatchObject({
+      id: 'FWD-1',
+    });
     await expect(messaging.reactToMessage('628111@c.us', 'BARE1', '👍')).resolves.toBeUndefined();
     await expect(messaging.getMessageReactions('628111@c.us', 'BARE1')).resolves.toEqual([]);
   });

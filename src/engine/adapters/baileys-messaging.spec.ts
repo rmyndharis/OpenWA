@@ -55,6 +55,36 @@ function makeHost(getSock: () => FakeSock | null): BaileysMessagingHost {
   };
 }
 
+// WhatsApp has no account under such digits, so neither a check nor a send asks it.
+describe('BaileysMessaging and digits that can be no phone number', () => {
+  it.each(['08123456789@c.us', `${'1'.repeat(21)}@s.whatsapp.net`])(
+    'refuses a send to %s with a 400 that proves nothing was sent, without a query',
+    async chatId => {
+      const sock = makeFakeSock();
+      const messaging = new BaileysMessaging(makeHost(() => sock));
+
+      const error = await messaging.sendTextMessage(chatId, 'hi').then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
+      expect(error).toBeInstanceOf(RecipientUnreachableError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(sock.onWhatsApp).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['08123456789', '1234', '1'.repeat(21)])('answers %s as not registered without a query', async number => {
+    const sock = makeFakeSock();
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+
+    await expect(messaging.getNumberId(number)).resolves.toBeNull();
+    await expect(messaging.checkNumberExists(number)).resolves.toBe(false);
+    expect(sock.onWhatsApp).not.toHaveBeenCalled();
+  });
+});
+
 describe('BaileysMessaging onWhatsApp send cache', () => {
   it('queries sock.onWhatsApp once for two sequential 1:1 sends to the same contact across JID dialects', async () => {
     const sock = makeFakeSock();

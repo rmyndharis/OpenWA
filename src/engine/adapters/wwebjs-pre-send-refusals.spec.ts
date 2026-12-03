@@ -45,6 +45,22 @@ describe('whatsapp-web.js send refusals raised before anything is sent', () => {
   const messaging = (adapter: WhatsAppWebJsAdapter): WwebjsMessaging =>
     (adapter as unknown as { messaging: WwebjsMessaging }).messaging;
 
+  // WhatsApp Web throws on such digits before it asks anything, which reached the caller as a 500.
+  it.each(['08123456789@c.us', `${'1'.repeat(21)}@c.us`])(
+    'refuses a send to %s, which can be no phone number, with a 400 that proves nothing was sent',
+    async chatId => {
+      const getNumberId = jest.fn();
+      const sendMessage = jest.fn();
+
+      const error = await refusal(messaging(ready({ getNumberId, sendMessage })).sendTextMessage(chatId, 'hi'));
+
+      expect(error).toBeInstanceOf(BadRequestException);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(getNumberId).not.toHaveBeenCalled();
+      expect(sendMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it('marks the 404 for a quote the page cannot resolve on the first attempt', async () => {
     const sendMessage = jest.fn().mockRejectedValue(QUOTE_REFUSED);
 

@@ -22,7 +22,7 @@ async function forwardWith(beforeRows: unknown[], afterRows: unknown[]): Promise
   const sourceChat = { fetchMessages: jest.fn().mockResolvedValue([{ id: { _serialized: 'SRC1' }, forward }]) };
   const destChat = { fetchMessages: jest.fn().mockResolvedValueOnce(beforeRows).mockResolvedValueOnce(afterRows) };
   const client = {
-    getChatById: jest.fn((id: string) => Promise.resolve(id === 'dest@c.us' ? destChat : sourceChat)),
+    getChatById: jest.fn((id: string) => Promise.resolve(id === '6281200000002@c.us' ? destChat : sourceChat)),
   };
   const host = {
     ensureReady: jest.fn(),
@@ -34,8 +34,8 @@ async function forwardWith(beforeRows: unknown[], afterRows: unknown[]): Promise
     config: {},
     logger,
   } as unknown as WwebjsEngineHost;
-  const result = await new WwebjsMessaging(host).forwardMessage('src@c.us', 'dest@c.us', 'SRC1');
-  expect(forward).toHaveBeenCalledWith('dest@c.us');
+  const result = await new WwebjsMessaging(host).forwardMessage('src@c.us', '6281200000002@c.us', 'SRC1');
+  expect(forward).toHaveBeenCalledWith('6281200000002@c.us');
   return result.id;
 }
 
