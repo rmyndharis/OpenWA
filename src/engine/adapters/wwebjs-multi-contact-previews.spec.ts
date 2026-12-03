@@ -69,7 +69,7 @@ describe('a share of several contacts in the chat list and in a quote', () => {
     (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
     const reply = {
       id: { _serialized: 'M2' },
-      from: '621@c.us',
+      from: '6281200000621@c.us',
       to: 'me',
       body: 'thanks',
       type: 'chat',
@@ -83,7 +83,7 @@ describe('a share of several contacts in the chat list and in a quote', () => {
     const chat = { fetchMessages: jest.fn().mockResolvedValue([reply]) };
     (adapter as unknown as { client: unknown }).client = { getChatById: jest.fn().mockResolvedValue(chat) };
 
-    const [message] = await adapter.getChatHistory('621@c.us', 50, false);
+    const [message] = await adapter.getChatHistory('6281200000621@c.us', 50, false);
 
     expect(message.quotedMessage).toEqual({ id: 'Q1', body: joined });
   });

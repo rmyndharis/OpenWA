@@ -105,6 +105,32 @@ export function canBePhoneNumber(digits: string): boolean {
 }
 
 /**
+ * The pattern WhatsApp Web's wid validator holds the part of an id before its last `@` to, by host, as its build
+ * 2.3000.1057109637 ships them. It knows no other host, takes no host in upper case and no surrounding space, and
+ * refuses an id by throwing inside the page.
+ */
+const WHATSAPP_WEB_WID_USERS = new Map<string, RegExp>([
+  ['c.us', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['s.whatsapp.net', /^(?:0|(?!10)[1-9]\d{4,19}(?:\.0)?(?::\d{1,2})?)$/],
+  ['lid', /^[1-9]\d{0,14}(?:\.0)?(?::\d{1,2})?$/],
+  ['g.us', /^(?:(?!10)[1-9]\d{4,19}-[1-9]\d{9}|[1-9]\d{0,19})$/],
+  ['newsletter', /^[1-9]\d{0,19}$/],
+  ['broadcast', /^(?:[1-9]\d{0,19}|status|location|chat)$/i],
+  ['hosted', /^(?!10)[1-9]\d{4,19}:99$/],
+  ['hosted.lid', /^[1-9]\d{0,14}:99$/],
+  ['bot', /^[1-9]\d{0,19}(?::0)?$/],
+  ['call', /^[0-9a-f]{18,32}$/i],
+  ['msgr', /^[1-9]\d{0,19}(?::[1-9]\d{0,2})?$/],
+]);
+
+/** Whether WhatsApp Web builds a wid from `id` exactly as written, rather than throwing on it. */
+export function whatsappWebBuildsWid(id: string): boolean {
+  const at = id.lastIndexOf('@');
+  const user = WHATSAPP_WEB_WID_USERS.get(id.slice(at + 1));
+  return at > 0 && user !== undefined && user.test(id.slice(0, at));
+}
+
+/**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
  * twin `@s.whatsapp.net`), `<lid>@lid`, or the Meta-hosted dialect of either. A `:<device>` suffix is fine — {@link parseWaId} strips it.
  *

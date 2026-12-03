@@ -260,7 +260,7 @@ const CASES: Case[] = [
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
   {
     name: 'a forward parked in the destination lookup',
@@ -272,7 +272,7 @@ const CASES: Case[] = [
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
   {
     name: 'a forward parked in the read of the destination chat',
@@ -284,12 +284,12 @@ const CASES: Case[] = [
         client: {
           getNumberId: () => Promise.resolve(found(CHAT)),
           getChatById: (id: string) =>
-            id === 'src@c.us' ? Promise.resolve(source) : parked.park().then(() => destination),
+            id === '6281200000013@c.us' ? Promise.resolve(source) : parked.park().then(() => destination),
         },
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
 ];
 
@@ -370,7 +370,7 @@ describe('whatsapp-web.js operations that race a session teardown', () => {
 
   it.each([
     ['a reply', (adapter: WhatsAppWebJsAdapter) => adapter.replyToMessage(CHAT, 'Q1', 'hi')],
-    ['a forward', (adapter: WhatsAppWebJsAdapter) => adapter.forwardMessage('src@c.us', CHAT, 'M1')],
+    ['a forward', (adapter: WhatsAppWebJsAdapter) => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1')],
   ])('leaves an ordinary failure in the history read of %s untouched on a ready session', async (_kind, run) => {
     const boom = new Error('Evaluation failed: boom');
     const chat = { fetchMessages: () => Promise.reject(boom) };
@@ -389,12 +389,12 @@ describe('whatsapp-web.js operations that race a session teardown', () => {
     const destination = { fetchMessages: () => Promise.reject(new Error('Evaluation failed: boom')) };
     const { adapter } = readyAdapter({
       getNumberId: () => Promise.resolve(found(CHAT)),
-      getChatById: (id: string) => Promise.resolve(id === 'src@c.us' ? source : destination),
+      getChatById: (id: string) => Promise.resolve(id === '6281200000013@c.us' ? source : destination),
     });
     const onDisconnected = jest.fn();
     (adapter as unknown as { callbacks: unknown }).callbacks = { onDisconnected };
 
-    await expect(adapter.forwardMessage('src@c.us', CHAT, 'M1')).resolves.toEqual({
+    await expect(adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1')).resolves.toEqual({
       id: '',
       timestamp: expect.any(Number) as unknown,
     });
@@ -417,12 +417,12 @@ describe('whatsapp-web.js operations that race a session teardown', () => {
       pupPage: { isClosed: () => false },
       pupBrowser: { connected: true },
       getNumberId: () => Promise.resolve(found(CHAT)),
-      getChatById: (id: string) => Promise.resolve(id === 'src@c.us' ? source : destination),
+      getChatById: (id: string) => Promise.resolve(id === '6281200000013@c.us' ? source : destination),
     });
     const onDisconnected = jest.fn();
     (adapter as unknown as { callbacks: unknown }).callbacks = { onDisconnected };
 
-    await expect(adapter.forwardMessage('src@c.us', CHAT, 'M1')).resolves.toEqual({
+    await expect(adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1')).resolves.toEqual({
       id: '',
       timestamp: expect.any(Number) as unknown,
     });
@@ -443,13 +443,13 @@ describe('whatsapp-web.js operations that race a session teardown', () => {
       pupPage: { isClosed: () => closed },
       pupBrowser: { connected: true },
       getNumberId: () => Promise.resolve(found(CHAT)),
-      getChatById: (id: string) => Promise.resolve(id === 'src@c.us' ? source : destination),
+      getChatById: (id: string) => Promise.resolve(id === '6281200000013@c.us' ? source : destination),
     });
     const onDisconnected = jest.fn();
     (adapter as unknown as { callbacks: unknown }).callbacks = { onDisconnected };
     setTimeout(() => (closed = true), 60);
 
-    const result = await outcomeOf(adapter.forwardMessage('src@c.us', CHAT, 'M1'));
+    const result = await outcomeOf(adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'));
 
     expect(result).toEqual({ error: expect.any(EngineNotReadyError) as unknown });
     expect(forward).not.toHaveBeenCalled();
@@ -521,7 +521,7 @@ const DEATH_CASES: DeathCase[] = [
     build: () => ({
       client: { getNumberId: () => Promise.resolve(found(CHAT)), getChatById: () => Promise.reject(closedTarget()) },
     }),
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
   {
     name: 'the source history read of a forward',
@@ -533,7 +533,7 @@ const DEATH_CASES: DeathCase[] = [
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
   {
     // A failed destination read never blocks a forward by itself, but a page that died under it does.
@@ -545,12 +545,13 @@ const DEATH_CASES: DeathCase[] = [
         client: {
           pupPage: { isClosed: () => true },
           getNumberId: () => Promise.resolve(found(CHAT)),
-          getChatById: (id: string) => (id === 'src@c.us' ? Promise.resolve(source) : Promise.reject(closedTarget())),
+          getChatById: (id: string) =>
+            id === '6281200000013@c.us' ? Promise.resolve(source) : Promise.reject(closedTarget()),
         },
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
   {
     name: 'the destination history read of a forward',
@@ -563,12 +564,12 @@ const DEATH_CASES: DeathCase[] = [
           pupPage: { isClosed: () => false },
           pupBrowser: { connected: false },
           getNumberId: () => Promise.resolve(found(CHAT)),
-          getChatById: (id: string) => Promise.resolve(id === 'src@c.us' ? source : destination),
+          getChatById: (id: string) => Promise.resolve(id === '6281200000013@c.us' ? source : destination),
         },
         unreached: forward,
       };
     },
-    run: adapter => adapter.forwardMessage('src@c.us', CHAT, 'M1'),
+    run: adapter => adapter.forwardMessage('6281200000013@c.us', CHAT, 'M1'),
   },
 ];
 

@@ -147,6 +147,8 @@ Validation failures (`statusCode: 400`) return `message` as an **array** of fiel
 
 A send whose first attempt had already run when the session left `ready`, or was running or had run when WhatsApp Web reloaded its page, answers its `409` with no `code` and says the message may or may not have been sent: check the chat before sending it again (see [Idempotent sends](#idempotent-sends)). On Baileys, a reaction, edit, delete or pin that a replaced or stopped connection cut off says the change may or may not have been applied, and the delete of a status says the status may or may not have been removed.
 
+On whatsapp-web.js, a chat, contact, group, channel, mention or participant id that WhatsApp Web refuses answers `400` before anything reaches WhatsApp, on every route that takes one: a phone id that is not the number with its country code in digits (a leading 0 or 10, fewer than 5 digits or more than 20, or a `+`, space or hyphen), a privacy id of more than 15 digits or with a leading 0, a malformed group or channel id, or an unknown host. WhatsApp Web is handed an id trimmed and in lower case.
+
 ### Timestamp Conventions
 
 OpenWA uses **two** timestamp representations — be careful which a field is:
