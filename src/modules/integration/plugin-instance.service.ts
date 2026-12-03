@@ -367,22 +367,25 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   }
 
   /**
-   * After an instance is deleted, hand back the plugin's takeovers in the sessions it served that the plugin no
-   * longer runs on (`activeSessions`, read once the binding is torn down). remove() releases the rows keyed by the
-   * instance, but an adapter may key its rows by session, as chatwoot-adapter does, and with the plugin gone from
-   * the session nothing is left to hand those back. A row keyed by an instance that remains, a disabled one say,
-   * stays: that instance can run there again, and its own delete hands the row back.
+   * After an instance is deleted, hand back the plugin's takeovers in every session it no longer runs on
+   * (`activeSessions`, read once the binding is torn down) that no remaining instance binds, enabled or not.
+   * remove() releases the rows keyed by the instance, but an adapter may key its rows by session, as
+   * chatwoot-adapter does, and with the plugin gone from the session nothing is left to hand those back. That
+   * includes a session the instance was moved off before its delete. A takeover on a session a remaining instance
+   * binds, or in a row keyed by one, stays: that instance can run there again, and its own delete hands it back.
+   * `within` holds a session-scoped caller to its own sessions.
    */
-  async releaseUnservedTakeovers(pluginId: string, scope: string | null, activeSessions: string[]): Promise<void> {
-    const concrete = isAllSessionsScope(scope) ? null : scope;
-    if (activeSessions.includes('*') || (concrete && activeSessions.includes(concrete))) return;
-    const remaining = (await this.repo.findBy({ pluginId })).map(i => i.instanceId);
+  async releaseUnservedTakeovers(pluginId: string, activeSessions: string[], within?: string[]): Promise<void> {
+    if (activeSessions.includes('*')) return;
+    const remaining = await this.repo.findBy({ pluginId });
+    if (remaining.some(i => isAllSessionsScope(i.sessionScope))) return;
+    const served = [...activeSessions, ...remaining.flatMap(i => i.sessionScope ?? [])];
     await this.repo.manager.update(
       ConversationMapping,
       {
         pluginId,
-        instanceId: Not(In(remaining)),
-        sessionId: concrete ?? Not(In(activeSessions)),
+        instanceId: Not(In(remaining.map(i => i.instanceId))),
+        sessionId: within ? In(within.filter(s => !served.includes(s))) : Not(In(served)),
         handoverState: In(['human', 'closed']),
       },
       { handoverState: 'bot' },

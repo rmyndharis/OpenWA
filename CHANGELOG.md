@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: for an admin key with blocked capabilities and its own IP list or expiry, the API key form says a key must stay within them, that a new key left without either takes them and that an edit cannot clear them, instead of promising any address or no expiry.
 - API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
 - MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
-- Deleting an integration instance hands back the chats its plugin had taken over in a session the plugin no longer runs on; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
+- Deleting an integration instance hands back the chats its plugin had taken over in a session that the plugin no longer runs on and no other instance of it binds, including one the instance was moved off; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
 
 ## [0.35.0] - 2026-12-03
 

@@ -248,8 +248,9 @@ describe('PluginInstanceService provisioning', () => {
   });
 
   // An adapter may key its rows by session rather than by instance, as chatwoot-adapter does, so the release by
-  // instance id misses them; once the plugin no longer runs on the session nothing is left to hand them back.
-  it('releases the takeovers in the sessions a deleted instance served that the plugin no longer runs on', async () => {
+  // instance id misses them; once the plugin no longer runs on the session and no instance binds it, nothing is left
+  // to hand them back.
+  it('releases the takeovers in every session the plugin no longer runs on that no remaining instance binds', async () => {
     const mappings = ds.getRepository(ConversationMapping);
     const held = (pluginId: string, sessionId: string, chatId: string, instanceId = sessionId) =>
       mappings.save(
@@ -265,33 +266,46 @@ describe('PluginInstanceService provisioning', () => {
     await held('chatwoot', 'sess-1', '1@c.us');
     await held('chatwoot', 'sess-2', '2@c.us');
     await held('chatwoot', 'sess-3', '3@c.us');
+    await held('chatwoot', 'sess-4', '6@c.us');
     await held('other', 'sess-1', '4@c.us');
-    // Keyed by an instance that remains (disabled, so the plugin is off its session): left for that instance.
+    // A remaining instance binds sess-3, disabled so the plugin is off it, and keys rows of its own, one of them on a
+    // session it no longer binds.
     await service.create('chatwoot', 'acct9', { sessionScope: 'sess-3' });
     await service.update('chatwoot', 'acct9', { enabled: false });
     await held('chatwoot', 'sess-3', '5@c.us', 'acct9');
+    await held('chatwoot', 'sess-4', '7@c.us', 'acct9');
     const state = async (chatId: string) => (await mappings.findOneByOrFail({ chatId })).handoverState;
 
-    // Still running on the session, or on every session: nothing to release.
-    await service.releaseUnservedTakeovers('chatwoot', 'sess-1', ['sess-1']);
-    await service.releaseUnservedTakeovers('chatwoot', 'sess-1', ['*']);
-    await service.releaseUnservedTakeovers('chatwoot', null, ['*']);
+    // Running on every session, or an instance bound to every session remains: nothing to release.
+    await service.releaseUnservedTakeovers('chatwoot', ['*']);
+    await service.create('chatwoot', 'wide', {});
+    await service.update('chatwoot', 'wide', { enabled: false });
+    await service.releaseUnservedTakeovers('chatwoot', []);
+    expect(await state('2@c.us')).toBe('human');
+    await service.remove('chatwoot', 'wide');
+
+    // A session the plugin runs on keeps its takeovers, and a session-scoped caller reaches its own sessions only.
+    await service.releaseUnservedTakeovers('chatwoot', ['sess-1'], ['sess-1', 'sess-2']);
     expect(await state('1@c.us')).toBe('human');
-
-    // A concrete scope reaches its own session only.
-    await service.releaseUnservedTakeovers('chatwoot', 'sess-1', ['sess-2']);
-    expect(await state('1@c.us')).toBe('bot');
-    expect(await state('2@c.us')).toBe('human');
-    expect(await state('4@c.us')).toBe('human');
-
-    // An all-sessions scope reaches every session the plugin no longer runs on.
-    await service.releaseUnservedTakeovers('chatwoot', null, ['sess-2']);
-    expect(await state('2@c.us')).toBe('human');
-    expect(await state('3@c.us')).toBe('bot');
-    await service.releaseUnservedTakeovers('chatwoot', '*', []);
     expect(await state('2@c.us')).toBe('bot');
-    expect(await state('4@c.us')).toBe('human');
+    expect(await state('6@c.us')).toBe('human');
+
+    // Every other session the plugin no longer runs on, unless a remaining instance binds it.
+    await service.releaseUnservedTakeovers('chatwoot', []);
+    expect(await state('1@c.us')).toBe('bot');
+    expect(await state('6@c.us')).toBe('bot');
+    expect(await state('3@c.us')).toBe('human');
     expect(await state('5@c.us')).toBe('human');
+    expect(await state('7@c.us')).toBe('human');
+
+    // Once that instance goes too, nothing is left to hand its session's takeovers back.
+    await service.remove('chatwoot', 'acct9');
+    await service.releaseUnservedTakeovers('chatwoot', []);
+    expect(await state('3@c.us')).toBe('bot');
+    expect(await state('5@c.us')).toBe('bot');
+    expect(await state('7@c.us')).toBe('bot');
+    // Another plugin's takeover is not this plugin's to release.
+    expect(await state('4@c.us')).toBe('human');
   });
 
   it('update patches enabled/scope/config in one write; remove deletes', async () => {

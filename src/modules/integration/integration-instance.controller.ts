@@ -234,13 +234,17 @@ export class IntegrationInstanceController {
       previousConfig: contributedConfig(inst),
       additive: isScopedKey(apiKey),
     });
-    // A takeover in a session the plugin no longer runs on has nothing left to hand it back. A global plugin runs on
-    // every session, and one that is not loaded leaves its takeovers to its uninstall.
+    // A takeover in a session the plugin no longer runs on, and no other instance of it binds, has nothing left to hand
+    // it back. A global plugin runs on every session, and one that is not loaded leaves its takeovers to its uninstall.
     const plugin = this.loader.getPlugin(pluginId);
     if (plugin && plugin.manifest.sessionScoped !== false) {
       // The instance is already gone, so a failure here is recorded rather than answered: a repeat would find nothing.
       await this.instances
-        .releaseUnservedTakeovers(pluginId, scope, plugin.activeSessions ?? ['*'])
+        .releaseUnservedTakeovers(
+          pluginId,
+          plugin.activeSessions ?? ['*'],
+          isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
+        )
         .catch((err: unknown) => {
           void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_DELETED, {
             metadata: { pluginId, instanceId, releaseError: String(err) },

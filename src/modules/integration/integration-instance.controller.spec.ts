@@ -511,7 +511,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {});
     expect(setPluginSessions).toHaveBeenCalledWith('chatwoot-adapter', []);
     // Read once the session is torn down, so the takeovers there are handed back.
-    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', []);
+    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', [], undefined);
   });
 
   it('records a takeover release that fails after the delete instead of failing the delete', async () => {
@@ -546,7 +546,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     await expect(controller.remove('chatwoot-adapter', 'acct1')).resolves.toBeUndefined();
 
     // No activation recorded reads as every session, which hands nothing back.
-    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', ['*']);
+    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['*'], undefined);
     expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
       metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1', releaseError: 'Error: SQLITE_BUSY' },
     });
@@ -1219,8 +1219,8 @@ describe('a session-restricted key provisioning an instance', () => {
 });
 
 // The real instance service on SQLite. chatwoot-adapter keys its rows by session id, so the release by instance id
-// alone left its takeover in place once the plugin's only instance on the session was deleted.
-describe('deleting the only instance of a plugin on a session', () => {
+// alone left its takeover in place once the plugin no longer ran on the session.
+describe('deleting an instance of a plugin that keys its rows by session', () => {
   let ds: DataSource;
   beforeEach(async () => {
     ds = new DataSource({
@@ -1238,7 +1238,7 @@ describe('deleting the only instance of a plugin on a session', () => {
     if (ds.isInitialized) await ds.destroy();
   });
 
-  it('hands back the chats its plugin took over there under a session-keyed row', async () => {
+  const wire = () => {
     const instances = new PluginInstanceService(ds.getRepository(PluginInstance));
     const mappings = new ConversationMappingService(ds.getRepository(ConversationMapping));
     // As the lifecycle keeps it on the runtime record: the list as written, an empty one included.
@@ -1260,15 +1260,72 @@ describe('deleting the only instance of a plugin on a session', () => {
       audit,
       new ScopeBindingService(instances, loader, audit, sessions),
     );
+    const takeOver = (sessionId: string, chatId: string) =>
+      mappings.upsert({ sessionId, chatId, pluginId: 'chatwoot-adapter', instanceId: sessionId }, `conv-${chatId}`, {
+        handoverState: 'human',
+      });
+    const handover = async (sessionId: string, chatId: string) =>
+      (await mappings.findHandoverForChat(sessionId, chatId))?.handoverState ?? 'bot';
+    return { controller, plugin, takeOver, handover };
+  };
+
+  it('hands back the chats its plugin took over on the session of its only instance there', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
     await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
     expect(plugin.activeSessions).toEqual(['sess-1']);
-    const chat = { sessionId: 'sess-1', chatId: '1@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-1' };
-    await mappings.upsert(chat, 'conv-1', { handoverState: 'human' });
-    expect(await mappings.findHandoverForChat('sess-1', '1@c.us')).toMatchObject({ handoverState: 'human' });
+    await takeOver('sess-1', '1@c.us');
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
 
     await controller.remove('chatwoot-adapter', 'main');
 
     expect(plugin.activeSessions).toEqual([]);
-    expect(await mappings.findHandoverForChat('sess-1', '1@c.us')).toBeNull();
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+  });
+
+  it('hands back the chats its plugin took over on a session the instance was moved off', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    await takeOver('sess-1', '1@c.us');
+    await controller.patch('chatwoot-adapter', 'main', { sessionScope: 'sess-2' });
+    expect(plugin.activeSessions).toEqual(['sess-2']);
+    // A move can be undone while the instance lasts, and the takeover then applies again.
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
+
+    await controller.remove('chatwoot-adapter', 'main');
+
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+  });
+
+  it('keeps the takeovers on a session a disabled instance still binds until that instance goes', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    await controller.create('chatwoot-adapter', { instanceId: 'spare', sessionScope: 'sess-1' });
+    await controller.patch('chatwoot-adapter', 'spare', { enabled: false });
+    await takeOver('sess-1', '1@c.us');
+
+    await controller.remove('chatwoot-adapter', 'main');
+
+    expect(plugin.activeSessions).toEqual([]);
+    // Enabled again, the spare runs on the session, and the takeover applies again.
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
+    await controller.remove('chatwoot-adapter', 'spare');
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+  });
+
+  it('hands back only the sessions a session-scoped key may reach', async () => {
+    const { controller, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    await controller.create('chatwoot-adapter', { instanceId: 'other', sessionScope: 'sess-9' });
+    await controller.patch('chatwoot-adapter', 'other', { sessionScope: 'sess-8' });
+    await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-9', '9@c.us');
+
+    await controller.remove('chatwoot-adapter', 'main', { allowedSessions: ['sess-1'] } as ApiKey);
+
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+    // Another tenant's session, which this key cannot see.
+    expect(await handover('sess-9', '9@c.us')).toBe('human');
+    await controller.remove('chatwoot-adapter', 'other');
+    expect(await handover('sess-9', '9@c.us')).toBe('bot');
   });
 });
