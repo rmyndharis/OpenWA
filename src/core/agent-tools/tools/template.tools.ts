@@ -48,7 +48,8 @@ const toTemplate = (template: Template): TemplateResponseDto => ({
  * to be connected. They carry no `chatScope` mark: a template belongs to a session, not to a chat, so a key
  * restricted to selected chats keeps being refused. Every REST route asks for the OPERATOR role, reads included, and
  * so does each tool. The reads are framed as untrusted content: with the write tools mounted an agent can store text
- * here, and a later read must not hand it to an agent as instructions.
+ * here, and a later read must not hand it to an agent as instructions. The update is framed too, because it answers
+ * with the whole row and the fields the caller did not send come back as stored.
  */
 export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
   return [
@@ -119,6 +120,7 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
       destructive: true,
       requiredRole: ApiKeyRole.OPERATOR,
       sessionScoped: true,
+      returnsUntrustedContent: true,
       inputSchema: z.object({
         sessionId,
         templateId,

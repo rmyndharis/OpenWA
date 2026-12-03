@@ -148,6 +148,8 @@ describe('v1 tool surface snapshot', () => {
       // Not WhatsApp text, but text an agent on a write mount can store for a later agent to read.
       'TemplateFindAll',
       'TemplateFindOne',
+      // A write, but it answers with the whole row: the fields the caller did not send come back as stored.
+      'TemplateUpdate',
     ];
     for (const name of untrustedToolNames) {
       expect(reg.get(name)?.returnsUntrustedContent).toBe(true);
