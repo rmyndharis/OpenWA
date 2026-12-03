@@ -22,12 +22,20 @@ describe('SendTextStatusDto font validation (WhatsApp font enum)', () => {
 });
 
 describe('SendTextStatusDto recipients validation', () => {
-  const valid = { text: 'hi', recipients: ['6281@c.us'] };
+  const valid = { text: 'hi', recipients: ['6281234567890@c.us'] };
 
   it('accepts a non-empty recipients array', async () => {
     const errors = await validate(plainToInstance(SendTextStatusDto, valid));
     expect(errors).toHaveLength(0);
   });
+
+  it.each(['0812345678@c.us', '6281@c.us', `6${'1'.repeat(20)}@c.us`])(
+    'rejects %s, whose digits can be no phone number written with its country code',
+    async recipient => {
+      const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients: [recipient] }));
+      expect(errors.some(e => e.property === 'recipients')).toBe(true);
+    },
+  );
 
   it('accepts missing recipients (optional — whatsapp-web.js broadcasts without them)', async () => {
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi' }));
@@ -45,13 +53,13 @@ describe('SendTextStatusDto recipients validation', () => {
   });
 
   it('rejects more than 256 recipients', async () => {
-    const recipients = Array.from({ length: 257 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 257 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients }));
     expect(errors.some(e => e.property === 'recipients')).toBe(true);
   });
 
   it('accepts exactly 256 recipients', async () => {
-    const recipients = Array.from({ length: 256 }, (_, i) => `${i}@c.us`);
+    const recipients = Array.from({ length: 256 }, (_, i) => `${6281234500000 + i}@c.us`);
     const errors = await validate(plainToInstance(SendTextStatusDto, { text: 'hi', recipients }));
     expect(errors).toHaveLength(0);
   });

@@ -57,7 +57,7 @@ import {
   markOutcomeUnknown,
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
-import { isIndividualWid, parseWaId, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, isIndividualWid, parseWaId, userPart } from '../identity/wa-id';
 import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline } from './baileys-query-deadline';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -1299,6 +1299,9 @@ export class BaileysMessaging {
     if (kind === 'lid') return `${user}@lid`;
     if (kind !== 'user') return chatId;
     const pn = this.host.toEngineJid(chatId);
+    // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
+    // whole budget; the recipient check that follows answers for them at once.
+    if (!canBePhoneNumber(user.replace(/\D/g, ''))) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),
