@@ -6057,7 +6057,7 @@ describe('LID resolution for individual sends (#573 — WhatsApp @c.us → @lid 
     const getNumberId = jest.fn().mockResolvedValue({ _serialized: '159442138038327@lid' });
     const sendMessage = jest.fn().mockResolvedValue(sentMessage);
     await ready({ getNumberId, sendMessage }).sendTextMessage('529934031058@c.us', 'hi');
-    expect(getNumberId).toHaveBeenCalledWith('529934031058@c.us');
+    expect(getNumberId).toHaveBeenCalledWith('529934031058');
     expect(sendMessage).toHaveBeenCalledWith('159442138038327@lid', 'hi');
   });
 
@@ -10650,7 +10650,7 @@ describe('WhatsAppWebJsAdapter raw-id extraction hardening', () => {
 
     await expect(adapter.getNumberId(input)).resolves.toBe('628111@c.us');
     await expect(adapter.checkNumberExists(input)).resolves.toBe(true);
-    expect(getNumberId).toHaveBeenCalledWith(input);
+    expect(getNumberId).toHaveBeenCalledWith('628111');
     expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
   });
 

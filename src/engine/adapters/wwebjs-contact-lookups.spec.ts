@@ -104,6 +104,17 @@ describe('WwebjsContacts lookups of digits that can be no phone number', () => {
     },
   );
 
+  // WhatsApp Web builds a wid from digits only; a plugin's typed number reached the page as written and died there.
+  it.each(['+62 812-3456-7890', '6281234567890@s.whatsapp.net', '6281234567890:5@c.us'])(
+    'asks the page about the digits of %s',
+    async typed => {
+      const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
+
+      await expect(setup({ getNumberId }).checkNumberExists(typed)).resolves.toBe(true);
+      expect(getNumberId).toHaveBeenCalledWith('6281234567890');
+    },
+  );
+
   it('still answers a session that is not ready with its own error', async () => {
     const notReady = new Error('not ready');
     const contacts = setup({ getNumberId: jest.fn() });
