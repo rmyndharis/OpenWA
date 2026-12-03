@@ -68,6 +68,15 @@ export function formatPhoneForDisplay(phoneOrJid: string): string | null {
 }
 
 /**
+ * The digits to show for a checked number: those WhatsApp holds the account under when it answered a phone id, else
+ * the digits that were checked. WhatsApp can answer other digits than were typed (a number written without its
+ * country code can come back under the full one), and the typed digits behind a plus sign name a number nobody has.
+ */
+export function checkedNumber(check: { number: string; whatsappId?: string | null }): string {
+  return (check.whatsappId && parsePhoneFromJid(check.whatsappId)) || check.number;
+}
+
+/**
  * A phone number to place inside a sentence. Its plus sign and the spaces between its digit groups are neutral to
  * the bidi algorithm, so inside a right-to-left sentence the groups are shown in reverse order; a left-to-right
  * isolate keeps the number one run, whatever the sentence around it does.

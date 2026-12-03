@@ -26,6 +26,7 @@ import { useToast } from '../hooks/useToast';
 import { useRole } from '../hooks/useRole';
 import { batchStopMessage, useNumberCheck, type CheckResultItem } from '../hooks/useNumberCheck';
 import { escapeCsvCell } from '../utils/csv';
+import { checkedNumber } from '../utils/formatPhone';
 import { normalizePhoneDigits, normalizePhoneText } from '../utils/phone';
 import { keepsSameKey } from '../utils/authLifecycle';
 import { isComposingKey } from '../utils/composition';
@@ -517,7 +518,7 @@ export function NumberChecker() {
                     )}
                     <div className="nc-result-header-text">
                       <div className="nc-result-phone">
-                        <bdi dir="ltr">+{singleResult.number}</bdi>
+                        <bdi dir="ltr">+{checkedNumber(singleResult)}</bdi>
                       </div>
                       {singleResult.exists ? (
                         <span className="nc-status-badge registered">
@@ -615,7 +616,7 @@ export function NumberChecker() {
                     {recentChecks.map((item, idx) => (
                       <tr key={`${item.number}-${idx}`}>
                         <td style={{ fontWeight: 600 }}>
-                          <bdi dir="ltr">+{item.number}</bdi>
+                          <bdi dir="ltr">+{checkedNumber(item)}</bdi>
                         </td>
                         <td>
                           {item.status === 'registered' ? (
@@ -920,7 +921,7 @@ export function NumberChecker() {
                       <tr key={`${item.number}-${idx}`}>
                         <td style={{ color: 'var(--text-muted)' }}>{idx + 1}</td>
                         <td style={{ fontWeight: 600 }}>
-                          <bdi dir="ltr">+{item.number}</bdi>
+                          <bdi dir="ltr">+{checkedNumber(item)}</bdi>
                         </td>
                         <td>
                           {item.status === 'registered' ? (

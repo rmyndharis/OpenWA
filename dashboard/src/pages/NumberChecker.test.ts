@@ -482,6 +482,28 @@ test('NumberChecker: the Message Tester button reads as a plain link, because it
   assert.ok(rtl.screen.getByRole('button', { name: 'Go to Message Tester' }));
 });
 
+// WhatsApp can hold an account under other digits than were typed: a number written without its country code can
+// be answered under the full one. The typed digits behind a plus sign named a number nobody has.
+test('NumberChecker: a registered number is shown as the number WhatsApp holds it under', async () => {
+  stubLookups(number => jsonResponse({ number, exists: true, whatsappId: '85291234567@c.us' }));
+  const { container } = renderComponent();
+  await rtl.screen.findByRole('option', { name: /Primary Session/ });
+  rtl.fireEvent.change(rtl.screen.getByPlaceholderText(/9876543210/), { target: { value: '91234567' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Check' }));
+  await rtl.screen.findByText('Registered', { selector: '.nc-status-badge' });
+
+  const numberCell = (column: number) =>
+    container.querySelector('.nc-history-table tbody tr')?.children[column].querySelector('bdi')?.textContent;
+  assert.equal(container.querySelector('.nc-result-phone bdi')?.textContent, '+85291234567');
+  assert.equal(numberCell(0), '+85291234567');
+
+  rtl.fireEvent.click(rtl.screen.getByRole('tab', { name: /Bulk/i }));
+  rtl.fireEvent.change(rtl.screen.getByPlaceholderText(/9612345678/i), { target: { value: '91234567' } });
+  startBatch();
+  await rtl.screen.findByText('85291234567@c.us');
+  assert.equal(numberCell(1), '+85291234567');
+});
+
 test('NumberChecker: every number and id cell of both result tables is isolated as left-to-right', async () => {
   stubLookups(number =>
     number === '916581234567' ? jsonResponse({ number, exists: false, whatsappId: null }) : registered(number),
