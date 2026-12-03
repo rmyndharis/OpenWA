@@ -104,6 +104,22 @@ describe('BaileysMessaging and a number with a leading 0', () => {
 
 // A plugin's number check takes any string, and Baileys asks WhatsApp about everything before the `@` of an id it does
 // not read as a privacy id as a phone number, which some stranger may hold.
+// Baileys reads a group by its exact server, so a group written `@G.US` was addressed as a one-to-one chat.
+describe('BaileysMessaging and a group id written in upper case', () => {
+  it.each([
+    ['120363401234567890@G.US', '120363401234567890@g.us'],
+    ['628123456789-1600000000@g.us', '628123456789-1600000000@g.us'],
+  ])('addresses %s to WhatsApp as %s', async (chatId, addressed) => {
+    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+    const sock = { ...makeFakeSock(), sendPresenceUpdate };
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+
+    await messaging.sendChatState(chatId, 'typing');
+
+    expect(sendPresenceUpdate.mock.calls).toEqual([['composing', addressed]]);
+  });
+});
+
 describe('BaileysMessaging number check of an id that names no phone', () => {
   it.each([
     '120363401234567890@g.us',

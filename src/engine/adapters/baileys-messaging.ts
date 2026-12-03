@@ -1301,6 +1301,8 @@ export class BaileysMessaging {
     const sock = this.sock(expected);
     const { kind, userPart: user } = parseWaId(chatId);
     if (kind === 'lid') return `${user}@lid`;
+    // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
+    if (kind === 'group') return `${user}@g.us`;
     if (kind !== 'user') return chatId;
     const pn = this.host.toEngineJid(chatId);
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the

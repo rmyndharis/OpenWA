@@ -393,7 +393,7 @@ describe('wa-id', () => {
       ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@c.us'],
       ['6281234567890@C.US', '6281234567890@C.US'],
       ['6281234567890@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
-      ['120363401234567890@NEWSLETTER', '120363401234567890@NEWSLETTER'],
+      ['120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
       ['6281234567890', '6281234567890'],
     ])('files a send to %j under %j', (chatId, filed) => {
       expect(sendChatId(chatId)).toBe(filed);
