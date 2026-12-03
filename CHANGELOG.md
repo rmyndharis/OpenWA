@@ -29,8 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard: the Number Checker shows the number WhatsApp answered when it differs from the digits typed (a number entered without its country code can come back under the full one), instead of the typed digits behind a `+` ([#2208](https://github.com/rmyndharis/OpenWA/issues/2208)). Thanks @pmhksteve for the report.
 - Contacts: digits that can be no phone number with its country code (a leading 0, fewer than 5 digits or more than 20) answer `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query, and on whatsapp-web.js `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}`. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds.
-- Contacts: blocking or unblocking such digits on whatsapp-web.js answers `400` instead of `500`.
+- Contacts: blocking or unblocking a number with a leading 0 or more than 20 digits on whatsapp-web.js answers `400` instead of `500`.
 - whatsapp-web.js: a send to a phone id whose digits can be no phone number (a leading 0, fewer than 5 digits or more than 20) answers `400` before anything is sent, instead of failing inside WhatsApp Web.
+- Baileys: such a send no longer waits 30 seconds or more on a LID lookup WhatsApp leaves unanswered, mostly to answer `503`; the recipient check answers at once, `400` when WhatsApp holds no account for the digits. Typing and presence requests skip the lookup too.
 
 ### Security
 
