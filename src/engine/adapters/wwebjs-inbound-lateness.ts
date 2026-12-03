@@ -29,36 +29,38 @@ export function inboundLatenessReporter(
   now: () => number = Date.now,
 ): InboundLatenessReporter {
   let readyAt = now();
-  let windowStartedAt = 0;
+  let windowOpen = false;
   let held = 0;
   let maxLagMs = 0;
+
+  // Run by a timer, so the summary of a burst waits for no further message and a burst followed by silence still
+  // gets its count. The timer does not keep the process alive.
+  const closeWindow = (): void => {
+    if (held > 0) {
+      logger.warn('More inbound messages arrived long after they were sent', {
+        sessionId,
+        action: 'inbound_messages_late',
+        count: held,
+        maxLagSeconds: Math.round(maxLagMs / 1000),
+      });
+    }
+    windowOpen = false;
+    held = 0;
+    maxLagMs = 0;
+  };
 
   return {
     ready: () => {
       readyAt = now();
     },
     seen: (sentAtSeconds, waitedForDecryption) => {
-      const at = now();
-      // Any message closes a window that has run its time, so the summary does not wait for another late one.
-      if (windowStartedAt !== 0 && at - windowStartedAt >= INBOUND_LATE_REPORT_EVERY_MS) {
-        if (held > 0) {
-          logger.warn('More inbound messages arrived long after they were sent', {
-            sessionId,
-            action: 'inbound_messages_late',
-            count: held,
-            maxLagSeconds: Math.round(maxLagMs / 1000),
-          });
-        }
-        windowStartedAt = 0;
-        held = 0;
-        maxLagMs = 0;
-      }
       if (waitedForDecryption || typeof sentAtSeconds !== 'number' || !Number.isFinite(sentAtSeconds)) return;
       const sentAt = sentAtSeconds * 1000;
-      const lagMs = at - sentAt;
+      const lagMs = now() - sentAt;
       if (sentAt < readyAt || lagMs < INBOUND_LATE_AFTER_MS) return;
-      if (windowStartedAt === 0) {
-        windowStartedAt = at;
+      if (!windowOpen) {
+        windowOpen = true;
+        setTimeout(closeWindow, INBOUND_LATE_REPORT_EVERY_MS).unref();
         logger.warn('An inbound message arrived long after it was sent', {
           sessionId,
           action: 'inbound_message_late',
