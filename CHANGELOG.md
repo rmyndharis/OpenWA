@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-03
+
 ### Upgrade notes (behavior changes)
 
 - An ADMIN key with blocked capabilities (`deniedPermissions`) is refused with `403` when it revokes or deletes a key that does not carry all of its limits, clears or widens its own `allowedIps`, clears or extends its own `expiresAt`, or creates or updates a key that reaches outside either. A key it creates takes its IP list and expiry when the request names none. Keys that block no capability are unaffected.
