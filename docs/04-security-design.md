@@ -114,7 +114,8 @@ names the same or an earlier one. It may update, revoke or delete only a key tha
 those limits (it blocks everything the admin blocks, each entry of its IP list lies within an entry
 of the admin's, it expires no later), and an update must leave the key within them. Any
 other request is refused with `403`, as is a change to its own blocklist and a wider IP list or later
-expiry for itself; it may revoke or delete itself. It therefore cannot mint, widen or remove
+expiry for itself; it may revoke or delete itself. Each such refusal is audited as `api_key_auth_failed`,
+naming the target key when there is one. It therefore cannot mint, widen or remove
 credentials beyond its own confinement. Narrowing its own IP list or bringing its own expiry forward
 is allowed, and it costs the admin the keys it created before: they keep the wider list or the later
 expiry, so they no longer carry its limits and it can no longer change or remove them. An ADMIN that

@@ -52,7 +52,7 @@ describe('AuthController — API-key lifecycle audit logging', () => {
     delete: jest.Mock;
     revoke: jest.Mock;
   };
-  let auditService: { logInfo: jest.Mock };
+  let auditService: { logInfo: jest.Mock; logWarn: jest.Mock };
   let controller: AuthController;
 
   beforeEach(() => {
@@ -79,7 +79,7 @@ describe('AuthController — API-key lifecycle audit logging', () => {
       delete: jest.fn().mockResolvedValue(undefined),
       revoke: jest.fn().mockResolvedValue({ ...createdKey, isActive: false }),
     };
-    auditService = { logInfo: jest.fn().mockResolvedValue(null) };
+    auditService = { logInfo: jest.fn().mockResolvedValue(null), logWarn: jest.fn().mockResolvedValue(null) };
     controller = new AuthController(authService as unknown as AuthService, auditService as unknown as AuditService);
   });
 
@@ -292,6 +292,63 @@ describe('AuthController — API-key lifecycle audit logging', () => {
       });
       await controller[action]('k1', makeReq(), confined);
       expect(authService[action]).toHaveBeenCalledWith('k1');
+    });
+  });
+
+  // A refusal of the fence is a refused request of a stored key, which the guard records for every other route; the
+  // row names the target, never the request body.
+  describe('a fence refusal in the audit log', () => {
+    const restrictedActor = {
+      ...actor,
+      deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+      allowedIps: ['203.0.113.0/24'],
+    } as ApiKey;
+    const refused = (message: string, targetKeyId?: string) =>
+      expect(auditService.logWarn).toHaveBeenCalledWith(AuditAction.API_KEY_AUTH_FAILED, {
+        apiKey: restrictedActor,
+        ipAddress: '203.0.113.7',
+        method: 'POST',
+        path: '/auth/api-keys',
+        errorMessage: expect.stringContaining(message) as unknown,
+        ...(targetKeyId ? { metadata: { targetKeyId } } : {}),
+      });
+
+    it('records a refused create', async () => {
+      await expect(
+        controller.create({ name: 'new-key', allowedIps: ['198.51.100.1'] }, makeReq(), restrictedActor),
+      ).rejects.toThrow('limited to an IP list');
+
+      refused('limited to an IP list');
+    });
+
+    it('records a refused update, naming its target', async () => {
+      authService.findOne.mockResolvedValueOnce({ id: 'k1', deniedPermissions: [ApiKeyCapability.SESSIONS_CREATE] });
+
+      await expect(controller.update('k1', { name: 'renamed' }, makeReq(), restrictedActor)).rejects.toThrow(
+        'block everything it blocks',
+      );
+
+      refused('block everything it blocks', 'k1');
+    });
+
+    it.each(['revoke', 'delete'] as const)('records a refused %s, naming its target', async action => {
+      authService.findOne.mockResolvedValueOnce({ id: 'k1', deniedPermissions: [ApiKeyCapability.SESSIONS_CREATE] });
+
+      await expect(controller[action]('k1', makeReq(), restrictedActor)).rejects.toThrow('revoke or delete only');
+
+      refused('revoke or delete only', 'k1');
+    });
+
+    it('records nothing for an action inside the fence', async () => {
+      authService.findOne.mockResolvedValueOnce({
+        id: 'k1',
+        deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+        allowedIps: ['203.0.113.9'],
+      });
+
+      await controller.revoke('k1', makeReq(), restrictedActor);
+
+      expect(auditService.logWarn).not.toHaveBeenCalled();
     });
   });
 

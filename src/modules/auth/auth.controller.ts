@@ -193,6 +193,30 @@ export class AuthController {
     }
   }
 
+  /**
+   * Runs a fence check and records its refusal as the guard records a refused request of a stored key, so an attempt to
+   * reach past a restricted admin's limits leaves a trail. The row names the target key, never the request body.
+   */
+  private async fenced<T>(
+    req: Request,
+    actor: ApiKey | undefined,
+    targetKeyId: string | undefined,
+    check: () => T,
+  ): Promise<T> {
+    try {
+      return check();
+    } catch (error) {
+      if (error instanceof ForbiddenException) {
+        await this.auditService.logWarn(AuditAction.API_KEY_AUTH_FAILED, {
+          ...this.auditContext(req, actor),
+          errorMessage: error.message,
+          ...(targetKeyId ? { metadata: { targetKeyId } } : {}),
+        });
+      }
+      throw error;
+    }
+  }
+
   @Capability(ApiKeyCapability.APIKEYS_MANAGE)
   @Post()
   @RequireRole(ApiKeyRole.ADMIN)
@@ -208,7 +232,8 @@ export class AuthController {
     @Req() req: Request,
     @CurrentApiKey() actor?: ApiKey,
   ): Promise<ApiKeyCreatedResponseDto> {
-    const { apiKey, rawKey } = await this.authService.createApiKey(this.confineToActor(dto, actor));
+    const confined = await this.fenced(req, actor, undefined, () => this.confineToActor(dto, actor));
+    const { apiKey, rawKey } = await this.authService.createApiKey(confined);
     await this.auditService.logInfo(AuditAction.API_KEY_CREATED, {
       ...this.auditContext(req, actor),
       metadata: {
@@ -268,7 +293,7 @@ export class AuthController {
     @CurrentApiKey() actor?: ApiKey,
   ): Promise<ApiKeyResponseDto> {
     const before = await this.authService.findOne(id);
-    this.assertWithinOwnFence(before, dto, actor);
+    await this.fenced(req, actor, id, () => this.assertWithinOwnFence(before, dto, actor));
     const k = await this.authService.update(id, dto);
     await this.auditService.logInfo(AuditAction.API_KEY_UPDATED, {
       ...this.auditContext(req, actor),
@@ -295,7 +320,7 @@ export class AuthController {
   })
   async delete(@Param('id') id: string, @Req() req: Request, @CurrentApiKey() actor?: ApiKey): Promise<void> {
     const target = await this.authService.findOne(id);
-    this.assertMayRemove(target, actor);
+    await this.fenced(req, actor, id, () => this.assertMayRemove(target, actor));
     await this.authService.delete(id);
     await this.auditService.logInfo(AuditAction.API_KEY_DELETED, {
       ...this.auditContext(req, actor),
@@ -319,7 +344,8 @@ export class AuthController {
     @Req() req: Request,
     @CurrentApiKey() actor?: ApiKey,
   ): Promise<ApiKeyResponseDto> {
-    this.assertMayRemove(await this.authService.findOne(id), actor);
+    const target = await this.authService.findOne(id);
+    await this.fenced(req, actor, id, () => this.assertMayRemove(target, actor));
     const k = await this.authService.revoke(id);
     await this.auditService.logInfo(AuditAction.API_KEY_REVOKED, {
       ...this.auditContext(req, actor),
