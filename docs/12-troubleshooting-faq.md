@@ -996,6 +996,21 @@ ready, the backlog of every start and reload, are not counted, nor is one that a
 delivered once decrypted. The lag compares WhatsApp's timestamp with the host clock, so a host clock more
 than a minute fast reports every message.
 
+WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`):
+`OPENING` while it reconnects, `CONNECTED` once it is back. It can change while the session status stays
+`ready`. Late messages next to such lines mean the connection dropped and came back; late messages with no
+state line in the gap mean the page held them while connected.
+
+One cause of the second case is the browser's storage. Chrome for Testing keeps the IndexedDB of a new
+profile in SQLite, where one write transaction blocks every other write of the same database, so one long
+write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser profile
+on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
+to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself. A session linked before
+that keeps its SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB
+uses `https_web.whatsapp.com_0.indexeddb.leveldb/`) until it is logged out and linked again, which starts
+a new profile. Do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser
+then deletes the existing store on start, which logs the session out.
+
 > Do not set it to `0`, and do not reach for a row of nines. The gateway refuses to boot on either.
 > Puppeteer only arms its timer for a truthy value, so `0` drops the bound altogether and a wedged
 > renderer will hold the command, and the request waiting on it, forever — a hung request is worse
