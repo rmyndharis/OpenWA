@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a session linked before this release keeps its SQLite store until it is logged out and linked again.
 - whatsapp-web.js: an inbound message no longer makes the page send the whole chat to the gateway and read it back for the library's `unread_count` event, which OpenWA does not use (about 250 kB per message, measured on a small group) ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
 
+### Fixed
+
+- Contacts: digits that can be no phone number with its country code (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}` and `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds.
+- Contacts: blocking or unblocking such digits on whatsapp-web.js answers `400` instead of `500`.
+
 ### Security
 
 - API keys: a capability-restricted ADMIN that manages keys is held to all of its own limits. It could revoke or delete keys less limited than itself, including an unrestricted admin, and could drop its own IP list and expiry or create keys without them.

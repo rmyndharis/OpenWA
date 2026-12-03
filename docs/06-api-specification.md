@@ -2873,7 +2873,7 @@ Check whether a phone number exists on WhatsApp and return its canonical WhatsAp
 }
 ```
 
-`number` is echoed as sent. Only its digits are queried, so a `+`, spaces, hyphens or an `@c.us` suffix are tolerated. An id with an `@` that is not a phone id (a privacy id `@lid`, a group `@g.us`, a channel, an empty local part such as `@c.us`, or an unknown domain) and a value with no digits are refused with `400` before WhatsApp is asked, since neither names a phone number; resolve a privacy id with `GET /api/sessions/:sessionId/contacts/:contactId/phone`.
+`number` is echoed as sent. Only its digits are queried, so a `+`, spaces, hyphens or an `@c.us` suffix are tolerated. Write the number with its country code: digits that can be no phone number in that form (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` without a query. An id with an `@` that is not a phone id (a privacy id `@lid`, a group `@g.us`, a channel, an empty local part such as `@c.us`, or an unknown domain) and a value with no digits are refused with `400` before WhatsApp is asked, since neither names a phone number; resolve a privacy id with `GET /api/sessions/:sessionId/contacts/:contactId/phone`.
 
 `whatsappId` is the chat id WhatsApp holds for the number, in the neutral `<phone>@c.us` form on both engines (it can differ from the digits supplied), or `null` when the number is not on WhatsApp; `exists` is `whatsappId !== null`.
 
@@ -3023,7 +3023,7 @@ Look up the `@lid` WhatsApp holds for a phone number, without sending a message.
 { "number": "628123456789", "lid": "12345678901234@lid" }
 ```
 
-`lid` is the `<lid>@lid` WhatsApp holds for the number, or `null` when it holds none. An unregistered number answers `null` too, so call `GET /api/sessions/:sessionId/contacts/check/:number` to tell the two apart. Only the digits of `number` are used, so a `+`, spaces or an `@c.us` suffix are tolerated, and a path with no digits and no `@` answers `null` without querying WhatsApp. An id with an `@` that is not a phone id (a privacy id `@lid`, a group `@g.us`, a channel, an empty local part such as `@c.us`, or an unknown domain) is refused with `400`, since its digits are no phone number; resolve a privacy id with `GET /api/sessions/:sessionId/contacts/:contactId/phone`.
+`lid` is the `<lid>@lid` WhatsApp holds for the number, or `null` when it holds none. An unregistered number answers `null` too, so call `GET /api/sessions/:sessionId/contacts/check/:number` to tell the two apart. Only the digits of `number` are used, so a `+`, spaces or an `@c.us` suffix are tolerated, and a path with no digits and no `@` answers `null` without querying WhatsApp, as do digits that can be no phone number written with its country code (a leading 0, fewer than 5 digits or more than 20). An id with an `@` that is not a phone id (a privacy id `@lid`, a group `@g.us`, a channel, an empty local part such as `@c.us`, or an unknown domain) is refused with `400`, since its digits are no phone number; resolve a privacy id with `GET /api/sessions/:sessionId/contacts/:contactId/phone`.
 
 The lookup is a read and the gateway stores nothing from it. Baileys asks WhatsApp with a server query. whatsapp-web.js reads the LID WhatsApp Web already holds and queries WhatsApp when it holds none. Either way a lookup can cost an outbound query, which is why the route needs an `OPERATOR` key and why bulk lookups put the linked account at risk. A key restricted to selected chats cannot call it.
 

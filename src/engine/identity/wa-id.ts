@@ -92,6 +92,16 @@ export function parseWaId(jid: string): ParsedWaId {
 const NUMERIC_ID = /^\d{5,}$/;
 
 /**
+ * Whether `digits` can be a phone number written with its country code. No country code starts with 0, so a
+ * leading 0 is a national prefix, and WhatsApp Web builds an account id from 5 to 20 digits only. Digits outside
+ * that are not looked up: WhatsApp Web throws on them before it asks anything, and WhatsApp left a LID query for a
+ * number with a leading 0 unanswered.
+ */
+export function canBePhoneNumber(digits: string): boolean {
+  return /^[1-9]\d{4,19}$/.test(digits);
+}
+
+/**
  * Whether a string names an individual in a qualified dialect: `<phone>@c.us` (and its raw-protocol
  * twin `@s.whatsapp.net`), `<lid>@lid`, or the Meta-hosted dialect of either. A `:<device>` suffix is fine — {@link parseWaId} strips it.
  *

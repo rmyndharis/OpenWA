@@ -69,6 +69,18 @@ describe('BaileysContacts.getContactLid', () => {
     },
   );
 
+  // WhatsApp leaves the query for a number written with a leading 0 unanswered, which held the request until its
+  // deadline and then answered 503.
+  it.each(['08123456789', '08123456789@s.whatsapp.net', '1234'])(
+    'answers null without a query when %j can be no phone number',
+    async typed => {
+      const execute = jest.fn();
+
+      await expect(setup(execute).contacts.getContactLid(typed)).resolves.toBeNull();
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps only the user part of a lid that carries a device suffix', async () => {
     const execute = jest
       .fn()

@@ -3,6 +3,7 @@ import {
   isAddressableParticipant,
   isChannelJid,
   authorOfMessageId,
+  canBePhoneNumber,
   chatOfPage,
   isIndividualWid,
   messageIdByAuthor,
@@ -312,6 +313,20 @@ describe('wa-id', () => {
         expect(messageIdByAuthor(id, author)).toBe(id);
       }
     });
+  });
+
+  describe('canBePhoneNumber', () => {
+    it.each(['628123456789', '14155552671', '85291234567', '12345', '1'.repeat(20)])('accepts %s', digits => {
+      expect(canBePhoneNumber(digits)).toBe(true);
+    });
+
+    // A leading 0 is a national prefix: no country code starts with one.
+    it.each(['08123456789', '0', '00628123456789', '1234', '1'.repeat(21), '', '+628123456789', '628123@c.us'])(
+      'refuses %j',
+      digits => {
+        expect(canBePhoneNumber(digits)).toBe(false);
+      },
+    );
   });
 
   describe('chatOfPage', () => {

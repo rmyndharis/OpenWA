@@ -209,7 +209,7 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
     return { host, reportIfPageTransportError };
   };
 
-  const CHAT = '628@c.us';
+  const CHAT = '628123456789@c.us';
   const chats = (host: WwebjsEngineHost): WwebjsChats => new WwebjsChats(host, {} as WwebjsMessaging);
 
   /** A client whose call `method` rejects: a method of the library, or the page itself for a call run in the page. */
@@ -223,11 +223,14 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
     getGroupJoinInfo: ['pupPage.evaluate', host => new WwebjsGroups(host).getGroupJoinInfo('AbCdEf')],
     joinGroupViaInviteCode: ['pupPage.evaluate', host => new WwebjsGroups(host).joinGroupViaInviteCode('AbCdEf')],
     getChatsByLabel: ['getChatsByLabelId', host => new WwebjsLabels(host).getChatsByLabel('7')],
-    getContactById: ['getContactById', host => new WwebjsContacts(host).getContactById('628@c.us')],
-    upsertContact: ['saveOrEditAddressbookContact', host => new WwebjsContacts(host).upsertContact('628@c.us', 'Ada')],
-    deleteContact: ['deleteAddressbookContact', host => new WwebjsContacts(host).deleteContact('628@c.us')],
-    blockContact: ['getContactLidAndPhone', host => new WwebjsContacts(host).blockContact('628@c.us')],
-    unblockContact: ['getContactLidAndPhone', host => new WwebjsContacts(host).unblockContact('628@c.us')],
+    getContactById: ['getContactById', host => new WwebjsContacts(host).getContactById('628123456789@c.us')],
+    upsertContact: [
+      'saveOrEditAddressbookContact',
+      host => new WwebjsContacts(host).upsertContact('628123456789@c.us', 'Ada'),
+    ],
+    deleteContact: ['deleteAddressbookContact', host => new WwebjsContacts(host).deleteContact('628123456789@c.us')],
+    blockContact: ['getContactLidAndPhone', host => new WwebjsContacts(host).blockContact('628123456789@c.us')],
+    unblockContact: ['getContactLidAndPhone', host => new WwebjsContacts(host).unblockContact('628123456789@c.us')],
     sendSeen: ['getChatById', host => chats(host).sendSeen(CHAT)],
     clearChatMessages: ['getChatById', host => chats(host).clearChatMessages(CHAT)],
     archiveChat: ['archiveChat', host => chats(host).archiveChat(CHAT, true)],
@@ -312,7 +315,7 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
     ['unblockContact', 'unblock'],
   ] as const)('%s', (op, action) => {
     const PRIVACY_ID = '100000000000001@lid';
-    const run = (host: WwebjsEngineHost): Promise<void> => new WwebjsContacts(host)[op]('628@c.us');
+    const run = (host: WwebjsEngineHost): Promise<void> => new WwebjsContacts(host)[op]('628123456789@c.us');
     const found = (): jest.Mock => jest.fn().mockResolvedValue([{ lid: PRIVACY_ID }]);
     const steps: Array<[string, (timeout: Error) => Record<string, jest.Mock>]> = [
       ['the privacy id lookup', timeout => ({ getContactLidAndPhone: jest.fn().mockRejectedValue(timeout) })],
@@ -420,7 +423,7 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
 
     it('rethrows an ordinary failure and an answer that is already an HTTP error unchanged', async () => {
       const refusal = new Error('Evaluation failed: not allowed');
-      const refused = new RecipientUnreachableError('628@c.us');
+      const refused = new RecipientUnreachableError('628123456789@c.us');
 
       expect((await settle(refusal).outcome) === refusal).toBe(true);
       expect((await settle(refused).outcome) === refused).toBe(true);
@@ -438,7 +441,7 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
   describe('the writes of the other delegates', () => {
     const GROUP = '120363@g.us';
     const CHANNEL = '120363@newsletter';
-    const MESSAGE = 'true_628@c.us_ABC';
+    const MESSAGE = 'true_628123456789@c.us_ABC';
     const PICTURE = { mimetype: 'image/png', data: 'eA==' };
     const failing = (error: Error): jest.Mock => jest.fn().mockRejectedValue(error);
     const resolved = (value: unknown): jest.Mock => jest.fn().mockResolvedValue(value);
@@ -686,7 +689,7 @@ describe('a protocol timeout is a 503, never a not-found verdict', () => {
   describe('the reads of the other delegates', () => {
     const GROUP = '120363@g.us';
     const CHANNEL = '120363@newsletter';
-    const MESSAGE = 'true_628@c.us_ABC';
+    const MESSAGE = 'true_628123456789@c.us_ABC';
     const failing = (error: Error): jest.Mock => jest.fn().mockRejectedValue(error);
     const resolved = (value: unknown): jest.Mock => jest.fn().mockResolvedValue(value);
     const messaging = (host: WwebjsEngineHost): WwebjsMessaging => new WwebjsMessaging(host);

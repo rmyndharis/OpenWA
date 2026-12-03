@@ -152,7 +152,9 @@ export class ContactController {
     description:
       'Returns whether the number is a registered WhatsApp account and its canonical id. Use this to ' +
       'pre-validate a recipient before sending. Only the digits of `number` are queried, so a `+`, spaces ' +
-      'or an `@c.us` suffix are tolerated. Baileys also checks unmapped phone destinations before ' +
+      'or an `@c.us` suffix are tolerated. Write the number with its country code: digits that can be no phone ' +
+      'number in that form (a leading 0, fewer than 5 digits or more than 20) answer `exists: false` without a ' +
+      'query. Baileys also checks unmapped phone destinations before ' +
       'sending: a number reported as unregistered is rejected with 400. A successful check does not ' +
       'confirm message delivery. Requires an OPERATOR key.',
   })
@@ -198,7 +200,9 @@ export class ContactController {
     description:
       'Returns the `<lid>@lid` WhatsApp holds for a phone number, the reverse of `GET /contacts/{contactId}/phone`, ' +
       'without sending a message. A number WhatsApp holds no LID for answers `lid: null`, as does an unregistered ' +
-      'one; use `check/{number}` to tell them apart. The gateway stores nothing from the lookup. Both engines ' +
+      'one; use `check/{number}` to tell them apart. Digits that can be no phone number written with its country ' +
+      'code (a leading 0, fewer than 5 digits or more than 20) answer `lid: null` without a query. The gateway ' +
+      'stores nothing from the lookup. Both engines ' +
       'may send a query to WhatsApp, so bulk lookups put the linked account at risk. Requires an OPERATOR key.',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })

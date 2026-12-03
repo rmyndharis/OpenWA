@@ -88,3 +88,29 @@ describe('WwebjsContacts lookups that outrun the protocol budget', () => {
     await expect(contacts.getNumberId('628123456789')).rejects.toBe(refusal);
   });
 });
+
+// WhatsApp Web throws on such digits before it asks anything, and the route answered a bare 500.
+describe('WwebjsContacts lookups of digits that can be no phone number', () => {
+  it.each(['08123456789', '08123456789@c.us', '1234', '1'.repeat(21)])(
+    'answers %s as not registered without asking the page',
+    async typed => {
+      const getNumberId = jest.fn().mockRejectedValue(new Error('t'));
+      const contacts = setup({ getNumberId });
+
+      await expect(contacts.lookupNumberId(typed)).resolves.toBeNull();
+      await expect(contacts.getNumberId(typed)).resolves.toBeNull();
+      await expect(contacts.checkNumberExists(typed)).resolves.toBe(false);
+      expect(getNumberId).not.toHaveBeenCalled();
+    },
+  );
+
+  it('still answers a session that is not ready with its own error', async () => {
+    const notReady = new Error('not ready');
+    const contacts = setup({ getNumberId: jest.fn() });
+    (contacts as unknown as { host: { ensureReady: jest.Mock } }).host.ensureReady.mockImplementation(() => {
+      throw notReady;
+    });
+
+    await expect(contacts.lookupNumberId('08123456789')).rejects.toBe(notReady);
+  });
+});
