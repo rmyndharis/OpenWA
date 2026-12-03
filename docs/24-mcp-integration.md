@@ -350,7 +350,8 @@ defense-in-depth and does not replace least-privilege configuration:
 - In the default read-only mode, injected text can at most steer what the agent reads and
   reports back.
 - With `MCP_READONLY=false`, the same text can steer the agent into sends, replies, forwards,
-  group changes or edits and deletions of message templates on the key's behalf.
+  group changes, or the creation, edits and deletions of message templates on the key's behalf; a
+  template it creates or edits carries that text on to the next agent that reads it.
 
 Keep the blast radius small:
 

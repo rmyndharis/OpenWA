@@ -108,10 +108,11 @@ stored under the number WhatsApp holds.
 The key-lifecycle routes (`/api/auth/api-keys`) are fenced with `@RequireUnscopedKey()`: session- and
 chat-scoped keys are refused. A capability-restricted ADMIN may manage keys unless it blocks
 `apikeys:manage`, within three limits of its own: the capabilities it blocks, its `allowedIps` and its
-`expiresAt`. A key it creates inherits all of its blocked capabilities, and its IP list and expiry
-unless the request names a list inside its own or an earlier expiry. It may update, revoke or delete
-only a key that already carries those limits (it blocks everything the admin blocks, its addresses
-fall within the admin's list, it expires no later), and an update must leave the key within them. Any
+`expiresAt`. A key it creates inherits all of its blocked capabilities, its IP list unless the request
+names one each of whose entries lies within an entry of its own, and its expiry unless the request
+names the same or an earlier one. It may update, revoke or delete only a key that already carries
+those limits (it blocks everything the admin blocks, each entry of its IP list lies within an entry
+of the admin's, it expires no later), and an update must leave the key within them. Any
 other request is refused with `403`, as is a change to its own blocklist and a wider IP list or later
 expiry for itself; it may revoke or delete itself. It therefore cannot mint, widen or remove
 credentials beyond its own confinement. Narrowing its own IP list or bringing its own expiry forward
@@ -232,14 +233,17 @@ found where it was saved, or replaced. Try these in order. If every key stopped 
    deployment, or with `kubectl exec openwa-0 -- cat /app/data/.api-key` on the Helm chart (release `openwa`). The file has no
    trailing newline, so the shell prompt follows the key on the same line: copy only the key. The key
    manages keys only while it still meets step 2's conditions. Once it is demoted from `admin`,
-   given any `allowedSessions` or `allowedChats`, or given `allowedIps` that exclude your address,
-   the file and the banner line remain but key management is refused; go on to step 2 or 3.
+   given any `allowedSessions` or `allowedChats`, given `allowedIps` that exclude your address, or
+   blocked from `apikeys:manage`, the file and the banner line remain but key management is refused;
+   go on to step 2 or 3.
 
-2. **Another ADMIN key.** Any active, unexpired `admin` key without `allowedSessions` or
-   `allowedChats`, used from an address its `allowedIps` (when set) admits, can manage keys: mint a
-   replacement with `POST /api/auth/api-keys` (`{"name": "Admin", "role": "admin"}`; the raw key is
-   returned once, in `apiKey`), then revoke the lost one with `POST /api/auth/api-keys/:id/revoke`,
-   or do both from the dashboard's API Keys page.
+2. **Another ADMIN key.** Any active, unexpired `admin` key without `allowedSessions`,
+   `allowedChats` or `deniedPermissions`, used from an address its `allowedIps` (when set) admits,
+   can manage keys: mint a replacement with `POST /api/auth/api-keys` (`{"name": "Admin", "role": "admin"}`;
+   the raw key is returned once, in `apiKey`), then revoke the lost one with
+   `POST /api/auth/api-keys/:id/revoke`, or do both from the dashboard's API Keys page. An `admin`
+   key with `deniedPermissions` that leave `apikeys:manage` available manages keys only within its
+   own limits: its replacement inherits them, and it cannot revoke a key less limited than itself.
 
 3. **Replace the key in the main database.** With no usable ADMIN key left, give the lost key's row
    a new key; every other key keeps working. Stop the instance and copy the main database aside. Then
