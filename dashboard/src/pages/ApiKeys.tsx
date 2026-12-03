@@ -137,6 +137,8 @@ function KeyLimitFields({
   lockedPermissions = [],
   lockAllCapabilities = false,
   expiresRef,
+  ipsHint,
+  expiryHint,
 }: {
   idPrefix: string;
   role: string;
@@ -152,6 +154,9 @@ function KeyLimitFields({
   lockedPermissions?: readonly ApiKeyCapability[];
   lockAllCapabilities?: boolean;
   expiresRef: RefObject<HTMLInputElement | null>;
+  /** Shown in place of the default IP and expiry hints, which say an empty field leaves the key unlimited. */
+  ipsHint?: string;
+  expiryHint?: string;
 }) {
   const { t } = useTranslation();
   // A datetime-local with a blank segment reports value '', like an empty field, so only badInput says
@@ -286,7 +291,7 @@ function KeyLimitFields({
           {t('apiKeys.ips.invalid', { value: errors.ip })}
         </span>
       )}
-      <span className="key-field-hint">{t('apiKeys.ips.hint')}</span>
+      <span className="key-field-hint">{ipsHint ?? t('apiKeys.ips.hint')}</span>
       {canScopeSessions(role) && (
         <>
           <label htmlFor={`${idPrefix}-chats`}>{t('apiKeys.chats.label')}</label>
@@ -351,7 +356,7 @@ function KeyLimitFields({
           </button>
         )}
       </div>
-      <span className="key-field-hint">{t('apiKeys.expiry.hint')}</span>
+      <span className="key-field-hint">{expiryHint ?? t('apiKeys.expiry.hint')}</span>
     </>
   );
 }
@@ -404,6 +409,12 @@ export function ApiKeys() {
   );
   const signedInApiKeyId = roleContext?.apiKeyId !== undefined ? roleContext.apiKeyId : getActiveApiKeyId();
   const isSignedInKey = (apiKey: ApiKey): boolean => Boolean(signedInApiKeyId && apiKey.id === signedInApiKeyId);
+  // The gateway holds a key with blocked capabilities to its own IP list and expiry: a key it creates with either field
+  // empty takes them, and an update that clears or widens them is refused. They are read from its own row in the list.
+  const ownLimits = inheritedDeniedPermissions.length > 0 ? apiKeys.find(isSignedInKey) : undefined;
+  const withinOwnIps = Boolean(ownLimits?.allowedIps?.length);
+  const withinOwnExpiry = Boolean(ownLimits?.expiresAt);
+  const invalidExpiry = withinOwnExpiry ? t('apiKeys.expiry.ownInvalid') : t('apiKeys.expiry.invalid');
 
   const windowWidth = useWindowSize();
   const isMobile = windowWidth <= 768;
@@ -431,7 +442,7 @@ export function ApiKeys() {
   const handleCreate = async () => {
     if (!canCreate) return;
     if (newExpiresRef.current && !newExpiresRef.current.validity.valid) {
-      toast.error(t('apiKeys.createBtn'), t('apiKeys.expiry.invalid'));
+      toast.error(t('apiKeys.createBtn'), invalidExpiry);
       return;
     }
     const scoped = canScopeSessions(newKey.role);
@@ -479,7 +490,7 @@ export function ApiKeys() {
     // from another time zone or through the API) does not block an unrelated change.
     const expiryUntouched = editDraft.expires !== '' && editDraft.expires === toDateTimeLocal(editingKey.expiresAt);
     if (!expiryUntouched && editExpiresRef.current && !editExpiresRef.current.validity.valid) {
-      toast.error(t('apiKeys.edit.title'), t('apiKeys.expiry.invalid'));
+      toast.error(t('apiKeys.edit.title'), invalidExpiry);
       return;
     }
     try {
@@ -852,6 +863,8 @@ export function ApiKeys() {
                 disabled={createMutation.isPending}
                 lockedPermissions={inheritedDeniedPermissions}
                 expiresRef={newExpiresRef}
+                ipsHint={withinOwnIps ? t('apiKeys.ips.ownCreateHint') : undefined}
+                expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownCreateHint') : undefined}
               />
             </>
           )}
@@ -926,6 +939,8 @@ export function ApiKeys() {
             lockedPermissions={inheritedDeniedPermissions}
             lockAllCapabilities={isSignedInKey(editingKey) && inheritedDeniedPermissions.length > 0}
             expiresRef={editExpiresRef}
+            ipsHint={withinOwnIps ? t('apiKeys.ips.ownEditHint') : undefined}
+            expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownEditHint') : undefined}
           />
         </Modal>
       )}

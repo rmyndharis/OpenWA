@@ -541,6 +541,94 @@ test('an unrestricted signed-in key offers Revoke and Delete on every key', asyn
   assert.equal(rtl.screen.getAllByTitle('Delete').length, 2);
 });
 
+// The gateway holds a capability-restricted admin to its own IP list and expiry: a key it creates with either field
+// empty takes them, and an update that clears or widens them is refused. Restricted is read from the session, the IP
+// list and expiry from the signed-in key's own row.
+const anyAddress = 'One IP address or CIDR range per line. Leave empty to accept any address.';
+const neverExpires = "In this browser's time zone. Leave empty for a key that never expires.";
+const ownIpsOrEmpty =
+  'One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.';
+const ownExpiryOrEmpty =
+  "In this browser's time zone, no later than the expiry of your current API key. Leave empty to use that expiry.";
+const ownIps =
+  "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.";
+const ownExpiry =
+  "In this browser's time zone, no later than the expiry of your current API key. This key's expiry cannot be removed.";
+const limitHints = () =>
+  [...rtl.screen.getByRole('dialog').querySelectorAll('.key-field-hint')]
+    .map(hint => String(hint.textContent))
+    .filter(text => /^(One IP address|In this browser's time zone)/.test(text));
+const signedInRow = (limits: Record<string, unknown>) => ({
+  ...billingBot,
+  id: 'actor-key',
+  name: 'me',
+  keyPrefix: 'owa_k1ef',
+  role: 'admin',
+  deniedPermissions: ['messages:read'],
+  ...limits,
+});
+const ownLimits = { allowedIps: ['10.0.0.0/8'], expiresAt: '2027-03-04T05:06:59.000Z' };
+
+test('the create form says a key left without an IP list or expiry takes those of a restricted signed-in key', async () => {
+  for (const [limits, hints] of [
+    [ownLimits, [ownIpsOrEmpty, ownExpiryOrEmpty]],
+    [{ allowedIps: ownLimits.allowedIps }, [ownIpsOrEmpty, neverExpires]],
+    [{ expiresAt: ownLimits.expiresAt }, [anyAddress, ownExpiryOrEmpty]],
+    [{}, [anyAddress, neverExpires]],
+  ] as const) {
+    keyList = [billingBot, signedInRow(limits)];
+    await openCreate(['messages:read']);
+    assert.deepEqual(limitHints(), hints, JSON.stringify(limits));
+    rtl.cleanup();
+  }
+});
+
+test('the create form keeps the open-key hints for an unrestricted signed-in key with an IP list and an expiry', async () => {
+  window.sessionStorage.setItem('openwa_api_key_id', 'actor-key');
+  keyList = [billingBot, signedInRow({ ...ownLimits, deniedPermissions: [] })];
+  await openCreate();
+  assert.deepEqual(limitHints(), [anyAddress, neverExpires]);
+});
+
+test('the editor offers no empty IP list or expiry under a restricted signed-in key that has them', async () => {
+  const fenced = { ...billingBot, deniedPermissions: ['messages:read'], allowedIps: ['10.0.0.5'] };
+  for (const [limits, hints] of [
+    [ownLimits, [ownIps, ownExpiry]],
+    [{}, [anyAddress, neverExpires]],
+  ] as const) {
+    keyList = [fenced, signedInRow(limits)];
+    renderApiKeys(['messages:read']);
+    const row = (await rtl.screen.findByText('billing-bot')).closest('tr');
+    assert.ok(row);
+    rtl.fireEvent.click(rtl.within(row).getByTitle('Edit access'));
+    assert.deepEqual(limitHints(), hints, JSON.stringify(limits));
+    rtl.cleanup();
+  }
+});
+
+test('a half-filled expiry under a restricted signed-in key that expires names that expiry as the limit', async () => {
+  const { screen, fireEvent } = rtl;
+  const ownExpiryInvalid = 'Enter a complete date and time no later than the expiry of your current API key.';
+  keyList = [billingBot, signedInRow(ownLimits)];
+  const create = await openCreate(['messages:read']);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+  markExpiryIncomplete();
+  fireEvent.click(create);
+  assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid);
+  assert.equal(createBody, undefined);
+
+  rtl.cleanup();
+  keyList = [{ ...billingBot, deniedPermissions: ['messages:read'] }, signedInRow(ownLimits)];
+  renderApiKeys(['messages:read']);
+  const row = (await screen.findByText('billing-bot')).closest('tr');
+  assert.ok(row);
+  fireEvent.click(rtl.within(row).getByTitle('Edit access'));
+  markExpiryIncomplete();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid);
+  assert.deepEqual(updateBodies, []);
+});
+
 async function openEdit(key: Record<string, unknown>): Promise<HTMLButtonElement> {
   keyList = [key];
   renderApiKeys();

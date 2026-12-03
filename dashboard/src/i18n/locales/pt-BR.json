@@ -850,7 +850,9 @@
     "ips": {
       "label": "Endereços IP permitidos (opcional)",
       "hint": "Um endereço IP ou intervalo CIDR por linha. Deixe em branco para aceitar qualquer endereço.",
-      "invalid": "Não é um endereço IPv4 nem um intervalo CIDR: {{value}}"
+      "invalid": "Não é um endereço IPv4 nem um intervalo CIDR: {{value}}",
+      "ownCreateHint": "Um endereço IP ou intervalo CIDR por linha, dentro da lista da sua chave de API atual. Deixe em branco para usar essa lista.",
+      "ownEditHint": "Um endereço IP ou intervalo CIDR por linha, dentro da lista da sua chave de API atual. A lista desta chave não pode ficar vazia."
     },
     "chats": {
       "label": "Acesso a chats (opcional)",
@@ -863,7 +865,10 @@
       "label": "Expira em (opcional)",
       "hint": "No fuso horário deste navegador. Deixe em branco para uma chave que nunca expira.",
       "clear": "Remover expiração",
-      "invalid": "Informe data e hora completas, até o ano 9999, ou limpe o campo para uma chave que nunca expira."
+      "invalid": "Informe data e hora completas, até o ano 9999, ou limpe o campo para uma chave que nunca expira.",
+      "ownCreateHint": "No fuso horário deste navegador, até a expiração da sua chave de API atual. Deixe em branco para usar essa expiração.",
+      "ownEditHint": "No fuso horário deste navegador, até a expiração da sua chave de API atual. A expiração desta chave não pode ser removida.",
+      "ownInvalid": "Informe data e hora completas, até a expiração da sua chave de API atual."
     }
   },
   "logs": {

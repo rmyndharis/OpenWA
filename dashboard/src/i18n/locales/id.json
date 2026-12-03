@@ -894,7 +894,9 @@
     "ips": {
       "label": "Alamat IP yang diizinkan (opsional)",
       "hint": "Satu alamat IP atau rentang CIDR per baris. Kosongkan untuk menerima alamat apa pun.",
-      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}"
+      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}",
+      "ownCreateHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Kosongkan untuk memakai daftar itu.",
+      "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan."
     },
     "chats": {
       "label": "Akses obrolan (opsional)",
@@ -907,7 +909,10 @@
       "label": "Kedaluwarsa pada (opsional)",
       "hint": "Menggunakan zona waktu browser ini. Kosongkan untuk kunci yang tidak pernah kedaluwarsa.",
       "clear": "Hapus tanggal kedaluwarsa",
-      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa."
+      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa.",
+      "ownCreateHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Kosongkan untuk memakai waktu kedaluwarsa itu.",
+      "ownEditHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Waktu kedaluwarsa kunci ini tidak dapat dihapus.",
+      "ownInvalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat waktu kedaluwarsa kunci API Anda saat ini."
     }
   },
   "logs": {
