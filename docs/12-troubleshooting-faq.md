@@ -984,40 +984,41 @@ value is. There is no measurement in this repo saying how large an account has t
 is too small, so treat any value above it as an escape hatch you reached for after seeing the error
 above, not as a default worth pre-emptively setting.
 
-A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
-`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
-busy gateway process both show in it.
-
-The probe cannot see a session that answers but receives its inbound messages late. That shows when the
-messages arrive: one that reaches the gateway more than 60 s after it was sent is logged
-(`action: inbound_message_late`, with `lagSeconds`), and the rest of a burst as one line per minute
-(`action: inbound_messages_late`, with `count` and `maxLagSeconds`). Messages sent before the page was last
-ready, the backlog of every start and reload, are not counted, nor is one that arrived unreadable and was
-delivered once decrypted. The lag compares WhatsApp's timestamp with the host clock, so a host clock more
-than a minute fast reports every message.
-
-WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`).
-A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
-and does not ask for the device to be linked again. The state can change while the session status stays
-`ready`. Late messages next to such lines mean the connection dropped and came back; late messages with no
-state line in the gap mean the page held them while connected.
-
-One cause of the second case is the browser's storage. Chrome for Testing keeps the IndexedDB of a new
-profile in SQLite, where one write transaction blocks every other write of the same database, so one long
-write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser profile
-on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
-to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself. A session linked before
-that keeps its SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB
-uses `https_web.whatsapp.com_0.indexeddb.leveldb/`) until it is logged out and linked again, which starts
-a new profile. Do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser
-then deletes the existing store on start, which logs the session out.
-
 > Do not set it to `0`, and do not reach for a row of nines. The gateway refuses to boot on either.
 > Puppeteer only arms its timer for a truthy value, so `0` drops the bound altogether and a wedged
 > renderer will hold the command, and the request waiting on it, forever — a hung request is worse
 > than a failed one. Above `2147483647` Node's timer overflows, warns `TimeoutOverflowWarning`, and
 > fires after 1 ms instead, so every command in the launch handshake fails with this same error and
 > the browser never starts.
+
+A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
+`durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
+busy gateway process both show in it.
+
+The probe cannot see a session that answers but receives its inbound messages late. That shows when the
+messages arrive: the first that reaches the gateway more than 60 s after it was sent is logged at once
+(`action: inbound_message_late`, with `lagSeconds`), and any others of the following 60 s as one line when
+that minute ends (`action: inbound_messages_late`, with `count` and `maxLagSeconds`), so a long burst costs
+two lines a minute. Messages sent before the page was last ready, the backlog of every start and reload,
+are not counted, nor is one that arrived unreadable and was delivered once decrypted. The lag compares
+WhatsApp's timestamp with the host clock, so a host clock more than a minute fast reports every message.
+
+WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`).
+A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
+and does not ask for the device to be linked again. The state can change while the session status stays
+`ready`. Late messages next to such lines mean the connection dropped and came back. Late messages with no
+state line in the gap mean the page held them while connected, or the gateway took them late: the lag is
+taken when the gateway handles a message, so a stalled gateway process shows the same way.
+
+One cause of a page holding messages is the browser's storage. Chrome for Testing keeps the IndexedDB of a
+new profile in SQLite, where one write transaction blocks every other write of the same database, so one
+long write inside WhatsApp Web holds inbound messages back for every chat. OpenWA starts a new browser
+profile on LevelDB instead, by appending `--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores`
+to the browser flags unless `PUPPETEER_ARGS` names an `IdbSqlite` feature itself. A session linked before
+that keeps its SQLite store (`Default/IndexedDB/https_web.whatsapp.com_0/` in its profile, where LevelDB
+uses `https_web.whatsapp.com_0.indexeddb.leveldb/`) until it is logged out and linked again, which starts
+a new profile. Do not turn the feature off with `--disable-features=IdbSqliteOnDiskRollout`: the browser
+then deletes the existing store on start, which logs the session out.
 
 ### Issue: Media Upload Fails
 
