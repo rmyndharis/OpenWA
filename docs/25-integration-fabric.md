@@ -168,7 +168,7 @@ Four tables live on the data connection, each created by a hand-authored dual-di
 - **`conversation_mappings`** — the WhatsApp-chat ↔ external-conversation identity map, indexed in both
   directions, plus a `handoverState` column (`bot | human | closed`) the core reads before dispatching so
   a human-handled conversation deterministically stops the bot. `sessionId` is non-foreign-key provenance
-  because a mapping outlives a session.
+  because a mapping outlives a session. Uninstalling the plugin deletes its rows.
 - **`ingress_events`** — the persist-before-acknowledge row and the inbound deduplication oracle
   (`UNIQUE(pluginId, instanceId, providerDeliveryId)`, insert-or-skip). It also carries the dispatch-lifecycle
   markers the reconciler sweeps on: `dispatchState` (`pending | dispatched | failed`, `NULL` on rows

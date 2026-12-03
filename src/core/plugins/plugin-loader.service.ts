@@ -244,7 +244,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
       this.pluginsDir,
       pluginId => this.lifecycle.unloadPlugin(pluginId),
       this.legacyPluginsDir,
-      pluginId => this.releaseTakeovers(pluginId),
+      pluginId => this.deleteMappings(pluginId),
     );
   }
 
@@ -255,15 +255,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     this.queueRestore();
   }
 
-  /** Hand back the chats a plugin took over. A host without the conversation store has none to hand back. */
-  private releaseTakeovers(pluginId: string): Promise<void> {
+  /** Delete a plugin's conversation mappings. A host without the conversation store has none to delete. */
+  private deleteMappings(pluginId: string): Promise<void> {
     let port: PluginConversationMappingPort;
     try {
       port = this.hostServices.getConversationMappingPort();
     } catch {
       return Promise.resolve();
     }
-    return port.releaseTakeovers(pluginId);
+    return port.deleteForPlugin(pluginId);
   }
 
   /**

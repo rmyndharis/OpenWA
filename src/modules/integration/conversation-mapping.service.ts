@@ -98,11 +98,11 @@ export class ConversationMappingService implements PluginConversationMappingPort
   }
 
   /**
-   * A takeover is scoped to the chat, not to the plugin, and silences every other plugin there. The
-   * mappings stay, so a plugin installed again keeps its provider conversations; only the takeovers go.
+   * Delete every row of an uninstalled plugin, as its own storage is deleted. A row would otherwise keep the chat
+   * id with no way left to remove it, and a takeover it held would keep every other plugin silent on that chat.
    */
-  async releaseTakeovers(pluginId: string): Promise<void> {
-    await this.repo.update({ pluginId, handoverState: In(['human', 'closed']) }, { handoverState: 'bot' });
+  async deleteForPlugin(pluginId: string): Promise<void> {
+    await this.repo.delete({ pluginId });
   }
 
   get(key: MappingKey): Promise<ConversationMapping | null> {

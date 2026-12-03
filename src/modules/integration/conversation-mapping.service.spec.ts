@@ -253,17 +253,18 @@ describe('ConversationMappingService', () => {
     });
   });
 
-  it('releaseTakeovers hands a plugin back its chats and leaves the mappings and other plugins alone', async () => {
+  it('deleteForPlugin removes every row of the plugin, its takeovers with them, and leaves other plugins alone', async () => {
     await service.upsert(key, 'conv-1', { handoverState: 'human' });
     await service.upsert({ ...key, chatId: 'chat-2' }, 'conv-2', { handoverState: 'closed' });
+    await service.upsert({ ...key, sessionId: 'sess-2', instanceId: 'other-instance' }, 'conv-4');
     await service.upsert({ ...key, pluginId: 'other', chatId: 'chat-3' }, 'conv-3', { handoverState: 'human' });
     expect(await service.findHandoverForChat('sess-1', 'chat-1')).toMatchObject({ handoverState: 'human' });
 
-    await service.releaseTakeovers('chatwoot');
+    await service.deleteForPlugin('chatwoot');
 
     expect(await service.findHandoverForChat('sess-1', 'chat-1')).toBeNull();
     expect(await service.findHandoverForChat('sess-1', 'chat-2')).toBeNull();
-    expect((await service.get(key))?.providerConversationId).toBe('conv-1');
+    expect(await ds.getRepository(ConversationMapping).countBy({ pluginId: 'chatwoot' })).toBe(0);
     expect(await service.findHandoverForChat('sess-1', 'chat-3')).toMatchObject({
       pluginId: 'other',
       handoverState: 'human',

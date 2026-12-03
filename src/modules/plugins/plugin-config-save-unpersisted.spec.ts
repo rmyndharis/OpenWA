@@ -100,7 +100,7 @@ describe('PluginsService plugin changes when registry.json cannot be written', (
       enabledByOperator: false,
     });
     // One stand-in for every host port the paths below reach (search registry, conversation store).
-    const port = { unregister: jest.fn(), releaseTakeovers: jest.fn().mockResolvedValue(undefined) };
+    const port = { unregister: jest.fn(), deleteForPlugin: jest.fn().mockResolvedValue(undefined) };
     loader = new PluginLoaderService(configService, new HookManager(), storage, {
       get: jest.fn().mockReturnValue(port),
     } as unknown as ModuleRef);
