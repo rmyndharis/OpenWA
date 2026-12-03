@@ -69,6 +69,21 @@ describe('BaileysMessaging and a number with a leading 0', () => {
     const [sentTo] = sock.sendMessage.mock.calls[0] as [string];
     expect(sentTo).toBe('2250712345678@s.whatsapp.net');
   });
+
+  // WhatsApp leaves the LID query for such digits unanswered, which held the send for the whole query budget.
+  it('asks no LID for it first, so a number WhatsApp does not hold is refused at once', async () => {
+    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+    sock.onWhatsApp.mockResolvedValueOnce([]);
+    const messaging = new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    );
+
+    await expect(messaging.sendTextMessage('0812345678@c.us', 'hi')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
 });
 
 describe('BaileysMessaging onWhatsApp send cache', () => {

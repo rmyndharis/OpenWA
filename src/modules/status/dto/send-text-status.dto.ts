@@ -51,6 +51,7 @@ export class SendTextStatusDto {
   @IsArray()
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  @Matches(/^\d+@(c\.us|lid)$/, { each: true, message: 'Invalid recipient JID' })
+  // A phone id's digits follow canBePhoneNumber: a number with its country code, 5 to 20 digits, no leading 0.
+  @Matches(/^([1-9]\d{4,19}@c\.us|\d+@lid)$/, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
 }

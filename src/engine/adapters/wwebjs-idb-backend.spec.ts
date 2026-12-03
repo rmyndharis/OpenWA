@@ -14,9 +14,13 @@ import { __resetWebVersionCache } from '../wa-web-version';
  * two things the libraries do; both are pinned here, because an upgrade that changes one drops it with no other sign.
  */
 describe('whatsapp-web.js IndexedDB backend', () => {
-  const launchArgs = async (args?: string[]): Promise<string[]> => {
+  // A store the profile already holds, in the folder Chrome names after its origin.
+  const store = (name: string) => (profileDir: string) =>
+    fs.mkdirSync(path.join(profileDir, 'Default', 'IndexedDB', name), { recursive: true });
+  const launchArgs = async (args?: string[], prepare?: (profileDir: string) => void): Promise<string[]> => {
     __resetWebVersionCache();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wwebjs-idb-backend-'));
+    prepare?.(path.join(dataDir, 'session-sess-idb-backend'));
     // Build the real Client, whose options are merged over the library defaults, but launch no browser.
     const init = jest
       .spyOn(Client.prototype as unknown as { initialize: () => Promise<void> }, 'initialize')
@@ -36,9 +40,29 @@ describe('whatsapp-web.js IndexedDB backend', () => {
     }
   };
 
-  it('starts a new profile on LevelDB and leaves an existing store alone', async () => {
+  it('starts a new profile on LevelDB', async () => {
     expect(NEW_PROFILE_IDB_BACKEND_ARG).toBe('--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores');
     expect(await launchArgs()).toContain(NEW_PROFILE_IDB_BACKEND_ARG);
+  });
+
+  // Chrome for Testing 156 answers the stage by deleting an existing SQLite store, which logs the session out.
+  it('leaves a profile that holds a SQLite store without the stage', async () => {
+    expect(await launchArgs(undefined, store('https_web.whatsapp.com_0'))).not.toContain(NEW_PROFILE_IDB_BACKEND_ARG);
+  });
+
+  it('keeps the stage for a profile whose stores are LevelDB', async () => {
+    expect(await launchArgs(undefined, store('https_web.whatsapp.com_0.indexeddb.leveldb'))).toContain(
+      NEW_PROFILE_IDB_BACKEND_ARG,
+    );
+  });
+
+  it('passes no stage when the store folder cannot be read', async () => {
+    const unreadable = (profileDir: string) => {
+      fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+      fs.writeFileSync(path.join(profileDir, 'Default', 'IndexedDB'), '');
+    };
+
+    expect(await launchArgs(undefined, unreadable)).not.toContain(NEW_PROFILE_IDB_BACKEND_ARG);
   });
 
   it('does so for configured args as well', async () => {

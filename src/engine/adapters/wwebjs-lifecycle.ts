@@ -1,4 +1,5 @@
 import * as qrcode from 'qrcode';
+import * as fs from 'fs';
 import * as path from 'path';
 import { HttpException } from '@nestjs/common';
 import { Client, LocalAuth, WAState } from 'whatsapp-web.js';
@@ -39,10 +40,20 @@ export const disableUnreadCountBridge = (): void => {
  * Chrome for Testing keeps the IndexedDB of a new profile in SQLite, where stable Chrome uses LevelDB. On SQLite one
  * write transaction blocks every other write of the same database, so one long write inside WhatsApp Web holds
  * inbound messages back for every chat while the session reads connected (#2174). This stage starts a new profile on
- * LevelDB and leaves an existing SQLite store as it is. Turning the feature off instead deletes an existing store,
- * which logs the session out.
+ * LevelDB. It is passed only to a profile that holds no SQLite store: Chrome for Testing 158 leaves such a store as it
+ * is, but 156 deletes it, and so does turning the feature off, which logs the session out.
  */
 export const NEW_PROFILE_IDB_BACKEND_ARG = '--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores';
+
+/** Whether a browser profile holds an IndexedDB store in SQLite: a folder without the `.indexeddb.` suffix of LevelDB. */
+function holdsSqliteIdbStore(profileDir: string): boolean {
+  try {
+    return fs.readdirSync(path.join(profileDir, 'Default', 'IndexedDB')).some(name => !name.includes('.indexeddb.'));
+  } catch (error) {
+    // No folder is a new profile. One that cannot be read gets no stage, which deletes nothing.
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
 
 /**
  * Detect Puppeteer's "Execution context was destroyed" error. During `Client.inject()` this is most
@@ -435,7 +446,10 @@ export class WwebjsLifecycle {
       const puppeteerArgs = withPinnedBrowserLocale(validatedArgs);
       // Configured args that name the feature have chosen a backend. Appended after validation: the allowlist
       // takes plain feature names only.
-      if (!puppeteerArgs.some(arg => arg.includes('IdbSqlite'))) {
+      if (
+        !puppeteerArgs.some(arg => arg.includes('IdbSqlite')) &&
+        !holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))
+      ) {
         puppeteerArgs.push(NEW_PROFILE_IDB_BACKEND_ARG);
       }
 
