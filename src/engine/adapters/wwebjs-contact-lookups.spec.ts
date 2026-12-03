@@ -115,8 +115,26 @@ describe('WwebjsContacts lookups of digits that can be no phone number', () => {
     },
   );
 
+  // A plugin's number check takes any string, and the digits of a group, channel or privacy id make some stranger's
+  // number, which the page was asked about.
+  it.each([
+    '120363401234567890@g.us',
+    '120363401234567890@newsletter',
+    '159442138038327@lid',
+    '159442138038327@LID',
+    '159442138038327:99@hosted.lid',
+    '6281234567890@nohost',
+  ])('answers %s, an id that names no phone, as not registered without asking the page', async id => {
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
+    const contacts = setup({ getNumberId });
+
+    await expect(contacts.checkNumberExists(id)).resolves.toBe(false);
+    await expect(contacts.getNumberId(id)).resolves.toBeNull();
+    expect(getNumberId).not.toHaveBeenCalled();
+  });
+
   // WhatsApp Web builds a wid from digits only; a plugin's typed number reached the page as written and died there.
-  it.each(['+62 812-3456-7890', '6281234567890@s.whatsapp.net', '6281234567890:5@c.us'])(
+  it.each(['+62 812-3456-7890', '6281234567890@s.whatsapp.net', '6281234567890:5@c.us', '6281234567890@C.US'])(
     'asks the page about the digits of %s',
     async typed => {
       const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });

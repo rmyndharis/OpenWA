@@ -102,6 +102,36 @@ describe('BaileysMessaging and a number with a leading 0', () => {
   });
 });
 
+// A plugin's number check takes any string, and Baileys asks WhatsApp about everything before the `@` of an id it does
+// not read as a privacy id as a phone number, which some stranger may hold.
+describe('BaileysMessaging number check of an id that names no phone', () => {
+  it.each([
+    '120363401234567890@g.us',
+    '120363401234567890@newsletter',
+    '159442138038327@lid',
+    '159442138038327@LID',
+    '159442138038327:99@hosted.lid',
+    '6281234567890@nohost',
+  ])('answers %s as not registered without asking WhatsApp', async id => {
+    const sock = makeFakeSock();
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+
+    await expect(messaging.checkNumberExists(id)).resolves.toBe(false);
+    await expect(messaging.getNumberId(id)).resolves.toBeNull();
+    expect(sock.onWhatsApp).not.toHaveBeenCalled();
+  });
+
+  it.each(['6281234567890@C.US', '6281234567890@s.whatsapp.net', '6281234567890'])(
+    'still asks WhatsApp about %s',
+    async number => {
+      const sock = makeFakeSock();
+
+      await expect(new BaileysMessaging(makeHost(() => sock)).checkNumberExists(number)).resolves.toBe(true);
+      expect(sock.onWhatsApp).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 describe('BaileysMessaging onWhatsApp send cache', () => {
   it('queries sock.onWhatsApp once for two sequential 1:1 sends to the same contact across JID dialects', async () => {
     const sock = makeFakeSock();

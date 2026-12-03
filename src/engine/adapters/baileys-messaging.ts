@@ -698,6 +698,8 @@ export class BaileysMessaging {
 
   async getNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
+    // An id of another kind names no phone, and Baileys would ask WhatsApp about its digits as a phone number.
+    if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
     const results = await guardLookup(
       withQueryDeadline(
         this.sock().onWhatsApp(number),

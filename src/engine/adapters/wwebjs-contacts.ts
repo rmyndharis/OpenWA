@@ -283,6 +283,8 @@ export class WwebjsContacts {
    */
   async lookupNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
+    // An id of another kind names no phone, and its digits would ask about some stranger's number.
+    if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
     // Digits WhatsApp Web makes no id from name no account, and asking would die in the page as a bare 500. The page
     // builds its id from digits only, so a number is handed on as its digits.
     const digits = userPart(number).replace(/\D/g, '');
