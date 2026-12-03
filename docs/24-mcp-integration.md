@@ -328,7 +328,8 @@ text. An agent that reads it may treat instructions embedded in it as its own.
 
 Template text (`TemplateFindAll`, `TemplateFindOne`) is handled the same way. A template is operator-owned, but
 with `MCP_READONLY=false` an agent can write one, so text that an injected instruction made one agent store would
-otherwise reach the next agent as plain JSON.
+otherwise reach the next agent as plain JSON. `TemplateUpdate` is framed as well: it answers with the whole
+template, so the fields a call did not send come back as stored.
 
 **Randomized data-boundary framing.** Every tool listed above wraps its serialized payload in a per-response
 untrusted-data envelope using a fresh 16-hex cryptographic nonce so attacker-controlled WhatsApp text cannot
