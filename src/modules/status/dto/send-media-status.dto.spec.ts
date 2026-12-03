@@ -90,15 +90,18 @@ describe('SendVideoStatusDto recipients validation', () => {
 });
 
 describe('status media recipients whose digits can be no phone number', () => {
-  it('are refused on an image, a video and a voice status', async () => {
-    const recipients = ['0812345678@c.us'];
-    const results = await Promise.all([
-      validate(plainToInstance(SendImageStatusDto, { image: { url: 'https://example.com/i.png' }, recipients })),
-      validate(plainToInstance(SendVideoStatusDto, { video: { url: 'https://example.com/v.mp4' }, recipients })),
-      validate(plainToInstance(SendVoiceStatusDto, { audio: { base64: 'QUJD' }, recipients })),
-    ]);
-    for (const errors of results) expect(errors.some(e => e.property === 'recipients')).toBe(true);
-  });
+  it.each(['0812345678@c.us', '1012345678@c.us'])(
+    'are refused on an image, a video and a voice status: %s',
+    async id => {
+      const recipients = [id];
+      const results = await Promise.all([
+        validate(plainToInstance(SendImageStatusDto, { image: { url: 'https://example.com/i.png' }, recipients })),
+        validate(plainToInstance(SendVideoStatusDto, { video: { url: 'https://example.com/v.mp4' }, recipients })),
+        validate(plainToInstance(SendVoiceStatusDto, { audio: { base64: 'QUJD' }, recipients })),
+      ]);
+      for (const errors of results) expect(errors.some(e => e.property === 'recipients')).toBe(true);
+    },
+  );
 });
 
 // @ValidateNested checks an array element by element, so a media source sent as [] or [{...}] passed.

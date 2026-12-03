@@ -84,6 +84,22 @@ describe('BaileysMessaging and a number with a leading 0', () => {
     expect(getLIDForPN).not.toHaveBeenCalled();
     expect(sock.sendMessage).not.toHaveBeenCalled();
   });
+
+  // No phone number starts with 10, but a Korean mobile, or an Egyptian one on 010, written without its trunk 0 does:
+  // WhatsApp still gets the recipient check, which can answer such a number under the linked account's country code.
+  it('asks no LID for digits starting with 10 either, and still asks WhatsApp whether it holds them', async () => {
+    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+    const sock = Object.assign(makeFakeSock(), { signalRepository: { lidMapping: { getLIDForPN } } });
+    sock.onWhatsApp.mockResolvedValueOnce([]);
+    const messaging = new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    );
+
+    await expect(messaging.sendTextMessage('1012345678@c.us', 'hi')).rejects.toBeInstanceOf(RecipientUnreachableError);
+    expect(getLIDForPN).not.toHaveBeenCalled();
+    expect(sock.onWhatsApp).toHaveBeenCalled();
+  });
 });
 
 describe('BaileysMessaging onWhatsApp send cache', () => {

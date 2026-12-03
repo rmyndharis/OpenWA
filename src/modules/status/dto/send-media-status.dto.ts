@@ -16,6 +16,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsMediaUrl } from '../../../common/media/media-url';
 import { stripBase64DataUri } from '../../message/media-cap.util';
 import { ToStrictArray, ToStrictString } from '../../../common/utils/strict-boolean';
+import { STATUS_RECIPIENT_PATTERN } from './send-text-status.dto';
 
 class StatusMediaInput {
   @ApiPropertyOptional({
@@ -82,8 +83,7 @@ export class SendImageStatusDto {
   @IsArray()
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  // A phone id's digits follow canBePhoneNumber: a number with its country code, 5 to 20 digits, no leading 0.
-  @Matches(/^([1-9]\d{4,19}@c\.us|\d+@lid)$/, { each: true, message: 'Invalid recipient JID' })
+  @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
 }
 
@@ -117,8 +117,7 @@ export class SendVideoStatusDto {
   @IsArray()
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  // A phone id's digits follow canBePhoneNumber: a number with its country code, 5 to 20 digits, no leading 0.
-  @Matches(/^([1-9]\d{4,19}@c\.us|\d+@lid)$/, { each: true, message: 'Invalid recipient JID' })
+  @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
 }
 
@@ -166,7 +165,6 @@ export class SendVoiceStatusDto {
   @IsArray()
   @ArrayMaxSize(256)
   @IsString({ each: true })
-  // A phone id's digits follow canBePhoneNumber: a number with its country code, 5 to 20 digits, no leading 0.
-  @Matches(/^([1-9]\d{4,19}@c\.us|\d+@lid)$/, { each: true, message: 'Invalid recipient JID' })
+  @Matches(STATUS_RECIPIENT_PATTERN, { each: true, message: 'Invalid recipient JID' })
   recipients?: string[];
 }
