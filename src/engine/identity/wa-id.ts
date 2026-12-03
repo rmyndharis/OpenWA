@@ -114,13 +114,15 @@ export function phoneDigits(value: string): string {
 
 /**
  * The chat a send addresses, as its row and every key derived from it are filed: a group, a lid or a channel in the
- * neutral lower case WhatsApp writes, and a phone id without the `.0` agent suffix. Any other id is left as written.
- * Baileys reads a group or a channel by its exact server, so it sent one written `@G.US` as a one-to-one message.
+ * neutral lower case WhatsApp writes, and a phone id in lower case, in its own dialect, without the `.0` agent suffix.
+ * Any other id is left as written. Baileys reads a group or a channel by its exact server, so it sent one written
+ * `@G.US` as a one-to-one message.
  */
 export function sendChatId(chatId: string): string {
   const { kind, userPart: user } = parseWaId(chatId);
   if (kind === 'group' || kind === 'lid' || kind === 'newsletter') return toNeutralJid(chatId);
-  return kind === 'user' && user.endsWith('.0') ? `${user.slice(0, -2)}@c.us` : chatId;
+  if (kind !== 'user') return chatId;
+  return user.endsWith('.0') ? `${user.slice(0, -2)}@c.us` : chatId.toLowerCase();
 }
 
 /**
