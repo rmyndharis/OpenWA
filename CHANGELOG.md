@@ -19,9 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id on both engines instead of asking WhatsApp about its digits as a phone number.
 - Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and whatsapp-web.js sends, which went to `<n>0`.
 - Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
-- Baileys: a message to a group or channel id written in upper case reaches it instead of going out as a one-to-one message.
-- Baileys: a reaction, edit, delete, pin, unpin, typing state or presence subscription addressed to a group id in upper case reaches the group.
-- Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case; sends and message actions hand WhatsApp a channel, broadcast list or status id in lower case however it is written.
+- Baileys: a message, reaction, edit, delete, pin, unpin, typing state or presence subscription addressed to a group, channel, broadcast list or status id in upper case no longer goes out as a one-to-one message.
+- Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case.
 - A phone or privacy id with the `.0` agent suffix names the account without it in chat filters, `allowedChats` and Baileys chat and message actions, and contact, group member, channel admin and mention routes take it where they answered `400`.
 - Dashboard: for an admin key with blocked capabilities and its own IP list or expiry, the API key form says a key must stay within them, that a new key left without either takes them and that an edit cannot clear them, instead of promising any address or no expiry.
 - API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
