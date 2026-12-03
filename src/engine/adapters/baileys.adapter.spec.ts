@@ -15297,3 +15297,36 @@ describe('BaileysAdapter and an id written in upper case', () => {
     expect(fakeSock.sendMessage.mock.calls.map(([jid]) => jid as unknown)).toEqual(['1700000000@broadcast']);
   });
 });
+
+// WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, the `.0` naming its agent, and so must every action addressed
+// through Baileys, which would otherwise put the suffix in the user part.
+describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  const ready = async (): Promise<BaileysAdapter> => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    return adapter;
+  };
+
+  it('mutes the chat of the number', async () => {
+    const adapter = await ready();
+
+    await adapter.muteChat('6281234567890.0@c.us', null);
+
+    expect(fakeSock.chatModify.mock.calls.map(([, jid]) => jid as unknown)).toEqual(['6281234567890@s.whatsapp.net']);
+  });
+
+  it('shows typing in the chat of the number', async () => {
+    const adapter = await ready();
+
+    await adapter.sendChatState('6281234567890.0@c.us', 'typing');
+
+    expect(fakeSock.sendPresenceUpdate.mock.calls).toEqual([['composing', '6281234567890@s.whatsapp.net']]);
+  });
+});

@@ -52,7 +52,10 @@ const DOMAIN_KINDS = new Map<string, WaIdKind>([
 
 export interface ParsedWaId {
   kind: WaIdKind;
-  /** The local part with the device suffix and domain stripped (phone digits, lid number, or group id). */
+  /**
+   * The local part with the device suffix and domain stripped (phone digits, lid number, or group id), and of a phone
+   * or privacy id the `.0` agent suffix too: WhatsApp Web reads `<n>.0@c.us` as the account `<n>`.
+   */
   userPart: string;
   /** The multi-device suffix (`:N`), when present. */
   device?: string;
@@ -82,7 +85,9 @@ export function parseWaId(jid: string): ParsedWaId {
     return { kind: 'unknown', userPart: '', raw };
   }
   const kind: WaIdKind = DOMAIN_KINDS.get(domain) ?? 'unknown';
-  return { kind, userPart: local, device, raw };
+  // The `.0` names the account's agent, as `:<n>` names one of its devices; a group id has none.
+  const user = kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
+  return { kind, userPart: user, device, raw };
 }
 
 /**
@@ -114,15 +119,15 @@ export function phoneDigits(value: string): string {
 
 /**
  * The chat a send addresses, as its row and every key derived from it are filed: a group, a lid, a channel, a broadcast
- * list or the status broadcast in the neutral lower case WhatsApp writes, and a phone id in lower case, in its own
- * dialect, without the `.0` agent suffix. An id of no known kind is left as written. Baileys reads a group or a channel
- * by its exact server, so it sent one written `@G.US` as a one-to-one message.
+ * list or the status broadcast in the neutral lower case WhatsApp writes, and a phone id in lower case in its own
+ * dialect, or neutral when it carries the `.0` agent suffix. An id of no known kind is left as written. Baileys reads a
+ * group or a channel by its exact server, so it sent one written `@G.US` as a one-to-one message.
  */
 export function sendChatId(chatId: string): string {
-  const { kind, userPart: user } = parseWaId(chatId);
+  const { kind } = parseWaId(chatId);
   if (kind === 'unknown') return chatId;
   if (kind !== 'user') return toNeutralJid(chatId);
-  return user.endsWith('.0') ? `${user.slice(0, -2)}@c.us` : chatId.toLowerCase();
+  return userPart(chatId).endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
 }
 
 /**

@@ -44,6 +44,16 @@ describe('wa-id', () => {
       expect(parseWaId('ABC@NEWSLETTER')).toMatchObject({ kind: 'newsletter', userPart: 'abc' });
       expect(parseWaId('AbCd@LID')).toMatchObject({ kind: 'lid', userPart: 'abcd' });
     });
+
+    // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the `.0` names its agent, as `:5` names a device.
+    it('reads the .0 agent suffix of a phone or privacy id as the account it names', () => {
+      expect(parseWaId('6281234567890.0@c.us')).toMatchObject({ kind: 'user', userPart: '6281234567890' });
+      expect(parseWaId('6281234567890.0:5@S.WHATSAPP.NET')).toMatchObject({ userPart: '6281234567890', device: '5' });
+      expect(parseWaId('484848484848.0@lid')).toMatchObject({ kind: 'lid', userPart: '484848484848' });
+      // Nothing is left to name an account, and a group id has no agent.
+      expect(parseWaId('.0@c.us')).toMatchObject({ kind: 'user', userPart: '.0' });
+      expect(parseWaId('120363401234567890.0@g.us')).toMatchObject({ userPart: '120363401234567890.0' });
+    });
   });
 
   describe('isChannelJid', () => {
@@ -68,6 +78,12 @@ describe('wa-id', () => {
       expect(toNeutralJid('628111@s.whatsapp.net')).toBe('628111@c.us');
       expect(toNeutralJid('628111:12@s.whatsapp.net')).toBe('628111@c.us');
       expect(toNeutralJid('628111@c.us')).toBe('628111@c.us');
+    });
+
+    // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the `.0` names its agent, as `:12` names a device.
+    it('drops the .0 agent suffix of a phone id', () => {
+      expect(toNeutralJid('6281234567890.0@c.us')).toBe('6281234567890@c.us');
+      expect(toNeutralJid('6281234567890.0:5@S.WHATSAPP.NET')).toBe('6281234567890@c.us');
     });
 
     it('keeps groups as @g.us and passes status / empty through', () => {
@@ -155,6 +171,8 @@ describe('wa-id', () => {
       ['628123456789@c.us', true],
       ['628123456789:3@s.whatsapp.net', true],
       ['12345678901234567890@lid', true],
+      ['628123456789.0@c.us', true],
+      ['12345678901234567890.0@lid', true],
       ['08123456789@c.us', false],
       [`${'1'.repeat(21)}@s.whatsapp.net`, false],
       ['628123456789', false],
@@ -179,6 +197,8 @@ describe('wa-id', () => {
       ['628123456789@hosted', '628123456789@c.us'],
       ['12345678901234567890:5@LID', '12345678901234567890@lid'],
       ['12345678901234567890@hosted.lid', '12345678901234567890@lid'],
+      ['628123456789.0@c.us', '628123456789@c.us'],
+      ['12345678901234567890.0:5@LID', '12345678901234567890@lid'],
     ])('reduces the accepted variant %s to the neutral id %s, keeping a lid a lid', (value, expected) => {
       // isIndividualWid accepts every one of these, so forwarding the raw string would hand the
       // engine an id the group's participant list is not keyed by.
@@ -389,6 +409,7 @@ describe('wa-id', () => {
       [' 120363401234567890@g.us ', '120363401234567890@g.us'],
       ['484848484848@LID', '484848484848@lid'],
       ['484848484848:5@lid', '484848484848@lid'],
+      ['484848484848.0@LID', '484848484848@lid'],
       ['6281234567890.0@c.us', '6281234567890@c.us'],
       ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@c.us'],
       ['6281234567890@C.US', '6281234567890@c.us'],

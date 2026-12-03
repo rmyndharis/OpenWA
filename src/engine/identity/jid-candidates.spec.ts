@@ -27,6 +27,18 @@ describe('resolveJidCandidates', () => {
     expect(await resolveJidCandidates('123@G.US', directory)).toEqual(['123@g.us']);
   });
 
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, and a send to it is filed under `<n>`; `<n>0` is someone else.
+  it('reads the .0 agent suffix as the account it names', async () => {
+    const phone = await resolveJidCandidates(`${PHONE}.0@c.us`, directory);
+    expect(phone).toEqual(expect.arrayContaining([`${PHONE}@c.us`, `${PHONE}@s.whatsapp.net`, `${LID}@lid`]));
+    expect(phone).not.toContain(`${PHONE}0@c.us`);
+    expect(await resolveJidCandidates(`${LID}.0@lid`, directory)).toEqual([
+      `${LID}@lid`,
+      `${PHONE}@c.us`,
+      `${PHONE}@s.whatsapp.net`,
+    ]);
+  });
+
   it('fails closed on a group, status or channel id (literal only)', async () => {
     expect(await resolveJidCandidates('123@g.us', directory)).toEqual(['123@g.us']);
     expect(await resolveJidCandidates('status@broadcast', directory)).toEqual(['status@broadcast']);
