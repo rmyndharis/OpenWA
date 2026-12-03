@@ -236,6 +236,223 @@ describe('AuthController — API-key lifecycle audit logging', () => {
     await controller.revoke('k1', makeReq(), actor);
     expect(lastContextFor(AuditAction.API_KEY_REVOKED)?.metadata?.targetKeyId).toBe('k1');
   });
+
+  describe('a capability-restricted key removing a key', () => {
+    const restrictedActor = { ...actor, deniedPermissions: [ApiKeyCapability.MESSAGES_READ] } as ApiKey;
+
+    it.each(['revoke', 'delete'] as const)('refuses to %s a key that lacks one of its blocks', async action => {
+      authService.findOne.mockResolvedValueOnce({ id: 'k1', deniedPermissions: [ApiKeyCapability.SESSIONS_CREATE] });
+
+      await expect(controller[action]('k1', makeReq(), restrictedActor)).rejects.toThrow(
+        'may revoke or delete only keys that carry all of its own restrictions',
+      );
+      expect(authService[action]).not.toHaveBeenCalled();
+      expect(auditService.logInfo).not.toHaveBeenCalled();
+    });
+
+    it.each(['revoke', 'delete'] as const)('may %s a key that carries every block', async action => {
+      authService.findOne.mockResolvedValueOnce({
+        id: 'k1',
+        deniedPermissions: [ApiKeyCapability.MESSAGES_READ, ApiKeyCapability.SESSIONS_CREATE],
+      });
+
+      await controller[action]('k1', makeReq(), restrictedActor);
+
+      expect(authService[action]).toHaveBeenCalledWith('k1');
+    });
+
+    it.each(['revoke', 'delete'] as const)('may %s itself', async action => {
+      const self = { ...restrictedActor, id: 'k1' };
+      authService.findOne.mockResolvedValueOnce(self);
+
+      await controller[action]('k1', makeReq(), self);
+
+      expect(authService[action]).toHaveBeenCalledWith('k1');
+    });
+
+    it.each(['revoke', 'delete'] as const)('refuses to %s a key outside its own IP list or expiry', async action => {
+      const confined = {
+        ...restrictedActor,
+        allowedIps: ['203.0.113.0/24'],
+        expiresAt: new Date('2030-01-01T00:00:00Z'),
+      } as ApiKey;
+      const blocks = { id: 'k1', deniedPermissions: [ApiKeyCapability.MESSAGES_READ] };
+
+      // No IP list at all, then no expiry at all.
+      authService.findOne.mockResolvedValueOnce({ ...blocks, allowedIps: null, expiresAt: new Date('2029-01-01') });
+      await expect(controller[action]('k1', makeReq(), confined)).rejects.toThrow('may revoke or delete only keys');
+      authService.findOne.mockResolvedValueOnce({ ...blocks, allowedIps: ['203.0.113.9'], expiresAt: null });
+      await expect(controller[action]('k1', makeReq(), confined)).rejects.toThrow('may revoke or delete only keys');
+      expect(authService[action]).not.toHaveBeenCalled();
+
+      authService.findOne.mockResolvedValueOnce({
+        ...blocks,
+        allowedIps: ['203.0.113.9'],
+        expiresAt: new Date('2029-01-01'),
+      });
+      await controller[action]('k1', makeReq(), confined);
+      expect(authService[action]).toHaveBeenCalledWith('k1');
+    });
+  });
+
+  describe('a capability-restricted key that is also limited by IP list and expiry', () => {
+    const confined = {
+      ...actor,
+      id: 'delegate',
+      deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+      allowedIps: ['203.0.113.0/24', '198.51.100.7'],
+      expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+    } as ApiKey;
+    const within = {
+      id: 'k1',
+      deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+      allowedIps: ['203.0.113.9'],
+      expiresAt: new Date('2029-06-01T00:00:00.000Z'),
+    };
+
+    it('gives a key it creates its own IP list and expiry when the request names none', async () => {
+      await controller.create({ name: 'new-key' }, makeReq(), confined);
+
+      expect(authService.createApiKey).toHaveBeenCalledWith({
+        name: 'new-key',
+        deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+        allowedIps: ['203.0.113.0/24', '198.51.100.7'],
+        expiresAt: '2030-01-01T00:00:00.000Z',
+      });
+    });
+
+    it('creates a key limited to part of its IP list and an earlier expiry as asked', async () => {
+      await controller.create(
+        { name: 'new-key', allowedIps: ['203.0.113.128/25'], expiresAt: '2029-01-01T00:00:00.000Z' },
+        makeReq(),
+        confined,
+      );
+
+      expect(authService.createApiKey).toHaveBeenCalledWith({
+        name: 'new-key',
+        deniedPermissions: [ApiKeyCapability.MESSAGES_READ],
+        allowedIps: ['203.0.113.128/25'],
+        expiresAt: '2029-01-01T00:00:00.000Z',
+      });
+    });
+
+    it.each([
+      ['an address outside its list', { allowedIps: ['203.0.113.9', '192.0.2.1'] }, 'addresses within that list'],
+      ['a range wider than its list', { allowedIps: ['203.0.0.0/16'] }, 'addresses within that list'],
+      ['a later expiry', { expiresAt: '2030-01-01T00:00:00.001Z' }, 'expire no later than it does'],
+    ])('refuses to create a key with %s', async (_what, fields, message) => {
+      await expect(controller.create({ name: 'new-key', ...fields }, makeReq(), confined)).rejects.toThrow(message);
+      expect(authService.createApiKey).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['clears its own IP list', { allowedIps: [] }, 'addresses within that list'],
+      [
+        'adds an address to its own IP list',
+        { allowedIps: ['203.0.113.0/24', '192.0.2.1'] },
+        'addresses within that list',
+      ],
+      ['clears its own expiry', { expiresAt: '' }, 'expire no later than it does'],
+      ['extends its own expiry', { expiresAt: '2031-01-01T00:00:00.000Z' }, 'expire no later than it does'],
+    ])('refuses an update that %s', async (_what, dto, message) => {
+      authService.findOne.mockResolvedValueOnce(confined);
+
+      await expect(controller.update('delegate', dto, makeReq(), confined)).rejects.toThrow(message);
+      expect(authService.update).not.toHaveBeenCalled();
+    });
+
+    it('lets it narrow its own IP list and shorten its own expiry', async () => {
+      authService.findOne.mockResolvedValueOnce(confined);
+      const dto = { allowedIps: ['198.51.100.7'], expiresAt: '2029-01-01T00:00:00.000Z' };
+
+      await controller.update('delegate', dto, makeReq(), confined);
+
+      expect(authService.update).toHaveBeenCalledWith('delegate', dto);
+    });
+
+    it.each([
+      ['has no IP list', { ...within, allowedIps: null }, 'addresses within that list'],
+      ['allows an address outside its list', { ...within, allowedIps: ['192.0.2.1'] }, 'addresses within that list'],
+      ['never expires', { ...within, expiresAt: null }, 'expire no later than it does'],
+      ['expires later', { ...within, expiresAt: new Date('2031-01-01') }, 'expire no later than it does'],
+    ])('refuses to rename a key that %s', async (_what, target, message) => {
+      authService.findOne.mockResolvedValueOnce(target);
+
+      await expect(controller.update('k1', { name: 'renamed' }, makeReq(), confined)).rejects.toThrow(message);
+      expect(authService.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['clears the IP list', { allowedIps: [] }, 'addresses within that list'],
+      ['widens the IP list', { allowedIps: ['0.0.0.0/0'] }, 'addresses within that list'],
+      ['clears the expiry', { expiresAt: '' }, 'expire no later than it does'],
+      ['extends the expiry past its own', { expiresAt: '2030-06-01T00:00:00.000Z' }, 'expire no later than it does'],
+    ])('refuses an update of a key within its limits that %s', async (_what, dto, message) => {
+      authService.findOne.mockResolvedValueOnce(within);
+
+      await expect(controller.update('k1', dto, makeReq(), confined)).rejects.toThrow(message);
+      expect(authService.update).not.toHaveBeenCalled();
+    });
+
+    it('passes an update that keeps a key within its limits', async () => {
+      authService.findOne.mockResolvedValueOnce(within);
+      const dto = { name: 'renamed', allowedIps: ['198.51.100.7'], expiresAt: '2030-01-01T00:00:00.000Z' };
+
+      await controller.update('k1', dto, makeReq(), confined);
+
+      expect(authService.update).toHaveBeenCalledWith('k1', dto);
+    });
+
+    it('counts an entry of its own list as inside it even when the entry is not a readable address', async () => {
+      // A list stored before entries were validated can hold one. The key still inherits and keeps it.
+      const legacy = { ...confined, allowedIps: ['203.0.113.0/24', 'office-vpn'] } as ApiKey;
+      authService.findOne.mockResolvedValueOnce(legacy);
+
+      await controller.update('delegate', { name: 'renamed' }, makeReq(), legacy);
+
+      expect(authService.update).toHaveBeenCalledWith('delegate', { name: 'renamed' });
+    });
+
+    it('reads a stored expiry that cannot be parsed as already past', async () => {
+      authService.findOne.mockResolvedValueOnce({ ...within, expiresAt: new Date('not-a-date') });
+
+      await controller.update('k1', { name: 'renamed' }, makeReq(), confined);
+
+      expect(authService.update).toHaveBeenCalledWith('k1', { name: 'renamed' });
+    });
+  });
+
+  // The fence is the delegation fence of a capability-restricted key. A key that blocks no capability is the
+  // operator's own: its IP list and expiry are hygiene, and it has to mint keys for clients elsewhere.
+  describe('a key that blocks no capability, limited by IP list and expiry', () => {
+    const owner = {
+      ...actor,
+      id: 'owner',
+      allowedIps: ['203.0.113.7'],
+      expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+    } as ApiKey;
+
+    it('creates a key without either, as asked', async () => {
+      await controller.create({ name: 'new-key' }, makeReq(), owner);
+
+      expect(authService.createApiKey).toHaveBeenCalledWith({ name: 'new-key' });
+    });
+
+    it('clears its own IP list and expiry', async () => {
+      authService.findOne.mockResolvedValueOnce(owner);
+      const dto = { allowedIps: [], expiresAt: '' };
+
+      await controller.update('owner', dto, makeReq(), owner);
+
+      expect(authService.update).toHaveBeenCalledWith('owner', dto);
+    });
+
+    it.each(['revoke', 'delete'] as const)('may %s a key that has neither', async action => {
+      await controller[action]('k1', makeReq(), owner);
+
+      expect(authService[action]).toHaveBeenCalledWith('k1');
+    });
+  });
 });
 
 // A key stored before expiresAt was validated can hold an unparseable expiry, which SQLite reads back as

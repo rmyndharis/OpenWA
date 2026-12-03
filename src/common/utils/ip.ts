@@ -147,3 +147,15 @@ export function ipMatches(ip: string, target: string): boolean {
     return false;
   }
 }
+
+/**
+ * True if every address `entry` names falls within `target`, each an exact IP or a CIDR range: `entry` is
+ * no wider than `target` and its first address is inside it. Mixed families and malformed input yield `false`.
+ */
+export function ipEntryWithin(entry: string, target: string): boolean {
+  const inner = parseIpTarget(entry);
+  const outer = parseIpTarget(target);
+  if (!inner || !outer || inner.type !== outer.type) return false;
+  const width = inner.type === 'ipv6' ? 128 : 32;
+  return (inner.bits ?? width) >= (outer.bits ?? width) && ipMatches(inner.address, target);
+}

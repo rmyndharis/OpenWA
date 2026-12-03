@@ -513,6 +513,34 @@ test('a restricted signed-in key offers Edit only on keys that block everything 
   assert.equal(rows[1].querySelectorAll('[title="Edit access"]').length, 0);
 });
 
+test('a restricted signed-in key offers Revoke and Delete only on keys that block everything it blocks, and on itself', async () => {
+  keyList = [
+    { ...billingBot, deniedPermissions: ['messages:read', 'messages:send'] },
+    { ...billingBot, id: 'key-2', name: 'ops', keyPrefix: 'owa_k1cd', deniedPermissions: [] },
+    // The signed-in key's own row, as stored before it was given the block the gateway now reports for it.
+    { ...billingBot, id: 'actor-key', name: 'me', keyPrefix: 'owa_k1ef', role: 'admin', deniedPermissions: [] },
+  ];
+  renderApiKeys(['messages:read']);
+  await rtl.screen.findByText('owa_k1ef****');
+  const rows = Array.from(document.querySelectorAll('tbody tr'));
+  for (const [row, offered] of [
+    [rows[0], 1],
+    [rows[1], 0],
+    [rows[2], 1],
+  ] as const) {
+    assert.equal(row.querySelectorAll('[title="Revoke"]').length, offered);
+    assert.equal(row.querySelectorAll('[title="Delete"]').length, offered);
+  }
+});
+
+test('an unrestricted signed-in key offers Revoke and Delete on every key', async () => {
+  keyList = [billingBot, { ...billingBot, id: 'key-2', name: 'ops', keyPrefix: 'owa_k1cd', deniedPermissions: [] }];
+  renderApiKeys();
+  await rtl.screen.findByText('owa_k1cd****');
+  assert.equal(rtl.screen.getAllByTitle('Revoke').length, 2);
+  assert.equal(rtl.screen.getAllByTitle('Delete').length, 2);
+});
+
 async function openEdit(key: Record<string, unknown>): Promise<HTMLButtonElement> {
   keyList = [key];
   renderApiKeys();
