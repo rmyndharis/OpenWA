@@ -208,12 +208,23 @@ describe('template tools', () => {
     expect(tool.inputSchema.safeParse({ sessionId: 's1', templateId: 't1', [field]: null }).success).toBe(false);
   });
 
-  it('TemplateCreate does not take a null header, as nothing is stored to clear', () => {
-    const tool = templateTools({} as TemplateService).find(t => t.name === 'TemplateCreate')!;
+  // The REST body takes a null header or footer as none (@IsOptional skips null), and a client that writes every
+  // optional field as null must not be refused by the tool alone.
+  it('TemplateCreate takes a null header and footer as none, as the REST body does', async () => {
+    const create = jest.fn().mockResolvedValue(TEMPLATE);
 
-    expect(tool.inputSchema.safeParse({ sessionId: 's1', name: 'welcome', body: 'hi', header: null }).success).toBe(
-      false,
-    );
+    await run({ create }, 'TemplateCreate', {
+      sessionId: 's1',
+      name: 'welcome',
+      body: 'hi',
+      header: null,
+      footer: null,
+    });
+
+    expect(create).toHaveBeenCalledTimes(1);
+    const [, sent] = create.mock.calls[0] as [string, Record<string, unknown>];
+    expect(sent.header).toBeUndefined();
+    expect(sent.footer).toBeUndefined();
   });
 
   // delete() resolves void. A write tool must map that to an object result: the MCP mount formats results with
