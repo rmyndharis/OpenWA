@@ -996,8 +996,9 @@ ready, the backlog of every start and reload, are not counted, nor is one that a
 delivered once decrypted. The lag compares WhatsApp's timestamp with the host clock, so a host clock more
 than a minute fast reports every message.
 
-WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`):
-`OPENING` while it reconnects, `CONNECTED` once it is back. It can change while the session status stays
+WhatsApp Web's own connection state is logged on every change (`action: wa_state_changed`, with `state`).
+A reconnect logs `OPENING`, a brief `PAIRING`, then `CONNECTED`; `PAIRING` there is a step of the reconnect
+and does not ask for the device to be linked again. The state can change while the session status stays
 `ready`. Late messages next to such lines mean the connection dropped and came back; late messages with no
 state line in the gap mean the page held them while connected.
 
