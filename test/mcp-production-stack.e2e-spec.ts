@@ -3,6 +3,8 @@ process.env.MCP_ENABLED = 'true';
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { type INestApplication } from '@nestjs/common';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -11,6 +13,7 @@ import { applyGlobalValidation } from '../src/config/app-validation';
 import { LoggerService } from '../src/common/services/logger.service';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { ApiKeyRole } from '../src/modules/auth/entities/api-key.entity';
+import { Session } from '../src/modules/session/entities/session.entity';
 import { MCP_MAX_TOOL_INPUT_ELEMENTS } from '../src/modules/mcp/mcp.server';
 import { TOOL_ERROR_TEXT_MAX_CHARS } from '../src/modules/mcp/tool-result';
 
@@ -132,6 +135,56 @@ describe('MCP behind the production middleware stack (e2e)', () => {
     expect(JSON.parse(toolText(res))).toEqual(expect.any(Array));
   });
 
+  it('manages templates end to end, answering with the fields the REST route documents', async () => {
+    const sessionRepo: Repository<Session> = app.get(getRepositoryToken(Session, 'data'));
+    const { id: sessionId } = await sessionRepo.save(sessionRepo.create({ name: `e2e-mcp-templates-${Date.now()}` }));
+    const text = async (name: string, args: Record<string, unknown>) => toolText(await call(operatorKey, name, args));
+
+    const created = JSON.parse(
+      await text('TemplateCreate', { sessionId, name: 'welcome', body: 'Hi {{name}}', header: 'Shop' }),
+    ) as Record<string, unknown>;
+    expect(Object.keys(created).sort()).toEqual([
+      'body',
+      'createdAt',
+      'footer',
+      'header',
+      'id',
+      'name',
+      'sessionId',
+      'updatedAt',
+    ]);
+    expect(created).toMatchObject({ sessionId, name: 'welcome', body: 'Hi {{name}}', header: 'Shop', footer: null });
+    const templateId = created.id as string;
+
+    // The reads answer inside the untrusted-data envelope: an agent on a write mount can store this text.
+    expect(JSON.parse(unwrapUntrustedToolText(await text('TemplateFindAll', { sessionId })))).toEqual([
+      expect.objectContaining({ id: templateId }),
+    ]);
+    expect(JSON.parse(unwrapUntrustedToolText(await text('TemplateFindOne', { sessionId, templateId })))).toMatchObject(
+      {
+        id: templateId,
+        name: 'welcome',
+      },
+    );
+
+    // The same name twice in one session is the REST 409.
+    expect(JSON.parse(await text('TemplateCreate', { sessionId, name: 'welcome', body: 'again' }))).toMatchObject({
+      success: false,
+      name: 'ConflictException',
+    });
+
+    // An explicit null header clears it, as on the REST route; the other fields keep their value.
+    expect(
+      JSON.parse(await text('TemplateUpdate', { sessionId, templateId, body: 'Hello {{name}}', header: null })),
+    ).toMatchObject({ id: templateId, name: 'welcome', body: 'Hello {{name}}', header: null });
+
+    expect(JSON.parse(await text('TemplateDelete', { sessionId, templateId }))).toEqual({ success: true });
+    expect(JSON.parse(await text('TemplateFindOne', { sessionId, templateId }))).toMatchObject({
+      success: false,
+      name: 'NotFoundException',
+    });
+  });
+
   it('refuses an argument a tool does not name, in a short answer however long its name is', async () => {
     const unknown = await call(operatorKey, 'SessionFindAll', { bogus: 1 });
     expect(toolText(unknown)).toContain('Unrecognized key: "bogus"');
@@ -225,6 +278,7 @@ describe('MCP behind the production middleware stack (e2e)', () => {
       ['ContactCheckNumber', 'number', { sessionId: scopedSession }],
       ['WebhookFindOne', 'webhookId', { sessionId: scopedSession }],
       ['AutomationRuleFindOne', 'ruleId', { sessionId: scopedSession }],
+      ['TemplateFindOne', 'templateId', { sessionId: scopedSession }],
     ])('%s: a 1 MB %s comes back cut, in the answer and in the log', async (tool, field, base) => {
       const id = 'x'.repeat(1_000_000);
       const res = await call(scopedKey, tool, { ...base, [field]: id });
