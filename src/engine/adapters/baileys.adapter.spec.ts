@@ -10395,7 +10395,7 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
 
   // The stored lookup normalizes the id and finds the chat's rows, but the patch would be indexed by the
   // id as written, which names no chat on the phone.
-  it.each(['120363@G.US', '628111', ' 628111@c.us', '628111:5@s.whatsapp.net', '484848@hosted.lid'])(
+  it.each(['628111', ' 628111@c.us', '628111:5@s.whatsapp.net', '484848@hosted.lid'])(
     'keys no write to a stored message or to none for %j, which is not how the engine keys a chat',
     async chatId => {
       const adapter = await ready();
@@ -10414,6 +10414,25 @@ describe('BaileysAdapter chat writes keyed to a message (#1891)', () => {
       expect(fakeSock.readMessages).not.toHaveBeenCalled();
     },
   );
+
+  // The chat's jid folds the case, so the write is indexed by the chat as WhatsApp writes it.
+  it.each([
+    ['120363@G.US', '120363@g.us'],
+    ['628111@C.US', '628111@s.whatsapp.net'],
+  ])('keys a write to the stored message for %j, written in upper case, as %j', async (chatId, jid) => {
+    const adapter = await ready();
+    fakeSock.fire('chats.upsert', [{ id: '120363@g.us' }, { id: '628111@s.whatsapp.net' }]);
+    const stored = lookup({ id: 'S1', fromMe: true, timestamp: 1690000000 });
+
+    await expect(adapter.clearChatMessages(chatId, stored)).resolves.toBe(true);
+    expect(fakeSock.chatModify).toHaveBeenCalledWith(
+      {
+        clear: true,
+        lastMessages: [{ key: { remoteJid: jid, fromMe: true, id: 'S1' }, messageTimestamp: 1690000000 }],
+      },
+      jid,
+    );
+  });
 
   it('still keys a write to the message in memory for a phone id spelled in upper case', async () => {
     const adapter = await ready();
@@ -15170,5 +15189,111 @@ describe('BaileysAdapter: a handed-back change across a logout WhatsApp does not
 
     expect(await handing).toBe(true);
     expect(onMessageReaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+// WhatsApp writes every id in lower case and Baileys compares them exactly, so `@G.US` named no chat it knew.
+describe('BaileysAdapter and an id written in upper case', () => {
+  const GROUP = '120363401234567890@g.us';
+  const WRITTEN = '120363401234567890@G.US';
+  const message = {
+    key: { remoteJid: GROUP, fromMe: false, id: 'G1', participant: '628111@s.whatsapp.net' },
+    message: { conversation: 'hi' },
+    messageTimestamp: 1700000020,
+  };
+
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  const ready = async (): Promise<BaileysAdapter> => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    fakeSock.fire('messages.upsert', { type: 'notify', messages: [message] });
+    await new Promise(r => setImmediate(r));
+    return adapter;
+  };
+  const modified = () =>
+    fakeSock.chatModify.mock.calls.map(([change, jid]): unknown[] => [
+      jid,
+      ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
+    ]);
+
+  it('mutes the group', async () => {
+    const adapter = await ready();
+
+    await adapter.muteChat(WRITTEN, null);
+
+    expect(modified()).toEqual([[GROUP, []]]);
+  });
+
+  it('archives the group keyed to the last message it holds for it', async () => {
+    const adapter = await ready();
+
+    await expect(adapter.archiveChat(WRITTEN, true)).resolves.toBe(true);
+
+    expect(modified()).toEqual([[GROUP, ['G1']]]);
+  });
+
+  // After a restart memory holds no message of the chat, and the gateway's stored row keys the archive.
+  it('archives the group keyed to the stored message when memory holds none', async () => {
+    const adapter = newAdapter();
+    await adapter.initialize({});
+    fakeSock.fire('connection.update', { connection: 'open' });
+    const stored = () => Promise.resolve({ id: 'G1', fromMe: false, author: '628111@c.us', timestamp: 1700000020 });
+
+    await expect(adapter.archiveChat(WRITTEN, true, stored)).resolves.toBe(true);
+
+    expect(modified()).toEqual([[GROUP, ['G1']]]);
+  });
+
+  it('asks WhatsApp for the phone of a privacy id', async () => {
+    const adapter = await ready();
+    const getPNForLID = jest.fn().mockResolvedValue('628111@s.whatsapp.net');
+    fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+
+    await adapter.resolveContactPhone('484848484848@LID');
+
+    expect(getPNForLID.mock.calls).toEqual([['484848484848@lid']]);
+  });
+
+  it('forwards a message of the group named as its source', async () => {
+    const adapter = await ready();
+    fakeStore.getMessage.mockResolvedValue(message);
+
+    await adapter.forwardMessage(WRITTEN, '628222@s.whatsapp.net', 'G1');
+
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith('628222@s.whatsapp.net', { forward: message }, uploadOption());
+  });
+
+  // A plugin reads a group with the id it was handed; the group routes write it canonical first.
+  it('reads the group', async () => {
+    const adapter = await ready();
+    fakeSock.groupMetadata.mockResolvedValue({ id: GROUP, subject: 'G', participants: [] });
+
+    await adapter.getGroupInfo(WRITTEN);
+
+    expect(fakeSock.groupMetadata.mock.calls).toEqual([[GROUP]]);
+  });
+
+  it('reads the picture of a privacy id', async () => {
+    const adapter = await ready();
+    fakeSock.profilePictureUrl.mockResolvedValue('https://pps.whatsapp.net/p.jpg');
+
+    await adapter.getProfilePicture('484848484848@LID');
+
+    expect(fakeSock.profilePictureUrl.mock.calls).toEqual([['484848484848@lid', 'image']]);
+  });
+
+  it('sends to a broadcast list', async () => {
+    const adapter = await ready();
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'B1', fromMe: true }, messageTimestamp: 1700000030 });
+
+    await adapter.sendTextMessage('1700000000@BROADCAST', 'hi');
+
+    expect(fakeSock.sendMessage.mock.calls.map(([jid]) => jid as unknown)).toEqual(['1700000000@broadcast']);
   });
 });

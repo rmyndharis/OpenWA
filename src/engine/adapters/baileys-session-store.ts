@@ -1397,7 +1397,8 @@ export class BaileysSessionStore {
    */
   toEngineJid(jid: string): string {
     const parsed = parseWaId(jid);
-    return parsed.kind === 'user' ? `${parsed.userPart}@s.whatsapp.net` : jid;
+    // WhatsApp writes every id in lower case, and Baileys compares servers exactly (`server === 'g.us'`).
+    return parsed.kind === 'user' ? `${parsed.userPart}@s.whatsapp.net` : jid.toLowerCase();
   }
 
   private toNeutralContact(c: BaileysContact): Contact {

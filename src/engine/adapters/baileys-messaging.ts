@@ -1303,7 +1303,7 @@ export class BaileysMessaging {
     if (kind === 'lid') return `${user}@lid`;
     // Baileys reads a group by its exact server, and relays one written `@G.US` as a one-to-one chat.
     if (kind === 'group') return `${user}@g.us`;
-    if (kind !== 'user') return chatId;
+    if (kind !== 'user') return this.host.toEngineJid(chatId);
     const pn = this.host.toEngineJid(chatId);
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.

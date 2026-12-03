@@ -9570,6 +9570,17 @@ describe('SessionService', () => {
         ]);
       });
 
+      it('reads the rows of a group written in upper case, filed in lower case', async () => {
+        await start();
+        (messageRepository.find as jest.Mock).mockResolvedValue([]);
+
+        await service.sendSeen('sess-uuid-1', '120363000000000001@G.US', ['M1']);
+
+        expect(messageRepository.find).toHaveBeenCalledWith(
+          expect.objectContaining({ where: expect.objectContaining({ chatId: GROUP }) as unknown }),
+        );
+      });
+
       it('reads no rows when it names no message', async () => {
         await start();
 
