@@ -114,7 +114,8 @@ describe('whatsapp-web.js inbound lateness', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('is fed by the message event of the client, after its ready', () => {
+  /** The real message events on a bare emitter, with the clock ten minutes past the page's ready. */
+  const wired = (drive: (client: EventEmitter, message: Record<string, unknown>) => void): jest.Mock => {
     const client = new EventEmitter();
     const warn = jest.fn();
     const host = {
@@ -129,7 +130,7 @@ describe('whatsapp-web.js inbound lateness', () => {
       registerWwebjsMessageEvents(client as unknown as Client, host);
       client.emit('ready');
       clock = READY_AT + 10 * 60_000;
-      client.emit('message', {
+      drive(client, {
         id: { _serialized: 'LATE1' },
         type: 'chat',
         body: 'hello',
@@ -140,11 +141,31 @@ describe('whatsapp-web.js inbound lateness', () => {
     } finally {
       Date.now = realNow;
     }
+    return warn;
+  };
+
+  it('is fed by the message event of the client, after its ready', () => {
+    const warn = wired((client, message) => client.emit('message', message));
 
     expect(warn).toHaveBeenCalledWith(expect.any(String), {
       sessionId: 'sess-wired',
       action: 'inbound_message_late',
       lagSeconds: 226,
     });
+  });
+
+  // whatsapp-web.js raises the message and the change that fills in its text in either order.
+  it.each([
+    ['before', true],
+    ['after', false],
+  ])('does not count a message decrypted in place, its change raised %s it', (_, changeFirst) => {
+    const warn = wired((client, message) => {
+      client.emit('message_ciphertext', { ...message, body: '', type: 'ciphertext', rawData: { type: 'ciphertext' } });
+      if (changeFirst) client.emit('message_edit', message, 'hello', '');
+      client.emit('message', message);
+      if (!changeFirst) client.emit('message_edit', message, 'hello', '');
+    });
+
+    expect(warn).not.toHaveBeenCalled();
   });
 });
