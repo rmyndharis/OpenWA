@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { BadRequestException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { In, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
@@ -10,6 +10,7 @@ import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import type { PluginConfigSchema, PluginManifest } from '../../core/plugins/plugin.interfaces';
 import {
   type ConfigLayerManifest,
+  isAllSessionsScope,
   redirectedHostKeys,
   restorableConfig,
   stripInheritedSecretsForRedirect,
@@ -363,5 +364,28 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         return (result.affected ?? 0) > 0;
       });
     });
+  }
+
+  /**
+   * After an instance is deleted, hand back the plugin's takeovers in the sessions it served that the plugin no
+   * longer runs on (`activeSessions`, read once the binding is torn down). remove() releases the rows keyed by the
+   * instance, but an adapter may key its rows by session, as chatwoot-adapter does, and with the plugin gone from
+   * the session nothing is left to hand those back. A row keyed by an instance that remains, a disabled one say,
+   * stays: that instance can run there again, and its own delete hands the row back.
+   */
+  async releaseUnservedTakeovers(pluginId: string, scope: string | null, activeSessions: string[]): Promise<void> {
+    const concrete = isAllSessionsScope(scope) ? null : scope;
+    if (activeSessions.includes('*') || (concrete && activeSessions.includes(concrete))) return;
+    const remaining = (await this.repo.findBy({ pluginId })).map(i => i.instanceId);
+    await this.repo.manager.update(
+      ConversationMapping,
+      {
+        pluginId,
+        instanceId: Not(In(remaining)),
+        sessionId: concrete ?? Not(In(activeSessions)),
+        handoverState: In(['human', 'closed']),
+      },
+      { handoverState: 'bot' },
+    );
   }
 }

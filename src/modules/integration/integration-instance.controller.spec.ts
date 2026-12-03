@@ -5,9 +5,13 @@ import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { ScopeBindingService } from './scope-binding.service';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Session } from '../session/entities/session.entity';
 import { ApiKey } from '../auth/entities/api-key.entity';
+import { PluginInstance } from './entities/plugin-instance.entity';
+import { ConversationMapping } from './entities/conversation-mapping.entity';
+import { ConversationMappingService } from './conversation-mapping.service';
+import { AddIntegrationFabric1781900000000 } from '../../database/migrations/1781900000000-AddIntegrationFabric';
 
 // ScopeBindingService reads session rows only for its boot-time "this scope matches no session"
 // warning; provisioning never reaches it, so these tests hand it a resolving stub.
@@ -227,6 +231,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         resolve: jest.fn().mockResolvedValue(before),
         update: jest.fn().mockResolvedValue(after),
         remove: jest.fn().mockResolvedValue(true),
+        releaseUnservedTakeovers: jest.fn().mockResolvedValue(undefined),
         list: jest.fn().mockResolvedValue([after, ...others]),
         maskedView: (i: unknown) => i,
       } as unknown as PluginInstanceService;
@@ -446,6 +451,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         enabled: true,
       }),
       remove: jest.fn().mockResolvedValue(true),
+      releaseUnservedTakeovers: jest.fn().mockResolvedValue(undefined),
       // The row is already deleted when the teardown lists instances; only the ENABLED sibling remains.
       list: jest
         .fn()
@@ -471,10 +477,15 @@ describe('IntegrationInstanceController provisioning bridge', () => {
 
   it('still tears down the session on delete when no ENABLED sibling shares its scope', async () => {
     const { loader, audit, setPluginSessionConfig, setPluginSessions } = build();
-    (loader.getPlugin as jest.Mock).mockReturnValue({
+    const plugin = {
       manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'chatwoot' }], permissions: ['webhook:ingress'] },
       activeSessions: ['sess-1'],
+    };
+    (loader.getPlugin as jest.Mock).mockReturnValue(plugin);
+    setPluginSessions.mockImplementation((_id: string, active: string[]) => {
+      plugin.activeSessions = active;
     });
+    const releaseUnservedTakeovers = jest.fn().mockResolvedValue(undefined);
     const instances = {
       resolve: jest.fn().mockResolvedValue({
         pluginId: 'chatwoot-adapter',
@@ -484,6 +495,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         enabled: true,
       }),
       remove: jest.fn().mockResolvedValue(true),
+      releaseUnservedTakeovers,
       list: jest.fn().mockResolvedValue([]), // no instances left at all
       maskedView: (i: unknown) => i,
     } as unknown as PluginInstanceService;
@@ -498,6 +510,80 @@ describe('IntegrationInstanceController provisioning bridge', () => {
 
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {});
     expect(setPluginSessions).toHaveBeenCalledWith('chatwoot-adapter', []);
+    // Read once the session is torn down, so the takeovers there are handed back.
+    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', []);
+  });
+
+  it('records a takeover release that fails after the delete instead of failing the delete', async () => {
+    const { loader } = build();
+    (loader.getPlugin as jest.Mock).mockReturnValue({
+      manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'chatwoot' }], permissions: ['webhook:ingress'] },
+    });
+    const logInfo = jest.fn();
+    const logWarn = jest.fn();
+    const audit = { logInfo, logWarn } as unknown as AuditService;
+    const releaseUnservedTakeovers = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
+    const instances = {
+      resolve: jest.fn().mockResolvedValue({
+        pluginId: 'chatwoot-adapter',
+        instanceId: 'acct1',
+        sessionScope: 'sess-1',
+        config: {},
+        enabled: true,
+      }),
+      remove: jest.fn().mockResolvedValue(true),
+      releaseUnservedTakeovers,
+      list: jest.fn().mockResolvedValue([]),
+      maskedView: (i: unknown) => i,
+    } as unknown as PluginInstanceService;
+    const controller = new IntegrationInstanceController(
+      instances,
+      loader,
+      audit,
+      new ScopeBindingService(instances, loader, audit, sessions),
+    );
+
+    await expect(controller.remove('chatwoot-adapter', 'acct1')).resolves.toBeUndefined();
+
+    // No activation recorded reads as every session, which hands nothing back.
+    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', ['*']);
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
+      metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1', releaseError: 'Error: SQLITE_BUSY' },
+    });
+    expect(logInfo).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
+      metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1' },
+    });
+  });
+
+  it('leaves the takeovers of a global plugin, and of one that is not loaded, to their own paths', async () => {
+    for (const plugin of [{ manifest: { id: 'chatwoot-adapter', sessionScoped: false } }, undefined]) {
+      const { loader, audit } = build();
+      (loader.getPlugin as jest.Mock).mockReturnValue(plugin);
+      const releaseUnservedTakeovers = jest.fn().mockResolvedValue(undefined);
+      const instances = {
+        resolve: jest.fn().mockResolvedValue({
+          pluginId: 'chatwoot-adapter',
+          instanceId: 'acct1',
+          sessionScope: 'sess-1',
+          config: {},
+          enabled: true,
+        }),
+        remove: jest.fn().mockResolvedValue(true),
+        releaseUnservedTakeovers,
+        list: jest.fn().mockResolvedValue([]),
+        maskedView: (i: unknown) => i,
+      } as unknown as PluginInstanceService;
+      const controller = new IntegrationInstanceController(
+        instances,
+        loader,
+        audit,
+        new ScopeBindingService(instances, loader, audit, sessions),
+      );
+
+      await controller.remove('chatwoot-adapter', 'acct1');
+
+      expect(releaseUnservedTakeovers).not.toHaveBeenCalled();
+    }
   });
 
   it('keeps the OLD scope ACTIVE for an ENABLED sibling on a scope move, and binds the new one', async () => {
@@ -1100,6 +1186,7 @@ describe('a session-restricted key provisioning an instance', () => {
           present = false;
           return Promise.resolve(true);
         }),
+        releaseUnservedTakeovers: jest.fn(() => Promise.resolve()),
         list: jest.fn(() => Promise.resolve(present ? [row] : [])),
         maskedView: (instance: unknown) => instance,
       } as unknown as PluginInstanceService;
@@ -1129,4 +1216,59 @@ describe('a session-restricted key provisioning an instance', () => {
       expect(plugin.activeSessions).toContain('*');
     },
   );
+});
+
+// The real instance service on SQLite. chatwoot-adapter keys its rows by session id, so the release by instance id
+// alone left its takeover in place once the plugin's only instance on the session was deleted.
+describe('deleting the only instance of a plugin on a session', () => {
+  let ds: DataSource;
+  beforeEach(async () => {
+    ds = new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [PluginInstance, ConversationMapping],
+      migrations: [],
+    });
+    await ds.initialize();
+    const runner = ds.createQueryRunner();
+    await new AddIntegrationFabric1781900000000().up(runner);
+    await runner.release();
+  });
+  afterEach(async () => {
+    if (ds.isInitialized) await ds.destroy();
+  });
+
+  it('hands back the chats its plugin took over there under a session-keyed row', async () => {
+    const instances = new PluginInstanceService(ds.getRepository(PluginInstance));
+    const mappings = new ConversationMappingService(ds.getRepository(ConversationMapping));
+    // As the lifecycle keeps it on the runtime record: the list as written, an empty one included.
+    const plugin = {
+      manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'chatwoot' }], permissions: ['webhook:ingress'] },
+      activeSessions: ['*'],
+    };
+    const loader = {
+      getPlugin: () => plugin,
+      setPluginSessionConfig: jest.fn(),
+      setPluginSessions: (_id: string, active: string[]) => {
+        plugin.activeSessions = active;
+      },
+    } as unknown as PluginLoaderService;
+    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const controller = new IntegrationInstanceController(
+      instances,
+      loader,
+      audit,
+      new ScopeBindingService(instances, loader, audit, sessions),
+    );
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    expect(plugin.activeSessions).toEqual(['sess-1']);
+    const chat = { sessionId: 'sess-1', chatId: '1@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-1' };
+    await mappings.upsert(chat, 'conv-1', { handoverState: 'human' });
+    expect(await mappings.findHandoverForChat('sess-1', '1@c.us')).toMatchObject({ handoverState: 'human' });
+
+    await controller.remove('chatwoot-adapter', 'main');
+
+    expect(plugin.activeSessions).toEqual([]);
+    expect(await mappings.findHandoverForChat('sess-1', '1@c.us')).toBeNull();
+  });
 });

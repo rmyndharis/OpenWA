@@ -7514,7 +7514,7 @@ Update an instance (secret masked in the response). Any subset of:
 
 #### DELETE /api/integration/plugins/:pluginId/instances/:instanceId
 
-Delete the instance and tear down its session-scope binding.
+Delete the instance and tear down its session-scope binding. A chat the instance had taken over is handed back to the bot, and so is one its plugin had taken over in a session the plugin no longer runs on once the binding is gone, unless its mapping belongs to another of the plugin's instances (a plugin that is not loaded keeps those until its uninstall). Its conversation mappings stay, so the same instance provisioned again keeps its provider conversations.
 
 **Auth:** API key (ADMIN)
 
