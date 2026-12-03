@@ -61,8 +61,8 @@ export class PluginUninstaller {
     private readonly unload: (pluginId: string) => Promise<void>,
     /** The legacy plugin tree the boot scan also loads from, or null when PLUGINS_DIR is set. */
     private readonly legacyPluginsDir: string | null = null,
-    /** Hands the chats the plugin took over back to the bot; the conversation store is not this file's. */
-    private readonly releaseTakeovers?: (pluginId: string) => Promise<void>,
+    /** Deletes the plugin's conversation mappings; the conversation store is not this file's. */
+    private readonly deleteMappings?: (pluginId: string) => Promise<void>,
   ) {}
 
   /**
@@ -124,11 +124,12 @@ export class PluginUninstaller {
       }
     }
 
-    // A takeover the plugin held keeps every other plugin silent on that chat, and nothing is left to
-    // hand it back once the plugin is gone. Done after the unload, because until its worker ends the
-    // plugin can still take a chat over again, and before the registry entry goes: a store that cannot
-    // take the release fails the uninstall, and a repeat finds no runtime and goes straight to it.
-    await this.releaseTakeovers?.(pluginId);
+    // The plugin's conversation mappings go with its storage, a takeover among them included: it keeps every
+    // other plugin silent on that chat, and nothing is left to hand it back once the plugin is gone. Done after
+    // the unload, because until its worker ends the plugin can still write a row, and before the registry entry
+    // goes: a store that cannot take the delete fails the uninstall, and a repeat finds no runtime and goes
+    // straight to it.
+    await this.deleteMappings?.(pluginId);
 
     // A recorded directory came from the boot scan and is already contained. Without one the id is
     // the only input, so it stays behind the traversal guard against the configured root.

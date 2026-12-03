@@ -28,7 +28,7 @@ function pkg(): Buffer {
 describe('Audit trail of an uninstall that fails part-way', () => {
   let tmp: string;
   let configService: ConfigService;
-  let releaseTakeovers: jest.Mock;
+  let deleteForPlugin: jest.Mock;
   let storage: PluginStorageService;
   let loader: PluginLoaderService;
   let logInfo: jest.Mock;
@@ -41,9 +41,9 @@ describe('Audit trail of an uninstall that fails part-way', () => {
     const values: Record<string, unknown> = { dataDir: path.join(tmp, 'data'), 'plugins.dir': packagesRoot };
     configService = { get: jest.fn((key: string) => values[key]) } as unknown as ConfigService;
     storage = new PluginStorageService(configService);
-    releaseTakeovers = jest.fn().mockResolvedValue(undefined);
+    deleteForPlugin = jest.fn().mockResolvedValue(undefined);
     loader = new PluginLoaderService(configService, new HookManager(), storage, {
-      get: jest.fn().mockReturnValue({ unregister: jest.fn(), releaseTakeovers }),
+      get: jest.fn().mockReturnValue({ unregister: jest.fn(), deleteForPlugin }),
     } as unknown as ModuleRef);
     const service = new PluginsService(loader, configService);
     logInfo = jest.fn().mockResolvedValue(null);
@@ -55,9 +55,9 @@ describe('Audit trail of an uninstall that fails part-way', () => {
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-  it('records the uninstall as partial when the takeover release fails after the entry was emptied', async () => {
+  it('records the uninstall as partial when the mapping delete fails after the entry was emptied', async () => {
     // The conversation store cannot answer (a database outage) once the plugin is unloaded.
-    releaseTakeovers.mockRejectedValue(new Error('SQLITE_BUSY: database is locked'));
+    deleteForPlugin.mockRejectedValue(new Error('SQLITE_BUSY: database is locked'));
 
     const failure = await controller.uninstall('p1').catch((error: unknown) => error);
 
@@ -80,7 +80,7 @@ describe('Audit trail of an uninstall that fails part-way', () => {
   });
 
   it('records a repeat that completes as an ordinary uninstall', async () => {
-    releaseTakeovers.mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'));
+    deleteForPlugin.mockRejectedValueOnce(new Error('SQLITE_BUSY: database is locked'));
     await expect(controller.uninstall('p1')).rejects.toThrow(BadRequestException);
 
     await expect(controller.uninstall('p1')).resolves.toEqual({

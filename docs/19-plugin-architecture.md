@@ -404,6 +404,7 @@ export interface PluginMappingsCapability {
 `ctx.mappings.get` and `ctx.mappings.getByProvider` return the handover the plugin instance holds for
 the chat across its `@lid` and phone rows in the session: `human` outranks `closed`, which outranks
 `bot`. `providerConversationId`, `sessionId` and `chatId` are those of the row that was asked for.
+Uninstalling the plugin deletes its rows, as it deletes its `ctx.storage`, so a reinstall starts with no links.
 
 `ctx.net.fetch` returns a serializable response (`{ ok, status, statusText, headers, body }`, body as
 a string) — no streaming and no live `Response` object, because it must cross the worker boundary via
@@ -684,10 +685,11 @@ process. New enables are refused once teardown starts. A disable that arrives wh
 still being disabled (shutdown overlapping a REST disable, an uninstall or an update unload) joins the
 running teardown, so `onDisable` runs once; an unload that joins this way gets no worker-side `onUnload`.
 `uninstallPlugin` first stores the plugin's registry entry emptied of its config, session activation,
-per-session config and enable decision, then disables + unloads, deletes the plugin's directory and its
-`ctx.storage` data dir, and drops the entry last (built-ins are protected and cannot be uninstalled). A
-`registry.json` that cannot take the first write refuses the uninstall with nothing changed. A package or
-storage folder that cannot be removed fails the uninstall and leaves the emptied entry, so the same call can
+per-session config and enable decision, then disables + unloads, deletes the plugin's conversation mappings,
+its directory and its `ctx.storage` data dir, and drops the entry last (built-ins are protected and cannot be
+uninstalled). A `registry.json` that cannot take the first write refuses the uninstall with nothing changed. A
+mapping delete the database refuses, or a package or storage folder that cannot be removed, fails the uninstall
+and leaves the emptied entry, so the same call can
 be repeated, and a package left behind boots disabled, configured only by what its enabled integration
 instances project onto it at boot (see below); such a failure is still audited, as
 `plugin_uninstalled` with `partial: true` and the error. When only the final delete fails, the answer is a
@@ -698,8 +700,9 @@ plugin is refused, so none lands in the emptied entry: the plugin API answers it
 instance projection records the warn audit row of any binding it could not apply. The unload path
 dispatches `onUnload`: for a sandboxed plugin it runs in the worker between `onDisable` and terminate
 (a plain disable does NOT fire `onUnload`; disable is reversible and its cleanup hook is `onDisable`).
-Uninstall also hands every chat the plugin had taken over back to the bot. The plugin's integration
-instances, with their secrets (stored in plain text, masked on read), and its stored deliveries stay in
+Deleting the conversation mappings hands every chat the plugin had taken over back to the bot, and an
+adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall. The
+plugin's integration instances, with their secrets (stored in plain text, masked on read), and its stored deliveries stay in
 the database, so a reinstall finds its provider webhooks still pointing at live instance ids. They also
 outlive the emptied registry entry: every
 boot that loads the id (after a reinstall, or with a package a part-way uninstall left behind) projects every

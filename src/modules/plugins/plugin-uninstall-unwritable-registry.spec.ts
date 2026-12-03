@@ -41,15 +41,15 @@ describe('Uninstall when registry.json cannot be written', () => {
   let registryRoot: string;
   let packageDir: string;
   let configService: ConfigService;
-  let onRelease: () => void;
+  let onMappingsDelete: () => void;
 
   /** One gateway process over the same directories; a second call is a restart. */
   const boot = () => {
     const storage = new PluginStorageService(configService);
     const port = {
       unregister: jest.fn(),
-      releaseTakeovers: jest.fn(() => {
-        onRelease();
+      deleteForPlugin: jest.fn(() => {
+        onMappingsDelete();
         return Promise.resolve();
       }),
     };
@@ -72,7 +72,7 @@ describe('Uninstall when registry.json cannot be written', () => {
     packageDir = path.join(packagesRoot, 'p1');
     const values: Record<string, unknown> = { dataDir: path.join(tmp, 'data'), 'plugins.dir': packagesRoot };
     configService = { get: jest.fn((key: string) => values[key]) } as unknown as ConfigService;
-    onRelease = () => undefined;
+    onMappingsDelete = () => undefined;
     gateway = boot();
     gateway.service.install({ buffer: pkg() });
     const mustPersist = { mustPersist: true };
@@ -104,7 +104,7 @@ describe('Uninstall when registry.json cannot be written', () => {
 
   it('answers done when only the final delete fails, and a reinstall in the same process starts fresh', async () => {
     // The registry stops accepting writes while the plugin is being removed.
-    onRelease = () => fs.chmodSync(registryRoot, 0o500);
+    onMappingsDelete = () => fs.chmodSync(registryRoot, 0o500);
 
     const result = await gateway.controller.uninstall('p1');
 
@@ -122,7 +122,7 @@ describe('Uninstall when registry.json cannot be written', () => {
     expect(operatorSettings(onDisk())).toEqual(emptied);
 
     fs.chmodSync(registryRoot, 0o700);
-    onRelease = () => undefined;
+    onMappingsDelete = () => undefined;
     gateway.service.install({ buffer: pkg() });
 
     expect(operatorSettings(gateway.storage.getPluginEntry('p1'))).toEqual(emptied);
@@ -130,9 +130,9 @@ describe('Uninstall when registry.json cannot be written', () => {
   });
 
   it('leaves nothing for a restart to re-enable or hand to a reinstall', async () => {
-    onRelease = () => fs.chmodSync(registryRoot, 0o500);
+    onMappingsDelete = () => fs.chmodSync(registryRoot, 0o500);
     await gateway.controller.uninstall('p1');
-    onRelease = () => undefined;
+    onMappingsDelete = () => undefined;
 
     const restarted = boot();
     restarted.loader.onModuleInit();
@@ -149,7 +149,7 @@ describe('Uninstall when registry.json cannot be written', () => {
   });
 
   it('refuses config and session writes that arrive while the uninstall is unloading the plugin', async () => {
-    onRelease = () => fs.chmodSync(registryRoot, 0o500);
+    onMappingsDelete = () => fs.chmodSync(registryRoot, 0o500);
     // The unload awaits the plugin's own hooks with the plugin still loaded; every write lands in that window.
     const lifecycle = (gateway.loader as unknown as { lifecycle: { unloadPlugin(id: string): Promise<void> } })
       .lifecycle;
@@ -186,7 +186,7 @@ describe('Uninstall when registry.json cannot be written', () => {
     expect(operatorSettings(onDisk())).toEqual(emptied);
 
     // What a reinstall of the id inherits after a restart.
-    onRelease = () => undefined;
+    onMappingsDelete = () => undefined;
     fs.chmodSync(registryRoot, 0o700);
     const restarted = boot();
     restarted.loader.onModuleInit();
@@ -208,9 +208,9 @@ describe('Uninstall when registry.json cannot be written', () => {
   });
 
   it('removes the leftover entry when the uninstall is repeated with a writable registry', async () => {
-    onRelease = () => fs.chmodSync(registryRoot, 0o500);
+    onMappingsDelete = () => fs.chmodSync(registryRoot, 0o500);
     await gateway.controller.uninstall('p1');
-    onRelease = () => undefined;
+    onMappingsDelete = () => undefined;
     fs.chmodSync(registryRoot, 0o700);
 
     await expect(gateway.controller.uninstall('p1')).resolves.toEqual({
