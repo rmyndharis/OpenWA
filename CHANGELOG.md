@@ -17,12 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - whatsapp-web.js: a warning when an inbound message reaches the gateway more than 60 s after it was sent (`action: inbound_message_late` with `lagSeconds`, then `inbound_messages_late` with `count` and `maxLagSeconds`, at most two lines a minute), so a session that receives its messages late while it still reads connected leaves a trace ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
-- whatsapp-web.js: every change of WhatsApp Web's own connection state is logged (`action: wa_state_changed` with `state`), which tells a dropped connection from messages that arrive late while it stays up ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174))
+- whatsapp-web.js: every change of WhatsApp Web's own connection state is logged (`action: wa_state_changed` with `state`), which tells a dropped connection from messages that arrive late while it stays up ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
 - MCP: five tools manage message templates with the fields, length caps and OPERATOR role of the REST routes, though a cap counts Unicode code points as the published schema does, so an emoji's variation selector counts where REST skips it: `TemplateFindAll` and `TemplateFindOne` on the default read-only mount (25 to 27 tools), and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` on a write mount (53 to 58) ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). Thanks @saraivaruas.
 
 ### Changed
 
-- whatsapp-web.js: a new browser profile stores IndexedDB in LevelDB instead of the SQLite backend Chrome for Testing selects, where one long write held inbound messages back for every chat ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174))
+- whatsapp-web.js: a new browser profile stores IndexedDB in LevelDB instead of the SQLite backend Chrome for Testing selects, where one long write held inbound messages back for every chat ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
 - whatsapp-web.js: a session linked before this release keeps its SQLite store until it is logged out and linked again.
 - whatsapp-web.js: an inbound message no longer makes the page send the whole chat to the gateway and read it back for the library's `unread_count` event, which OpenWA does not use (about 250 kB per message, measured on a small group) ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)). Thanks @hamzaswed for the report.
 - The amd64 image's Chrome for Testing 158.0.8127.91 to 158.0.8127.107, the current Stable; the arm64 image keeps the chromium package Debian ships.
