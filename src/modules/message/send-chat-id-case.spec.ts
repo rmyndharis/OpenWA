@@ -149,11 +149,18 @@ describe.each([
   ])('sends to %s, paces it and files its row under the id WhatsApp writes', async (_case, written, id) => {
     await sender.sendText(sessionId, { chatId: written, text: 'hello' });
 
-    expect({ handed, paced, rows: await rows(), thread: await thread(id) }).toEqual({
+    expect({
+      handed,
+      paced,
+      rows: await rows(),
+      thread: await thread(id),
+      threadAsWritten: await thread(written),
+    }).toEqual({
       handed: [onTheWire(id)],
       paced: [id],
       rows: [['M1', id]],
       thread: ['M1'],
+      threadAsWritten: ['M1'],
     });
   });
 });
