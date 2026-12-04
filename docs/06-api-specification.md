@@ -7421,10 +7421,13 @@ instance change takes the plugin off a session (a delete, a move to another `ses
 a key not restricted to sessions, a binding to one session that narrows a plugin running on all
 sessions or a disable that ends such an all-sessions activation), the chats the plugin had taken over
 in that session go back to the bot, unless another of its instances, enabled or not, still binds that
-session. They stay with the bot if the plugin comes back to the session later. A disabled instance
-keeps the takeovers on its own session, and they apply again once it is enabled. A global plugin, and
-one that is not loaded, keep theirs until their uninstall. `PUT /api/plugins/:id/sessions` and a data
-import follow the same rule. Each start of the gateway and each data import also hands back the
+session. They stay with the bot if the plugin comes back to the session later. An update that changes
+neither an instance's `sessionScope` nor `enabled`, such as a config edit, leaves the plugin's sessions
+as they are. A disabled instance keeps the takeovers on its own session, so every other plugin stays
+silent in those chats, and its plugin handles them again once it is enabled. A global plugin, and one
+that is not loaded, keep theirs until their uninstall, apart from the chats a deleted instance had
+taken over, which the delete hands back (see `DELETE` below). `PUT /api/plugins/:id/sessions` and a
+data import follow the same rule. Each start of the gateway and each data import also hands back the
 takeovers a plugin holds in a session it no longer runs on and no instance of it binds, such as those
 an earlier version left in place or a backup restores.
 

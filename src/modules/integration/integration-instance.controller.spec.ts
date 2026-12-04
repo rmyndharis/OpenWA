@@ -1331,7 +1331,7 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
   });
 
-  it('keeps the takeovers of a disabled instance, which apply again once it is enabled', async () => {
+  it('keeps the takeovers of a disabled instance until the instance is deleted', async () => {
     const { controller, plugin, takeOver, handover } = wire();
     await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
     await takeOver('sess-1', '1@c.us');
@@ -1425,6 +1425,24 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-9', '9@c.us')).toBe('bot');
     expect(await handover('sess-1', '1@c.us')).toBe('human');
     expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // An update that leaves an instance's session and state alone decides nothing about where its plugin runs, so a
+  // plugin an operator put on every session stays there, with the chats a human took over on its other sessions.
+  it.each([
+    ['its config', { config: { inboxId: 7 } }],
+    ['nothing', {}],
+    ['the session and state it already has', { sessionScope: 'sess-1', enabled: true }],
+  ])('keeps a plugin on every session when an update changes %s', async (_label, body) => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    plugin.activeSessions = ['*'];
+    await takeOver('sess-3', '3@c.us');
+
+    await controller.patch('chatwoot-adapter', 'main', body);
+
+    expect(plugin.activeSessions).toContain('*');
+    expect(await handover('sess-3', '3@c.us')).toBe('human');
   });
 
   // The dispatch gate and the API read no recorded activation as every session, so a session-restricted key, which

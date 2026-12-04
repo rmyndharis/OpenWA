@@ -464,8 +464,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   /**
    * Hand back the plugin's takeovers on the sessions an activation change took it off (`before` and `after` are its
    * `activeSessions` around the change, none recorded reading as all sessions), unless an instance of the plugin still
-   * binds the session, a disabled one included: enabling it runs the plugin there again, and the takeovers apply
-   * again. Otherwise nothing can hand them back, since ctx.handover only reaches a session the plugin runs on, and
+   * binds the session, a disabled one included: enabling it runs the plugin there again, on the chats it holds.
+   * Otherwise nothing can hand them back, since ctx.handover only reaches a session the plugin runs on, and
    * an adapter may key its rows by session, as chatwoot-adapter does, so no instance delete reaches them either.
    */
   async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[]): Promise<void> {
