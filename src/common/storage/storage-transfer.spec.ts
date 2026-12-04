@@ -321,6 +321,25 @@ describe('importFromStream reports refused writes', () => {
 
     expect(input.destroyed).toBe(true);
   });
+
+  // A file stream still opening reports its failed open once it is closed, as an 'error' event nothing listened for,
+  // which ended the process: here the import could neither make its temp directory nor read its archive.
+  it('keeps the failed open of an archive it closed for want of a temp directory from ending the process', async () => {
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const mkdtempSpy = jest.spyOn(realFs, 'mkdtempSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, mkdtemp'), { code: 'ENOSPC' });
+    });
+    const input = fs.createReadStream(path.join(__dirname, `missing-${randomBytes(6).toString('hex')}`, 'a.tar.gz'));
+    const closed = new Promise<void>(resolve => input.once('close', () => resolve()));
+
+    try {
+      await expect(importFromStream(input, () => Promise.resolve(), makeLogger() as never)).rejects.toThrow('ENOSPC');
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    await closed;
+  });
 });
 
 describe('importFromStream writes regular files only', () => {

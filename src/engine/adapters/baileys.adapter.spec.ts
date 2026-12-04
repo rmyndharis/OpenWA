@@ -8312,6 +8312,13 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
     });
 
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    it('answers null for a phone id naming an agent other than .0', async () => {
+      const adapter = await readyWith(makeLidStore());
+      expect(await adapter.resolveContactPhone('628333.1@c.us')).toBeNull();
+      expect(await adapter.resolveContactPhone('628333.1:5@s.whatsapp.net')).toBeNull();
+    });
+
     it.each(['history', 'contact', 'signal'])(
       'keeps a newer shared phone when a sender lookup reads an earlier %s mapping',
       async source => {
@@ -15339,21 +15346,48 @@ describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
     expect(fakeSock.sendPresenceUpdate.mock.calls).toEqual([['composing', '6281234567890@s.whatsapp.net']]);
   });
 
-  // After a restart memory holds no message of the chat, and the gateway's stored row keys the write.
+  // After a restart memory holds no message of the chat, and the gateway's stored row keys the write. The suffix names
+  // the account however often it is written, on a privacy id as on a phone id.
   const stored = () => Promise.resolve({ id: 'S1', fromMe: false, timestamp: 1700000020 });
+  const suffixed = [
+    ['6281234567890@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0.0.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['484848484848@lid', '484848484848@lid'],
+    ['484848484848.0@lid', '484848484848@lid'],
+    ['484848484848.0.0@lid', '484848484848@lid'],
+    ['484848484848.0.0.0@lid', '484848484848@lid'],
+  ];
 
-  it('archives the chat of the number keyed to the stored message when memory holds none', async () => {
-    const adapter = await ready();
+  it.each(suffixed)(
+    'archives the chat of %s as %s, keyed to the stored message when memory holds none',
+    async (id, jid) => {
+      const adapter = await ready();
 
-    await expect(adapter.archiveChat('6281234567890.0@c.us', true, stored)).resolves.toBe(true);
+      await expect(adapter.archiveChat(id, true, stored)).resolves.toBe(true);
 
-    expect(
-      fakeSock.chatModify.mock.calls.map(([change, jid]): unknown[] => [
-        jid,
-        ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
-      ]),
-    ).toEqual([['6281234567890@s.whatsapp.net', ['S1']]]);
-  });
+      expect(
+        fakeSock.chatModify.mock.calls.map(([change, target]): unknown[] => [
+          target,
+          ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
+        ]),
+      ).toEqual([[jid, ['S1']]]);
+    },
+  );
+
+  // A device suffix, surrounding space or the hosted dialect is not how the engine keys a chat, however the agent is
+  // written.
+  it.each(['6281234567890.0.0:5@c.us', ' 6281234567890.0.0@c.us', '6281234567890.0.0@hosted'])(
+    'keys no archive of %j to the stored message',
+    async id => {
+      const adapter = await ready();
+
+      await expect(adapter.archiveChat(id, true, stored)).resolves.toBe(false);
+
+      expect(fakeSock.chatModify).not.toHaveBeenCalled();
+    },
+  );
 
   it('remembers the phone WhatsApp gives for a privacy id under the account itself', async () => {
     const adapter = await ready();
@@ -15366,13 +15400,14 @@ describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
     expect(getPNForLID.mock.calls).toEqual([['484848484848@lid']]);
   });
 
-  it('marks the chat of the number read up to the stored message it received when memory holds none', async () => {
-    const adapter = await ready();
+  it.each(suffixed)(
+    'marks the chat of %s read as %s, up to the stored message it received when memory holds none',
+    async (id, jid) => {
+      const adapter = await ready();
 
-    await expect(adapter.sendSeen('6281234567890.0@c.us', undefined, undefined, stored)).resolves.toBe(true);
+      await expect(adapter.sendSeen(id, undefined, undefined, stored)).resolves.toBe(true);
 
-    expect(fakeSock.readMessages).toHaveBeenCalledWith([
-      { remoteJid: '6281234567890@s.whatsapp.net', fromMe: false, id: 'S1' },
-    ]);
-  });
+      expect(fakeSock.readMessages).toHaveBeenCalledWith([{ remoteJid: jid, fromMe: false, id: 'S1' }]);
+    },
+  );
 });

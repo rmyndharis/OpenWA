@@ -7,6 +7,7 @@ import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
+import { sessionScopeVisible } from '../../common/security/session-scope';
 import type { PluginConfigSchema, PluginManifest } from '../../core/plugins/plugin.interfaces';
 import {
   type ConfigLayerManifest,
@@ -40,6 +41,9 @@ export class InstanceExistsError extends Error {
 
 const INSTANCE_SANITIZATION_DRAIN_MS = 5000;
 
+// The mode a data import's restore takes: it conflicts with itself and with every row write.
+const LOCK_INSTANCES = 'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE';
+
 interface SanitizationBarrier {
   promise: Promise<void>;
   isRetry: boolean;
@@ -58,6 +62,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     string,
     Array<{ redirectedKeys: string[]; manifest: ConfigLayerManifest }>
   >();
+  /** The redirect sanitization passes past the restore hold, until they settle. */
+  private readonly sanitizing = new Set<Promise<void>>();
+  /** Set while a data import restores the rows, see holdSanitization. */
+  private restoreHold?: Promise<void>;
 
   constructor(@InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>) {}
 
@@ -141,13 +149,59 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     redirectedKeys: readonly string[],
     manifest: ConfigLayerManifest,
   ): Promise<void> {
-    const rows = await this.repo.find({ where: { pluginId } });
-    for (const row of rows) {
-      if (!row.config) continue;
-      const stripped = stripInheritedSecretsForRedirect(row.config, redirectedKeys, manifest);
-      if (stripped === undefined) continue;
-      await this.repo.update({ id: row.id }, { config: stripped } as QueryDeepPartialEntity<PluginInstance>);
-    }
+    while (this.restoreHold) await this.restoreHold;
+    const pass = this.stripRedirectedSecrets(pluginId, redirectedKeys, manifest);
+    this.sanitizing.add(pass);
+    const settle = (): void => void this.sanitizing.delete(pass);
+    pass.then(settle, settle);
+    return pass;
+  }
+
+  /**
+   * Hold every redirect sanitization pass back until the returned release is called, once each pass under way has
+   * settled. A pass reads the plugin's rows and writes each back by id, so one that straddled a data import's restore
+   * wrote the config it read over the row the restore put in that id's place. The import takes this before it holds
+   * the database, which a pass under way may still need, and releases it once the restore has ended: its plugin
+   * rebinding reads the instances only after the passes held meanwhile have stripped the restored rows.
+   */
+  async holdSanitization(): Promise<() => void> {
+    let release!: () => void;
+    this.restoreHold = new Promise(resolve => (release = resolve));
+    await Promise.allSettled(this.sanitizing);
+    return () => {
+      this.restoreHold = undefined;
+      release();
+    };
+  }
+
+  /**
+   * Run `work` on the instance rows with no other write to them between what it reads and what it writes. On PostgreSQL
+   * it takes the instance table as a data import's restore does, so a change another gateway serves on the same
+   * database waits for the restore, or the restore for it, and reads the rows it writes once it holds the table. Nothing
+   * in this process may be awaited inside `work`. Elsewhere this process is the only writer, and runChange,
+   * serializeMutation and the import's holds keep its writes apart.
+   */
+  private exclusive<T>(work: (rows: Repository<PluginInstance>) => Promise<T>): Promise<T> {
+    if (this.repo.manager.dataSource.options.type !== 'postgres') return work(this.repo);
+    return this.repo.manager.transaction(async manager => {
+      await manager.query(LOCK_INSTANCES);
+      return work(manager.getRepository(PluginInstance));
+    });
+  }
+
+  private stripRedirectedSecrets(
+    pluginId: string,
+    redirectedKeys: readonly string[],
+    manifest: ConfigLayerManifest,
+  ): Promise<void> {
+    return this.exclusive(async rows => {
+      for (const row of await rows.find({ where: { pluginId } })) {
+        if (!row.config) continue;
+        const stripped = stripInheritedSecretsForRedirect(row.config, redirectedKeys, manifest);
+        if (stripped === undefined) continue;
+        await rows.update({ id: row.id }, { config: stripped } as QueryDeepPartialEntity<PluginInstance>);
+      }
+    });
   }
 
   private async awaitPendingSanitization(pluginId: string): Promise<void> {
@@ -300,12 +354,22 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   // update() and regenerateSecret() write only the columns they change, and only to a row that still
   // exists: a whole-row save() would re-insert a row deleted meanwhile, or write back a stale secret
   // over a concurrent rotation. Both re-read the row after the write so the result carries the fresh
-  // updatedAt the database stamped.
-  async regenerateSecret(pluginId: string, instanceId: string): Promise<PluginInstance | null> {
-    const inst = await this.resolve(pluginId, instanceId);
-    const secret = randomBytes(32).toString('hex');
-    const written = inst ? (await this.repo.update({ id: inst.id }, { secret })).affected : 0;
-    return written ? this.resolve(pluginId, instanceId) : null;
+  // updatedAt the database stamped. `sessions`, the allowedSessions of a restricted key, must hold the
+  // row they write: the caller checked them on its own read, which another gateway's change or a data
+  // import can have replaced by then. Either answers null for a row it does not write.
+  async regenerateSecret(
+    pluginId: string,
+    instanceId: string,
+    sessions?: string[] | null,
+  ): Promise<PluginInstance | null> {
+    await this.awaitPendingSanitization(pluginId);
+    const id = `${pluginId}:${instanceId}`;
+    return this.exclusive(async rows => {
+      const inst = await rows.findOneBy({ id });
+      if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+      const { affected } = await rows.update({ id }, { secret: randomBytes(32).toString('hex') });
+      return affected ? rows.findOneBy({ id }) : null;
+    });
   }
 
   update(
@@ -314,33 +378,41 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     patch: { enabled?: boolean; sessionScope?: string | null; config?: Record<string, unknown> },
     schema?: PluginConfigSchema,
     layer?: { net?: PluginManifest['net']; beneath?: Record<string, unknown> },
+    sessions?: string[] | null,
   ): Promise<PluginInstance | null> {
     return this.serializeMutation(pluginId, async () => {
-      const inst = await this.resolve(pluginId, instanceId);
-      if (!inst) return null;
-      const changes: Partial<Pick<PluginInstance, 'enabled' | 'sessionScope' | 'config'>> = {};
-      if (patch.enabled !== undefined) changes.enabled = patch.enabled;
-      if (patch.sessionScope !== undefined) changes.sessionScope = patch.sessionScope || null;
-      if (patch.config !== undefined) {
-        // The operator view masks secrets as the sentinel, so a round-tripped config carries '***' for
-        // unchanged secrets. Restore the stored values instead of persisting the mask (which would corrupt
-        // the credential); genuinely-new values are written as provided.
-        // A PATCH that points a host key at another origin gets no stored secret back, see restorableConfig.
-        const stored = restorableConfig(
-          inst.config ?? undefined,
-          patch.config,
-          { configSchema: schema, net: layer?.net },
-          layer?.beneath,
-        );
-        changes.config = restoreSecretConfig(patch.config, stored, schema);
-      }
-      if (Object.keys(changes).length === 0) return inst;
-      const { affected } = await this.repo.update({ id: inst.id }, changes as QueryDeepPartialEntity<PluginInstance>);
-      return affected ? this.resolve(pluginId, instanceId) : null;
+      await this.awaitPendingSanitization(pluginId);
+      const id = `${pluginId}:${instanceId}`;
+      return this.exclusive(async rows => {
+        const inst = await rows.findOneBy({ id });
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+        const changes: Partial<Pick<PluginInstance, 'enabled' | 'sessionScope' | 'config'>> = {};
+        if (patch.enabled !== undefined) changes.enabled = patch.enabled;
+        if (patch.sessionScope !== undefined) changes.sessionScope = patch.sessionScope || null;
+        if (patch.config !== undefined) {
+          // The operator view masks secrets as the sentinel, so a round-tripped config carries '***' for
+          // unchanged secrets. Restore the stored values instead of persisting the mask (which would corrupt
+          // the credential); genuinely-new values are written as provided.
+          // A PATCH that points a host key at another origin gets no stored secret back, see restorableConfig.
+          const stored = restorableConfig(
+            inst.config ?? undefined,
+            patch.config,
+            { configSchema: schema, net: layer?.net },
+            layer?.beneath,
+          );
+          changes.config = restoreSecretConfig(patch.config, stored, schema);
+        }
+        if (Object.keys(changes).length === 0) return inst;
+        const { affected } = await rows.update({ id }, changes as QueryDeepPartialEntity<PluginInstance>);
+        return affected ? rows.findOneBy({ id }) : null;
+      });
     });
   }
 
-  /** `sessions`, the allowedSessions of a restricted key that deletes it, bounds the takeovers it hands back. */
+  /**
+   * `sessions`, the allowedSessions of a restricted key that deletes it, must hold the row, as for update(), and bound
+   * the takeovers it hands back. False when nothing was deleted.
+   */
   remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<boolean> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
@@ -352,8 +424,11 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         );
       }
       return this.repo.manager.transaction(async manager => {
+        // See exclusive(): this transaction also writes the conversation mappings, so it takes the table itself.
+        if (this.repo.manager.dataSource.options.type === 'postgres') await manager.query(LOCK_INSTANCES);
         const id = `${pluginId}:${instanceId}`;
         const inst = await manager.findOneBy(PluginInstance, { id });
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return false;
         const result = await manager.delete(PluginInstance, { id });
         // Its conversation mappings stay, so the same instance provisioned again keeps its provider
         // conversations. A takeover they hold does not: it is scoped to the chat, not to the plugin, and
@@ -364,7 +439,6 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         // the instance served that session; one it did not serve is left to the session's teardown, which hands
         // it back once the plugin leaves (releaseLeftTakeovers). A restricted key reaches its own sessions only.
         const served =
-          inst !== null &&
           inst.enabled &&
           (inst.sessionScope === instanceId ||
             (isAllSessionsScope(inst.sessionScope) &&

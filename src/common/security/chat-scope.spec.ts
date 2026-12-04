@@ -56,6 +56,14 @@ describe('chat-scope', () => {
     expect(filterByChatScope(entry, [`${PHONE}@c.us`, `${PHONE}0@c.us`], id => id)).toEqual([`${PHONE}@c.us`]);
   });
 
+  it('reads a .0 agent suffix written more than once as the same account', async () => {
+    const scope = buildChatScope([`${PHONE}@c.us`]);
+    expect(await chatIdAllowed(scope, `${PHONE}.0.0@c.us`, single)).toBe(true);
+    expect(await chatIdAllowed(scope, `${PHONE}.0.0.0@c.us`, single)).toBe(true);
+    const entry = buildChatScope([`${PHONE}.0.0@c.us`]);
+    expect(filterByChatScope(entry, [`${PHONE}@c.us`, `${PHONE}0@c.us`], id => id)).toEqual([`${PHONE}@c.us`]);
+  });
+
   it('does NOT let a phone entry admit the @lid with the same digits', async () => {
     const scope = buildChatScope([`${PHONE}@c.us`]);
     // A lid's digits are not a phone number: `<phone>@lid` is a different entity unless the table

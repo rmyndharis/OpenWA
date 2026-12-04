@@ -155,6 +155,14 @@ describe('BaileysContacts.getContactLid', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  // The digits of the whole user part are another number, which some stranger may hold.
+  it('answers null without asking WhatsApp for a phone id naming an agent other than .0', async () => {
+    const execute = jest.fn().mockResolvedValue({ list: [{ id: `${PHONE}1@s.whatsapp.net`, lid: LID }] });
+
+    await expect(setup(execute).contacts.getContactLid(`${PHONE}.1@c.us`)).resolves.toBeNull();
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it('records no mapping: the lookup is a read', async () => {
     const execute = jest.fn().mockResolvedValue({ list: [{ id: `${PHONE}@s.whatsapp.net`, lid: LID }] });
     const { contacts, recordLidMapping } = setup(execute);

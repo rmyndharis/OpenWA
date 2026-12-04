@@ -627,6 +627,37 @@ describe('ScopeBindingService.resyncAfterImport', () => {
  * config, in registry.json and in every hook and ingress delivery's config, while the instance row and
  * its GET already showed it gone.
  */
+// A data import replaces the instance rows a change checks a key's sessions against, so it waits for every change
+// under way, one queued behind another on the same plugin included, and holds back every change sent after it.
+describe('ScopeBindingService.holdChanges', () => {
+  it('waits for the changes under way and holds back the ones sent until it is released', async () => {
+    const service = new ScopeBindingService({} as never, {} as never, {} as never, {} as never);
+    const order: string[] = [];
+    let finishFirst!: () => void;
+    const first = service.runChange('chatwoot', async () => {
+      await new Promise<void>(resolve => (finishFirst = resolve));
+      order.push('first');
+    });
+    const queued = service.runChange('chatwoot', () => Promise.resolve(void order.push('queued')));
+    const held = service.holdChanges().then(release => {
+      order.push('held');
+      return release;
+    });
+    const later = service.runChange('other', () => Promise.resolve(void order.push('later')));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual([]);
+
+    finishFirst();
+    const release = await held;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(order).toEqual(['first', 'queued', 'held']);
+
+    release();
+    await Promise.all([first, queued, later]);
+    expect(order).toEqual(['first', 'queued', 'held', 'later']);
+  });
+});
+
 describe('ScopeBindingService.applyScopeBinding retracts a secret an instance no longer defines', () => {
   const schema = {
     type: 'object',

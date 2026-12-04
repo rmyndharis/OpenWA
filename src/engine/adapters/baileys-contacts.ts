@@ -396,8 +396,8 @@ export class BaileysContacts {
   async resolveContactPhone(contactId: string): Promise<string | null> {
     this.host.ensureReady();
     const parsed = parseWaId(contactId);
-    // A phone id carries its number: its digits, as whatsapp-web.js answers, or null when it has none.
-    if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
+    // A phone id carries its number: its digits, as whatsapp-web.js answers, or null when it names none.
+    if (parsed.kind === 'user') return phoneDigits(contactId) || null;
     const cached = this.host.resolvePhone(contactId);
     if (cached || parsed.kind !== 'lid') return cached;
     const persisted = await this.host.findPersistedLidPhone(contactId);
@@ -847,13 +847,15 @@ function toRange(write: WriteTarget): ChatWriteRange {
 /**
  * Whether a chat id is spelled the way the engine keys chats: `<id>@g.us`, `<lid>@lid` or a phone in
  * either user dialect, in any case, with no device suffix or surrounding space. chatJid folds the case,
- * a phone's two dialects and the `.0` agent suffix of a phone or privacy id, so a bare `628111` would
- * index a patch by a jid that names no chat.
+ * a phone's two dialects and the `.0` agent suffix of a phone or privacy id, written once or more, so a
+ * bare `628111` would index a patch by a jid that names no chat.
  */
 function isEngineChatId(chatId: string): boolean {
   const { kind, userPart: id } = parseWaId(chatId);
   const domains =
     kind === 'group' ? ['g.us'] : kind === 'lid' ? ['lid'] : kind === 'user' ? ['c.us', 's.whatsapp.net'] : [];
-  const users = kind === 'group' ? [id] : [id, `${id}.0`];
-  return domains.some(domain => users.some(user => chatId.toLowerCase() === `${user}@${domain}`));
+  const written = chatId.toLowerCase();
+  return (
+    domains.includes(written.slice(written.lastIndexOf('@') + 1)) && !written.includes(':') && userPart(written) === id
+  );
 }

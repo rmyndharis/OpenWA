@@ -402,6 +402,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       { sessionScope: null, config: undefined },
       undefined,
       { net: undefined, beneath: undefined },
+      undefined,
     );
     expect(view.sessionScope).toBeNull();
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {}); // old scope torn down
@@ -715,7 +716,8 @@ describe('IntegrationInstanceController session-scope fence', () => {
       setPluginSessions: jest.fn(),
       updatePluginConfig: jest.fn(),
     } as unknown as PluginLoaderService;
-    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const logInfo = jest.fn();
+    const audit = { logInfo, logWarn: jest.fn() } as unknown as AuditService;
     const svc = {
       releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       maskedView: (i: unknown) => i,
@@ -727,7 +729,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       audit,
       new ScopeBindingService(svc, loader, audit, sessions),
     );
-    return { controller, svc };
+    return { controller, svc, logInfo };
   }
 
   const baseInstance = {
@@ -801,6 +803,49 @@ describe('IntegrationInstanceController session-scope fence', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it("hands the key's sessions to each write, which judges them again on the row it writes", async () => {
+    const own = { ...baseInstance, sessionScope: 'sess-1' };
+    const resolve = jest.fn().mockResolvedValue(own);
+    const regenerateSecret = jest.fn().mockResolvedValue(own);
+    const update = jest.fn().mockResolvedValue(own);
+    const remove = jest.fn().mockResolvedValue(true);
+    const list = jest.fn().mockResolvedValue([]);
+    const { controller } = build({ resolve, regenerateSecret, update, remove, list });
+
+    await controller.regenerate('chatwoot-adapter', 'acct1', scopedKey);
+    await controller.patch('chatwoot-adapter', 'acct1', { enabled: false }, scopedKey);
+    await controller.remove('chatwoot-adapter', 'acct1', scopedKey);
+
+    expect(regenerateSecret).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
+    expect(update).toHaveBeenCalledWith(
+      'chatwoot-adapter',
+      'acct1',
+      expect.any(Object),
+      undefined,
+      expect.any(Object),
+      ['sess-1'],
+    );
+    expect(remove).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
+  });
+
+  // Another gateway deleted or replaced the row this one bound after it read it: nothing is deleted or audited, but the
+  // binding of the scope it read is torn down here all the same, as the delete would have done.
+  it('answers 404 for a delete that finds the row gone or outside the key sessions, and tears down the scope it read', async () => {
+    const resolve = jest.fn().mockResolvedValue({ ...baseInstance, sessionScope: 'sess-1' });
+    const remove = jest.fn().mockResolvedValue(false);
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
+    const { controller, logInfo } = build({
+      resolve,
+      remove,
+      releaseLeftTakeovers,
+      list: jest.fn().mockResolvedValue([]),
+    });
+
+    await expect(controller.remove('chatwoot-adapter', 'acct1', scopedKey)).rejects.toThrow(NotFoundException);
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['sess-1'], []);
+    expect(logInfo).not.toHaveBeenCalled();
+  });
+
   it('answers 404 when patching an out-of-scope instance', async () => {
     const update = jest.fn();
     const { controller } = build({ resolve: jest.fn().mockResolvedValue(baseInstance), update });
@@ -840,10 +885,14 @@ describe('IntegrationInstanceController session-scope fence', () => {
 
     await controller.patch('chatwoot-adapter', 'acct1', { config: { baseUrl: 'https://x.example' } }, scopedKey);
 
-    expect(update).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', expect.any(Object), undefined, {
-      net,
-      beneath: { baseUrl: 'https://base.example' },
-    });
+    expect(update).toHaveBeenCalledWith(
+      'chatwoot-adapter',
+      'acct1',
+      expect.any(Object),
+      undefined,
+      { net, beneath: { baseUrl: 'https://base.example' } },
+      ['sess-1'],
+    );
   });
 
   // An instance row outlives its plugin. With the manifest gone there are no host keys to check a write against,
@@ -877,6 +926,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       { enabled: false, sessionScope: undefined, config: undefined },
       undefined,
       { net: undefined, beneath: undefined },
+      ['sess-1'],
     );
   });
 });
@@ -1039,8 +1089,9 @@ describe('IntegrationInstanceController update audit', () => {
       updatedAt: new Date(0),
     };
     const update = jest.fn().mockResolvedValue({ ...instance, config: { apiToken: 'rotated-token' } });
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
     const instances = {
-      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      releaseLeftTakeovers,
       resolve: jest.fn().mockResolvedValue(instance),
       update,
       list: jest.fn().mockResolvedValue([]),
@@ -1052,7 +1103,7 @@ describe('IntegrationInstanceController update audit', () => {
       audit as unknown as AuditService,
       new ScopeBindingService(instances, loader, audit as unknown as AuditService, sessions),
     );
-    return { controller, audit, instances, update, setPluginSessions };
+    return { controller, audit, instances, update, setPluginSessions, releaseLeftTakeovers };
   }
 
   it('emits INTEGRATION_INSTANCE_UPDATED (INFO) on a successful patch with clean metadata', async () => {
@@ -1090,12 +1141,14 @@ describe('IntegrationInstanceController update audit', () => {
     expect(audit.logInfo).not.toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, expect.anything());
   });
 
-  it('answers 404, not 500, when the instance is deleted while the patch is in flight', async () => {
-    const { controller, audit, update, setPluginSessions } = build();
+  // Another gateway deleted or replaced the row this one bound after it read it: nothing is written or audited, but the
+  // binding of the scope it read is torn down here all the same, as a delete's is.
+  it('answers 404, not 500, when the instance is deleted while the patch is in flight, and tears down its scope', async () => {
+    const { controller, audit, update, releaseLeftTakeovers } = build();
     update.mockResolvedValue(null);
 
     await expect(controller.patch('chatwoot-adapter', 'acct1', { enabled: false })).rejects.toThrow(NotFoundException);
-    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['sess-1'], []);
     expect(audit.logInfo).not.toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, expect.anything());
   });
 
@@ -1129,6 +1182,7 @@ describe('IntegrationInstanceController update audit', () => {
       { enabled: false, sessionScope: 'sess-2', config: { apiToken: 'rotated-token' } },
       undefined,
       { net: undefined, beneath: undefined },
+      undefined,
     );
   });
 

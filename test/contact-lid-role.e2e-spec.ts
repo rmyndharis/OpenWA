@@ -144,4 +144,20 @@ describe('Contact LID lookup gate (e2e)', () => {
     expect(check).toHaveBeenCalledWith('6281234567890');
     expect(res.body).toEqual({ number: '+62 812-3456-7890', exists: true, whatsappId: '6281234567890@c.us' });
   });
+
+  // The digits of the whole user part of `<n>.1@c.us` are another number, which some stranger may hold; `.0`, written
+  // once or more, is the account's own agent.
+  it('refuses a phone id naming an agent other than .0 as the number to check (400) without asking the engine', async () => {
+    const check = jest.fn().mockResolvedValue('6281234567890@c.us');
+    app.get(EngineRegistry).set(sessionId, { ...engine, getNumberId: check } as unknown as IWhatsAppEngine);
+    const checkOf = (id: string) =>
+      request(app.getHttpServer()).get(`/api/sessions/${sessionId}/contacts/check/${id}`).set('X-API-Key', operatorKey);
+
+    await checkOf('6281234567890.1@c.us').expect(400);
+    await checkOf('6281234567890_1@c.us').expect(400);
+    expect(check).not.toHaveBeenCalled();
+
+    await checkOf('6281234567890.0.0@c.us').expect(200);
+    expect(check).toHaveBeenCalledWith('6281234567890');
+  });
 });

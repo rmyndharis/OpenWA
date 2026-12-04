@@ -202,9 +202,20 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > until the restore has committed or rolled back, and then sees the data from before it or after it,
 > never a half state; a message that arrives meanwhile is stored once the restore has ended. That
 > wait lasts as long as the restore: one to two minutes for 500,000 messages on the hosts measured.
-> A PostgreSQL target does not hold the gateway, except a write to an integration instance, which
-> waits for the restore to commit and fails once it has waited `DATABASE_STATEMENT_TIMEOUT_MS` (30 s
-> by default). A request that carries a body waits with its body unread, ahead of the in-flight body
+> A PostgreSQL target does not hold the gateway. On either target, an integration instance created,
+> updated, deleted or given a new secret through the API while the import runs waits until the import
+> has ended and rebound its plugins, then acts on the instances the import left; one already under way
+> when the import starts finishes first. A plugin config change that moves a host key to another
+> origin waits for the restore to end before it strips the secrets of the instances that inherit it.
+> Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
+> its instance changes: one waits for the restore to commit, then acts on the restored rows, or fails
+> without writing anything when the restore outlasts `DATABASE_STATEMENT_TIMEOUT_MS`. Its plugin
+> bindings stay as they were. Restart it to bind the restored instances, then check each plugin there
+> against them (`GET /api/plugins/:id`) and remove what an instance the import dropped or disabled
+> left, secrets included: its session with `PUT /api/plugins/:id/sessions`, that session's config with
+> `PUT /api/plugins/:id/config/:sessionId` and `{"config": {}}`, and a session-wide instance's keys in
+> the base config with `PUT /api/plugins/:id/config`.
+> A request that carries a body waits with its body unread, ahead of the in-flight body
 > budget, and goes on once the restore ends; one whose client left meanwhile is dropped. At most 256
 > such requests wait at once; beyond that a request is refused with `503` and `Retry-After`, its body
 > unread. Node still ends a request that is not complete within `REQUEST_TIMEOUT_MS` (300 s by

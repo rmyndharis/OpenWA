@@ -169,8 +169,8 @@ export class ContactController {
   @ApiResponse({
     status: 400,
     description:
-      'Session is not started, or `number` is an id of another kind (a privacy id, a group or a channel) or holds ' +
-      'no digits, so it names no phone number',
+      'Session is not started, or `number` is an id of another kind (a privacy id, a group or a channel), holds ' +
+      'no digits, or names an agent other than `.0` (`<n>.1@c.us` or `<n>_1@c.us`), so it names no phone number',
   })
   @ApiResponse({
     status: 503,

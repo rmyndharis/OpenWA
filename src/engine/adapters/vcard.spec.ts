@@ -24,6 +24,11 @@ describe('buildVCard', () => {
     expect(buildVCard({ name: 'Dan', number })).toContain('waid=628123456789:');
   });
 
+  // Another agent is not the account, and the digits of the whole user part are some stranger's number.
+  it('gives no waid for a phone id naming an agent other than .0', () => {
+    expect(buildVCard({ name: 'Dan', number: '628123456789.1@c.us' })).toContain('waid=:628123456789.1@c.us');
+  });
+
   it('produces a VERSION:3.0 vCard with FN and TEL', () => {
     const vcard = buildVCard({ name: 'Carol', number: '628123' });
     expect(vcard.split('\n')).toEqual([

@@ -2086,6 +2086,41 @@ describe('MessageSendService', () => {
       expect(assertSendAllowed).toHaveBeenCalledWith('sess-1', 'to@c.us', { whilePreparing: true });
     });
 
+    it('hands the gate the source chat as a send files it, and the engine the source chat as the caller named it', async () => {
+      await service.forward('sess-1', {
+        fromChatId: '6281234567890:5@C.US',
+        toChatId: 'to@c.us',
+        messageId: 'wa-msg-to-fwd',
+      });
+
+      expect(hookManager.execute).toHaveBeenCalledWith(
+        'message:sending',
+        expect.objectContaining({
+          type: 'forward',
+          input: expect.objectContaining({ fromChatId: '6281234567890@c.us', toChatId: 'to@c.us' }) as unknown,
+        }),
+        expect.any(Object),
+      );
+      expect(mockEngine.forwardMessage).toHaveBeenCalledWith('6281234567890:5@C.US', 'to@c.us', 'wa-msg-to-fwd');
+    });
+
+    it('hands message:failed the source chat as a send files it', async () => {
+      mockEngine.forwardMessage.mockRejectedValueOnce(new Error('engine down'));
+
+      await expect(
+        service.forward('sess-1', { fromChatId: '6281234567890:5@C.US', toChatId: 'to@c.us', messageId: 'wa-msg' }),
+      ).rejects.toThrow();
+
+      expect(hookManager.execute).toHaveBeenCalledWith(
+        'message:failed',
+        expect.objectContaining({
+          type: 'forward',
+          input: expect.objectContaining({ fromChatId: '6281234567890@c.us' }) as unknown,
+        }),
+        expect.anything(),
+      );
+    });
+
     const pendingRow = (): unknown => ((repository.create as jest.Mock).mock.calls as unknown[][])[0][0];
     const forwardIt = (svc: MessageSendService = service) =>
       svc.forward('sess-1', { fromChatId: '628111@c.us', toChatId: 'to@c.us', messageId: 'wa-src' });

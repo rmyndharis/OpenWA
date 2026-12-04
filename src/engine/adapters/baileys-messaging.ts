@@ -698,8 +698,9 @@ export class BaileysMessaging {
 
   async getNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
-    // An id of another kind names no phone, and Baileys would ask WhatsApp about its digits as a phone number.
-    if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
+    // An id of another kind names no phone, nor does a phone id with no number in it or naming an agent other than
+    // `.0`, and Baileys would ask WhatsApp about its digits as a phone number.
+    if (number.includes('@') && (parseWaId(number).kind !== 'user' || !phoneDigits(number))) return null;
     // Baileys asks about everything before the `@`, which keeps the `.0` agent suffix as part of the number.
     const asked = number.includes('@') ? `${phoneDigits(number)}@s.whatsapp.net` : number;
     const results = await guardLookup(
@@ -1307,7 +1308,7 @@ export class BaileysMessaging {
     const pn = this.host.toEngineJid(chatId);
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.
-    if (!canBePhoneNumber(user.replace(/\D/g, ''))) return pn;
+    if (!canBePhoneNumber(phoneDigits(chatId))) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),
@@ -1552,8 +1553,10 @@ export class BaileysMessaging {
     const sock = this.sock(expected);
     const recipient = parseWaId(jid);
     // An id with a stray '@' or no user before it parses as unknown with no user part, which would skip the
-    // registered-recipient check below and hand the raw id to the socket.
-    if (recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@')) {
+    // registered-recipient check below and hand the raw id to the socket. A phone id with no number in it, or naming
+    // an agent other than `.0`, names no account for that check to ask about.
+    const unnamed = recipient.kind === 'unknown' && !recipient.userPart && jid.includes('@');
+    if (unnamed || (recipient.kind === 'user' && !phoneDigits(jid))) {
       throw markNothingSent(new BadRequestException(`Recipient ${jid} is not a valid WhatsApp id`));
     }
     let numberIdCacheKey: string | undefined;
