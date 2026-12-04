@@ -32,6 +32,10 @@ const isDefined = (value: unknown): boolean => value != null && value !== '';
 export class ScopeBindingService implements OnApplicationBootstrap {
   private readonly logger = createLogger('ScopeBindingService');
   private readonly changes = new KeyedAsyncLock();
+  /** The changes past the hold, until they settle: one running or queued behind another. */
+  private readonly underWay = new Set<Promise<unknown>>();
+  /** Set while a data import holds every change back, see holdChanges. */
+  private held?: Promise<void>;
 
   constructor(
     private readonly instances: PluginInstanceService,
@@ -44,10 +48,32 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   /**
    * Run an instance change of the plugin after every earlier one. A change binds the plugin from the instance as it
    * read or wrote it, and an update, a secret regeneration or a delete checks the key's sessions on that read, so two
-   * at once could act on what the other replaced. An import rebinds while it holds every plugin's turn.
+   * at once could act on what the other replaced. An import rebinds while it holds every plugin's turn, and one sent
+   * while an import runs waits for it to end (holdChanges).
    */
-  runChange<T>(pluginId: string, change: () => Promise<T>): Promise<T> {
-    return this.changes.run(pluginId, change);
+  async runChange<T>(pluginId: string, change: () => Promise<T>): Promise<T> {
+    while (this.held) await this.held;
+    const run = this.changes.run(pluginId, change);
+    this.underWay.add(run);
+    const settle = (): void => void this.underWay.delete(run);
+    run.then(settle, settle);
+    return run;
+  }
+
+  /**
+   * Hold every change back until the returned release is called, once each change under way has settled. A data
+   * import replaces the instance rows a change checks the calling key's sessions against before it writes the row by
+   * its id, so a change that straddled the restore wrote the row put in that id's place, in a session it never checked.
+   * Nothing a change waits for is held yet when the import takes this, ahead of its first read.
+   */
+  async holdChanges(): Promise<() => void> {
+    let release!: () => void;
+    this.held = new Promise(resolve => (release = resolve));
+    await Promise.allSettled(this.underWay);
+    return () => {
+      this.held = undefined;
+      release();
+    };
   }
 
   /**

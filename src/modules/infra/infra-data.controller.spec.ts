@@ -1,5 +1,5 @@
 import { DataSource, IsNull, QueryFailedError } from 'typeorm';
-import { ConflictException } from '@nestjs/common';
+import { ConflictException, NotFoundException } from '@nestjs/common';
 import { InfraDataController } from './infra-data.controller';
 import {
   InfraDataService,
@@ -32,6 +32,8 @@ import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { ScopeBindingService } from '../integration/scope-binding.service';
 import { PluginInstanceService } from '../integration/plugin-instance.service';
+import { IntegrationInstanceController } from '../integration/integration-instance.controller';
+import { ApiKey } from '../auth/entities/api-key.entity';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { BadRequestException } from '@nestjs/common';
 
@@ -3668,7 +3670,7 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
     await seed();
     const dump = await new InfraDataController(serviceWith(undefined)).exportData().then(readExport);
     const resyncAfterImport = jest.fn().mockRejectedValue(new Error('registry write failed'));
-    const moduleRef = { get: () => ({ resyncAfterImport }) };
+    const moduleRef = { get: () => ({ holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport }) };
 
     const res = await new InfraDataController(serviceWith(moduleRef)).importData({ tables: dump.tables });
 
@@ -3682,6 +3684,73 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
         expect.objectContaining({ pluginId: 'chatwoot', sessionScope: 'sess-2', enabled: true }),
       ]),
     );
+  });
+
+  // A change checks the calling key's sessions against the instance row it reads, then writes the row by its id. One
+  // that straddles the restore writes the row the import put in that id's place, in a session it never checked.
+  describe('and an instance change at the same time', () => {
+    const scopedKey = { allowedSessions: ['sess-1'] } as unknown as ApiKey;
+
+    const setup = async () => {
+      await seed();
+      const repo = ds.getRepository(PluginInstance);
+      // The backup holds `dropped` in sess-2 under a secret of its own; the live row is in sess-1.
+      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-2', secret: 'archived' });
+      const dump = await new InfraDataController(serviceWith(undefined)).exportData('true').then(readExport);
+      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-1', secret: 'live' });
+      const { loader } = statefulLoader();
+      const instances = new PluginInstanceService(repo);
+      const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as never;
+      const plugins = loader as unknown as PluginLoaderService;
+      const scopeBinding = new ScopeBindingService(instances, plugins, audit, ds.getRepository(Session));
+      const moduleRef = { get: (token: unknown) => (token === ScopeBindingService ? scopeBinding : undefined) };
+      return {
+        tables: dump.tables,
+        instances,
+        integration: new IntegrationInstanceController(instances, plugins, audit, scopeBinding),
+        service: serviceWith(moduleRef),
+        secret: async () => (await repo.findOneByOrFail({ id: 'chatwoot:dropped' })).secret,
+      };
+    };
+
+    it('finishes a change already past its check before the import replaces the rows', async () => {
+      const { tables, instances, integration, service, secret } = await setup();
+      let imported = false;
+      const regenerate = instances.regenerateSecret.bind(instances);
+      jest.spyOn(instances, 'regenerateSecret').mockImplementation(async (pluginId, instanceId) => {
+        // Past the key's session check: the write waits for the import to end, unless the import waits for it.
+        for (let turn = 0; turn < 200 && !imported; turn++) await new Promise(resolve => setImmediate(resolve));
+        return regenerate(pluginId, instanceId);
+      });
+
+      const change = integration.regenerate('chatwoot', 'dropped', scopedKey);
+      const restore = service.importData({ tables }).finally(() => (imported = true));
+
+      expect((await change).sessionScope).toBe('sess-1');
+      expect((await restore).imported).toBe(true);
+      expect(await secret()).toBe('archived');
+    });
+
+    it('holds a change sent while the import runs until it has ended, and judges the change by the restored row', async () => {
+      const { tables, integration, service, secret } = await setup();
+
+      const restore = service.importData({ tables });
+      const change = integration.regenerate('chatwoot', 'dropped', scopedKey);
+
+      await expect(change).rejects.toBeInstanceOf(NotFoundException);
+      expect((await restore).imported).toBe(true);
+      expect(await secret()).toBe('archived');
+    });
+
+    it('lets changes through again once an import has failed', async () => {
+      const { integration, service } = await setup();
+
+      await expect(service.importData({ tables: { sessions: 'not-an-array' } } as never)).rejects.toThrow(
+        BadRequestException,
+      );
+
+      expect((await integration.regenerate('chatwoot', 'dropped', scopedKey)).sessionScope).toBe('sess-1');
+    });
   });
 });
 

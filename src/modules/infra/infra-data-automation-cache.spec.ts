@@ -103,7 +103,10 @@ describe('InfraDataService.importData automation rule cache reconciliation', () 
       forgetSession: jest.fn(),
     };
 
-    const scopeBindingStub = { resyncAfterImport: jest.fn().mockResolvedValue(undefined) };
+    const scopeBindingStub = {
+      holdChanges: () => Promise.resolve(() => undefined),
+      resyncAfterImport: jest.fn().mockResolvedValue(undefined),
+    };
     const infraModuleRef = {
       get: (token: unknown) => {
         if (token === AutomationRulesService) return automationRules;

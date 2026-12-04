@@ -953,9 +953,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       });
     }
     this.importInFlight = true;
+    let releaseInstanceChanges: (() => void) | undefined;
     try {
+      // Integration instance changes wait for the whole restore and its rebinding: one checks the calling key's
+      // sessions against an instance row the restore may replace before the change writes it.
+      releaseInstanceChanges = await this.moduleRef?.get(ScopeBindingService, { strict: false })?.holdChanges();
       return await this.runImport(data);
     } finally {
+      releaseInstanceChanges?.();
       this.importInFlight = false;
     }
   }
