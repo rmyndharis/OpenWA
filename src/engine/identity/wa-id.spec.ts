@@ -66,6 +66,44 @@ describe('wa-id', () => {
     });
   });
 
+  // The suffix written again still names the one account: a path that read one `.0` less named another number, or
+  // filed a send under an id the engines never delivered to.
+  describe('a repeated .0 agent suffix', () => {
+    it.each([
+      ['6281234567890.0@c.us', '6281234567890', '6281234567890@c.us'],
+      ['6281234567890.0.0@c.us', '6281234567890', '6281234567890@c.us'],
+      ['6281234567890.0.0.0:5@C.US', '6281234567890', '6281234567890@c.us'],
+      ['484848484848.0.0@lid', '484848484848', '484848484848@lid'],
+      ['484848484848.0.0.0@LID', '484848484848', '484848484848@lid'],
+    ])('%s names the account %s on every path', (id, account, neutral) => {
+      expect({
+        userPart: userPart(id),
+        parsed: parseWaId(id).userPart,
+        digits: phoneDigits(id),
+        individual: isIndividualWid(id),
+        participant: toParticipantWid(id),
+        neutral: toNeutralJid(id),
+        filed: sendChatId(id),
+        filedAgain: sendChatId(sendChatId(id)),
+      }).toEqual({
+        userPart: account,
+        parsed: account,
+        digits: account,
+        individual: true,
+        participant: neutral,
+        neutral,
+        filed: neutral,
+        filedAgain: neutral,
+      });
+    });
+
+    it('keeps a character in front of the suffix, and leaves a group id as it is', () => {
+      expect(userPart('.0.0@c.us')).toBe('.0');
+      expect(parseWaId('.0.0@lid').userPart).toBe('.0');
+      expect(userPart('120363.0.0@g.us')).toBe('120363.0.0');
+    });
+  });
+
   describe('isChannelJid', () => {
     it('is true only for a @newsletter (channel) JID', () => {
       expect(isChannelJid('120363401234567890@newsletter')).toBe(true);

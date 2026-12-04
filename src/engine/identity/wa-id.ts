@@ -71,7 +71,18 @@ export function userPart(jid: string): string {
   const local = jid.split('@')[0].split(':')[0];
   const at = jid.lastIndexOf('@');
   const kind = at === -1 ? undefined : DOMAIN_KINDS.get(jid.slice(at + 1).toLowerCase());
-  return kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
+  return kind === 'user' || kind === 'lid' ? withoutAgent(local) : local;
+}
+
+/**
+ * `local` without the `.0` agent suffix, written once or more, and with a character left in front of it: WhatsApp Web
+ * reads `<n>.0` as the account `<n>`, and an id that repeats the suffix names no other. A loop, as a pattern for the
+ * repeat would backtrack over every `.0` from every position of a long id.
+ */
+function withoutAgent(local: string): string {
+  let end = local.length;
+  while (end > 2 && local.startsWith('.0', end - 2)) end -= 2;
+  return local.slice(0, end);
 }
 
 /** Classify any WhatsApp JID into its neutral kind + parts, without resolving anything. */
@@ -92,7 +103,7 @@ export function parseWaId(jid: string): ParsedWaId {
   }
   const kind: WaIdKind = DOMAIN_KINDS.get(domain) ?? 'unknown';
   // The `.0` names the account's agent, as `:<n>` names one of its devices; a group id has none.
-  const user = kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
+  const user = kind === 'user' || kind === 'lid' ? withoutAgent(local) : local;
   return { kind, userPart: user, device, raw };
 }
 

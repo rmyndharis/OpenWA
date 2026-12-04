@@ -182,6 +182,16 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
     expect(reached).toEqual([]);
   });
 
+  // `.0` written again is still the account's agent: the send goes to the account, as it is filed.
+  it.each(['6281234567890.0.0@c.us', '6281234567890.0.0.0@C.US', '484848484848.0.0.0@lid'])(
+    'lets a send to %j through as the account it names',
+    async id => {
+      await outcome(ready().sendTextMessage(sendChatId(id), 'hello'));
+
+      expect(reached.length).toBeGreaterThan(0);
+    },
+  );
+
   // The control: an id the page builds a wid from gets past the guard and reaches the client.
   it.each([
     ['sendSeen', (a: WhatsAppWebJsAdapter) => a.sendSeen(PHONE)],
