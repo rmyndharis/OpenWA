@@ -63,9 +63,15 @@ export interface ParsedWaId {
   raw: string;
 }
 
-/** The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`). */
+/**
+ * The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`), and of a phone or
+ * privacy id the `.0` agent suffix too, as {@link parseWaId} reads it.
+ */
 export function userPart(jid: string): string {
-  return jid.split('@')[0].split(':')[0];
+  const local = jid.split('@')[0].split(':')[0];
+  const at = jid.lastIndexOf('@');
+  const kind = at === -1 ? undefined : DOMAIN_KINDS.get(jid.slice(at + 1).toLowerCase());
+  return kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
 }
 
 /** Classify any WhatsApp JID into its neutral kind + parts, without resolving anything. */
@@ -127,7 +133,7 @@ export function sendChatId(chatId: string): string {
   const { kind } = parseWaId(chatId);
   if (kind === 'unknown') return chatId;
   if (kind !== 'user') return toNeutralJid(chatId);
-  return userPart(chatId).endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
+  return chatId.split('@')[0].split(':')[0].endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
 }
 
 /**

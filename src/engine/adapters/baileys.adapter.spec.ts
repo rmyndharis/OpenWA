@@ -15329,4 +15329,41 @@ describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
 
     expect(fakeSock.sendPresenceUpdate.mock.calls).toEqual([['composing', '6281234567890@s.whatsapp.net']]);
   });
+
+  // After a restart memory holds no message of the chat, and the gateway's stored row keys the write.
+  const stored = () => Promise.resolve({ id: 'S1', fromMe: false, timestamp: 1700000020 });
+
+  it('archives the chat of the number keyed to the stored message when memory holds none', async () => {
+    const adapter = await ready();
+
+    await expect(adapter.archiveChat('6281234567890.0@c.us', true, stored)).resolves.toBe(true);
+
+    expect(
+      fakeSock.chatModify.mock.calls.map(([change, jid]): unknown[] => [
+        jid,
+        ((change as { lastMessages?: Array<{ key: { id: string } }> }).lastMessages ?? []).map(m => m.key.id),
+      ]),
+    ).toEqual([['6281234567890@s.whatsapp.net', ['S1']]]);
+  });
+
+  it('remembers the phone WhatsApp gives for a privacy id under the account itself', async () => {
+    const adapter = await ready();
+    const getPNForLID = jest.fn().mockResolvedValue('6281234567890@s.whatsapp.net');
+    fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+
+    await expect(adapter.resolveContactPhone('484848484848.0@lid')).resolves.toBe('6281234567890');
+    await expect(adapter.resolveContactPhone('484848484848@lid')).resolves.toBe('6281234567890');
+
+    expect(getPNForLID.mock.calls).toEqual([['484848484848@lid']]);
+  });
+
+  it('marks the chat of the number read up to the stored message it received when memory holds none', async () => {
+    const adapter = await ready();
+
+    await expect(adapter.sendSeen('6281234567890.0@c.us', undefined, undefined, stored)).resolves.toBe(true);
+
+    expect(fakeSock.readMessages).toHaveBeenCalledWith([
+      { remoteJid: '6281234567890@s.whatsapp.net', fromMe: false, id: 'S1' },
+    ]);
+  });
 });

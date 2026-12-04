@@ -25,6 +25,16 @@ describe('wa-id', () => {
       expect(userPart('628111:12@s.whatsapp.net')).toBe('628111');
       expect(userPart('120363-456@g.us')).toBe('120363-456');
     });
+
+    // As parseWaId reads it: a lookup keyed by `<n>.0` found no row of the account `<n>`, and wrote one for no account.
+    it('reads the `.0` agent suffix of a phone or privacy id as the account itself', () => {
+      expect(userPart('628111.0@c.us')).toBe('628111');
+      expect(userPart('628111.0:3@S.WHATSAPP.NET')).toBe('628111');
+      expect(userPart('484848.0@lid')).toBe('484848');
+      expect(userPart('120363.0@g.us')).toBe('120363.0');
+      expect(userPart('.0@c.us')).toBe('.0');
+      expect(userPart('628111.0')).toBe('628111.0');
+    });
   });
 
   describe('parseWaId', () => {

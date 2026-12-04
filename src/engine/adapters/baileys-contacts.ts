@@ -843,12 +843,14 @@ function toRange(write: WriteTarget): ChatWriteRange {
 
 /**
  * Whether a chat id is spelled the way the engine keys chats: `<id>@g.us`, `<lid>@lid` or a phone in
- * either user dialect, in any case, with no device suffix or surrounding space. chatJid folds the case
- * and a phone's two dialects, so a bare `628111` would index a patch by a jid that names no chat.
+ * either user dialect, in any case, with no device suffix or surrounding space. chatJid folds the case,
+ * a phone's two dialects and the `.0` agent suffix of a phone or privacy id, so a bare `628111` would
+ * index a patch by a jid that names no chat.
  */
 function isEngineChatId(chatId: string): boolean {
   const { kind, userPart: id } = parseWaId(chatId);
   const domains =
     kind === 'group' ? ['g.us'] : kind === 'lid' ? ['lid'] : kind === 'user' ? ['c.us', 's.whatsapp.net'] : [];
-  return domains.some(domain => chatId.toLowerCase() === `${id}@${domain}`);
+  const users = kind === 'group' ? [id] : [id, `${id}.0`];
+  return domains.some(domain => users.some(user => chatId.toLowerCase() === `${user}@${domain}`));
 }
