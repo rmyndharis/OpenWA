@@ -67,6 +67,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     });
     const loader = {
       getPlugin: jest.fn((id: string) => (id === 'chatwoot' ? plugin : undefined)),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn((_id: string, scope: string, cfg: Record<string, unknown>) => {
         plugin.sessionConfig = { ...plugin.sessionConfig, [scope]: cfg };
       }),

@@ -182,6 +182,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       });
     }
     await this.reconcile(previousWildcardConfigs);
+    // The restored mappings carry the backup's takeovers, the plugin's activation is this host's.
+    await this.releaseUnservedTakeovers();
   }
 
   /**

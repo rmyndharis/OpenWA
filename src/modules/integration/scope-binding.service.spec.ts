@@ -509,6 +509,7 @@ describe('ScopeBindingService.resyncAfterImport', () => {
     const plugin = { manifest: { id: 'chatwoot' }, ...initial };
     const loader = {
       getPlugin: jest.fn((id: string) => (id === 'chatwoot' ? plugin : undefined)),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn((_id: string, scope: string, config: Record<string, unknown>) => {
         plugin.sessionConfig = { ...plugin.sessionConfig, [scope]: config };
       }),

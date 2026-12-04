@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.
 - Plugins: a `message:sending` hook gets a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where it got the id as the request wrote it.
 - Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries that differ only in how they spell one chat collapse as exact duplicates.
-- Plugins: each start hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, so chats an earlier version left taken over there go back to the bot at the first start after the upgrade.
+- Plugins: each start and each data import hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, as an earlier version left them or a backup restores them, so those chats go back to the bot.
 - Plugins: a chat a plugin had taken over stays with the bot when the plugin comes back to its session, as when an instance moves away and back or `PUT /api/plugins/:id/sessions` drops the session and adds it again.
 - Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions.
 
@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
 - MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
 - Taking a plugin off a session, by moving, narrowing or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless another of its instances binds that session; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
-- Integrations: an instance created or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
+- Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
+- Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
 - Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
 
 ## [0.35.0] - 2026-12-03

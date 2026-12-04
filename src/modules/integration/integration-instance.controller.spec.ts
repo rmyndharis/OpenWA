@@ -1422,6 +1422,18 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-2', '2@c.us')).toBe('human');
   });
 
+  // A restore brings back the backup's takeovers but not the plugin's activation, which stays as this host has it, and
+  // only the plugin can hand a takeover back, where it runs.
+  it('hands back on import a restored takeover on a session the plugin no longer runs on', async () => {
+    const { binding, plugin, takeOver, handover } = wire();
+    plugin.activeSessions = ['sess-1'];
+    await takeOver('sess-5', '5@c.us');
+
+    await binding.resyncAfterImport([]);
+
+    expect(await handover('sess-5', '5@c.us')).toBe('bot');
+  });
+
   // Disabling a concrete instance retires an all-sessions activation, taking the plugin off every other session.
   it('hands back the takeovers on the other sessions when a disable ends an all-sessions activation', async () => {
     const { controller, plugin, takeOver, handover } = wire();

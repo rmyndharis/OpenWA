@@ -3589,6 +3589,7 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
     };
     const loader = {
       getPlugin: (id: string) => (id === 'chatwoot' ? plugin : undefined),
+      getAllPlugins: () => [plugin],
       setPluginSessionConfig: (_id: string, scope: string, config: unknown) => {
         plugin.sessionConfig = { ...plugin.sessionConfig, [scope]: config };
       },
