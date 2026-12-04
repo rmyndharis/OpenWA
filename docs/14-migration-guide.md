@@ -205,7 +205,8 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > A PostgreSQL target does not hold the gateway. On either target, an integration instance created,
 > updated, deleted or given a new secret through the API while the import runs waits until the import
 > has ended and rebound its plugins, then acts on the instances the import left; one already under way
-> when the import starts finishes first.
+> when the import starts finishes first. A plugin config change that moves a host key to another
+> origin waits for the restore to end before it strips the secrets of the instances that inherit it.
 > A request that carries a body waits with its body unread, ahead of the in-flight body
 > budget, and goes on once the restore ends; one whose client left meanwhile is dropped. At most 256
 > such requests wait at once; beyond that a request is refused with `503` and `Retry-After`, its body

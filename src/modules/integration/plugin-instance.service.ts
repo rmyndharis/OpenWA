@@ -58,6 +58,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     string,
     Array<{ redirectedKeys: string[]; manifest: ConfigLayerManifest }>
   >();
+  /** The redirect sanitization passes past the restore hold, until they settle. */
+  private readonly sanitizing = new Set<Promise<void>>();
+  /** Set while a data import restores the rows, see holdSanitization. */
+  private restoreHold?: Promise<void>;
 
   constructor(@InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>) {}
 
@@ -137,6 +141,36 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   }
 
   private async runSanitizePass(
+    pluginId: string,
+    redirectedKeys: readonly string[],
+    manifest: ConfigLayerManifest,
+  ): Promise<void> {
+    while (this.restoreHold) await this.restoreHold;
+    const pass = this.stripRedirectedSecrets(pluginId, redirectedKeys, manifest);
+    this.sanitizing.add(pass);
+    const settle = (): void => void this.sanitizing.delete(pass);
+    pass.then(settle, settle);
+    return pass;
+  }
+
+  /**
+   * Hold every redirect sanitization pass back until the returned release is called, once each pass under way has
+   * settled. A pass reads the plugin's rows and writes each back by id, so one that straddled a data import's restore
+   * wrote the config it read over the row the restore put in that id's place. The import takes this before it holds
+   * the database, which a pass under way may still need, and releases it once the restore has ended: its plugin
+   * rebinding reads the instances only after the passes held meanwhile have stripped the restored rows.
+   */
+  async holdSanitization(): Promise<() => void> {
+    let release!: () => void;
+    this.restoreHold = new Promise(resolve => (release = resolve));
+    await Promise.allSettled(this.sanitizing);
+    return () => {
+      this.restoreHold = undefined;
+      release();
+    };
+  }
+
+  private async stripRedirectedSecrets(
     pluginId: string,
     redirectedKeys: readonly string[],
     manifest: ConfigLayerManifest,

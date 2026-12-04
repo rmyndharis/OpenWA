@@ -118,13 +118,16 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
         apiToken: 'tok-dropped-wildcard',
         baseUrl: 'https://crm.example',
       });
+      const instanceService = new PluginInstanceService(instances);
       const scopeBinding = new ScopeBindingService(
-        new PluginInstanceService(instances),
+        instanceService,
         loader as unknown as PluginLoaderService,
         { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService,
         sessions,
       );
-      const moduleRef = { get: jest.fn(() => scopeBinding) };
+      const moduleRef = {
+        get: jest.fn((token: unknown) => (token === PluginInstanceService ? instanceService : scopeBinding)),
+      };
       const service = new InfraDataService(
         cfg as never,
         ds,

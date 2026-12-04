@@ -3622,13 +3622,16 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
       pluginInstances: dump.tables.pluginInstances?.filter(row => row.instanceId !== 'dropped'),
     };
     const { plugin, loader } = statefulLoader();
+    const instances = new PluginInstanceService(ds.getRepository(PluginInstance));
     const scopeBinding = new ScopeBindingService(
-      new PluginInstanceService(ds.getRepository(PluginInstance)),
+      instances,
       loader as unknown as PluginLoaderService,
       { logInfo: jest.fn(), logWarn: jest.fn() } as never,
       ds.getRepository(Session),
     );
-    const moduleRef = { get: jest.fn(() => scopeBinding) };
+    const moduleRef = {
+      get: jest.fn((token: unknown) => (token === PluginInstanceService ? instances : scopeBinding)),
+    };
 
     const res = await new InfraDataController(serviceWith(moduleRef)).importData({ tables });
 
@@ -3670,7 +3673,12 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
     await seed();
     const dump = await new InfraDataController(serviceWith(undefined)).exportData().then(readExport);
     const resyncAfterImport = jest.fn().mockRejectedValue(new Error('registry write failed'));
-    const moduleRef = { get: () => ({ holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport }) };
+    const moduleRef = {
+      get: (token: unknown) =>
+        token === ScopeBindingService
+          ? { holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport }
+          : undefined,
+    };
 
     const res = await new InfraDataController(serviceWith(moduleRef)).importData({ tables: dump.tables });
 
@@ -3694,24 +3702,52 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
     const setup = async () => {
       await seed();
       const repo = ds.getRepository(PluginInstance);
-      // The backup holds `dropped` in sess-2 under a secret of its own; the live row is in sess-1.
-      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-2', secret: 'archived' });
+      // The backup holds `dropped` in sess-2 under a secret and config of its own; the live row is in sess-1.
+      const archived = { apiKey: 'archived-key', label: 'archived' };
+      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-2', secret: 'archived', config: archived });
       const dump = await new InfraDataController(serviceWith(undefined)).exportData('true').then(readExport);
-      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-1', secret: 'live' });
+      const live = { apiKey: 'live-key', label: 'live' };
+      await repo.update({ id: 'chatwoot:dropped' }, { sessionScope: 'sess-1', secret: 'live', config: live });
       const { loader } = statefulLoader();
       const instances = new PluginInstanceService(repo);
       const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as never;
       const plugins = loader as unknown as PluginLoaderService;
       const scopeBinding = new ScopeBindingService(instances, plugins, audit, ds.getRepository(Session));
-      const moduleRef = { get: (token: unknown) => (token === ScopeBindingService ? scopeBinding : undefined) };
+      const provided = new Map<unknown, unknown>([
+        [ScopeBindingService, scopeBinding],
+        [PluginInstanceService, instances],
+      ]);
+      const moduleRef = { get: (token: unknown) => provided.get(token) };
+      const dropped = () => repo.findOneByOrFail({ id: 'chatwoot:dropped' });
       return {
         tables: dump.tables,
+        repo,
         instances,
         integration: new IntegrationInstanceController(instances, plugins, audit, scopeBinding),
         service: serviceWith(moduleRef),
-        secret: async () => (await repo.findOneByOrFail({ id: 'chatwoot:dropped' })).secret,
+        secret: async () => (await dropped()).secret,
+        config: async () => (await dropped()).config,
       };
     };
+    // A base host redirect strips the secrets of the instances that inherit the host: it reads each row and writes it
+    // back by id, so across the restore it wrote the config it read over the row the import put in that id's place.
+    const redirect = (instances: PluginInstanceService) =>
+      instances.sanitizeForBaseRedirect(
+        'chatwoot',
+        { baseUrl: 'https://a.example' },
+        { baseUrl: 'https://b.example' },
+        {
+          net: { allowConfigHosts: ['baseUrl'] },
+          configSchema: {
+            type: 'object',
+            properties: {
+              baseUrl: { type: 'string' },
+              apiKey: { type: 'string', secret: true },
+              label: { type: 'string' },
+            },
+          },
+        },
+      );
 
     it('finishes a change already past its check before the import replaces the rows', async () => {
       const { tables, instances, integration, service, secret } = await setup();
@@ -3740,6 +3776,39 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
       await expect(change).rejects.toBeInstanceOf(NotFoundException);
       expect((await restore).imported).toBe(true);
       expect(await secret()).toBe('archived');
+    });
+
+    it('finishes a redirect strip already under way before the import replaces the rows', async () => {
+      const { tables, repo, instances, service, config } = await setup();
+      let imported = false;
+      const update = repo.update.bind(repo);
+      jest.spyOn(repo, 'update').mockImplementationOnce(async (criteria, partial) => {
+        // Past its read: the write waits for the import to end, unless the import waits for it.
+        for (let turn = 0; turn < 200 && !imported; turn++) await new Promise(resolve => setImmediate(resolve));
+        return update(criteria, partial);
+      });
+
+      const strip = redirect(instances);
+      const restore = service.importData({ tables }).finally(() => (imported = true));
+
+      await strip;
+      expect((await restore).imported).toBe(true);
+      expect(await config()).toEqual({ apiKey: 'archived-key', label: 'archived' });
+    });
+
+    it('holds a redirect strip sent while the restore runs, then strips the restored rows', async () => {
+      const { tables, instances, service, config } = await setup();
+      const hold = instances.holdSanitization.bind(instances);
+      let strip: Promise<void> | undefined;
+      jest.spyOn(instances, 'holdSanitization').mockImplementation(async () => {
+        const release = await hold();
+        strip = redirect(instances);
+        return release;
+      });
+
+      expect((await service.importData({ tables })).imported).toBe(true);
+      await strip;
+      expect(await config()).toEqual({ label: 'archived' });
     });
 
     it('lets changes through again once an import has failed', async () => {

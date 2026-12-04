@@ -31,6 +31,7 @@ import { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-
 import { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 import { ScopeBindingService } from '../integration/scope-binding.service';
+import { PluginInstanceService } from '../integration/plugin-instance.service';
 import { AutomationRulesService } from '../automation/automation-rules.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import type { PluginConfigSchema } from '../../core/plugins/plugin.interfaces';
@@ -1196,7 +1197,12 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     // failing BEGIN/SAVEPOINT — would strand it. Defence in depth rather than a reachable bug today,
     // and deliberately so: a leaked token disables loss detection for the lifetime of the process,
     // silently, which is strictly worse than the teardown the suspension prevents.
+    let releaseSanitization: (() => void) | undefined;
     try {
+      // A base host redirect's secret strip writes back by id the instance rows it read, which the restore replaces:
+      // one under way finishes first, while it may still need the database, and one sent meanwhile waits for the
+      // restore to end.
+      releaseSanitization = await this.moduleRef?.get(PluginInstanceService, { strict: false })?.holdSanitization();
       const sharedRunner = this.dataDataSource.createQueryRunner();
       let queryRunner = sharedRunner;
       let restoreSource: DataSource | undefined;
@@ -1213,6 +1219,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           );
         hold?.release();
         endRestoring();
+        // Ahead of the plugin rebinding, which waits for the strips held meanwhile to finish on the restored rows.
+        releaseSanitization?.();
       };
 
       // Refuse BEFORE a single row is deleted, not after. On better-sqlite3 every query runner is a
@@ -1746,6 +1754,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         };
       });
     } finally {
+      releaseSanitization?.();
       // A restore that did not commit keeps those sessions, but a batch run that captured their writes before
       // the close stays stopped, so its row is failed before the release, as a failed delete does. Their
       // engines are gone, so the batch could not have sent anyway. Not inside a transaction another caller

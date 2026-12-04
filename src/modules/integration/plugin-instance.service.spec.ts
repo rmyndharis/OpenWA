@@ -555,6 +555,50 @@ describe('PluginInstanceService provisioning', () => {
       });
     });
 
+    // A data import replaces the rows a pass reads and then writes back by id, so it waits for a pass under way and
+    // holds back the passes sent while it restores.
+    it('lets a data import wait for a pass under way and hold back the passes sent until it releases them', async () => {
+      await service.create('chatwoot', 'inst-a', { config: { apiKey: 'A-SECRET', label: 'A' } });
+      const repo = ds.getRepository(PluginInstance);
+      const find = repo.find.bind(repo);
+      let finishFirst!: () => void;
+      const reads = jest.spyOn(repo, 'find').mockImplementationOnce(async options => {
+        await new Promise<void>(resolve => (finishFirst = resolve));
+        return find(options);
+      });
+      const redirect = () =>
+        service.sanitizeForBaseRedirect(
+          'chatwoot',
+          { baseUrl: 'https://a.example' },
+          { baseUrl: 'https://b.example' },
+          manifest,
+        );
+      const turns = async (count: number) => {
+        for (let turn = 0; turn < count; turn++) await new Promise(resolve => setImmediate(resolve));
+      };
+
+      const first = redirect();
+      await turns(1);
+      let holding = false;
+      const held = service.holdSanitization().then(release => {
+        holding = true;
+        return release;
+      });
+      await turns(3);
+      expect(holding).toBe(false);
+
+      finishFirst();
+      const release = await held;
+      const later = redirect();
+      await turns(5);
+      expect(reads).toHaveBeenCalledTimes(1);
+
+      release();
+      await Promise.all([first, later]);
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect((await service.resolve('chatwoot', 'inst-a'))?.config).toEqual({ label: 'A' });
+    });
+
     it('leaves rows untouched when the base host origin does not change', async () => {
       await service.create('chatwoot', 'inst-concrete', {
         sessionScope: 'sess-A',

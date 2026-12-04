@@ -25,6 +25,7 @@ import { IngressReconcilerService } from '../src/modules/integration/ingress-rec
 import type { IngressJobData } from '../src/modules/queue/processors/ingress.processor';
 import { InfraDataService } from '../src/modules/infra/infra-data.service';
 import { ScopeBindingService } from '../src/modules/integration/scope-binding.service';
+import { PluginInstanceService } from '../src/modules/integration/plugin-instance.service';
 
 // A stub ingress-capable plugin so the capability check passes without a real plugin on disk. The
 // configSchema carries a NESTED secret field so the masking tests can prove a `secret:true` config
@@ -100,11 +101,12 @@ describe('IntegrationInstanceController (e2e)', () => {
     await app?.close();
   });
 
-  // InfraDataService re-syncs plugin bindings after an import through a non-strict lookup of
-  // ScopeBindingService, which lives in another module. Proven against the real module graph.
-  it('lets InfraDataService resolve the app ScopeBindingService for the post-import resync', () => {
+  // InfraDataService holds instance changes and redirect strips during an import, and re-syncs plugin bindings after
+  // it, through non-strict lookups of services that live in another module. Proven against the real module graph.
+  it('lets InfraDataService resolve the app ScopeBindingService and PluginInstanceService for an import', () => {
     const infraModuleRef = Reflect.get(app.get(InfraDataService), 'moduleRef') as ModuleRef | undefined;
     expect(infraModuleRef?.get(ScopeBindingService, { strict: false })).toBe(app.get(ScopeBindingService));
+    expect(infraModuleRef?.get(PluginInstanceService, { strict: false })).toBe(app.get(PluginInstanceService));
   });
 
   it('requires an API key (401 without one)', async () => {
