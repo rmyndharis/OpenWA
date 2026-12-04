@@ -292,13 +292,15 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    *
    * A session the change takes the plugin off has its takeovers handed back unless an instance still binds it:
    * see PluginInstanceService.releaseLeftTakeovers.
+   *
+   * `action` is the audit action of the change, under which a binding or a handback that fails is recorded.
    */
   async applyScopeBinding(
     pluginId: string,
     scope: string | null,
     config: Record<string, unknown>,
     activate: boolean,
-    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null } = {},
+    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null; action?: AuditAction } = {},
   ): Promise<void> {
     const active = this.loader.getPlugin(pluginId)?.activeSessions;
     // A teardown also ends the instance's binding of its scope, which kept a disabled instance's takeovers.
@@ -312,7 +314,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       await this.instances.releaseLeftTakeovers(pluginId, before, plugin.activeSessions);
     } catch (err) {
       // The binding change stands either way; a repeat of it would leave nothing and so release nothing.
-      void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+      void this.audit.logWarn(opts.action ?? AuditAction.INTEGRATION_INSTANCE_UPDATED, {
         metadata: { pluginId, scope, releaseError: String(err) },
       });
     }
@@ -323,7 +325,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     scope: string | null,
     config: Record<string, unknown>,
     activate: boolean,
-    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null },
+    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null; action?: AuditAction },
   ): Promise<void> {
     try {
       // A global (sessionScoped: false) plugin has no session activation or per-session config, and the loader
@@ -409,7 +411,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       // the binding is LOST until the next boot-time reconciliation — the instance row reads `enabled`
       // but the ingress worker won't resolve its config — so this degradation must stand out in the
       // audit trail rather than blend into routine update rows.
-      void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+      void this.audit.logWarn(opts.action ?? AuditAction.INTEGRATION_INSTANCE_UPDATED, {
         metadata: { pluginId, scope, bridgeError: String(err) },
       });
     }

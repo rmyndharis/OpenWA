@@ -554,8 +554,22 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     await expect(controller.remove('chatwoot-adapter', 'acct1')).resolves.toBeUndefined();
 
     expect(releaseLeftTakeovers).toHaveBeenCalled();
-    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+    // Under the delete's own action, so a filter on it finds the failure.
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
       metadata: { pluginId: 'chatwoot-adapter', scope: 'sess-1', releaseError: 'Error: SQLITE_BUSY' },
+    });
+
+    // A create's binding that fails is recorded under the create's action.
+    (instances as unknown as { create: jest.Mock }).create = jest
+      .fn()
+      .mockResolvedValue({ pluginId: 'chatwoot-adapter', instanceId: 'acct2', sessionScope: 'sess-2', enabled: true });
+    (loader.setPluginSessions as jest.Mock).mockImplementation(() => {
+      throw new Error('plugin unloaded');
+    });
+    logWarn.mockClear();
+    await controller.create('chatwoot-adapter', { instanceId: 'acct2', sessionScope: 'sess-2' });
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_CREATED, {
+      metadata: { pluginId: 'chatwoot-adapter', scope: 'sess-2', bridgeError: 'Error: plugin unloaded' },
     });
     expect(logInfo).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
       metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1' },

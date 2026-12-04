@@ -88,6 +88,7 @@ export class IntegrationInstanceController {
         });
         await this.scopeBinding.applyScopeBinding(pluginId, inst.sessionScope, inst.config ?? {}, inst.enabled, {
           additive: isScopedKey(apiKey),
+          action: AuditAction.INTEGRATION_INSTANCE_CREATED,
         });
         return this.view(inst, routes, /* reveal */ true);
       } catch (err) {
@@ -260,6 +261,7 @@ export class IntegrationInstanceController {
       await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
         previousConfig: contributedConfig(inst),
         additive: isScopedKey(apiKey),
+        action: AuditAction.INTEGRATION_INSTANCE_DELETED,
       });
       if (!removed) throw new NotFoundException('instance not found');
       void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });
