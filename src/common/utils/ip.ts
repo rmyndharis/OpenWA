@@ -167,19 +167,20 @@ export function ipEntryWithin(entry: string, target: string): boolean {
  */
 export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
   const named = new Set(targets);
-  const networks = { ipv4: new Map<number, Set<bigint>>(), ipv6: new Map<number, Set<bigint>>() };
+  // Keyed by string, which a Set hashes in full.
+  const networks = { ipv4: new Map<number, Set<string>>(), ipv6: new Map<number, Set<string>>() };
   for (const target of targets) {
     const net = readNetwork(target);
     if (!net) continue;
-    const prefixes = networks[net.type].get(net.bits) ?? new Set<bigint>();
-    networks[net.type].set(net.bits, prefixes.add(net.value >> BigInt(net.width - net.bits)));
+    const prefixes = networks[net.type].get(net.bits) ?? new Set<string>();
+    networks[net.type].set(net.bits, prefixes.add(String(net.value >> BigInt(net.width - net.bits))));
   }
   return entries.every(entry => {
     if (named.has(entry)) return true;
     const net = readNetwork(entry);
     if (!net) return false;
     for (const [bits, prefixes] of networks[net.type]) {
-      if (bits <= net.bits && prefixes.has(net.value >> BigInt(net.width - bits))) return true;
+      if (bits <= net.bits && prefixes.has(String(net.value >> BigInt(net.width - bits)))) return true;
     }
     return false;
   });
