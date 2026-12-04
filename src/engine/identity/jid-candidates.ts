@@ -6,11 +6,11 @@ import { parseWaId, sendChatId } from './wa-id';
  *
  * - a `<phone>@c.us` / `@s.whatsapp.net` input yields the literal, the form a send files it under,
  *   both user dialects, and every lid the directory maps to that phone;
- * - a `<lid>@lid` input yields the literal and the phone it resolves to (in both user dialects). It
- *   deliberately does NOT mint `<lid-digits>@c.us`: a lid's digits are not a phone number, and
- *   treating them as one would let `555000111@lid` match a `555000111@c.us` chat.
+ * - a `<lid>@lid` input yields its neutral `<lid>@lid` and the phone it resolves to (in both user
+ *   dialects). It deliberately does NOT mint `<lid-digits>@c.us`: a lid's digits are not a phone number,
+ *   and treating them as one would let `555000111@lid` match a `555000111@c.us` chat.
  * - a group id yields its neutral `<id>@g.us`, and a status / newsletter / broadcast id the literal
- *   and the lower-case form a send files it under, never another chat's id (expanding a group's
+ *   and the form a send files it under, never another chat's id (expanding a group's
  *   digits into the user dialects could match an unrelated person). An id under an unrecognised
  *   domain stays literal; only a bare number is qualified as a phone.
  *

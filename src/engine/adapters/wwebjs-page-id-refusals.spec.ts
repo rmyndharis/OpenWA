@@ -3,6 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { EngineStatus, type MediaInput } from '../interfaces/whatsapp-engine.interface';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { sendChatId } from '../identity/wa-id';
 
 /**
  * WhatsApp Web builds a wid from every id it is handed, and throws on one its validator refuses. The page bundle is
@@ -162,6 +163,22 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
 
     expect(error).toBeInstanceOf(BadRequestException);
     expect(provesNothingSent(error)).toBe(true);
+    expect(reached).toEqual([]);
+  });
+
+  // A send hands the engine the id it is filed under (sendChatId), without what follows a `:`. One whose account or
+  // group WhatsApp Web refuses is still refused once that is gone.
+  it.each([
+    '0812345678:5@c.us',
+    '+6281234567890:abc@C.US',
+    '1234567890123456:5@lid',
+    '01234:abc@lid',
+    'abc:5@g.us',
+    'abc:5@newsletter',
+  ])('refuses a send to %j, as the gateway files it, with a 400', async id => {
+    const error = await outcome(ready().sendTextMessage(sendChatId(id), 'hello'));
+
+    expect(error).toBeInstanceOf(BadRequestException);
     expect(reached).toEqual([]);
   });
 

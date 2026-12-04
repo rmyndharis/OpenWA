@@ -421,17 +421,39 @@ describe('wa-id', () => {
       ['484848484848:5@lid', '484848484848@lid'],
       ['484848484848.0@LID', '484848484848@lid'],
       ['6281234567890.0@c.us', '6281234567890@c.us'],
-      ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@c.us'],
+      ['6281234567890.0@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
       ['6281234567890@C.US', '6281234567890@c.us'],
       ['6281234567890:5@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
       ['6281234567890:5@c.us', '6281234567890@c.us'],
-      ['6281234567890:99@HOSTED', '6281234567890:99@hosted'],
+      ['6281234567890:99@HOSTED', '6281234567890@c.us'],
+      ['484848484848:99@hosted.lid', '484848484848@lid'],
       ['6281234567890@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
       ['120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
       ['1700000000@BROADCAST', '1700000000@broadcast'],
       ['STATUS@BROADCAST', 'status@broadcast'],
+      ['123456789@BOT', '123456789@bot'],
       ['6281234567890', '6281234567890'],
     ])('files a send to %j under %j', (chatId, filed) => {
+      expect(sendChatId(chatId)).toBe(filed);
+    });
+
+    // Baileys sends each to the chat its account or group names, whatever follows the `:`, so the send is filed there.
+    // One whose account WhatsApp Web refuses keeps that account, and whatsapp-web.js refuses the send with a 400.
+    it.each([
+      ['6281234567890:abc@c.us', '6281234567890@c.us'],
+      ['6281234567890:@C.US', '6281234567890@c.us'],
+      ['6281234567890:123@c.us', '6281234567890@c.us'],
+      ['6281234567890:5:7@c.us', '6281234567890@c.us'],
+      ['6281234567890.0:abc@s.whatsapp.net', '6281234567890@s.whatsapp.net'],
+      ['120363401234567890:5@G.US', '120363401234567890@g.us'],
+      ['484848484848:abc@lid', '484848484848@lid'],
+      ['120363401234567890:abc@newsletter', '120363401234567890@newsletter'],
+      ['1700000000:5@broadcast', '1700000000@broadcast'],
+      ['6281234567890@hosted', '6281234567890@c.us'],
+      ['484848484848@HOSTED.LID', '484848484848@lid'],
+      ['0812345678:5@c.us', '0812345678@c.us'],
+    ])('files a send to %j, which WhatsApp Web refuses as written, under %j', (chatId, filed) => {
       expect(sendChatId(chatId)).toBe(filed);
     });
   });

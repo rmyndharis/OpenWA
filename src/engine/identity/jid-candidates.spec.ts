@@ -59,6 +59,12 @@ describe('resolveJidCandidates', () => {
     '123@G.US',
     `${PHONE}@bot`,
     PHONE,
+    // Ids WhatsApp Web refuses as written, which a send files under the account or group they name.
+    `${PHONE}:abc@c.us`,
+    `${PHONE}.0:abc@s.whatsapp.net`,
+    `${LID}:ABC@LID`,
+    '120363401234567890:5@G.US',
+    '120363401234567890:abc@newsletter',
   ])('yields the id a send to %s is filed under', async written => {
     expect(await resolveJidCandidates(written, directory)).toContain(sendChatId(written));
   });
