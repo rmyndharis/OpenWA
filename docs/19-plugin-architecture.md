@@ -410,7 +410,16 @@ Key a row by the instance that handles the chat, or by the session id in an adap
 session with one instance, as chatwoot-adapter does. Deleting an instance hands back the takeovers filed
 under its id. In the session named like the instance it does so only when the instance was enabled and served
 that session, by its scope or as an all-sessions instance with no instance scoped to that session; a row there
-it did not serve goes back when the plugin leaves that session.
+it did not serve goes back the next time the plugin leaves that session with no instance of it, a disabled one
+included, still scoped to that session or to all sessions.
+
+A key restricted to sessions hands back only the takeovers in its own sessions; one in another session goes
+back as a row the instance did not serve does. In a plugin that keys its rows by session, a takeover the delete
+kept in the session named like the instance is held for the instance that serves that session now: leave it. In
+a plugin that keys its rows by instance, a kept takeover is the deleted instance's, and until it goes back the
+chat stays taken over, with every other plugin silent in it. To hand such takeovers back at once, create an
+instance with the same id again, enabled and scoped to the session its id names, or to any session when it names
+none, and delete it with a key that is not restricted to sessions.
 
 `ctx.net.fetch` returns a serializable response (`{ ok, status, statusText, headers, body }`, body as
 a string) — no streaming and no live `Response` object, because it must cross the worker boundary via
