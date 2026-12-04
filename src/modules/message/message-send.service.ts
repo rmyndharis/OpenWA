@@ -1184,13 +1184,15 @@ export class MessageSendService {
   ): Promise<MessageResponseDto> {
     // The row carries what is forwarded: the own-send echo that also carries it loses the insert race to this
     // row whenever the send path writes the engine id first, so a placeholder stored here stayed for good.
+    // Plugins read the source chat as a send files it, as they read the destination; the gate pins it, and the
+    // forward still finds and forwards the message in the chat its caller named.
     const { message, finalDto, engine, initiatedDuringMessageSent } = await this.applySendingGate(
       sessionId,
       'forward',
-      dto,
+      { ...dto, fromChatId: sendChatId(dto.fromChatId) },
       async finalDto => ({
         chatId: finalDto.toChatId,
-        ...((await this.storedForwardContent(sessionId, finalDto.fromChatId, finalDto.messageId)) ?? {
+        ...((await this.storedForwardContent(sessionId, dto.fromChatId, finalDto.messageId)) ?? {
           body: '[Forwarded]',
           type: 'forward',
         }),
@@ -1198,7 +1200,7 @@ export class MessageSendService {
     );
 
     // Only the engine's check of the forwarded message takes the chat an API send was delivered to.
-    const fromChatId = await this.engineChatOf(sessionId, finalDto.fromChatId, finalDto.messageId);
+    const fromChatId = await this.engineChatOf(sessionId, dto.fromChatId, finalDto.messageId);
     let result: MessageResult;
     try {
       result = await this.runEngineSend(sessionId, initiatedDuringMessageSent, () =>
