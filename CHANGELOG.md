@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - whatsapp-web.js: the `400` for a refused group, privacy or channel id, or a chat id written without its server, no longer explains the format of a phone id, which only a phone id needs.
 - Channels: both channel reads answer `404` again for an id that is not a channel id, without asking the engine (whatsapp-web.js answered `400` for a bare id), and every channel route takes `@newsletter` in any case.
-- whatsapp-web.js: a privacy id written in upper case resolves to its phone instead of `null`, and channel admin demote and ownership transfer answer `400` for an id WhatsApp Web refuses.
+- whatsapp-web.js: the phone lookup answers a privacy id written in upper case or with a device suffix with its account's phone, where one in upper case or with a suffix WhatsApp Web refuses answered `null`.
+- whatsapp-web.js: channel admin demote and ownership transfer answer `400` for an id WhatsApp Web refuses.
 - Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id on both engines instead of asking WhatsApp about its digits as a phone number.
 - Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and whatsapp-web.js sends, which went to `<n>0`, and the phone lookup answers `<n>` on both engines.
 - A phone or privacy id with the `.0` agent suffix names the account without it in chat filters, `allowedChats`, stored LID mappings and Baileys chat and message actions, and contact, group member, channel admin and mention routes take it where they answered `400`.
