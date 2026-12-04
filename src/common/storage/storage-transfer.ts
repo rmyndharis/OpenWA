@@ -459,6 +459,9 @@ export async function importFromStream(
           const upload = options?.putStream
             ? (() => {
                 const rs = fs.createReadStream(tmpEntryPath);
+                // The upload reports its own failures. One that refuses the entry before reading leaves this open
+                // racing the delete below, and with no listener its ENOENT would end the process.
+                rs.on('error', () => undefined);
                 return options.putStream(key, rs, entryBytes).finally(() => rs.destroy());
               })()
             : fs.promises.readFile(tmpEntryPath).then(data => putFile(key, data));

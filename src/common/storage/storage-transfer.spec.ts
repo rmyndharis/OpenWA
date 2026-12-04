@@ -264,6 +264,47 @@ describe('importFromStream reports refused writes', () => {
 
     expect(result).toEqual({ imported: 0, failed: names.length });
   });
+
+  // putStream gets a read stream of the entry's temp file, deleted once the upload settles. One that refuses the entry
+  // before reading it leaves that stream's open racing the delete, and an ENOENT from it had no listener.
+  it('counts an entry putStream refuses before reading, though the stream opens the file after its delete', async () => {
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const open = realFs.open as unknown as (...args: unknown[]) => void;
+    let openSettled: Promise<void> | undefined;
+    let openError: NodeJS.ErrnoException | null | undefined;
+    const openSpy = jest.spyOn(realFs, 'open').mockImplementation((file: fs.PathLike, ...rest: unknown[]) => {
+      if (!String(file).includes('owa-tar-imp-') || rest[0] !== 'r') return open(file, ...rest);
+      const callback = rest.pop() as (err: NodeJS.ErrnoException | null, fd?: number) => void;
+      // The order a lagging threadpool thread gives: the delete lands before the open.
+      openSettled = waitUntil(() => !realFs.existsSync(String(file))).then(
+        () =>
+          new Promise<void>(resolve =>
+            open(file, ...rest, (err: NodeJS.ErrnoException | null, fd?: number) => {
+              openError = err;
+              callback(err, fd);
+              resolve();
+            }),
+          ),
+      );
+    });
+    const pack = tar.pack();
+    pack.entry({ name: 'refused.bin' }, Buffer.from('payload'));
+    pack.finalize();
+
+    try {
+      const result = await importFromStream(pack.pipe(createGzip()), () => Promise.resolve(), makeLogger() as never, {
+        putStream: () => Promise.reject(new Error('Refusing to store an unsafe storage key: refused.bin')),
+      });
+      expect(openSettled).toBeDefined();
+      await openSettled;
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(openError?.code).toBe('ENOENT');
+      expect(result).toEqual({ imported: 0, failed: 1 });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });
 
 describe('importFromStream writes regular files only', () => {
