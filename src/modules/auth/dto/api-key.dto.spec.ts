@@ -2,7 +2,7 @@ import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import type { Repository } from 'typeorm';
-import { ALLOWED_CHATS_MAX, ApiKeyResponseDto, CreateApiKeyDto, UpdateApiKeyDto } from './api-key.dto';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ApiKeyResponseDto, CreateApiKeyDto, UpdateApiKeyDto } from './api-key.dto';
 import { AuthService } from '../auth.service';
 import type { ApiKey } from '../entities/api-key.entity';
 import type { ApiKeyUsageTracker } from '../api-key-usage-tracker.service';
@@ -59,6 +59,21 @@ describe('API key DTO contract', () => {
       ).map(error => error.property);
     expect(await errors(ALLOWED_CHATS_MAX)).toEqual([]);
     expect(await errors(ALLOWED_CHATS_MAX + 1)).toEqual(['allowedChats']);
+  });
+
+  it.each([CreateApiKeyDto, UpdateApiKeyDto])('publishes and holds the allowedIps bound of %p', async dto => {
+    expect(property(dto.prototype, 'allowedIps').maxItems).toBe(ALLOWED_IPS_MAX);
+    const errors = async (count: number) =>
+      (
+        await validate(
+          plainToInstance(dto, {
+            name: 'probe',
+            allowedIps: Array.from({ length: count }, (_, index) => `10.0.${Math.floor(index / 256)}.${index % 256}`),
+          }),
+        )
+      ).map(error => error.property);
+    expect(await errors(ALLOWED_IPS_MAX)).toEqual([]);
+    expect(await errors(ALLOWED_IPS_MAX + 1)).toEqual(['allowedIps']);
   });
 
   // An empty list is "no restriction" for these three fields, and class-transformer turned an object into an

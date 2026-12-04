@@ -19402,6 +19402,7 @@
               "192.168.1.1",
               "10.0.0.0/8"
             ],
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"
@@ -19771,6 +19772,7 @@
             ]
           },
           "allowedIps": {
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"

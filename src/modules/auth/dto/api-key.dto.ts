@@ -26,6 +26,9 @@ import { IsChatIdConstraint } from './is-chat-id.validator';
  */
 export const ALLOWED_CHATS_MAX = 2000;
 
+/** The most IP entries one key may hold: every request the key makes is matched against each of them. */
+export const ALLOWED_IPS_MAX = 2000;
+
 export class CreateApiKeyDto {
   @ApiProperty({
     description: 'Friendly name for the API key',
@@ -51,10 +54,12 @@ export class CreateApiKeyDto {
   @ApiPropertyOptional({
     description: 'Allowed IP addresses (whitelist)',
     example: ['192.168.1.1', '10.0.0.0/8'],
+    maxItems: ALLOWED_IPS_MAX,
   })
   @IsOptional()
   @ToStrictArray()
   @IsArray()
+  @ArrayMaxSize(ALLOWED_IPS_MAX)
   @IsString({ each: true })
   @Validate(IsIpOrCidrConstraint, { each: true })
   allowedIps?: string[];
@@ -236,10 +241,11 @@ export class UpdateApiKeyDto {
   @IsEnum(ApiKeyRole)
   role?: ApiKeyRole;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ maxItems: ALLOWED_IPS_MAX })
   @IsOptional()
   @ToStrictArray()
   @IsArray()
+  @ArrayMaxSize(ALLOWED_IPS_MAX)
   @IsString({ each: true })
   @Validate(IsIpOrCidrConstraint, { each: true })
   allowedIps?: string[];
