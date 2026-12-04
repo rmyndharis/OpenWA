@@ -1797,6 +1797,36 @@ describe('MessageSendService', () => {
 
       expect(mockEngine.replyToMessage).toHaveBeenCalledWith('group@g.us', 'wa-quoted-1', 'hi @62811', ['62811@c.us']);
     });
+
+    // An earlier version filed an API send under the chat id as its caller wrote it. A reply naming that spelling still
+    // quotes the send's body and goes to the chat the send was delivered to, here the contact's lid.
+    it('quotes and reaches a send an earlier version filed under the id as its caller wrote it', async () => {
+      const legacy = {
+        sessionId: 'sess-1',
+        chatId: '628111:12@s.whatsapp.net',
+        waMessageId: 'wa-legacy',
+        body: 'sent before the upgrade',
+        engineRef: { addressed: true, chatId: '999@lid' },
+      };
+      (repository.findOne as jest.Mock).mockImplementation(
+        (opts: { where: { sessionId: string; waMessageId: string; chatId?: FindOperator<string> } }) =>
+          Promise.resolve(
+            opts.where.sessionId === legacy.sessionId &&
+              opts.where.waMessageId === legacy.waMessageId &&
+              (!opts.where.chatId || (opts.where.chatId.value as unknown as string[]).includes(legacy.chatId))
+              ? legacy
+              : null,
+          ),
+      );
+
+      await service.reply('sess-1', { chatId: legacy.chatId, quotedMessageId: 'wa-legacy', text: 'hi' });
+
+      const calls = (repository.create as jest.Mock).mock.calls as [{ metadata: { quotedMessage: unknown } }][];
+      expect(calls[0][0].metadata.quotedMessage).toEqual({ id: 'wa-legacy', body: 'sent before the upgrade' });
+      expect(mockEngine.replyToMessage).toHaveBeenCalledWith('628111@s.whatsapp.net', 'wa-legacy', 'hi', undefined, {
+        quotedChatId: '999@lid',
+      });
+    });
   });
 
   describe('clickButton', () => {

@@ -1096,7 +1096,9 @@ export class MessageSendService {
       'reply',
       dto,
       async finalDto => {
-        const quotedBody = await this.resolveQuotedBody(sessionId, finalDto.quotedMessageId, finalDto.chatId);
+        // Read under the chat as its caller wrote it, which the gate keeps: an earlier version filed a send to that
+        // spelling under it, and its candidates hold the chat a send files it under now.
+        const quotedBody = await this.resolveQuotedBody(sessionId, finalDto.quotedMessageId, dto.chatId);
         return {
           chatId: finalDto.chatId,
           body: finalDto.text,
@@ -1109,8 +1111,9 @@ export class MessageSendService {
     );
 
     // The reply goes where a send to the caller's chat goes; only the check that the quoted message is in that chat
-    // takes the chat an API send it quotes was delivered to.
-    const quotedChatId = await this.engineChatOf(sessionId, finalDto.chatId, finalDto.quotedMessageId);
+    // takes the chat an API send it quotes was delivered to, read as the quoted body is.
+    const routedQuote = await this.engineChatOf(sessionId, dto.chatId, finalDto.quotedMessageId);
+    const quotedChatId = routedQuote === dto.chatId ? finalDto.chatId : routedQuote;
     let result: MessageResult;
     try {
       // Widened only as far as the caller asked, exactly like the send path: a reply with no tags
