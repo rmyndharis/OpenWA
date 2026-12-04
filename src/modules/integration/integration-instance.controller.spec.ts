@@ -1405,6 +1405,159 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-2', '2@c.us')).toBe('human');
   });
 
+  // Whose a row is cannot be read from it: a plugin that keys its rows by session files a session's rows under the
+  // session id for the instance that serves it, so a row filed under an instance's id in the session named like it is
+  // that instance's own or the session's. Each case keeps the plugin on sess-2 with a sibling instance and deletes x.
+  type DeleteCase = {
+    x: string;
+    scope?: string; // where x is when it is deleted; none: every session
+    from?: string; // where x was created, when it moved to `scope` before the delete
+    disabled?: boolean; // x is disabled before the delete
+    sibling: [id: string, scope?: string, enabled?: boolean];
+    key?: string[];
+    row: string; // the instance id the takeover on sess-2 is filed under
+    want: 'bot' | 'human';
+    recover?: string; // an unrestricted key then creates x on this session again and deletes it
+  };
+  it.each<[string, DeleteCase]>([
+    // A row in another session than the one x is named like is x's own, and goes with it within the key's sessions.
+    [
+      'its own row, by an unrestricted key',
+      { x: 'acme', from: 'sess-2', scope: 'sess-1', sibling: ['other', 'sess-2'], row: 'acme', want: 'bot' },
+    ],
+    [
+      'its own row, by a key reaching that session',
+      {
+        x: 'acme',
+        from: 'sess-2',
+        scope: 'sess-1',
+        sibling: ['other', 'sess-2'],
+        key: ['sess-1', 'sess-2'],
+        row: 'acme',
+        want: 'bot',
+      },
+    ],
+    [
+      'its own row, by a key not reaching that session',
+      {
+        x: 'acme',
+        from: 'sess-2',
+        scope: 'sess-1',
+        sibling: ['other', 'sess-2'],
+        key: ['sess-1'],
+        row: 'acme',
+        want: 'human',
+        recover: 'sess-1',
+      },
+    ],
+    // In the session x is named like, a row goes with x when x served that session.
+    [
+      'the row of the session it serves',
+      { x: 'sess-2', scope: 'sess-2', sibling: ['other', 'sess-2'], row: 'sess-2', want: 'bot' },
+    ],
+    [
+      'the row of the session it serves, by a key reaching it',
+      { x: 'sess-2', scope: 'sess-2', sibling: ['other', 'sess-2'], key: ['sess-2'], row: 'sess-2', want: 'bot' },
+    ],
+    [
+      'the row of a session it serves on every session',
+      { x: 'sess-2', sibling: ['other'], row: 'sess-2', want: 'bot' },
+    ],
+    // It stays when another instance serves that session: one scoped to it serves it over an all-sessions one.
+    [
+      'the row of a session another instance serves',
+      { x: 'sess-2', scope: 'sess-1', sibling: ['main', 'sess-2'], row: 'sess-2', want: 'human' },
+    ],
+    [
+      'the row of a session another instance serves, by a key reaching both',
+      {
+        x: 'sess-2',
+        scope: 'sess-1',
+        sibling: ['main', 'sess-2'],
+        key: ['sess-1', 'sess-2'],
+        row: 'sess-2',
+        want: 'human',
+      },
+    ],
+    [
+      'the row of a session an instance scoped to it serves',
+      { x: 'sess-2', sibling: ['tenant', 'sess-2'], row: 'sess-2', want: 'human' },
+    ],
+    [
+      'the row of a session a disabled instance scoped to it binds',
+      { x: 'sess-2', sibling: ['tenant', 'sess-2', false], row: 'sess-2', want: 'human' },
+    ],
+    // A disabled instance serves no session: the session it is named like runs on another instance, or the plugin leaves
+    // it and the teardown hands its chats back. Undecided by the row: x may have taken the chat over before it was
+    // disabled.
+    [
+      'the row of the session it was scoped to, deleted while disabled beside an all-sessions instance',
+      {
+        x: 'sess-2',
+        scope: 'sess-2',
+        disabled: true,
+        sibling: ['main'],
+        row: 'sess-2',
+        want: 'human',
+        recover: 'sess-2',
+      },
+    ],
+    [
+      'the row of a session it covered on every session, deleted while disabled beside another all-sessions instance',
+      { x: 'sess-2', disabled: true, sibling: ['main'], row: 'sess-2', want: 'human', recover: 'sess-2' },
+    ],
+    [
+      'the row of the session it was scoped to, deleted while disabled with no other instance there',
+      { x: 'sess-2', scope: 'sess-2', disabled: true, sibling: ['other', 'sess-1'], row: 'sess-2', want: 'bot' },
+    ],
+    // Undecided by the row: x may have taken the chat over before it moved off the session it is named like.
+    [
+      'a row in the session it moved off and is named like',
+      {
+        x: 'sess-2',
+        from: 'sess-2',
+        scope: 'sess-1',
+        sibling: ['other', 'sess-2'],
+        row: 'sess-2',
+        want: 'human',
+        recover: 'sess-2',
+      },
+    ],
+  ])('on deleting an instance, %s', async (_case, c) => {
+    const { controller, handover, mappings } = wire();
+    const [sibling, siblingScope, siblingEnabled = true] = c.sibling;
+    await controller.create('chatwoot-adapter', { instanceId: sibling, sessionScope: siblingScope });
+    await controller.create('chatwoot-adapter', { instanceId: c.x, sessionScope: c.from ?? c.scope });
+    const row = { sessionId: 'sess-2', chatId: '2@c.us', pluginId: 'chatwoot-adapter', instanceId: c.row };
+    await mappings.upsert(row, 'conv-2', { handoverState: 'human' });
+    if (c.from) await controller.patch('chatwoot-adapter', c.x, { sessionScope: c.scope });
+    if (c.disabled) await controller.patch('chatwoot-adapter', c.x, { enabled: false });
+    if (!siblingEnabled) await controller.patch('chatwoot-adapter', sibling, { enabled: false });
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+
+    await controller.remove('chatwoot-adapter', c.x, c.key && ({ allowedSessions: c.key } as ApiKey));
+
+    expect(await handover('sess-2', '2@c.us')).toBe(c.want);
+    if (!c.recover) return;
+    await controller.create('chatwoot-adapter', { instanceId: c.x, sessionScope: c.recover });
+    await controller.remove('chatwoot-adapter', c.x);
+    expect(await handover('sess-2', '2@c.us')).toBe('bot');
+  });
+
+  // A key restricted to some sessions never reaches an all-sessions instance, so it cannot hand back another's chats.
+  it('keeps the takeovers of an all-sessions instance named like a session a restricted key cannot delete', async () => {
+    const { controller, handover, mappings } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'sess-2' });
+    const row = { sessionId: 'sess-2', chatId: '2@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-2' };
+    await mappings.upsert(row, 'conv-2', { handoverState: 'human' });
+
+    await expect(
+      controller.remove('chatwoot-adapter', 'sess-2', { allowedSessions: ['sess-1'] } as ApiKey),
+    ).rejects.toBeInstanceOf(NotFoundException);
+
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
   // Boot only restores bindings: it adds an enabled instance's scope and narrows nothing.
   it('keeps a plugin with no recorded activation on every session at boot, with its takeovers', async () => {
     const { controller, binding, plugin, takeOver, handover } = wire();

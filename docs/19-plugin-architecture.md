@@ -406,6 +406,12 @@ the chat across its `@lid` and phone rows in the session: `human` outranks `clos
 `bot`. `providerConversationId`, `sessionId` and `chatId` are those of the row that was asked for.
 Uninstalling the plugin deletes its rows, as it deletes its `ctx.storage`, so a reinstall starts with no links.
 
+Key a row by the instance that handles the chat, or by the session id in an adapter that serves each
+session with one instance, as chatwoot-adapter does. Deleting an instance hands back the takeovers filed
+under its id. In the session named like the instance it does so only when the instance was enabled and served
+that session, by its scope or as an all-sessions instance with no instance scoped to that session; a row there
+it did not serve goes back when the plugin leaves that session.
+
 `ctx.net.fetch` returns a serializable response (`{ ok, status, statusText, headers, body }`, body as
 a string) — no streaming and no live `Response` object, because it must cross the worker boundary via
 structured clone. The request has a default 15 s / hard-cap 30 s timeout and a 10 MB response cap.

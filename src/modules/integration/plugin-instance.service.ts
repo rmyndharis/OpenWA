@@ -352,22 +352,36 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         );
       }
       return this.repo.manager.transaction(async manager => {
-        const result = await manager.delete(PluginInstance, { id: `${pluginId}:${instanceId}` });
+        const id = `${pluginId}:${instanceId}`;
+        const inst = await manager.findOneBy(PluginInstance, { id });
+        const result = await manager.delete(PluginInstance, { id });
         // Its conversation mappings stay, so the same instance provisioned again keeps its provider
         // conversations. A takeover they hold does not: it is scoped to the chat, not to the plugin, and
         // with the instance gone nothing can hand the chat back, so it would keep every other plugin
-        // silent there for good. A row keyed by session carries its session id as its instance id, which a
-        // restricted key may give an instance of its own, so that key reaches only its own sessions' rows.
-        await manager.update(
-          ConversationMapping,
-          {
-            pluginId,
-            instanceId,
-            handoverState: In(['human', 'closed']),
-            ...(sessions && { sessionId: In(sessions) }),
-          },
-          { handoverState: 'bot' },
-        );
+        // silent there for good. A plugin that keys its rows by session, as chatwoot-adapter does, files a
+        // session's rows under the session id for the enabled instance that serves it: the one scoped to it, else an
+        // all-sessions one. A row filed under this id in the session named like it is this instance's only if
+        // the instance served that session; one it did not serve is left to the session's teardown, which hands
+        // it back once the plugin leaves (releaseLeftTakeovers). A restricted key reaches its own sessions only.
+        const served =
+          inst !== null &&
+          inst.enabled &&
+          (inst.sessionScope === instanceId ||
+            (isAllSessionsScope(inst.sessionScope) &&
+              !(await manager.existsBy(PluginInstance, { pluginId, sessionScope: instanceId }))));
+        const reach = sessions?.filter(s => served || s !== instanceId);
+        if (reach?.length !== 0) {
+          await manager.update(
+            ConversationMapping,
+            {
+              pluginId,
+              instanceId,
+              handoverState: In(['human', 'closed']),
+              ...(reach ? { sessionId: In(reach) } : served ? {} : { sessionId: Not(instanceId) }),
+            },
+            { handoverState: 'bot' },
+          );
+        }
         return (result.affected ?? 0) > 0;
       });
     });
