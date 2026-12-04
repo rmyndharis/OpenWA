@@ -1226,10 +1226,11 @@ describe('an instance change that takes a plugin that keys its rows by session o
   const wire = () => {
     const instances = new PluginInstanceService(ds.getRepository(PluginInstance));
     const mappings = new ConversationMappingService(ds.getRepository(ConversationMapping));
-    // As the lifecycle keeps it on the runtime record: the list as written, an empty one included.
+    // As the lifecycle keeps it on the runtime record: the list as written, an empty one included, and none at all
+    // for a plugin with no recorded activation (a reinstall), which runs on every session.
     const plugin = {
       manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'chatwoot' }], permissions: ['webhook:ingress'] },
-      activeSessions: ['*'],
+      activeSessions: ['*'] as string[] | undefined,
     };
     const getPlugin = jest.fn((): typeof plugin | undefined => plugin);
     const loader = {
@@ -1370,6 +1371,72 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-9', '9@c.us')).toBe('bot');
     expect(await handover('sess-1', '1@c.us')).toBe('human');
     expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // The dispatch gate and the API read no recorded activation as every session, so a session-restricted key, which
+  // narrows nothing outside its own sessions, must leave such a plugin on every session too.
+  it('keeps a plugin with no recorded activation on every session when a restricted key binds and releases', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    plugin.activeSessions = undefined;
+    const key = { allowedSessions: ['sess-1'] } as ApiKey;
+    await takeOver('sess-2', '2@c.us');
+
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' }, key);
+    expect(plugin.activeSessions).toContain('*');
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+
+    await controller.remove('chatwoot-adapter', 'main', key);
+    expect(plugin.activeSessions).toContain('*');
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // Boot only restores bindings: it adds an enabled instance's scope and narrows nothing.
+  it('keeps a plugin with no recorded activation on every session at boot, with its takeovers', async () => {
+    const { controller, binding, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    plugin.activeSessions = undefined;
+    await takeOver('sess-2', '2@c.us');
+
+    await binding.onApplicationBootstrap();
+
+    expect(plugin.activeSessions).toEqual(expect.arrayContaining(['*', 'sess-1']));
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  it('hands back on import the takeovers of a session only a dropped instance bound, not of a disabled one', async () => {
+    const { controller, binding, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'a', sessionScope: 'sess-1' });
+    await controller.create('chatwoot-adapter', { instanceId: 'b', sessionScope: 'sess-2' });
+    await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-2', '2@c.us');
+    const previous = (await ds.getRepository(PluginInstance).find()).map(row => ({ ...row }));
+    // The restore: the backup lacks instance a and holds instance b disabled.
+    await ds.getRepository(PluginInstance).delete({ pluginId: 'chatwoot-adapter', instanceId: 'a' });
+    await ds
+      .getRepository(PluginInstance)
+      .update({ pluginId: 'chatwoot-adapter', instanceId: 'b' }, { enabled: false });
+
+    await binding.resyncAfterImport(previous);
+
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // Disabling a concrete instance retires an all-sessions activation, taking the plugin off every other session.
+  it('hands back the takeovers on the other sessions when a disable ends an all-sessions activation', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' }, {
+      allowedSessions: ['sess-1'],
+    } as ApiKey);
+    expect(plugin.activeSessions).toContain('*');
+    await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-2', '2@c.us');
+
+    await controller.patch('chatwoot-adapter', 'main', { enabled: false });
+
+    expect(plugin.activeSessions).toEqual([]);
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
+    expect(await handover('sess-2', '2@c.us')).toBe('bot');
   });
 
   it('keeps at boot the takeovers of a plugin on every session, of a global plugin and of one not loaded', async () => {

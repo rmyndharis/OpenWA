@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: a `message:sending` hook gets a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where it got the id as the request wrote it.
 - Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries that differ only in how they spell one chat collapse as exact duplicates.
 - Plugins: each start hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, so chats an earlier version left taken over there go back to the bot at the first start after the upgrade.
+- Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions.
 
 ### Fixed
 
@@ -29,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
 - MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
 - Taking a plugin off a session, by moving, narrowing or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless another of its instances binds that session; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
+- Integrations: an instance created or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
 
 ## [0.35.0] - 2026-12-03
 

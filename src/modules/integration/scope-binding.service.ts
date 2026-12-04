@@ -337,7 +337,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         return;
       }
       this.loader.setPluginSessionConfig(pluginId, scope, activate ? config : {});
-      const current = this.loader.getPlugin(pluginId)?.activeSessions ?? [];
+      // No recorded activation runs the plugin on every session, as the dispatch gate and the API read it.
+      const current = this.loader.getPlugin(pluginId)?.activeSessions ?? ['*'];
       // Provisioning retires '*' (this instance narrows the plugin to one session); the additive boot
       // path keeps the restored set whole, so an operator's PUT /plugins/:id/sessions survives a restart.
       const set = new Set(opts.additive ? current : current.filter(s => s !== '*'));
