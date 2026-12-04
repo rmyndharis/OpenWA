@@ -329,7 +329,7 @@ export class WwebjsContacts {
     // holds no LID): the check `GET contacts/check/{number}` reserves for OPERATOR keys, run for any key through
     // this route. Any other kind names no phone at all, and the page throws on a privacy id it builds no wid from.
     const parsed = parseWaId(contactId);
-    if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
+    if (parsed.kind === 'user') return phoneDigits(contactId) || null;
     const lid = `${parsed.userPart}@lid`;
     if (parsed.kind !== 'lid' || !whatsappWebBuildsWid(lid)) return null;
     // Queried one id at a time: the batch form is prone to "Evaluation failed" and rate-limiting

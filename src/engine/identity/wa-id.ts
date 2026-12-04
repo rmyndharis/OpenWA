@@ -128,10 +128,14 @@ export function canBePhoneNumber(digits: string): boolean {
 
 /**
  * The digits of the number `value` names. Of an id, those of its user part without the `.0` agent suffix WhatsApp Web
- * reads as the account itself (`<n>.0@c.us` is `<n>`, not `<n>0`); of a number written without a server, every digit.
+ * reads as the account itself (`<n>.0@c.us` is `<n>`, not `<n>0`), and none for an id naming another agent, which is
+ * not the account (`<n>.1@c.us` is not `<n>1`); of a number written without a server, every digit.
  */
 export function phoneDigits(value: string): string {
-  return (value.includes('@') ? userPart(value).replace(/\.0$/, '') : value).replace(/\D/g, '');
+  const id = value.trim();
+  if (!id.includes('@')) return id.replace(/\D/g, '');
+  const user = userPart(id).replace(/\.0$/, '');
+  return user.includes('.') ? '' : user.replace(/\D/g, '');
 }
 
 /**

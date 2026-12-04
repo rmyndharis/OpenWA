@@ -64,7 +64,7 @@ export class ContactService {
     this.assertPhoneNumber(number);
     const digits = phoneDigits(number);
     if (!digits) {
-      throw new BadRequestException(`${number} holds no digits; pass a phone number such as 628123456789`);
+      throw new BadRequestException(`${number} names no phone number; pass one such as 628123456789`);
     }
     return this.getEngine(sessionId).getNumberId(digits);
   }

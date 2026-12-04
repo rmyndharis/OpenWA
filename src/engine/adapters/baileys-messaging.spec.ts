@@ -102,6 +102,40 @@ describe('BaileysMessaging and a number with a leading 0', () => {
   });
 });
 
+// The digits of the whole user part of `<n>.1@c.us` are another number, which some stranger may hold: the send went to
+// whoever WhatsApp answered for them.
+describe('BaileysMessaging and a phone id naming an agent other than .0', () => {
+  it('refuses a send to it without asking WhatsApp about another number', async () => {
+    const sock = makeFakeSock();
+
+    const caught: unknown = await new BaileysMessaging(makeHost(() => sock))
+      .sendTextMessage('6281234567890.1@c.us', 'hi')
+      .catch((error: unknown) => error);
+
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect(provesNothingSent(caught)).toBe(true);
+    expect(sock.onWhatsApp).not.toHaveBeenCalled();
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  // WhatsApp leaves the LID query for digits that can be no phone number unanswered, holding the call for the budget.
+  it('asks no LID for it before showing typing', async () => {
+    const getLIDForPN = jest.fn(() => new Promise<never>(() => undefined));
+    const sendPresenceUpdate = jest.fn(() => Promise.resolve());
+    const sock = Object.assign(makeFakeSock(), {
+      sendPresenceUpdate,
+      signalRepository: { lidMapping: { getLIDForPN } },
+    });
+
+    await new BaileysMessaging(
+      makeHost(() => sock),
+      50,
+    ).sendChatState('6281234567890.1@c.us', 'typing');
+
+    expect(getLIDForPN).not.toHaveBeenCalled();
+  });
+});
+
 // A plugin's number check takes any string, and Baileys asks WhatsApp about everything before the `@` of an id it does
 // not read as a privacy id as a phone number, which some stranger may hold.
 // Baileys reads a group by its exact server, so a group written `@G.US` was addressed as a one-to-one chat.
@@ -128,6 +162,9 @@ describe('BaileysMessaging number check of an id that names no phone', () => {
     '159442138038327@LID',
     '159442138038327:99@hosted.lid',
     '6281234567890@nohost',
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    '6281234567890.1@c.us',
+    '6281234567890.1.0@s.whatsapp.net',
   ])('answers %s as not registered without asking WhatsApp', async id => {
     const sock = makeFakeSock();
     const messaging = new BaileysMessaging(makeHost(() => sock));

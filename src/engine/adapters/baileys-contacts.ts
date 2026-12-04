@@ -396,8 +396,8 @@ export class BaileysContacts {
   async resolveContactPhone(contactId: string): Promise<string | null> {
     this.host.ensureReady();
     const parsed = parseWaId(contactId);
-    // A phone id carries its number: its digits, as whatsapp-web.js answers, or null when it has none.
-    if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
+    // A phone id carries its number: its digits, as whatsapp-web.js answers, or null when it names none.
+    if (parsed.kind === 'user') return phoneDigits(contactId) || null;
     const cached = this.host.resolvePhone(contactId);
     if (cached || parsed.kind !== 'lid') return cached;
     const persisted = await this.host.findPersistedLidPhone(contactId);

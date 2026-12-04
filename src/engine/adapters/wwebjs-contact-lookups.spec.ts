@@ -136,6 +136,8 @@ describe('WwebjsContacts lookups of digits that can be no phone number', () => {
     '159442138038327@LID',
     '159442138038327:99@hosted.lid',
     '6281234567890@nohost',
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    '6281234567890.1@c.us',
   ])('answers %s, an id that names no phone, as not registered without asking the page', async id => {
     const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
     const contacts = setup({ getNumberId });
@@ -144,6 +146,18 @@ describe('WwebjsContacts lookups of digits that can be no phone number', () => {
     await expect(contacts.getNumberId(id)).resolves.toBeNull();
     expect(getNumberId).not.toHaveBeenCalled();
   });
+
+  it.each(['6281234567890.1@c.us', '6281234567890.1:5@s.whatsapp.net'])(
+    'answers %s, which names an agent other than .0, with no phone or LID, without asking the page',
+    async id => {
+      const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid', pn: id }]);
+      const contacts = setup({ getContactLidAndPhone });
+
+      await expect(contacts.resolveContactPhone(id)).resolves.toBeNull();
+      await expect(contacts.getContactLid(id)).resolves.toBeNull();
+      expect(getContactLidAndPhone).not.toHaveBeenCalled();
+    },
+  );
 
   // WhatsApp Web builds a wid from digits only; a plugin's typed number reached the page as written and died there.
   it.each([

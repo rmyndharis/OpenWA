@@ -8312,6 +8312,13 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
     });
 
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    it('answers null for a phone id naming an agent other than .0', async () => {
+      const adapter = await readyWith(makeLidStore());
+      expect(await adapter.resolveContactPhone('628333.1@c.us')).toBeNull();
+      expect(await adapter.resolveContactPhone('628333.1:5@s.whatsapp.net')).toBeNull();
+    });
+
     it.each(['history', 'contact', 'signal'])(
       'keeps a newer shared phone when a sender lookup reads an earlier %s mapping',
       async source => {

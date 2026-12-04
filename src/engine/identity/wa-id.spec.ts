@@ -442,12 +442,27 @@ describe('wa-id', () => {
       ['628123456789.0:12@s.whatsapp.net', '628123456789'],
       ['628123456789:12@c.us', '628123456789'],
       ['+62 812-3456-789@c.us', '628123456789'],
-      ['628123456789.01@c.us', '62812345678901'],
+      ['628123456789.0.0@c.us ', '628123456789'],
       ['+62 812-3456-789', '628123456789'],
       ['628123456789.0', '6281234567890'],
+      ['628123456789.1', '6281234567891'],
       ['@c.us', ''],
     ])('reads %j as %j', (value, digits) => {
       expect(phoneDigits(value)).toBe(digits);
+    });
+
+    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    it.each([
+      '628123456789.1@c.us',
+      '628123456789.01@c.us',
+      '628123456789.10@c.us',
+      '628123456789.1:5@c.us',
+      '628123456789.1@s.whatsapp.net',
+      '628123456789.1.0@c.us',
+      '628123456789.0.1@c.us',
+      '484848484848.1@lid',
+    ])('reads no number from %j', id => {
+      expect(phoneDigits(id)).toBe('');
     });
   });
 
