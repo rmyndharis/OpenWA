@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - whatsapp-web.js: the `400` for a refused group, privacy or channel id no longer explains the format of a phone id, which only a phone id needs.
 - Deleting an integration instance hands back the chats its plugin had taken over in a session the plugin no longer runs on; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
+- Dashboard: a marker pair with nothing between it, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared.
 
 ## [0.35.0] - 2026-12-03
 

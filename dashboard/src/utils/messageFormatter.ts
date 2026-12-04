@@ -212,7 +212,8 @@ function parseFormatting(input: string, depth = 0): MessageNode[] {
  * on the outside and a non-whitespace char immediately inside, paired with the first closing
  * marker satisfying the same boundary rules. Returns the text before the span, the format, the
  * inner content, and the unconsumed remainder — or null when the segment holds no valid span
- * (unbalanced or boundary-violating markers stay literal).
+ * (unbalanced or boundary-violating markers stay literal, as does a doubled marker that would
+ * close at once into an empty span).
  *
  * `exhausted` holds the markers an earlier opener already scanned to the end without a closer. A
  * closer's validity depends only on its neighbours, so a later opener of the same marker would see
@@ -240,6 +241,8 @@ function splitFirstFormat(
     // Char immediately inside (right after the opener) must NOT be whitespace.
     const inside = input[i + 1];
     if (!inside || /\s/.test(inside)) continue;
+    // A doubled marker that could close at once would form an empty span: keep it literal.
+    if (inside === ch && (i + 2 === input.length || BOUNDARY_CHAR.test(input[i + 2]))) continue;
 
     // Find the matching closing marker.
     for (let j = i + 1; j < input.length; j++) {
