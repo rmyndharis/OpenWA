@@ -26,8 +26,10 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     const setPluginSessionConfig = jest.fn();
     const setPluginSessions = jest.fn();
     const updatePluginConfig = jest.fn();
+    const plugin = loaded ? { manifest: { id: 'chatwoot' }, activeSessions } : undefined;
     const loader = {
-      getPlugin: jest.fn().mockReturnValue(loaded ? { manifest: { id: 'chatwoot' }, activeSessions } : undefined),
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      getAllPlugins: jest.fn().mockReturnValue(plugin ? [plugin] : []),
       setPluginSessionConfig,
       setPluginSessions,
       updatePluginConfig,
@@ -266,6 +268,26 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     expect(error).toHaveBeenCalledWith('Scope-binding reconciliation failed', 'Error: bind failed');
   });
 
+  // A database that refuses the hand-back must not keep the gateway from starting.
+  it('starts when the takeovers on the sessions a plugin no longer runs on cannot be handed back', async () => {
+    const { loader, audit, sessions } = build(true, ['sess-1']);
+    const releaseLeftTakeovers = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
+    const instances = {
+      releaseLeftTakeovers,
+      listAll: jest.fn().mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
+    const svc = new ScopeBindingService(instances, loader, audit, sessions);
+    const warn = jest.spyOn(loggerOf(svc), 'warn').mockImplementation(() => undefined);
+
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot', undefined, ['sess-1']);
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ action: 'takeover_release_failed', pluginId: 'chatwoot', error: 'Error: SQLITE_BUSY' }),
+    );
+  });
+
   // A scope pointing at a deleted session binds the plugin to nothing, and every other signal an
   // operator can read (instance `enabled`, plugin `status`, healthCheck) stays green — so the log line
   // is the only place the inertness can surface.
@@ -343,6 +365,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     const plugin = { manifest: { id: 'chatwoot' }, activeSessions: [] as string[] };
     const loader = {
       getPlugin: jest.fn(() => plugin),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: jest.fn((_id: string, sessions: string[]) => {
         plugin.activeSessions = sessions;

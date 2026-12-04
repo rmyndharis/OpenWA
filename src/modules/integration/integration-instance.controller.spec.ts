@@ -1234,25 +1234,22 @@ describe('an instance change that takes a plugin that keys its rows by session o
     const getPlugin = jest.fn((): typeof plugin | undefined => plugin);
     const loader = {
       getPlugin,
+      getAllPlugins: () => [getPlugin()].filter(loaded => loaded !== undefined),
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: (_id: string, active: string[]) => {
         plugin.activeSessions = active;
       },
     } as unknown as PluginLoaderService;
     const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
-    const controller = new IntegrationInstanceController(
-      instances,
-      loader,
-      audit,
-      new ScopeBindingService(instances, loader, audit, sessions),
-    );
+    const binding = new ScopeBindingService(instances, loader, audit, sessions);
+    const controller = new IntegrationInstanceController(instances, loader, audit, binding);
     const takeOver = (sessionId: string, chatId: string) =>
       mappings.upsert({ sessionId, chatId, pluginId: 'chatwoot-adapter', instanceId: sessionId }, `conv-${chatId}`, {
         handoverState: 'human',
       });
     const handover = async (sessionId: string, chatId: string) =>
       (await mappings.findHandoverForChat(sessionId, chatId))?.handoverState ?? 'bot';
-    return { controller, plugin, getPlugin, takeOver, handover };
+    return { controller, binding, plugin, getPlugin, takeOver, handover };
   };
 
   it('hands back the chats its plugin took over on the session of its only instance there', async () => {
@@ -1355,5 +1352,37 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
     expect(await handover('sess-2', '2@c.us')).toBe('bot');
     expect(await handover('sess-9', '9@c.us')).toBe('human');
+  });
+
+  // What a change left before a plugin's takeovers went back with the sessions it leaves, or failed to hand back.
+  it('hands back at boot the takeovers on a session the plugin no longer runs on and no instance binds', async () => {
+    const { controller, binding, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    await controller.create('chatwoot-adapter', { instanceId: 'spare', sessionScope: 'sess-2' });
+    await controller.patch('chatwoot-adapter', 'spare', { enabled: false });
+    await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-2', '2@c.us');
+    await takeOver('sess-9', '9@c.us');
+
+    await binding.onApplicationBootstrap();
+
+    expect(plugin.activeSessions).toEqual(['sess-1']);
+    expect(await handover('sess-9', '9@c.us')).toBe('bot');
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  it('keeps at boot the takeovers of a plugin on every session, of a global plugin and of one not loaded', async () => {
+    for (const kind of ['wide', 'global', 'unloaded']) {
+      const { binding, plugin, getPlugin, takeOver, handover } = wire();
+      await takeOver('sess-9', `${kind}@c.us`);
+      if (kind !== 'wide') plugin.activeSessions = [];
+      if (kind === 'global') Object.assign(plugin, { manifest: { ...plugin.manifest, sessionScoped: false } });
+      if (kind === 'unloaded') getPlugin.mockReturnValue(undefined);
+
+      await binding.onApplicationBootstrap();
+
+      expect(await handover('sess-9', `${kind}@c.us`)).toBe('human');
+    }
   });
 });

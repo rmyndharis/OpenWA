@@ -57,6 +57,26 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     } catch (err) {
       this.logger.error('Scope-binding reconciliation failed', String(err));
     }
+    await this.releaseUnservedTakeovers();
+  }
+
+  /**
+   * Hand back the takeovers a session-scoped plugin holds on a session it no longer runs on and no instance of it
+   * binds. A change hands back the sessions it leaves; this hands back what a change left before that, or failed to.
+   */
+  private async releaseUnservedTakeovers(): Promise<void> {
+    for (const plugin of this.loader.getAllPlugins()) {
+      if (plugin.manifest.sessionScoped === false) continue;
+      try {
+        await this.instances.releaseLeftTakeovers(plugin.manifest.id, undefined, plugin.activeSessions);
+      } catch (err) {
+        this.logger.warn('The takeovers on the sessions a plugin no longer runs on could not be handed back', {
+          action: 'takeover_release_failed',
+          pluginId: plugin.manifest.id,
+          error: String(err),
+        });
+      }
+    }
   }
 
   /**

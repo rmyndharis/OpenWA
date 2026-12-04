@@ -75,6 +75,7 @@ describe('IntegrationInstanceController (e2e)', () => {
       .useValue({
         getPlugin: (id: string) =>
           id === 'chatwoot' ? INGRESS_PLUGIN : id === 'plain' ? NON_INGRESS_PLUGIN : undefined,
+        getAllPlugins: () => [INGRESS_PLUGIN, NON_INGRESS_PLUGIN],
         dispatchWebhookForInstance,
         // EngineFactory.onModuleInit registers the built-in whatsapp-web.js/baileys engine plugins
         // and auto-enables the configured one through these at boot; no-ops keep app boot working

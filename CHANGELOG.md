@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.
 - Plugins: a `message:sending` hook gets a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where it got the id as the request wrote it.
 - Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries that differ only in how they spell one chat collapse as exact duplicates.
+- Plugins: each start hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, so chats an earlier version left taken over there go back to the bot at the first start after the upgrade.
 
 ### Fixed
 

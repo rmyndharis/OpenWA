@@ -7420,9 +7420,11 @@ A plugin hands back a chat it took over (`ctx.handover`) only in a session it ru
 instance change takes the plugin off a session (a delete, a move to another `sessionScope`, or a
 binding to one session that narrows a plugin running on all sessions), the chats the plugin had taken
 over in that session go back to the bot, unless another of its instances, enabled or not, still binds
-that session. A disabled instance keeps the takeovers on its
-session, and they apply again once it is enabled. A global plugin, and one that is not loaded, keep
-theirs until their uninstall. `PUT /api/plugins/:id/sessions` and a data import follow the same rule.
+that session. A disabled instance keeps the takeovers on its session, and they apply again once it is
+enabled. A global plugin, and one that is not loaded, keep theirs until their uninstall.
+`PUT /api/plugins/:id/sessions` and a data import follow the same rule. Each start of the gateway
+also hands back the takeovers a plugin holds in a session it no longer runs on and no instance of it
+binds, such as those an earlier version left in place.
 
 #### POST /api/integration/plugins/:pluginId/instances
 
