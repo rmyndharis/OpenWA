@@ -305,6 +305,22 @@ describe('importFromStream reports refused writes', () => {
       openSpy.mockRestore();
     }
   });
+
+  it('closes the archive when it cannot make its temp directory', async () => {
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const mkdtempSpy = jest.spyOn(realFs, 'mkdtempSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device, mkdtemp'), { code: 'ENOSPC' });
+    });
+    const input = new PassThrough();
+
+    try {
+      await expect(importFromStream(input, () => Promise.resolve(), makeLogger() as never)).rejects.toThrow('ENOSPC');
+    } finally {
+      mkdtempSpy.mockRestore();
+    }
+
+    expect(input.destroyed).toBe(true);
+  });
 });
 
 describe('importFromStream writes regular files only', () => {

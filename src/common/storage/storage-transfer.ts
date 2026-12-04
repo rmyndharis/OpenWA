@@ -320,7 +320,14 @@ export async function importFromStream(
   let activeWriteStream: fs.WriteStream | null = null;
   let activeWriteClose: Promise<void> | null = null;
   let activeUpload: Promise<unknown> | null = null;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tar-imp-'));
+  let tmpDir: string;
+  try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tar-imp-'));
+  } catch (error) {
+    // Nothing reads the archive yet, so close it here, as `fail` does once the import runs.
+    inputStream.destroy();
+    throw error;
+  }
   const cleanupTmpDir = (): Promise<void> => {
     const pending: Promise<unknown>[] = [];
     if (activeWriteStream) {
