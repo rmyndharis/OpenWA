@@ -50,14 +50,26 @@ describe('WwebjsContacts.resolveContactPhone', () => {
     expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
   });
 
-  // WhatsApp Web builds a wid from an id in lower case only, and threw on the id as written.
-  it.each(['159442138038327@LID', ' 159442138038327@lid ', '159442138038327:5@lid'])(
+  // WhatsApp Web builds a wid from an id in lower case only, and threw on the id as written. A device suffix goes, as a
+  // send's does, so the account it names is asked about.
+  it.each(['159442138038327@LID', ' 159442138038327@lid ', '159442138038327:5@lid', '159442138038327:abc@LID'])(
     'asks the page about %j as the privacy id it builds a wid from',
     async id => {
       const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid', pn: '628111@c.us' }]);
 
       await expect(setup({ getContactLidAndPhone }).resolveContactPhone(id)).resolves.toBe('628111');
       expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
+    },
+  );
+
+  // The page throws on an id it builds no wid from; answered null here, as the route answers any failed lookup.
+  it.each(['1234567890123456@lid', '01234@lid', '01234:5@lid'])(
+    'answers null for %j, a privacy id whose account WhatsApp Web refuses, without asking the page',
+    async id => {
+      const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid', pn: '628111@c.us' }]);
+
+      await expect(setup({ getContactLidAndPhone }).resolveContactPhone(id)).resolves.toBeNull();
+      expect(getContactLidAndPhone).not.toHaveBeenCalled();
     },
   );
 

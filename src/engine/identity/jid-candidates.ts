@@ -1,19 +1,21 @@
-import { parseWaId } from './wa-id';
+import { parseWaId, sendChatId } from './wa-id';
 
 /**
  * Engine-neutral expansion of a WhatsApp JID into every form of the same entity (shared by the
  * message chat filter and the API-key chat scope, so the two cannot disagree about identity).
  *
- * - a `<phone>@c.us` / `@s.whatsapp.net` input yields the literal, both user dialects, and every lid
- *   the directory maps to that phone;
- * - a `<lid>@lid` input yields the literal and the phone it resolves to (in both user dialects). It
- *   deliberately does NOT mint `<lid-digits>@c.us`: a lid's digits are not a phone number, and
- *   treating them as one would let `555000111@lid` match a `555000111@c.us` chat.
- * - a group / status / newsletter / broadcast id has exactly one stored form, so it yields only the
- *   literal (expanding a group's digits into the user dialects could match an unrelated person), and
- *   so does an id under an unrecognised domain; only a bare number is qualified as a phone.
+ * - a `<phone>@c.us` / `@s.whatsapp.net` input yields the literal, the form a send files it under,
+ *   both user dialects, and every lid the directory maps to that phone;
+ * - a `<lid>@lid` input yields its neutral `<lid>@lid` and the phone it resolves to (in both user
+ *   dialects). It deliberately does NOT mint `<lid-digits>@c.us`: a lid's digits are not a phone number,
+ *   and treating them as one would let `555000111@lid` match a `555000111@c.us` chat.
+ * - a group id yields its neutral `<id>@g.us`, and a status / newsletter / broadcast id the literal
+ *   and the form a send files it under, never another chat's id (expanding a group's
+ *   digits into the user dialects could match an unrelated person). An id under an unrecognised
+ *   domain stays literal; only a bare number is qualified as a phone.
  *
- * The last rule is why a non-user kind returns just the input: it fails closed on the literal id.
+ * Every result holds the id a send to the input is filed under (`sendChatId`), so a chat read as
+ * written finds what was sent to it.
  */
 export interface ContactDirectory {
   /** The phone digits a lid's user-part resolves to, or null/undefined when unmapped. */
@@ -29,7 +31,7 @@ export async function resolveJidCandidates(value: string, directory?: ContactDir
   if (parsed.kind === 'group') return [`${parsed.userPart}@g.us`];
   // Only a bare number is qualified into the user dialects; an unrecognised domain is not a phone.
   if (parsed.kind !== 'user' && parsed.kind !== 'lid' && (parsed.kind !== 'unknown' || value.includes('@'))) {
-    return [value];
+    return [...new Set([value, sendChatId(value)])];
   }
   if (parsed.kind === 'lid') {
     // Start from the neutral `<lid>@lid`, not the raw input, for the same reason (an upper-case
@@ -43,7 +45,7 @@ export async function resolveJidCandidates(value: string, directory?: ContactDir
     return [...candidates];
   }
   const phone = parsed.userPart;
-  const candidates = new Set<string>([value, `${phone}@c.us`, `${phone}@s.whatsapp.net`]);
+  const candidates = new Set<string>([value, sendChatId(value), `${phone}@c.us`, `${phone}@s.whatsapp.net`]);
   for (const lid of (await directory?.lidsForPhone(phone)) ?? []) {
     candidates.add(`${lid}@lid`);
   }

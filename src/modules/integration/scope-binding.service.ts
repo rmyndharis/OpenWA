@@ -12,6 +12,7 @@ import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import type { PluginConfigField } from '../../core/plugins/plugin.interfaces';
 import { createLogger } from '../../common/services/logger.service';
+import { KeyedAsyncLock } from './ordering-lock';
 
 /** Whether a config field is a secret, or holds one at any depth. */
 const holdsSecret = (field: PluginConfigField | undefined): boolean =>
@@ -30,6 +31,7 @@ const isDefined = (value: unknown): boolean => value != null && value !== '';
 @Injectable()
 export class ScopeBindingService implements OnApplicationBootstrap {
   private readonly logger = createLogger('ScopeBindingService');
+  private readonly changes = new KeyedAsyncLock();
 
   constructor(
     private readonly instances: PluginInstanceService,
@@ -38,6 +40,15 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     @InjectRepository(Session, 'data')
     private readonly sessions: Repository<Session>,
   ) {}
+
+  /**
+   * Run an instance change of the plugin after every earlier one. A change binds the plugin from the instance as it
+   * read or wrote it, and an update, a secret regeneration or a delete checks the key's sessions on that read, so two
+   * at once could act on what the other replaced. An import rebinds while it holds every plugin's turn.
+   */
+  runChange<T>(pluginId: string, change: () => Promise<T>): Promise<T> {
+    return this.changes.run(pluginId, change);
+  }
 
   /**
    * Re-derive every ENABLED instance's runtime scope binding from the persisted `plugin_instances`
@@ -146,44 +157,53 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       config?: Record<string, unknown> | null;
     }>,
   ): Promise<void> {
-    const bound = new Set(
-      (await this.instances.listAll())
-        .filter(row => row.enabled)
-        .map(row => `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`),
+    // Every plugin's turn, taken one after another in id order: a change holds one and waits for no other, and the
+    // order keeps two rebinds from each holding a turn the other waits for.
+    const plugins = [...new Set(this.loader.getAllPlugins().map(plugin => plugin.manifest.id))].sort();
+    const rebind = plugins.reduceRight<() => Promise<void>>(
+      (inner, pluginId) => () => this.changes.run(pluginId, inner),
+      async () => {
+        const bound = new Set(
+          (await this.instances.listAll())
+            .filter(row => row.enabled)
+            .map(row => `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`),
+        );
+        const previousWildcardConfigs = new Map<string, Record<string, unknown>>();
+        const wildcardRows = previous
+          .filter(row => row.enabled && sessionScopeKey(row.sessionScope) === '*' && row.config)
+          .slice()
+          .sort((a, b) => String(a.instanceId ?? '').localeCompare(String(b.instanceId ?? '')));
+        for (const row of wildcardRows) {
+          const currentPluginConfig = this.loader.getPlugin(row.pluginId)?.config;
+          const merged = { ...(previousWildcardConfigs.get(row.pluginId) ?? {}) };
+          for (const [key, value] of Object.entries(row.config ?? {})) {
+            if (!isDefined(value) && isDefined(merged[key])) continue;
+            if (isDefined(merged[key]) && isDeepStrictEqual(currentPluginConfig?.[key], merged[key])) continue;
+            merged[key] = value;
+          }
+          if (Object.keys(merged).length > 0) {
+            previousWildcardConfigs.set(row.pluginId, merged);
+          }
+        }
+        const retired = new Map<string, { pluginId: string; sessionScope: string | null }>();
+        for (const row of previous) {
+          const key = `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`;
+          if (row.enabled && !bound.has(key)) retired.set(key, row);
+        }
+        for (const { pluginId, sessionScope } of retired.values()) {
+          if (!this.loader.getPlugin(pluginId)) continue;
+          const isWildcard = sessionScopeKey(sessionScope) === '*';
+          await this.applyScopeBinding(pluginId, sessionScope, {}, false, {
+            additive: true,
+            previousConfig: isWildcard ? previousWildcardConfigs.get(pluginId) : undefined,
+          });
+        }
+        await this.reconcile(previousWildcardConfigs);
+        // The restored mappings carry the backup's takeovers, the plugin's activation is this host's.
+        await this.releaseUnservedTakeovers();
+      },
     );
-    const previousWildcardConfigs = new Map<string, Record<string, unknown>>();
-    const wildcardRows = previous
-      .filter(row => row.enabled && sessionScopeKey(row.sessionScope) === '*' && row.config)
-      .slice()
-      .sort((a, b) => String(a.instanceId ?? '').localeCompare(String(b.instanceId ?? '')));
-    for (const row of wildcardRows) {
-      const currentPluginConfig = this.loader.getPlugin(row.pluginId)?.config;
-      const merged = { ...(previousWildcardConfigs.get(row.pluginId) ?? {}) };
-      for (const [key, value] of Object.entries(row.config ?? {})) {
-        if (!isDefined(value) && isDefined(merged[key])) continue;
-        if (isDefined(merged[key]) && isDeepStrictEqual(currentPluginConfig?.[key], merged[key])) continue;
-        merged[key] = value;
-      }
-      if (Object.keys(merged).length > 0) {
-        previousWildcardConfigs.set(row.pluginId, merged);
-      }
-    }
-    const retired = new Map<string, { pluginId: string; sessionScope: string | null }>();
-    for (const row of previous) {
-      const key = `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`;
-      if (row.enabled && !bound.has(key)) retired.set(key, row);
-    }
-    for (const { pluginId, sessionScope } of retired.values()) {
-      if (!this.loader.getPlugin(pluginId)) continue;
-      const isWildcard = sessionScopeKey(sessionScope) === '*';
-      await this.applyScopeBinding(pluginId, sessionScope, {}, false, {
-        additive: true,
-        previousConfig: isWildcard ? previousWildcardConfigs.get(pluginId) : undefined,
-      });
-    }
-    await this.reconcile(previousWildcardConfigs);
-    // The restored mappings carry the backup's takeovers, the plugin's activation is this host's.
-    await this.releaseUnservedTakeovers();
+    await rebind();
   }
 
   /**

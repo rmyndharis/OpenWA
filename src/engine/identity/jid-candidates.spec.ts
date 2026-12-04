@@ -1,4 +1,5 @@
 import { resolveJidCandidates } from './jid-candidates';
+import { sendChatId } from './wa-id';
 
 const PHONE = '919999999999';
 const LID = '555000111';
@@ -43,6 +44,29 @@ describe('resolveJidCandidates', () => {
     expect(await resolveJidCandidates('123@g.us', directory)).toEqual(['123@g.us']);
     expect(await resolveJidCandidates('status@broadcast', directory)).toEqual(['status@broadcast']);
     expect(await resolveJidCandidates('123@newsletter', directory)).toEqual(['123@newsletter']);
+  });
+
+  // A send files its row under `sendChatId`, so reading the id as written must reach that row.
+  it.each([
+    '120363401234567890@NEWSLETTER',
+    '1700000000@BROADCAST',
+    'STATUS@BROADCAST',
+    `${PHONE}:5@C.US`,
+    `${PHONE}@HOSTED`,
+    `${PHONE}@C.US`,
+    `${PHONE}.0@c.us`,
+    `${LID}:5@LID`,
+    '123@G.US',
+    `${PHONE}@bot`,
+    PHONE,
+    // Ids WhatsApp Web refuses as written, which a send files under the account or group they name.
+    `${PHONE}:abc@c.us`,
+    `${PHONE}.0:abc@s.whatsapp.net`,
+    `${LID}:ABC@LID`,
+    '120363401234567890:5@G.US',
+    '120363401234567890:abc@newsletter',
+  ])('yields the id a send to %s is filed under', async written => {
+    expect(await resolveJidCandidates(written, directory)).toContain(sendChatId(written));
   });
 
   // An unrecognised domain (a Baileys `@bot` chat, say) is not a phone: minting `@c.us` from its digits

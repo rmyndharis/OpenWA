@@ -4,7 +4,7 @@ import { Contact } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { canBePhoneNumber, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, parseWaId, phoneDigits, userPart, whatsappWebBuildsWid } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPage, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
@@ -327,10 +327,11 @@ export class WwebjsContacts {
     // Only a privacy id needs the page. A phone id already carries its number, as it does on Baileys, and handing
     // it to getContactLidAndPhone would run an existence query for that number (the page asks WhatsApp when it
     // holds no LID): the check `GET contacts/check/{number}` reserves for OPERATOR keys, run for any key through
-    // this route. Any other kind names no phone at all.
+    // this route. Any other kind names no phone at all, and the page throws on a privacy id it builds no wid from.
     const parsed = parseWaId(contactId);
     if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
-    if (parsed.kind !== 'lid') return null;
+    const lid = `${parsed.userPart}@lid`;
+    if (parsed.kind !== 'lid' || !whatsappWebBuildsWid(lid)) return null;
     // Queried one id at a time: the batch form is prone to "Evaluation failed" and rate-limiting
     // (whatsapp-web.js #3857/#3969). `pn` is the phone JID (`<digits>@c.us`) when the account knows
     // the mapping. An empty/absent pn RESOLVES to null (a definitive "no mapping" answer); a thrown
@@ -338,7 +339,7 @@ export class WwebjsContacts {
     // evaluation error, rate limit) for "this contact has no phone" and clobber a valid stored
     // mapping with it. The HTTP route that promises null-on-failure swallows at its boundary
     // (contact.service.resolveContactPhone).
-    const [result] = await this.client().getContactLidAndPhone([`${parsed.userPart}@lid`]);
+    const [result] = await this.client().getContactLidAndPhone([lid]);
     const pn = result?.pn;
     return pn ? pn.replace(/@c\.us$/i, '').replace(/\D/g, '') || null : null;
   }

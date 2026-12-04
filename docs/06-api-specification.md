@@ -147,7 +147,7 @@ Validation failures (`statusCode: 400`) return `message` as an **array** of fiel
 
 A send whose first attempt had already run when the session left `ready`, or was running or had run when WhatsApp Web reloaded its page, answers its `409` with no `code` and says the message may or may not have been sent: check the chat before sending it again (see [Idempotent sends](#idempotent-sends)). On Baileys, a reaction, edit, delete or pin that a replaced or stopped connection cut off says the change may or may not have been applied, and the delete of a status says the status may or may not have been removed.
 
-On whatsapp-web.js, a chat, contact, group, channel, mention or participant id that WhatsApp Web refuses answers `400` before anything reaches WhatsApp, on every route that takes one except the phone lookup (`GET /api/sessions/{sessionId}/contacts/{contactId}/phone`): a phone id that is not the number with its country code in digits (a leading 0 or 10, fewer than 5 digits or more than 20, or a `+`, space or hyphen), a privacy id of more than 15 digits or with a leading 0, a malformed group or channel id, or an unknown host. The phone lookup answers a phone id with its digits without asking WhatsApp Web, refused or not, and `phone: null` for a privacy id WhatsApp Web refuses and for an id of any other kind, as it does whenever the lookup cannot answer. WhatsApp Web is handed an id trimmed and in lower case.
+On whatsapp-web.js, a chat, contact, group, channel, mention or participant id that WhatsApp Web refuses answers `400` before anything reaches WhatsApp: a phone id that is not the number with its country code in digits (a leading 0 or 10, fewer than 5 digits or more than 20, or a `+`, space or hyphen), a privacy id of more than 15 digits or with a leading 0, a malformed group or channel id, or an unknown host. A send to a phone, privacy, group, channel or broadcast id first drops anything after a `:`, a phone or privacy id also its `.0` agent suffix, and a hosted id becomes its account's `@c.us` or `@lid` id, as Baileys does when it sends, so `<n>:abc@c.us` and `<n>@hosted` go to `<n>@c.us`, and only that id is checked. The phone lookup, the number check, the LID lookup and the channel routes answer otherwise, without asking WhatsApp Web. The phone lookup (`GET /api/sessions/{sessionId}/contacts/{contactId}/phone`) answers a phone id with its digits, refused or not (`null` when it has none), and `phone: null` for a privacy id whose account WhatsApp Web refuses and for an id of any other kind, as it does whenever the lookup cannot answer; a privacy id with a device suffix is looked up as its account. The number check (`GET /api/sessions/{sessionId}/contacts/check/{number}`) answers `exists: false`, and the LID lookup (`GET /api/sessions/{sessionId}/contacts/{number}/lid`) `lid: null`, for digits that can be no phone number. A channel route answers `404` for an id that is not a channel id. WhatsApp Web is handed an id trimmed and in lower case.
 
 ### Timestamp Conventions
 
@@ -2699,11 +2699,11 @@ Send messages to multiple recipients as an async batch — returns immediately a
 
 **Request body** — `SendBulkMessageDto`
 
-| Field    | Type                  | Required | Constraints                      | Description                                                                                                                                                                                                                          |
-| -------- | --------------------- | -------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| batchId  | string                | No       | string, max 255                  | Auto-generated `batch_<hex>` if omitted; a duplicate id returns `400`                                                                                                                                                                |
-| messages | BulkMessageItemDto[]  | Yes      | array, max 100, nested-validated | The batch items (see below); exact duplicate entries (same `chatId`, `type`, `content` and `variables`) are collapsed before processing, first occurrence wins, order preserved; distinct messages to the same `chatId` are all sent |
-| options  | BulkMessageOptionsDto | No       | nested-validated                 | Pacing/error options (see below)                                                                                                                                                                                                     |
+| Field    | Type                  | Required | Constraints                      | Description                                                                                                                                                                                                                                               |
+| -------- | --------------------- | -------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| batchId  | string                | No       | string, max 255                  | Auto-generated `batch_<hex>` if omitted; a duplicate id returns `400`                                                                                                                                                                                     |
+| messages | BulkMessageItemDto[]  | Yes      | array, max 100, nested-validated | The batch items (see below); exact duplicate entries (same `chatId` as the send files it, `type`, `content` and `variables`) are collapsed before processing, first occurrence wins, order preserved; distinct messages to the same `chatId` are all sent |
+| options  | BulkMessageOptionsDto | No       | nested-validated                 | Pacing/error options (see below)                                                                                                                                                                                                                          |
 
 Each `BulkMessageItemDto`: `{ chatId: string, type: 'text'|'image'|'video'|'audio'|'document', content: BulkMessageContentDto, variables?: Record<string,string> }`. `content` (all fields optional, nested-validated): `text?: string`, `image?`/`video?`/`audio?`/`document?`: `{ url?, base64?, mimetype?, filename?, ptt? }` (`ptt` applies to `audio` only), `caption?: string`, `mentions?: string[]` (per item; a batch fans out to many chats, and a WID is only taggable in a chat the participant is in). An entry may hold a placeholder such as `{{phone}}@c.us` that the item's `variables` fill in, so one batch can tag a different participant per item; the request accepts it unchecked, and a rendered list that is not made of individual WIDs fails that item.
 
@@ -4267,7 +4267,7 @@ Get a single channel/newsletter by its id.
 > and fills the other four. Neither engine
 > fills `picture`: WhatsApp reports the channel picture as a media path, not a URL.
 
-**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `404` `Channel <channelId> not found` (engine returned null; on whatsapp-web.js this includes a channel the account does not follow) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
+**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `404` `Channel <channelId> not found` (the id is not a channel, as it does not end in `@newsletter` in any letter case, or the engine returned null; on whatsapp-web.js this includes a channel the account does not follow) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
 
 #### GET /api/sessions/:sessionId/channels/:channelId/messages
 
@@ -4303,7 +4303,7 @@ Get recent messages from a channel/newsletter.
 
 Bare array. `timestamp` is an epoch number (seconds). Neither engine populates `mediaUrl` on channel messages today; use `hasMedia` to tell a media post apart. An update with neither text nor media is not listed, which is how WhatsApp Web keeps an update that was deleted.
 
-**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `404` `Channel <channelId> not found` (on whatsapp-web.js, the id is not among the channels the account follows) · `409` conflict or engine not ready (retryable) · `501` not supported on the active engine · `503` on whatsapp-web.js, the page died mid-read or WhatsApp Web did not answer within the protocol timeout (retryable)
+**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `404` `Channel <channelId> not found` (the id is not a channel, as it does not end in `@newsletter` in any letter case; on whatsapp-web.js, also an id not among the channels the account follows) · `409` conflict or engine not ready (retryable) · `501` not supported on the active engine · `503` on whatsapp-web.js, the page died mid-read or WhatsApp Web did not answer within the protocol timeout (retryable)
 
 #### POST /api/sessions/:sessionId/channels
 
@@ -4341,7 +4341,7 @@ Irreversible, and every subscriber loses the channel.
 
 **Response** `200` — `{ "success": true }`
 
-**Errors:** `400` session not started · `401` · `403` the engine refused (not found, or this account does not own it) · `404` the id is not a channel (does not end in `@newsletter`) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the operation was applied, so it may or may not have been applied, check before repeating it, since a repeat of a delete may meet a channel that is gone, which answers `403`
+**Errors:** `400` session not started · `401` · `403` the engine refused (not found, or this account does not own it) · `404` the id is not a channel (does not end in `@newsletter` in any letter case) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the operation was applied, so it may or may not have been applied, check before repeating it, since a repeat of a delete may meet a channel that is gone, which answers `403`
 
 #### POST /api/sessions/:sessionId/channels/:channelId/mute
 
@@ -4360,7 +4360,7 @@ soft unsubscribe.
 
 **Response** `200` — `{ "success": true }`
 
-**Errors:** `400` validation, or session not started · `401` · `403` the engine refused · `404` the id is not a channel (does not end in `@newsletter`); on whatsapp-web.js, also a channel id that is not among the session's subscribed channels or has not synced into the local collection yet · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the change was applied, so it may or may not have been applied, check before repeating it
+**Errors:** `400` validation, or session not started · `401` · `403` the engine refused · `404` the id is not a channel (does not end in `@newsletter` in any letter case); on whatsapp-web.js, also a channel id that is not among the session's subscribed channels or has not synced into the local collection yet · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the change was applied, so it may or may not have been applied, check before repeating it
 
 #### POST /api/sessions/:sessionId/channels/:channelId/admins/demote
 
@@ -4385,7 +4385,7 @@ fails. Rather than ship a route that always errors on that engine, it answers `5
 
 **Response** `200` — `{ "success": true }`
 
-**Errors:** `400` validation, or session not started · `401` · `403` the engine refused (not the owner, or the user is not an admin) · `404` the id is not a channel (does not end in `@newsletter`) · `409` conflict or engine not ready (retryable) · `501` the whatsapp-web.js engine cannot perform this · `503` WhatsApp did not answer within the request budget; on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
+**Errors:** `400` validation, or session not started · `401` · `403` the engine refused (not the owner, or the user is not an admin) · `404` the id is not a channel (does not end in `@newsletter` in any letter case) · `409` conflict or engine not ready (retryable) · `501` the whatsapp-web.js engine cannot perform this · `503` WhatsApp did not answer within the request budget; on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
 
 #### POST /api/sessions/:sessionId/channels/:channelId/owner/transfer
 
@@ -4414,7 +4414,7 @@ repopulate. Rather than ship a route that always fails on that engine, it answer
 
 **Response** `200` — `{ "success": true }`
 
-**Errors:** `400` validation, or session not started · `401` · `403` WhatsApp refused the transfer · `404` the id is not a channel (does not end in `@newsletter`) · `409` conflict or engine not ready (retryable) · `501` the whatsapp-web.js engine cannot perform this · `503` WhatsApp did not answer within the request budget, and the transfer may or may not have applied; on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
+**Errors:** `400` validation, or session not started · `401` · `403` WhatsApp refused the transfer · `404` the id is not a channel (does not end in `@newsletter` in any letter case) · `409` conflict or engine not ready (retryable) · `501` the whatsapp-web.js engine cannot perform this · `503` WhatsApp did not answer within the request budget, and the transfer may or may not have applied; on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause
 
 #### POST /api/sessions/:sessionId/channels/subscribe
 
@@ -4475,7 +4475,7 @@ Unsubscribe from a channel.
 
 Note: the controller returns a literal `{ success: true }` after the void engine call resolves, as the channel delete, mute, admin demote and ownership transfer routes do. There is no `@HttpCode` override, so it returns `200`, not `204`.
 
-**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `403` API-key role below OPERATOR, or WhatsApp refused the unfollow (for example the account does not follow the channel) · `404` the id is not a channel (does not end in `@newsletter`) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the unsubscription was applied, so it may or may not have been applied, check before repeating it, since a repeat may meet a channel that is no longer followed
+**Errors:** `400` `Session is not started` · `401` missing/invalid API key · `403` API-key role below OPERATOR, or WhatsApp refused the unfollow (for example the account does not follow the channel) · `404` the id is not a channel (does not end in `@newsletter` in any letter case) · `409` conflict or engine not ready (retryable) · `503` session not ready or dependency unavailable (retryable); on Baileys, also when WhatsApp rate-limits or times out the request (code 429 or 408): retry after a pause; on whatsapp-web.js, also when WhatsApp Web reports a timeout, a rate limit or a server error (408, 423, 429 or 5xx): that report does not say whether the unsubscription was applied, so it may or may not have been applied, check before repeating it, since a repeat may meet a channel that is no longer followed
 
 ### 6.4.7 Labels & Status
 
@@ -7528,7 +7528,7 @@ A move to another `sessionScope` hands back the chats the plugin had taken over 
 
 #### DELETE /api/integration/plugins/:pluginId/instances/:instanceId
 
-Delete the instance and tear down its session-scope binding. A chat the instance had taken over is handed back to the bot, and so is one its plugin had taken over in a session the delete takes the plugin off, as the start of this section describes. Its conversation mappings stay, so the same instance provisioned again keeps its provider conversations.
+Delete the instance and tear down its session-scope binding. A chat the instance had taken over is handed back to the bot, with a key restricted to sessions only in those sessions, and so is one its plugin had taken over in a session the delete takes the plugin off, as the start of this section describes. In the session named like the instance, a chat filed under its id goes back with it only when the instance was enabled and served that session, by its scope or as an all-sessions instance with no instance scoped to that session: a plugin that keys its rows by session, such as chatwoot-adapter, files them so for the instance that serves the session, so one the instance did not serve is left to that second rule. Its conversation mappings stay, so the same instance provisioned again keeps its provider conversations.
 
 **Auth:** API key (ADMIN)
 

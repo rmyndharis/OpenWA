@@ -29,7 +29,10 @@ describe('PATCH /integration/plugins/:pluginId/instances/:instanceId documents i
       instances,
       loader,
       { logInfo: jest.fn() } as unknown as AuditService,
-      { applyScopeBinding: jest.fn() } as unknown as ScopeBindingService,
+      {
+        applyScopeBinding: jest.fn(),
+        runChange: (_pluginId: string, change: () => Promise<unknown>) => change(),
+      } as unknown as ScopeBindingService,
     );
 
     await expect(

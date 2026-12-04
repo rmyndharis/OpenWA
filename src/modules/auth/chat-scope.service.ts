@@ -70,7 +70,7 @@ export class ChatScopeService {
    * it, or the phone behind a lid. The same expansion the message list applies to its `chatId` and `from`
    * filters, so a caller-supplied filter finds the same rows on every surface: the id as given is kept too,
    * because a row stored under a spelling the expansion does not fold (a group or lid id with another case or
-   * device suffix) must still match the filter that names it.
+   * device suffix, as an earlier version filed a send as written) must still match the filter that names it.
    */
   async candidatesFor(id: string): Promise<string[]> {
     return [...new Set([id, ...(await resolveJidCandidates(id, this.singleDirectory()))])];

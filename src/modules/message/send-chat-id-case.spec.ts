@@ -72,7 +72,7 @@ const baileys: Engine = (sessionId, store, handed) => {
 };
 
 describe.each([
-  ['whatsapp-web.js', wwebjs, (id: string) => id],
+  ['whatsapp-web.js', wwebjs, (id: string) => id.replace('@s.whatsapp.net', '@c.us')],
   ['Baileys', baileys, (id: string) => id.replace('@c.us', '@s.whatsapp.net')],
 ])('a %s send to a chat written another way than WhatsApp writes it', (_engine, build, onTheWire) => {
   let ds: DataSource;
@@ -143,17 +143,34 @@ describe.each([
     ['a lid in upper case', '484848484848@LID', '484848484848@lid'],
     ['a channel in upper case', '120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
     ['a phone id with the .0 agent suffix', '6281234567890.0@c.us', '6281234567890@c.us'],
+    ['a raw phone id with the .0 agent suffix', '6281234567890.0@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
+    ['a phone id with a device suffix', '6281234567890:5@C.US', '6281234567890@c.us'],
+    ['a hosted phone id', '6281234567890:99@HOSTED', '6281234567890@c.us'],
+    ['a hosted phone id without its :99', '6281234567890@HOSTED', '6281234567890@c.us'],
+    ['a hosted privacy id without its :99', '484848484848@HOSTED.LID', '484848484848@lid'],
+    ['a bot id in upper case', '123456789@BOT', '123456789@bot'],
+    // Baileys drops whatever follows a `:`, so the send goes to the account or group and is filed there too.
+    ['a phone id with a device suffix of three digits', '6281234567890:123@c.us', '6281234567890@c.us'],
+    ['a privacy id with a device suffix that is no number', '484848484848:ABC@LID', '484848484848@lid'],
+    ['a group id with a device suffix', '120363401234567890:5@G.US', '120363401234567890@g.us'],
     ['a phone id in upper case', '6281234567890@C.US', '6281234567890@c.us'],
     ['a broadcast list in upper case', '1700000000@BROADCAST', '1700000000@broadcast'],
     ['the status broadcast in upper case', 'STATUS@BROADCAST', 'status@broadcast'],
   ])('sends to %s, paces it and files its row under the id WhatsApp writes', async (_case, written, id) => {
     await sender.sendText(sessionId, { chatId: written, text: 'hello' });
 
-    expect({ handed, paced, rows: await rows(), thread: await thread(id) }).toEqual({
+    expect({
+      handed,
+      paced,
+      rows: await rows(),
+      thread: await thread(id),
+      threadAsWritten: await thread(written),
+    }).toEqual({
       handed: [onTheWire(id)],
       paced: [id],
       rows: [['M1', id]],
       thread: ['M1'],
+      threadAsWritten: ['M1'],
     });
   });
 });

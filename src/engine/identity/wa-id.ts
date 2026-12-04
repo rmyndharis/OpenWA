@@ -124,16 +124,20 @@ export function phoneDigits(value: string): string {
 }
 
 /**
- * The chat a send addresses, as its row and every key derived from it are filed: a group, a lid, a channel, a broadcast
- * list or the status broadcast in the neutral lower case WhatsApp writes, and a phone id in lower case in its own
- * dialect, or neutral when it carries the `.0` agent suffix. An id of no known kind is left as written. Baileys reads a
- * group or a channel by its exact server, so it sent one written `@G.US` as a one-to-one message.
+ * The chat a send addresses, as its row and every key derived from it are filed, and as the engine is handed it: a
+ * group, a lid, a channel, a broadcast list or the status broadcast in the neutral lower case WhatsApp writes, a phone
+ * id in lower case in its own dialect, and a hosted one, with or without its `:99`, as the account it is a device of.
+ * Each loses whatever follows a `:`, and a phone or privacy id its `.0` agent suffix, as Baileys drops them when it
+ * sends, so the row names the chat the send went to; whatsapp-web.js still refuses with a 400 a send whose account,
+ * group or channel WhatsApp Web refuses. Baileys reads a group or a channel by its exact server, so it sent one written
+ * `@G.US` as a one-to-one message. An id of no known kind is only trimmed and lower-cased, so it keeps its suffix.
  */
 export function sendChatId(chatId: string): string {
-  const { kind } = parseWaId(chatId);
-  if (kind === 'unknown') return chatId;
-  if (kind !== 'user') return toNeutralJid(chatId);
-  return chatId.split('@')[0].split(':')[0].endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
+  const id = chatId.trim().toLowerCase();
+  const { kind, userPart: account } = parseWaId(id);
+  if (kind === 'unknown') return id;
+  if (kind !== 'user' || id.endsWith('@hosted')) return toNeutralJid(id);
+  return `${account}@${id.slice(id.lastIndexOf('@') + 1)}`;
 }
 
 /**
