@@ -3723,6 +3723,7 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
         tables: dump.tables,
         repo,
         instances,
+        moduleRef,
         integration: new IntegrationInstanceController(instances, plugins, audit, scopeBinding),
         service: serviceWith(moduleRef),
         secret: async () => (await dropped()).secret,
@@ -3805,6 +3806,37 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
         strip = redirect(instances);
         return release;
       });
+
+      expect((await service.importData({ tables })).imported).toBe(true);
+      await strip;
+      expect(await config()).toEqual({ label: 'archived' });
+    });
+
+    // The strips are held from the start of the import, so one sent before the restore begins, as while the import
+    // stops orphan engines, also waits for it and strips the restored rows.
+    it('holds a redirect strip sent before the restore begins, then strips the restored rows', async () => {
+      const { tables, instances, moduleRef, config } = await setup();
+      let strip: Promise<void> | undefined;
+      const ownership = {
+        heldByOtherNodes: async () => {
+          strip = redirect(instances);
+          // Turns of the event loop in which a strip the import does not hold finishes on the live rows.
+          for (let turn = 0; turn < 50; turn++) await new Promise(resolve => setImmediate(resolve));
+          return [];
+        },
+        suspendLossDetection: () => () => undefined,
+        claimableWhere: () => undefined,
+      };
+      const service = new InfraDataService(
+        cfg as never,
+        ds,
+        undefined,
+        undefined,
+        undefined,
+        ownership as never,
+        undefined,
+        moduleRef as never,
+      );
 
       expect((await service.importData({ tables })).imported).toBe(true);
       await strip;
