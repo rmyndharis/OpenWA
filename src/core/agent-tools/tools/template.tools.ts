@@ -96,16 +96,16 @@ export function templateTools(templates: TemplateService): AnyToolDescriptor[] {
         sessionId,
         name: templateName,
         body: templateBody,
-        header: templateHeader.optional(),
-        footer: templateFooter.optional(),
+        header: templateHeader.nullable().optional(),
+        footer: templateFooter.nullable().optional(),
       }),
       handler: input =>
         templates
           .create(input.sessionId, {
             name: input.name,
             body: input.body,
-            header: input.header,
-            footer: input.footer,
+            header: input.header ?? undefined,
+            footer: input.footer ?? undefined,
           })
           .then(toTemplate),
     }),

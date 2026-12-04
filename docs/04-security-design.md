@@ -108,13 +108,15 @@ stored under the number WhatsApp holds.
 The key-lifecycle routes (`/api/auth/api-keys`) are fenced with `@RequireUnscopedKey()`: session- and
 chat-scoped keys are refused. A capability-restricted ADMIN may manage keys unless it blocks
 `apikeys:manage`, within three limits of its own: the capabilities it blocks, its `allowedIps` and its
-`expiresAt`. A key it creates inherits all of its blocked capabilities, its IP list unless the request
-names one each of whose entries lies within an entry of its own, and its expiry unless the request
-names the same or an earlier one. It may update, revoke or delete only a key that already carries
+`expiresAt`. A key it creates inherits all of its blocked capabilities, its IP list when it has one,
+unless the request names one each of whose entries lies within an entry of its own, and its expiry
+when it expires, unless the request names the same or an earlier one. An admin without an IP list or an
+expiry does not limit that field. It may update, revoke or delete only a key that already carries
 those limits (it blocks everything the admin blocks, each entry of its IP list lies within an entry
 of the admin's, it expires no later), and an update must leave the key within them. Any
 other request is refused with `403`, as is a change to its own blocklist and a wider IP list or later
-expiry for itself; it may revoke or delete itself. It therefore cannot mint, widen or remove
+expiry for itself; it may revoke or delete itself. Each such refusal is audited as `api_key_auth_failed`,
+naming the target key when there is one. It therefore cannot mint, widen or remove
 credentials beyond its own confinement. Narrowing its own IP list or bringing its own expiry forward
 is allowed, and it costs the admin the keys it created before: they keep the wider list or the later
 expiry, so they no longer carry its limits and it can no longer change or remove them. An ADMIN that
@@ -232,7 +234,9 @@ found where it was saved, or replaced. Try these in order. If every key stopped 
    `cat data/.api-key`, with `docker compose exec openwa-api cat /app/data/.api-key` on the compose
    deployment, or with `kubectl exec openwa-0 -- cat /app/data/.api-key` on the Helm chart (release `openwa`). The file has no
    trailing newline, so the shell prompt follows the key on the same line: copy only the key. The key
-   manages keys only while it still meets step 2's conditions. Once it is demoted from `admin`,
+   manages keys only while it is an active, unexpired `admin` key without `allowedSessions` or
+   `allowedChats`, used from an address its `allowedIps` (when set) admits, that leaves `apikeys:manage`
+   available; other `deniedPermissions` hold it to its own limits, as in step 2. Once it is demoted from `admin`,
    given any `allowedSessions` or `allowedChats`, given `allowedIps` that exclude your address, or
    blocked from `apikeys:manage`, the file and the banner line remain but key management is refused;
    go on to step 2 or 3.

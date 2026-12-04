@@ -135,6 +135,17 @@ describe('CatalogService', () => {
       expect(sendProduct).toHaveBeenCalledWith('628123@c.us', 'prod-1', 'Back in stock!');
     });
 
+    // Baileys reads a group by its exact server, and sent one written `@G.US` as a one-to-one message.
+    it('paces and sends a product to a group written in upper case under the id WhatsApp writes', async () => {
+      const sendProduct = jest.fn().mockResolvedValue(sent);
+      const { svc, pacing } = makeService({ sendProduct });
+
+      await svc.sendProduct('s1', '120363401234567890@G.US', 'prod-1');
+
+      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '120363401234567890@g.us', { untilSettled: true });
+      expect(sendProduct).toHaveBeenCalledWith('120363401234567890@g.us', 'prod-1', undefined);
+    });
+
     // A product card is a chat send like any other, so a moderation plugin that polices every chat
     // send must be able to stop it too.
     it('answers the id and the time of the message, and nothing else the engine result names', async () => {

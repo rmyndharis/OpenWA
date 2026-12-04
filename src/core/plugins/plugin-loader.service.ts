@@ -17,7 +17,7 @@ import {
 } from './plugin.interfaces';
 import { PluginStorageService, type RegistryWriteOptions } from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
-import type { PluginConversationMappingPort } from './plugin-host-ports';
+import type { PluginConversationMappingPort, PluginInstancePort } from './plugin-host-ports';
 import { PluginCapabilityContext } from './plugin-capability-context';
 import { PluginSandboxBridge } from './plugin-sandbox-bridge';
 import { PluginPackageScanner } from './plugin-package-scanner';
@@ -264,6 +264,28 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
       return Promise.resolve();
     }
     return port.deleteForPlugin(pluginId);
+  }
+
+  /**
+   * Hand back the plugin's takeovers on the sessions its activation left since `before` (see
+   * PluginInstanceService.releaseLeftTakeovers). A host without the integration store has none to hand back. A
+   * failure is logged, not thrown: the new activation stands, and a repeat of it would leave nothing.
+   */
+  async releaseLeftTakeovers(pluginId: string, before: string[] | undefined): Promise<void> {
+    let port: PluginInstancePort;
+    try {
+      port = this.hostServices.getPluginInstancePort();
+    } catch {
+      return;
+    }
+    try {
+      await port.releaseLeftTakeovers?.(pluginId, before, this.getPlugin(pluginId)?.activeSessions);
+    } catch (error) {
+      this.logger.warn('The takeovers on the sessions a plugin left could not be handed back', {
+        pluginId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**

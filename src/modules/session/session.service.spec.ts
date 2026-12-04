@@ -111,6 +111,7 @@ import { AuditService } from '../audit/audit.service';
 import { SessionController } from './session.controller';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import type { ApiKey } from '../auth/entities/api-key.entity';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 
 /** The (action, context) pair of one audit call, typed so assertions do not fall back to `any`. */
 const auditCall = (mock: jest.Mock, index = 0): [string, { sessionId?: string; metadata?: Record<string, unknown> }] =>
@@ -384,6 +385,8 @@ describe('SessionService', () => {
     registry = module.get<EngineRegistry>(EngineRegistry);
     shutdown = module.get(ShutdownService);
   });
+
+  afterEach(() => stopRecovery(recovery));
 
   // ── shutdown ──────────────────────────────────────────────────────
 
@@ -9568,6 +9571,17 @@ describe('SessionService', () => {
           ['M1', '628111@c.us'],
           ['M2', '9988@lid'],
         ]);
+      });
+
+      it('reads the rows of a group written in upper case, filed in lower case', async () => {
+        await start();
+        (messageRepository.find as jest.Mock).mockResolvedValue([]);
+
+        await service.sendSeen('sess-uuid-1', '120363000000000001@G.US', ['M1']);
+
+        expect(messageRepository.find).toHaveBeenCalledWith(
+          expect.objectContaining({ where: expect.objectContaining({ chatId: GROUP }) as unknown }),
+        );
       });
 
       it('reads no rows when it names no message', async () => {

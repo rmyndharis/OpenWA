@@ -57,6 +57,26 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     } catch (err) {
       this.logger.error('Scope-binding reconciliation failed', String(err));
     }
+    await this.releaseUnservedTakeovers();
+  }
+
+  /**
+   * Hand back the takeovers a session-scoped plugin holds on a session it no longer runs on and no instance of it
+   * binds. A change hands back the sessions it leaves; this hands back what a change left before that, or failed to.
+   */
+  private async releaseUnservedTakeovers(): Promise<void> {
+    for (const plugin of this.loader.getAllPlugins()) {
+      if (plugin.manifest.sessionScoped === false) continue;
+      try {
+        await this.instances.releaseLeftTakeovers(plugin.manifest.id, undefined, plugin.activeSessions);
+      } catch (err) {
+        this.logger.warn('The takeovers on the sessions a plugin no longer runs on could not be handed back', {
+          action: 'takeover_release_failed',
+          pluginId: plugin.manifest.id,
+          error: String(err),
+        });
+      }
+    }
   }
 
   /**
@@ -162,6 +182,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       });
     }
     await this.reconcile(previousWildcardConfigs);
+    // The restored mappings carry the backup's takeovers, the plugin's activation is this host's.
+    await this.releaseUnservedTakeovers();
   }
 
   /**
@@ -221,6 +243,9 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * `previousConfig` is what an enabled wildcard instance contributed to the base config before the change
    * being applied. The base config merges, so a secret that the instance no longer defines (activation) or
    * no longer contributes at all (teardown) would otherwise stay in it; see retractedSecrets.
+   *
+   * A session the change takes the plugin off has its takeovers handed back unless an instance still binds it:
+   * see PluginInstanceService.releaseLeftTakeovers.
    */
   async applyScopeBinding(
     pluginId: string,
@@ -228,6 +253,31 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     config: Record<string, unknown>,
     activate: boolean,
     opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null } = {},
+  ): Promise<void> {
+    const active = this.loader.getPlugin(pluginId)?.activeSessions;
+    // A teardown also ends the instance's binding of its scope, which kept a disabled instance's takeovers.
+    const before = activate ? active : [...new Set([...(active ?? ['*']), scope || '*'])];
+    await this.bindScope(pluginId, scope, config, activate, opts);
+    const plugin = this.loader.getPlugin(pluginId);
+    // A global plugin runs on every session whatever its activation says, and one that is not loaded leaves its
+    // takeovers to its uninstall.
+    if (!plugin || plugin.manifest.sessionScoped === false) return;
+    try {
+      await this.instances.releaseLeftTakeovers(pluginId, before, plugin.activeSessions);
+    } catch (err) {
+      // The binding change stands either way; a repeat of it would leave nothing and so release nothing.
+      void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+        metadata: { pluginId, scope, releaseError: String(err) },
+      });
+    }
+  }
+
+  private async bindScope(
+    pluginId: string,
+    scope: string | null,
+    config: Record<string, unknown>,
+    activate: boolean,
+    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null },
   ): Promise<void> {
     try {
       // A global (sessionScoped: false) plugin has no session activation or per-session config, and the loader
@@ -289,7 +339,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         return;
       }
       this.loader.setPluginSessionConfig(pluginId, scope, activate ? config : {});
-      const current = this.loader.getPlugin(pluginId)?.activeSessions ?? [];
+      // No recorded activation runs the plugin on every session, as the dispatch gate and the API read it.
+      const current = this.loader.getPlugin(pluginId)?.activeSessions ?? ['*'];
       // Provisioning retires '*' (this instance narrows the plugin to one session); the additive boot
       // path keeps the restored set whole, so an operator's PUT /plugins/:id/sessions survives a restart.
       const set = new Set(opts.additive ? current : current.filter(s => s !== '*'));

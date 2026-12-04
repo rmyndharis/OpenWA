@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
-import { isAddressableParticipant, isChannelJid, toParticipantWid } from '../../engine/identity/wa-id';
+import { isAddressableParticipant, isChannelJid, toNeutralJid, toParticipantWid } from '../../engine/identity/wa-id';
 import { ChannelNotFoundError } from '../../common/errors/channel-not-found.error';
 
 /**
@@ -24,7 +24,7 @@ export class ChannelService {
   }
 
   async getChannelById(sessionId: string, channelId: string) {
-    const channel = await this.getEngine(sessionId).getChannelById(channelId);
+    const channel = await this.getEngine(sessionId).getChannelById(this.requireChannelId(channelId));
     if (!channel) {
       throw new NotFoundException(`Channel ${channelId} not found`);
     }
@@ -40,7 +40,7 @@ export class ChannelService {
     const safeLimit = Number.isFinite(limit)
       ? Math.min(Math.max(Math.trunc(limit), 1), ChannelService.MAX_CHANNEL_HISTORY_LIMIT)
       : 50;
-    return this.getEngine(sessionId).getChannelMessages(channelId, safeLimit);
+    return this.getEngine(sessionId).getChannelMessages(this.requireChannelId(channelId), safeLimit);
   }
 
   /** Create a channel. The account owns it, which is what makes deleting it possible later. */
@@ -51,16 +51,16 @@ export class ChannelService {
   }
 
   /**
-   * A channel id, or 404. whatsapp-web.js resolves any other id to an ordinary chat, creating one if
-   * needed, before its channel delete or unsubscribe fails with a 500, and Baileys hands it to WhatsApp,
-   * which refuses it with a 403 or an opaque failure. Every channel id ends in `@newsletter` on both
-   * engines.
+   * A channel id in the lower case WhatsApp writes it in, or 404. whatsapp-web.js resolves any other id to an
+   * ordinary chat, creating one if needed, before its channel delete or unsubscribe fails with a 500, and Baileys
+   * hands it to WhatsApp, which refuses it with a 403 or an opaque failure. Every channel id ends in `@newsletter`
+   * on both engines.
    */
   private requireChannelId(channelId: string): string {
-    if (!channelId.endsWith('@newsletter') || !isChannelJid(channelId)) {
+    if (!isChannelJid(channelId)) {
       throw new ChannelNotFoundError(channelId);
     }
-    return channelId;
+    return toNeutralJid(channelId);
   }
 
   /** Delete a channel this account owns. Irreversible, and its subscribers lose it. */

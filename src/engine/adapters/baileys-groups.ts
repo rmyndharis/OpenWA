@@ -222,7 +222,7 @@ export class BaileysGroups {
     this.host.ensureReady();
     try {
       const metadata = await withQueryDeadline(
-        this.sock().groupMetadata(groupId),
+        this.sock().groupMetadata(this.host.toEngineJid(groupId)),
         this.queryBudgetMs,
         'WhatsApp did not answer the group metadata query in time',
       );

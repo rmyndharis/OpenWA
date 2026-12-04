@@ -107,7 +107,7 @@ export interface WhatsAppWebJsConfig {
  */
 function pageId(id: string): string {
   const handed = id.trim().toLowerCase();
-  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id);
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
   return handed;
 }
 
@@ -118,15 +118,16 @@ function pageId(id: string): string {
 function checkPageIds(ids: unknown): void {
   if (!Array.isArray(ids)) return;
   for (const id of ids as unknown[]) {
-    if (typeof id === 'string' && !whatsappWebBuildsWid(toParticipantWid(id))) throw unbuildableId(id);
+    if (typeof id !== 'string') continue;
+    const handed = toParticipantWid(id);
+    if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
   }
 }
 
-function unbuildableId(id: string): BadRequestException {
-  const handed = id.trim().toLowerCase();
+/** The refusal of `id`, which names the phone id form only when `handed`, the id as the page gets it, is a phone id. */
+function unbuildableId(id: string, handed: string): BadRequestException {
   const at = handed.lastIndexOf('@');
-  // A list entry without a server is completed to a phone id, so it gets the phone id form too.
-  const phone = at < 0 || ['c.us', 's.whatsapp.net'].includes(handed.slice(at + 1));
+  const phone = at >= 0 && ['c.us', 's.whatsapp.net'].includes(handed.slice(at + 1).toLowerCase());
   const hint = phone ? ': a phone id is the number with its country code in digits, as in 628123456789@c.us' : '';
   return markNothingSent(new BadRequestException(`${id} is not an id WhatsApp accepts${hint}`));
 }
@@ -543,12 +544,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.channels.muteChannel(pageId(channelId), mute);
   }
 
-  demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
-    return this.channels.demoteChannelAdmin(channelId, userId);
+  async demoteChannelAdmin(channelId: string, userId: string): Promise<void> {
+    return this.channels.demoteChannelAdmin(pageId(channelId), pageId(userId));
   }
 
-  transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
-    return this.channels.transferChannelOwnership(channelId, newOwnerId);
+  async transferChannelOwnership(channelId: string, newOwnerId: string): Promise<void> {
+    return this.channels.transferChannelOwnership(pageId(channelId), pageId(newOwnerId));
   }
 
   getChatsByLabel(labelId: string): Promise<ChatSummary[]> {

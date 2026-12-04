@@ -894,7 +894,9 @@
     "ips": {
       "label": "İzin verilen IP adresleri (isteğe bağlı)",
       "hint": "Her satıra bir IP adresi veya CIDR aralığı. Tüm adresleri kabul etmek için boş bırakın.",
-      "invalid": "IPv4 adresi veya CIDR aralığı değil: {{value}}"
+      "invalid": "IPv4 adresi veya CIDR aralığı değil: {{value}}",
+      "ownCreateHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu listeyi kullanmak için boş bırakın.",
+      "ownEditHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu anahtarın listesi boş bırakılamaz."
     },
     "chats": {
       "label": "Sohbet erişimi (isteğe bağlı)",
@@ -907,7 +909,10 @@
       "label": "Son kullanma tarihi (isteğe bağlı)",
       "hint": "Bu tarayıcının saat diliminde. Süresi hiç dolmayan bir anahtar için boş bırakın.",
       "clear": "Son kullanma tarihini kaldır",
-      "invalid": "9999 yılını geçmeyen eksiksiz bir tarih ve saat girin ya da süresi hiç dolmayan bir anahtar için alanı temizleyin."
+      "invalid": "9999 yılını geçmeyen eksiksiz bir tarih ve saat girin ya da süresi hiç dolmayan bir anahtar için alanı temizleyin.",
+      "ownCreateHint": "Bu tarayıcının saat diliminde, geçerli API anahtarınızın son kullanma tarihinden sonra olmamalı. Bu tarihi kullanmak için boş bırakın.",
+      "ownEditHint": "Bu tarayıcının saat diliminde, geçerli API anahtarınızın son kullanma tarihinden sonra olmamalı. Bu anahtarın son kullanma tarihi kaldırılamaz.",
+      "ownInvalid": "Geçerli API anahtarınızın son kullanma tarihini geçmeyen eksiksiz bir tarih ve saat girin."
     }
   },
   "logs": {

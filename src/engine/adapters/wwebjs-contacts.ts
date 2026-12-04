@@ -4,7 +4,7 @@ import { Contact } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
-import { canBePhoneNumber, parseWaId, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
 import { readWid, type SerializedWid } from '../types/whatsapp-web-js.types';
 import { type WwebjsEngineHost, navigationsSeen, rethrowIfNavigation, withPage, withPageWrite } from './wwebjs-host';
 import { isProtocolTimeout } from './wwebjs-lifecycle';
@@ -283,9 +283,11 @@ export class WwebjsContacts {
    */
   async lookupNumberId(number: string): Promise<string | null> {
     this.host.ensureReady();
+    // An id of another kind names no phone, and its digits would ask about some stranger's number.
+    if (number.includes('@') && parseWaId(number).kind !== 'user') return null;
     // Digits WhatsApp Web makes no id from name no account, and asking would die in the page as a bare 500. The page
     // builds its id from digits only, so a number is handed on as its digits.
-    const digits = userPart(number).replace(/\D/g, '');
+    const digits = phoneDigits(number);
     if (!canBePhoneNumber(digits)) return null;
     const numberId = await this.askPage('getNumberId', () => this.client().getNumberId(digits));
     // Read both property names: a WA Web build that renamed `_serialized` would otherwise make
@@ -303,7 +305,7 @@ export class WwebjsContacts {
     // it re-resolves to the lid. That read runs a second existence query when the page holds no phone for the
     // lid, so its failure answers the typed number too: the lookup above already settled that the number
     // exists. A session or page that died meanwhile still answers 409 or 503, as every read does.
-    const typed = `${userPart(number).replace(/\D/g, '')}@c.us`;
+    const typed = `${phoneDigits(number)}@c.us`;
     try {
       const phone = await withPage(this.host, 'getNumberId', () => this.resolveContactPhone(wid));
       return phone ? `${phone}@c.us` : typed;
@@ -336,7 +338,7 @@ export class WwebjsContacts {
     // evaluation error, rate limit) for "this contact has no phone" and clobber a valid stored
     // mapping with it. The HTTP route that promises null-on-failure swallows at its boundary
     // (contact.service.resolveContactPhone).
-    const [result] = await this.client().getContactLidAndPhone([contactId]);
+    const [result] = await this.client().getContactLidAndPhone([`${parsed.userPart}@lid`]);
     const pn = result?.pn;
     return pn ? pn.replace(/@c\.us$/i, '').replace(/\D/g, '') || null : null;
   }
@@ -347,7 +349,7 @@ export class WwebjsContacts {
    */
   async getContactLid(number: string): Promise<string | null> {
     this.host.ensureReady();
-    const phone = userPart(number).replace(/\D/g, '');
+    const phone = phoneDigits(number);
     if (!canBePhoneNumber(phone)) return null;
     const [result] = await this.askPage('getContactLid', () => this.client().getContactLidAndPhone([`${phone}@c.us`]));
     const lid = result?.lid;

@@ -1393,11 +1393,15 @@ export class BaileysSessionStore {
    * (contact/chat ids are emitted neutral), so map lookups must fold first. The outbound group-participant
    * ops fold for the same reason: only `@s.whatsapp.net` encodes to the single-byte protocol token, whereas
    * a raw `c.us` server suffix would go on the wire as an unknown string. Groups/lids/others share the
-   * dialect, so pass them through unchanged.
+   * dialect, so they pass in the lower case WhatsApp writes them in.
    */
   toEngineJid(jid: string): string {
     const parsed = parseWaId(jid);
-    return parsed.kind === 'user' ? `${parsed.userPart}@s.whatsapp.net` : jid;
+    if (parsed.kind === 'user') return `${parsed.userPart}@s.whatsapp.net`;
+    // Rebuilt from its parts, which read a `.0` agent suffix as the account itself; a device suffix stays.
+    if (parsed.kind === 'lid') return `${parsed.userPart}${parsed.device ? `:${parsed.device}` : ''}@lid`;
+    // WhatsApp writes every id in lower case, and Baileys compares servers exactly (`server === 'g.us'`).
+    return jid.toLowerCase();
   }
 
   private toNeutralContact(c: BaileysContact): Contact {

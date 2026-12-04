@@ -24,7 +24,7 @@ describe('PluginsController audit trail', () => {
       uninstall: jest.fn().mockResolvedValue(done),
       updateConfig: jest.fn().mockResolvedValue(done),
       updateSessionConfig: jest.fn().mockReturnValue(done),
-      updateSessions: jest.fn().mockReturnValue(plugin),
+      updateSessions: jest.fn().mockResolvedValue(plugin),
     };
     logInfo = jest.fn().mockResolvedValue(null);
     controller = new PluginsController(service as unknown as PluginsService, { logInfo } as unknown as AuditService);
@@ -85,8 +85,8 @@ describe('PluginsController audit trail', () => {
     });
   });
 
-  it('records which sessions a plugin was activated for', () => {
-    controller.updateSessions('relay', { sessions: ['sess-1', 'sess-2'] });
+  it('records which sessions a plugin was activated for', async () => {
+    await controller.updateSessions('relay', { sessions: ['sess-1', 'sess-2'] });
 
     expect(logInfo).toHaveBeenCalledWith(AuditAction.PLUGIN_SESSIONS_UPDATED, {
       sessionId: undefined,

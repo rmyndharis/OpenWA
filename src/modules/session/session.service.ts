@@ -80,7 +80,7 @@ import { ShutdownService } from '../../common/services/shutdown.service';
 import { HookManager } from '../../core/hooks';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { resolveJidCandidates } from '../../engine/identity/jid-candidates';
-import { chatKind, parseWaId } from '../../engine/identity/wa-id';
+import { chatKind, parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
 import { Message, MessageDirection } from '../message/entities/message.entity';
 import { refuseLostDeleteClaim, ServerShuttingDownException, SessionStoppedException } from './session-engine-controls';
 import { phoneKey } from './message-mutation-guard';
@@ -1892,7 +1892,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (!messageIds?.length || chatKind(chatId) !== 'group') return undefined;
     try {
       const rows = await this.messageRepository.find({
-        where: { sessionId, chatId, waMessageId: In(messageIds), direction: MessageDirection.INCOMING },
+        where: {
+          sessionId,
+          chatId: toNeutralJid(chatId),
+          waMessageId: In(messageIds),
+          direction: MessageDirection.INCOMING,
+        },
         select: { waMessageId: true, author: true },
       });
       return new Map(rows.flatMap(row => (row.waMessageId && row.author ? [[row.waMessageId, row.author]] : [])));

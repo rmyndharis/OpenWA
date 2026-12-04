@@ -294,6 +294,22 @@ describe('GroupService', () => {
     },
   );
 
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the `.0` names its agent, as `:5` names a device.
+  it('takes a member written with the .0 agent suffix', async () => {
+    const addParticipants = jest.fn().mockResolvedValue(undefined);
+    const { svc } = makeServiceWithPacing(
+      { addParticipants },
+      {
+        assertReachoutAllowed: jest.fn().mockResolvedValue({ coldCount: 1, dayStartMs: 1 }),
+        refundGroupReachouts: jest.fn(),
+      },
+    );
+
+    await svc.addParticipants('s1', G1, ['6281234567890.0@c.us']);
+
+    expect(addParticipants).toHaveBeenCalledWith(G1, ['6281234567890.0@c.us']);
+  });
+
   it('keeps the reserved cold-reachout budget when the engine call resolves', async () => {
     const addParticipants = jest.fn().mockResolvedValue(undefined);
     const { svc, pacing } = makeServiceWithPacing(

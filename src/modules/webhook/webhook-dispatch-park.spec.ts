@@ -41,6 +41,7 @@ import { RECOVERY_MAX_RECORDS } from '../../common/utils/recovery-queue';
 import type { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
 import type { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-store.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import * as timersPromises from 'node:timers/promises';
 import type { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
@@ -194,6 +195,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
     await reconciler.onModuleDestroy();
     await outbox.onModuleDestroy();
     await ds.destroy();
+    stopRecovery(projector.recoveryQueue());
     jest.restoreAllMocks();
   });
 

@@ -900,7 +900,9 @@
     "ips": {
       "label": "Adresses IP autorisées (facultatif)",
       "hint": "Une adresse IP ou une plage CIDR par ligne. Laissez vide pour accepter toute adresse.",
-      "invalid": "Ni une adresse IPv4 ni une plage CIDR : {{value}}"
+      "invalid": "Ni une adresse IPv4 ni une plage CIDR : {{value}}",
+      "ownCreateHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. Laissez vide pour reprendre cette liste.",
+      "ownEditHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. La liste de cette clé ne peut pas rester vide."
     },
     "chats": {
       "label": "Accès aux discussions (facultatif)",
@@ -913,7 +915,10 @@
       "label": "Expire le (facultatif)",
       "hint": "Dans le fuseau horaire de ce navigateur. Laissez vide pour une clé qui n'expire jamais.",
       "clear": "Retirer l'expiration",
-      "invalid": "Saisissez une date et une heure complètes, au plus tard en l'an 9999, ou videz le champ pour une clé qui n'expire jamais."
+      "invalid": "Saisissez une date et une heure complètes, au plus tard en l'an 9999, ou videz le champ pour une clé qui n'expire jamais.",
+      "ownCreateHint": "Dans le fuseau horaire de ce navigateur, au plus tard à l'expiration de votre clé API actuelle. Laissez vide pour reprendre cette expiration.",
+      "ownEditHint": "Dans le fuseau horaire de ce navigateur, au plus tard à l'expiration de votre clé API actuelle. L'expiration de cette clé ne peut pas être supprimée.",
+      "ownInvalid": "Saisissez une date et une heure complètes, au plus tard à l'expiration de votre clé API actuelle."
     }
   },
   "logs": {

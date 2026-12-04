@@ -900,7 +900,9 @@
     "ips": {
       "label": "Indirizzi IP consentiti (facoltativo)",
       "hint": "Un indirizzo IP o un intervallo CIDR per riga. Lascia vuoto per accettare qualsiasi indirizzo.",
-      "invalid": "Non è un indirizzo IPv4 né un intervallo CIDR: {{value}}"
+      "invalid": "Non è un indirizzo IPv4 né un intervallo CIDR: {{value}}",
+      "ownCreateHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Lascia vuoto per usare quell'elenco.",
+      "ownEditHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. L'elenco di questa chiave non può restare vuoto."
     },
     "chats": {
       "label": "Accesso alle chat (facoltativo)",
@@ -913,7 +915,10 @@
       "label": "Scade il (facoltativo)",
       "hint": "Nel fuso orario di questo browser. Lascia vuoto per una chiave che non scade mai.",
       "clear": "Rimuovi scadenza",
-      "invalid": "Inserisci data e ora complete, non oltre l'anno 9999, oppure svuota il campo per una chiave che non scade mai."
+      "invalid": "Inserisci data e ora complete, non oltre l'anno 9999, oppure svuota il campo per una chiave che non scade mai.",
+      "ownCreateHint": "Nel fuso orario di questo browser, non oltre la scadenza della tua chiave API corrente. Lascia vuoto per usare quella scadenza.",
+      "ownEditHint": "Nel fuso orario di questo browser, non oltre la scadenza della tua chiave API corrente. La scadenza di questa chiave non può essere rimossa.",
+      "ownInvalid": "Inserisci data e ora complete, non oltre la scadenza della tua chiave API corrente."
     }
   },
   "logs": {

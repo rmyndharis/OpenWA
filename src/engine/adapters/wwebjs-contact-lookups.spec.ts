@@ -23,7 +23,7 @@ function setup(client: Record<string, jest.Mock>) {
 describe('WwebjsContacts.resolveContactPhone', () => {
   // getContactLidAndPhone asks WhatsApp whether a phone number exists when the page holds no LID for it. That is
   // the check `GET contacts/check/{number}` reserves for OPERATOR keys, and this route is open to every key.
-  it.each(['628123456789@c.us', '628123456789@s.whatsapp.net', '628123456789:5@c.us'])(
+  it.each(['628123456789@c.us', '628123456789@s.whatsapp.net', '628123456789:5@c.us', '628123456789.0@c.us'])(
     'answers %s from the id and never asks the page',
     async id => {
       const getContactLidAndPhone = jest.fn();
@@ -49,6 +49,17 @@ describe('WwebjsContacts.resolveContactPhone', () => {
     await expect(setup({ getContactLidAndPhone }).resolveContactPhone('159442138038327@lid')).resolves.toBe('628111');
     expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
   });
+
+  // WhatsApp Web builds a wid from an id in lower case only, and threw on the id as written.
+  it.each(['159442138038327@LID', ' 159442138038327@lid ', '159442138038327:5@lid'])(
+    'asks the page about %j as the privacy id it builds a wid from',
+    async id => {
+      const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid', pn: '628111@c.us' }]);
+
+      await expect(setup({ getContactLidAndPhone }).resolveContactPhone(id)).resolves.toBe('628111');
+      expect(getContactLidAndPhone).toHaveBeenCalledWith(['159442138038327@lid']);
+    },
+  );
 
   it('answers null for a privacy id the page holds no phone for', async () => {
     const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid' }]);
@@ -104,16 +115,56 @@ describe('WwebjsContacts lookups of digits that can be no phone number', () => {
     },
   );
 
-  // WhatsApp Web builds a wid from digits only; a plugin's typed number reached the page as written and died there.
-  it.each(['+62 812-3456-7890', '6281234567890@s.whatsapp.net', '6281234567890:5@c.us'])(
-    'asks the page about the digits of %s',
-    async typed => {
-      const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
+  // A plugin's number check takes any string, and the digits of a group, channel or privacy id make some stranger's
+  // number, which the page was asked about.
+  it.each([
+    '120363401234567890@g.us',
+    '120363401234567890@newsletter',
+    '159442138038327@lid',
+    '159442138038327@LID',
+    '159442138038327:99@hosted.lid',
+    '6281234567890@nohost',
+  ])('answers %s, an id that names no phone, as not registered without asking the page', async id => {
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
+    const contacts = setup({ getNumberId });
 
-      await expect(setup({ getNumberId }).checkNumberExists(typed)).resolves.toBe(true);
-      expect(getNumberId).toHaveBeenCalledWith('6281234567890');
-    },
-  );
+    await expect(contacts.checkNumberExists(id)).resolves.toBe(false);
+    await expect(contacts.getNumberId(id)).resolves.toBeNull();
+    expect(getNumberId).not.toHaveBeenCalled();
+  });
+
+  // WhatsApp Web builds a wid from digits only; a plugin's typed number reached the page as written and died there.
+  it.each([
+    '+62 812-3456-7890',
+    '6281234567890@s.whatsapp.net',
+    '6281234567890:5@c.us',
+    '6281234567890@C.US',
+    '6281234567890.0@c.us',
+  ])('asks the page about the digits of %s', async typed => {
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234567890@c.us' });
+
+    await expect(setup({ getNumberId }).checkNumberExists(typed)).resolves.toBe(true);
+    expect(getNumberId).toHaveBeenCalledWith('6281234567890');
+  });
+
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the digits of the whole user part are another number.
+  it('asks the LID lookup about the number of a phone id with the .0 agent suffix', async () => {
+    const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid' }]);
+
+    await expect(setup({ getContactLidAndPhone }).getContactLid('6281234567890.0@c.us')).resolves.toBe(
+      '159442138038327@lid',
+    );
+    expect(getContactLidAndPhone).toHaveBeenCalledWith(['6281234567890@c.us']);
+  });
+
+  it('answers the number of a phone id with the .0 agent suffix when the lid it reaches holds no phone', async () => {
+    const getNumberId = jest.fn().mockResolvedValue({ _serialized: '159442138038327@lid' });
+    const getContactLidAndPhone = jest.fn().mockResolvedValue([{ lid: '159442138038327@lid' }]);
+
+    await expect(setup({ getNumberId, getContactLidAndPhone }).getNumberId('6281234567890.0@c.us')).resolves.toBe(
+      '6281234567890@c.us',
+    );
+  });
 
   it('still answers a session that is not ready with its own error', async () => {
     const notReady = new Error('not ready');

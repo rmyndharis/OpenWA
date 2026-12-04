@@ -10,25 +10,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes (behavior changes)
 
 - Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.
+- Plugins: a `message:sending` hook gets a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where it got the id as the request wrote it.
+- Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries that differ only in how they spell one chat collapse as exact duplicates.
+- Plugins: each start and each data import hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, as an earlier version left them or a backup restores them, so those chats go back to the bot.
+- Plugins: a chat a plugin had taken over stays with the bot when the plugin comes back to its session, as when an instance moves away and back or `PUT /api/plugins/:id/sessions` drops the session and adds it again.
+- Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions.
 
 ### Fixed
 
-- whatsapp-web.js: the `400` for a refused group, privacy or channel id no longer explains the format of a phone id, which only a phone id needs.
-- Deleting an integration instance hands back the chats its plugin had taken over in a session the plugin no longer runs on; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
-- Dashboard: a marker pair with nothing between it, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared.
+- whatsapp-web.js: the `400` for a refused group, privacy or channel id, or a chat id written without its server, no longer explains the format of a phone id, which only a phone id needs.
+- Channels: both channel reads answer `404` again for an id that is not a channel id, without asking the engine (whatsapp-web.js answered `400` for a bare id), and every channel route takes `@newsletter` in any case.
+- whatsapp-web.js: a privacy id written in upper case resolves to its phone instead of `null`, and channel admin demote and ownership transfer answer `400` for an id WhatsApp Web refuses.
+- Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id on both engines instead of asking WhatsApp about its digits as a phone number.
+- Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and whatsapp-web.js sends, which went to `<n>0`.
+- A phone or privacy id with the `.0` agent suffix names the account without it in chat filters, `allowedChats`, stored LID mappings and Baileys chat and message actions, and contact, group member, channel admin and mention routes take it where they answered `400`.
+- Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
+- Baileys: a message, reaction, edit, delete, pin, unpin, typing state or presence subscription addressed to a group, channel, broadcast list or status id in upper case no longer goes out as a one-to-one message.
+- Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case.
+- Dashboard: for an admin key with blocked capabilities and its own IP list or expiry, the API key form says a key must stay within them, that a new key left without either takes them and that an edit cannot clear them, instead of promising any address or no expiry.
+- API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
+- MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
+- Taking a plugin off a session, by moving, narrowing or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless another of its instances binds that session; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
+- Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
+- Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
+- Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
 
 ## [0.35.0] - 2026-12-03
 
 ### Upgrade notes (behavior changes)
 
 - An ADMIN key with blocked capabilities (`deniedPermissions`) is refused with `403` when it revokes or deletes a key that does not carry all of its limits, clears or widens its own `allowedIps`, clears or extends its own `expiresAt`, or creates or updates a key that reaches outside either. A key it creates takes its IP list and expiry when the request names none. Keys that block no capability are unaffected.
-- An id or number starting with 0 or 10, or with more than 20 digits, is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes, status `recipients`, where fewer than 5 digits is refused too); Baileys passed them on, so a request naming one alongside valid ids now fails as a whole.
+- A phone id or number starting with 0 or 10, or with more than 20 digits, is refused with `400` wherever a request names a person (group participants and membership requests, a channel admin to demote or a new owner, `mentions`, contact block and addressbook writes, status `recipients`, where fewer than 5 digits is refused too); Baileys passed them on, so a request naming one alongside valid ids now fails as a whole.
 
 ### Added
 
 - whatsapp-web.js: a warning when an inbound message reaches the gateway more than 60 s after it was sent (`action: inbound_message_late` with `lagSeconds`, then `inbound_messages_late` with `count` and `maxLagSeconds`, at most two lines a minute), so a session that receives its messages late while it still reads connected leaves a trace ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
-- whatsapp-web.js: every change of WhatsApp Web's own connection state is logged (`action: wa_state_changed` with `state`), which tells a dropped connection from messages that arrive late while it stays up ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
-- MCP: five tools manage message templates with the fields, length caps and OPERATOR role of the REST routes, though a cap counts Unicode code points as the published schema does, so an emoji's variation selector counts where REST skips it: `TemplateFindAll` and `TemplateFindOne` on the default read-only mount (25 to 27 tools), and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` on a write mount (53 to 58) ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). Thanks @saraivaruas.
+- whatsapp-web.js: once a session is ready, every change of WhatsApp Web's own connection state is logged (`action: wa_state_changed` with `state`), which tells a dropped connection from messages that arrive late while it stays up ([#2174](https://github.com/rmyndharis/OpenWA/issues/2174)).
+- MCP: five tools manage message templates with the fields, length caps and OPERATOR role of the REST routes, though a cap counts Unicode code points as the published schema does, so an emoji's variation selector counts where REST skips it, and `TemplateCreate` refuses a null `header` or `footer` that REST takes as none: `TemplateFindAll` and `TemplateFindOne` on the default read-only mount (25 to 27 tools), and `TemplateCreate`, `TemplateUpdate` and `TemplateDelete` on a write mount (53 to 58) ([#2200](https://github.com/rmyndharis/OpenWA/issues/2200)). Thanks @saraivaruas.
 
 ### Changed
 
@@ -41,9 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard: the Number Checker shows the number WhatsApp answered when it differs from the digits typed (a number entered without its country code can come back under the full one), instead of the typed digits behind a `+` ([#2208](https://github.com/rmyndharis/OpenWA/issues/2208)). Thanks @pmhksteve for the report.
 - Contacts: digits that can be no phone number with its country code (a leading 0 or 10, fewer than 5 digits or more than 20) answer `lid: null` on `GET /api/sessions/{sessionId}/contacts/{number}/lid` without a query, and on whatsapp-web.js `exists: false` on `GET /api/sessions/{sessionId}/contacts/check/{number}`. whatsapp-web.js answered `500` for them, and the LID lookup on Baileys `503` after 30 seconds for a number with a leading 0.
-- whatsapp-web.js: an id WhatsApp Web refuses (a phone id starting with 0 or 10, of fewer than 5 or more than 20 digits or holding a `+`, space or hyphen, a privacy id over 15 digits or starting with 0, a malformed group or channel id) answers `400` on every route before anything reaches WhatsApp, instead of a `500` naming only a minified error, which on a send counted toward the send breaker and held the `Idempotency-Key`.
-- whatsapp-web.js: an id in upper case or with surrounding spaces is handed to WhatsApp Web trimmed and in lower case, as the gateway reads it elsewhere.
-- whatsapp-web.js: a plugin's number check asks about the digits of the number, as the REST route does, instead of failing inside WhatsApp Web on a `+`, space or hyphen.
+- whatsapp-web.js: an id WhatsApp Web refuses (a phone id starting with 0 or 10, of fewer than 5 or more than 20 digits or holding a `+`, space or hyphen, a privacy id over 15 digits or starting with 0, a malformed group or channel id) answers `400` before anything reaches WhatsApp, where most routes answered a `500` naming only a minified error, which on a send counted toward the send breaker and held the `Idempotency-Key`, and a few `404`, `503` or `200`; a plugin's read of such an id rejects where it answered null.
+- whatsapp-web.js: an id in upper case or with surrounding spaces is handed to WhatsApp Web trimmed and in lower case, as the gateway reads it elsewhere. Neither this nor the `400` above covers the channel admin demote and ownership transfer, or the phone lookup (`GET /api/sessions/{sessionId}/contacts/{contactId}/phone`), which answers a phone id with its digits without asking WhatsApp Web, refused or not, and `phone: null` for a privacy id in upper case or one WhatsApp Web refuses and for an id of any other kind.
+- whatsapp-web.js: a plugin's number check asks about the digits of a number, as the REST route does, instead of failing inside WhatsApp Web on a `+`, space or hyphen; it also asks about the digits of a privacy, group or channel id, which the REST route refuses.
 - Baileys: a send to a number written with a leading 0 no longer waits on a LID lookup WhatsApp leaves unanswered, 60 seconds with typing simulation on (the default), otherwise 30 seconds and then `503`; the recipient check answers at once, `400` when WhatsApp holds no account for the digits. Typing and presence requests skip the lookup too.
 
 ### Security

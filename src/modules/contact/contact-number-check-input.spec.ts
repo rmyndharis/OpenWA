@@ -147,5 +147,35 @@ describe('ContactService number check input', () => {
       expect(onWhatsApp).toHaveBeenCalledTimes(1);
       expect(onWhatsApp).toHaveBeenCalledWith('6281234561000');
     });
+
+    // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`: the digits of the whole user part are another number.
+    it('is the number without the .0 agent suffix on both engines', async () => {
+      const getNumberId = jest.fn().mockResolvedValue({ _serialized: '6281234561000@c.us' });
+      const contacts = new WwebjsContacts({
+        ensureReady: jest.fn(),
+        getClient: () => ({ getNumberId }) as unknown as Client,
+        isPageTransportError: () => false,
+        reportIfPageTransportError: jest.fn(),
+        logger: createLogger('contact-number-check-input.spec'),
+      } as unknown as WwebjsEngineHost);
+      const onWhatsApp = jest.fn().mockResolvedValue([{ jid: '6281234561000@s.whatsapp.net', exists: true }]);
+      const messaging = new BaileysMessaging({
+        ensureReady: () => undefined,
+        getSocket: () => ({ onWhatsApp }) as unknown as WASocket,
+        toNeutralJid: (jid: string) => jid.replace('@s.whatsapp.net', '@c.us'),
+      } as unknown as BaileysMessagingHost);
+
+      await makeService({ getNumberId: number => contacts.getNumberId(number) }).getNumberId(
+        's1',
+        '6281234561000.0@c.us',
+      );
+      await makeService({ getNumberId: number => messaging.getNumberId(number) }).getNumberId(
+        's1',
+        '6281234561000.0@c.us',
+      );
+
+      expect(getNumberId.mock.calls).toEqual([['6281234561000']]);
+      expect(onWhatsApp.mock.calls).toEqual([['6281234561000']]);
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { ChatLabelsUnsupportedError } from '../../common/errors/chat-labels-unsupported.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { isChannelJid, parseWaId, toNeutralJid } from '../identity/wa-id';
+import { isChannelJid, parseWaId, toNeutralJid, userPart } from '../identity/wa-id';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import { BaileysChannels } from './baileys-channels';
@@ -261,7 +261,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       noteUnreadStoredMessage: key => delegates.events?.noteUnreadStoredMessage(key),
       getStoredMessages: messageIds => this.config.messageStore?.getMessages(this.config.dbSessionId, messageIds),
       recordLidMapping: (lid, pn, isReported = true) =>
-        this.sessionStore.addLidMappings([{ lid: `${lid.split('@')[0].split(':')[0]}@lid`, pn }], isReported),
+        this.sessionStore.addLidMappings([{ lid: `${userPart(lid)}@lid`, pn }], isReported),
       mapMessage: (msg, contentType, opts) => this.events.mapMessage(msg, contentType, opts),
       listContacts: () => this.sessionStore.listContacts(),
       contactCount: () => this.sessionStore.listContacts().length,

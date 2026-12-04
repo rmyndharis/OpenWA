@@ -123,6 +123,8 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
       'demoteParticipants participant': (a, id) => a.demoteParticipants(GROUP, [id]),
       'approveGroupMembershipRequests participant': (a, id) => a.approveGroupMembershipRequests(GROUP, [id]),
       'rejectGroupMembershipRequests participant': (a, id) => a.rejectGroupMembershipRequests(GROUP, [id]),
+      'demoteChannelAdmin user': (a, id) => a.demoteChannelAdmin(CHANNEL, id),
+      'transferChannelOwnership new owner': (a, id) => a.transferChannelOwnership(CHANNEL, id),
     }),
     ...rows(GROUPS, {
       getGroupInfo: (a, id) => a.getGroupInfo(id),
@@ -150,6 +152,8 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
       getChannelMessages: (a, id) => a.getChannelMessages(id),
       deleteChannel: (a, id) => a.deleteChannel(id),
       muteChannel: (a, id) => a.muteChannel(id, true),
+      demoteChannelAdmin: (a, id) => a.demoteChannelAdmin(id, PHONE),
+      transferChannelOwnership: (a, id) => a.transferChannelOwnership(id, PHONE),
     }),
   ];
 
@@ -178,13 +182,16 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
 
   const PHONE_FORM = ': a phone id is the number with its country code in digits, as in 628123456789@c.us';
 
-  // The phone id form helps only where a phone id was meant: a group, privacy or channel id is refused without it.
+  // The phone id form helps only where a phone id was meant: a group, privacy or channel id is refused without it, and
+  // so is an id with no server on a route that takes any chat id, where it may name a group or a channel.
   it.each([
     ['abc@g.us', ''],
     ['01234@lid', ''],
     ['abc@newsletter', ''],
     ['628123@nohost', ''],
+    ['120363401234567890', ''],
     ['+6281234567890@c.us', PHONE_FORM],
+    ['+6281234567890@C.US', PHONE_FORM],
     ['1012345678@s.whatsapp.net', PHONE_FORM],
   ])('refuses %j naming the phone id form only for a phone id', async (id, hint) => {
     const error = await outcome(ready().sendSeen(id));
@@ -192,10 +199,10 @@ describe('whatsapp-web.js ids WhatsApp Web builds no wid from', () => {
     expect((error as BadRequestException).message).toBe(`${id} is not an id WhatsApp accepts${hint}`);
   });
 
-  it('names the phone id form for a participant written as bare digits', async () => {
-    const error = await outcome(ready().addParticipants(GROUP, ['0812345']));
+  it.each(['0812345', '+6281234567890@C.US'])('names the phone id form for the participant %j', async id => {
+    const error = await outcome(ready().addParticipants(GROUP, [id]));
 
-    expect((error as BadRequestException).message).toBe(`0812345 is not an id WhatsApp accepts${PHONE_FORM}`);
+    expect((error as BadRequestException).message).toBe(`${id} is not an id WhatsApp accepts${PHONE_FORM}`);
   });
 
   it('hands the page an id in the lower case it builds a wid from', async () => {

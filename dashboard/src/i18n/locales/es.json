@@ -850,7 +850,9 @@
     "ips": {
       "label": "Direcciones IP permitidas (opcional)",
       "hint": "Una dirección IP o un rango CIDR por línea. Déjalo vacío para aceptar cualquier dirección.",
-      "invalid": "No es una dirección IPv4 ni un rango CIDR: {{value}}"
+      "invalid": "No es una dirección IPv4 ni un rango CIDR: {{value}}",
+      "ownCreateHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. Déjalo vacío para usar esa lista.",
+      "ownEditHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. La lista de esta clave no puede quedar vacía."
     },
     "chats": {
       "label": "Acceso a chats (opcional)",
@@ -863,7 +865,10 @@
       "label": "Caduca el (opcional)",
       "hint": "En la zona horaria de este navegador. Déjalo vacío para una clave que nunca caduca.",
       "clear": "Quitar caducidad",
-      "invalid": "Introduce una fecha y hora completas, no posteriores al año 9999, o vacía el campo para una clave que nunca caduca."
+      "invalid": "Introduce una fecha y hora completas, no posteriores al año 9999, o vacía el campo para una clave que nunca caduca.",
+      "ownCreateHint": "En la zona horaria de este navegador, no posterior a la caducidad de tu clave API actual. Déjalo vacío para usar esa caducidad.",
+      "ownEditHint": "En la zona horaria de este navegador, no posterior a la caducidad de tu clave API actual. La caducidad de esta clave no se puede eliminar.",
+      "ownInvalid": "Introduce una fecha y hora completas, no posteriores a la caducidad de tu clave API actual."
     }
   },
   "logs": {

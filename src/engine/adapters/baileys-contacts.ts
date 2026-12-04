@@ -15,7 +15,7 @@ import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
-import { canBePhoneNumber, chatKind, parseWaId, toNeutralJid, userPart } from '../identity/wa-id';
+import { canBePhoneNumber, chatKind, parseWaId, phoneDigits, toNeutralJid, userPart } from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
 import { refusedStatusCode } from './baileys-groups';
 
@@ -113,7 +113,7 @@ export class BaileysContacts {
       // stall into a throw — which this catch would swallow into the same null. The deadline has
       // to be ours, and the catch has to let it past.
       const url = await withQueryDeadline(
-        this.sock().profilePictureUrl(contactId, 'image'),
+        this.sock().profilePictureUrl(this.host.toEngineJid(contactId), 'image'),
         this.queryBudgetMs,
         'WhatsApp did not answer the profile picture lookup in time',
       );
@@ -400,7 +400,7 @@ export class BaileysContacts {
     const persisted = await this.host.findPersistedLidPhone(contactId);
     if (persisted) return persisted;
     const pn = await this.sock()
-      .signalRepository?.lidMapping?.getPNForLID(contactId)
+      .signalRepository?.lidMapping?.getPNForLID(this.host.toEngineJid(contactId))
       .catch(() => null);
     if (pn) {
       this.host.recordLidMapping(contactId, pn, false);
@@ -417,7 +417,7 @@ export class BaileysContacts {
    */
   async getContactLid(number: string): Promise<string | null> {
     this.host.ensureReady();
-    const phone = userPart(number).replace(/\D/g, '');
+    const phone = phoneDigits(number);
     // WhatsApp leaves the query for a number written with a leading 0 unanswered, which held the caller until the
     // deadline and then read as a lookup to retry.
     if (!canBePhoneNumber(phone)) return null;
@@ -843,13 +843,14 @@ function toRange(write: WriteTarget): ChatWriteRange {
 
 /**
  * Whether a chat id is spelled the way the engine keys chats: `<id>@g.us`, `<lid>@lid` or a phone in
- * either user dialect, lowercase, with no device suffix or surrounding space. chatJid folds a phone's
- * two dialects and nothing else, so `120363@G.US` or a bare `628111` would index a patch by a jid that
- * names no chat.
+ * either user dialect, in any case, with no device suffix or surrounding space. chatJid folds the case,
+ * a phone's two dialects and the `.0` agent suffix of a phone or privacy id, so a bare `628111` would
+ * index a patch by a jid that names no chat.
  */
 function isEngineChatId(chatId: string): boolean {
   const { kind, userPart: id } = parseWaId(chatId);
   const domains =
     kind === 'group' ? ['g.us'] : kind === 'lid' ? ['lid'] : kind === 'user' ? ['c.us', 's.whatsapp.net'] : [];
-  return domains.some(domain => chatId === `${id}@${domain}`);
+  const users = kind === 'group' ? [id] : [id, `${id}.0`];
+  return domains.some(domain => users.some(user => chatId.toLowerCase() === `${user}@${domain}`));
 }

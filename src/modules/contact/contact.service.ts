@@ -5,7 +5,7 @@ import { Contact, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engin
 import { paginate, ListOptions } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { canBePhoneNumber, isIndividualWid, parseWaId, toNeutralJid, userPart } from '../../engine/identity/wa-id';
+import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, toNeutralJid } from '../../engine/identity/wa-id';
 
 /**
  * Owns engine access for contact operations so the "session not started" guard and
@@ -62,7 +62,7 @@ export class ContactService {
    */
   getNumberId(sessionId: string, number: string) {
     this.assertPhoneNumber(number);
-    const digits = userPart(number).replace(/\D/g, '');
+    const digits = phoneDigits(number);
     if (!digits) {
       throw new BadRequestException(`${number} holds no digits; pass a phone number such as 628123456789`);
     }

@@ -52,7 +52,10 @@ const DOMAIN_KINDS = new Map<string, WaIdKind>([
 
 export interface ParsedWaId {
   kind: WaIdKind;
-  /** The local part with the device suffix and domain stripped (phone digits, lid number, or group id). */
+  /**
+   * The local part with the device suffix and domain stripped (phone digits, lid number, or group id), and of a phone
+   * or privacy id the `.0` agent suffix too: WhatsApp Web reads `<n>.0@c.us` as the account `<n>`.
+   */
   userPart: string;
   /** The multi-device suffix (`:N`), when present. */
   device?: string;
@@ -60,9 +63,15 @@ export interface ParsedWaId {
   raw: string;
 }
 
-/** The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`). */
+/**
+ * The local part of a JID: domain and `:device` suffix stripped (`628:12@s.whatsapp.net` -> `628`), and of a phone or
+ * privacy id the `.0` agent suffix too, as {@link parseWaId} reads it.
+ */
 export function userPart(jid: string): string {
-  return jid.split('@')[0].split(':')[0];
+  const local = jid.split('@')[0].split(':')[0];
+  const at = jid.lastIndexOf('@');
+  const kind = at === -1 ? undefined : DOMAIN_KINDS.get(jid.slice(at + 1).toLowerCase());
+  return kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
 }
 
 /** Classify any WhatsApp JID into its neutral kind + parts, without resolving anything. */
@@ -82,7 +91,9 @@ export function parseWaId(jid: string): ParsedWaId {
     return { kind: 'unknown', userPart: '', raw };
   }
   const kind: WaIdKind = DOMAIN_KINDS.get(domain) ?? 'unknown';
-  return { kind, userPart: local, device, raw };
+  // The `.0` names the account's agent, as `:<n>` names one of its devices; a group id has none.
+  const user = kind === 'user' || kind === 'lid' ? local.replace(/^(.+)\.0$/, '$1') : local;
+  return { kind, userPart: user, device, raw };
 }
 
 /**
@@ -102,6 +113,27 @@ const NUMERIC_ID = /^\d{5,}$/;
  */
 export function canBePhoneNumber(digits: string): boolean {
   return /^(?!10)[1-9]\d{4,19}$/.test(digits);
+}
+
+/**
+ * The digits of the number `value` names. Of an id, those of its user part without the `.0` agent suffix WhatsApp Web
+ * reads as the account itself (`<n>.0@c.us` is `<n>`, not `<n>0`); of a number written without a server, every digit.
+ */
+export function phoneDigits(value: string): string {
+  return (value.includes('@') ? userPart(value).replace(/\.0$/, '') : value).replace(/\D/g, '');
+}
+
+/**
+ * The chat a send addresses, as its row and every key derived from it are filed: a group, a lid, a channel, a broadcast
+ * list or the status broadcast in the neutral lower case WhatsApp writes, and a phone id in lower case in its own
+ * dialect, or neutral when it carries the `.0` agent suffix. An id of no known kind is left as written. Baileys reads a
+ * group or a channel by its exact server, so it sent one written `@G.US` as a one-to-one message.
+ */
+export function sendChatId(chatId: string): string {
+  const { kind } = parseWaId(chatId);
+  if (kind === 'unknown') return chatId;
+  if (kind !== 'user') return toNeutralJid(chatId);
+  return chatId.split('@')[0].split(':')[0].endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
 }
 
 /**

@@ -2746,3 +2746,23 @@ describe('BaileysSessionStore', () => {
     });
   });
 });
+
+// WhatsApp writes every id in lower case and Baileys compares servers exactly, so `@G.US` was no group to it.
+describe('BaileysSessionStore.toEngineJid', () => {
+  it.each([
+    ['6281234567890@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890:5@C.US', '6281234567890@s.whatsapp.net'],
+    // WhatsApp Web reads `<n>.0` as the account `<n>`; Baileys would put the suffix in the user part.
+    ['6281234567890.0@c.us', '6281234567890@s.whatsapp.net'],
+    ['6281234567890.0:5@S.WHATSAPP.NET', '6281234567890@s.whatsapp.net'],
+    ['120363401234567890@G.US', '120363401234567890@g.us'],
+    ['628123456789-1600000000@g.us', '628123456789-1600000000@g.us'],
+    ['484848484848@LID', '484848484848@lid'],
+    ['484848484848:5@LID', '484848484848:5@lid'],
+    ['484848484848.0:5@LID', '484848484848:5@lid'],
+    ['120363401234567890@NEWSLETTER', '120363401234567890@newsletter'],
+    ['status@BROADCAST', 'status@broadcast'],
+  ])('hands Baileys %j as %j', (jid, engine) => {
+    expect(new BaileysSessionStore().toEngineJid(jid)).toBe(engine);
+  });
+});

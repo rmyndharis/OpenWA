@@ -894,7 +894,9 @@
     "ips": {
       "label": "Allowed IP addresses (optional)",
       "hint": "One IP address or CIDR range per line. Leave empty to accept any address.",
-      "invalid": "Not an IPv4 address or CIDR range: {{value}}"
+      "invalid": "Not an IPv4 address or CIDR range: {{value}}",
+      "ownCreateHint": "One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.",
+      "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty."
     },
     "chats": {
       "label": "Chat access (optional)",
@@ -907,7 +909,10 @@
       "label": "Expires at (optional)",
       "hint": "In this browser's time zone. Leave empty for a key that never expires.",
       "clear": "Remove expiry",
-      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires."
+      "invalid": "Enter a complete date and time no later than the year 9999, or clear the field for a key that never expires.",
+      "ownCreateHint": "In this browser's time zone, no later than the expiry of your current API key. Leave empty to use that expiry.",
+      "ownEditHint": "In this browser's time zone, no later than the expiry of your current API key. This key's expiry cannot be removed.",
+      "ownInvalid": "Enter a complete date and time no later than the expiry of your current API key."
     }
   },
   "logs": {

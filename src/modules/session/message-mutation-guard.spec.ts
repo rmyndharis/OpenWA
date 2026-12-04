@@ -46,6 +46,14 @@ describe('mutationTargetsForeignRow', () => {
     }
   });
 
+  // WhatsApp Web reads `<n>.0@c.us` as the account `<n>`, and 0.35.0 could file a send under that spelling.
+  it('takes a phone id with the .0 agent suffix as the number it names', () => {
+    const row = { chatId: '6281234567890.0@c.us', direction: OUT };
+
+    expect(mutationTargetsForeignRow(row, { kind: 'reaction', chatId: '6281234567890@c.us' })).toBeNull();
+    expect(mutationTargetsForeignRow(row, { kind: 'reaction', chatId: '62812345678900@c.us' })).toBe('chat');
+  });
+
   // The account's own message to a broadcast list (or status post) is filed under the list, while each
   // recipient reacts from their own one-to-one chat, as the engine adapters already allow.
   it('lets a recipient react to a message the account sent to a broadcast list', () => {
@@ -360,5 +368,12 @@ describe('storedSpellings', () => {
     expect(await storedSpellings('111@lid', directory)).toEqual(['111@lid', '111@hosted.lid']);
     expect(await storedSpellings('120363000000000001@g.us', directory)).toEqual(['120363000000000001@g.us']);
     expect(await storedSpellings('status@broadcast', directory)).toEqual(['status@broadcast']);
+  });
+
+  it('gives a phone id with the .0 agent suffix as the number it names, never the number its digits run into', async () => {
+    const ids = await storedSpellings('6281234567890.0@c.us');
+
+    expect(ids).toEqual(expect.arrayContaining(['6281234567890@c.us', '6281234567890@s.whatsapp.net']));
+    expect(ids).not.toContain('62812345678900@c.us');
   });
 });

@@ -26,8 +26,10 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     const setPluginSessionConfig = jest.fn();
     const setPluginSessions = jest.fn();
     const updatePluginConfig = jest.fn();
+    const plugin = loaded ? { manifest: { id: 'chatwoot' }, activeSessions } : undefined;
     const loader = {
-      getPlugin: jest.fn().mockReturnValue(loaded ? { manifest: { id: 'chatwoot' }, activeSessions } : undefined),
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      getAllPlugins: jest.fn().mockReturnValue(plugin ? [plugin] : []),
       setPluginSessionConfig,
       setPluginSessions,
       updatePluginConfig,
@@ -50,6 +52,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('restores an enabled concrete-scope instance (sessionConfig + activeSessions) on boot', async () => {
     const { loader, audit, sessions, setPluginSessionConfig, setPluginSessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -73,6 +76,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('keeps an operator-set "*" when reconciling a concrete-scope instance on boot', async () => {
     const { loader, audit, sessions, setPluginSessions } = build(true, ['*']);
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -92,6 +96,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('does not drop an unrelated already-active concrete session when reconciling on boot', async () => {
     const { loader, audit, sessions, setPluginSessions } = build(true, ['sess-other']);
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -109,7 +114,10 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   // narrowed this plugin to one session), so that path must keep retiring '*' exactly as before.
   it('still retires "*" on a provisioning-time concrete activation (non-boot path unchanged)', async () => {
     const { loader, audit, sessions, setPluginSessions } = build(true, ['*']);
-    const instances = { list: jest.fn().mockResolvedValue([]) } as unknown as PluginInstanceService;
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      list: jest.fn().mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
 
     await new ScopeBindingService(instances, loader, audit, sessions).applyScopeBinding('chatwoot', 'sess-1', {}, true);
 
@@ -130,6 +138,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     it('keeps their sessions bound when another concrete instance is provisioned', async () => {
       const { loader, audit, sessions, setPluginSessions } = build(true, ['*']);
       const instances = {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         list: jest.fn().mockResolvedValue([instance('a', 'sess-1'), instance('b', 'sess-2'), instance('c', 'sess-3')]),
       } as unknown as PluginInstanceService;
 
@@ -146,6 +155,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     it('keeps their sessions bound when one concrete instance is disabled', async () => {
       const { loader, audit, sessions, setPluginSessions } = build(true, ['*']);
       const instances = {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         list: jest.fn().mockResolvedValue([instance('a', 'sess-1'), instance('b', 'sess-2', false)]),
       } as unknown as PluginInstanceService;
 
@@ -164,6 +174,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
       // bring it back.
       const { loader, audit, sessions, setPluginSessions } = build(true, ['sess-1']);
       const instances = {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         list: jest.fn().mockResolvedValue([instance('a', 'sess-1'), instance('b', 'sess-2'), instance('c', 'sess-3')]),
       } as unknown as PluginInstanceService;
 
@@ -181,6 +192,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('restores an enabled wildcard/null-scope instance as base config + ["*"]', async () => {
     const { loader, audit, sessions, updatePluginConfig, setPluginSessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -197,6 +209,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('does NOT activate a disabled instance (honors the real enabled flag, never force-activates)', async () => {
     const { loader, audit, sessions, setPluginSessionConfig, setPluginSessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -213,6 +226,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('skips an instance whose plugin is not loaded', async () => {
     const { loader, audit, sessions, setPluginSessions } = build(/* loaded */ false);
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([{ pluginId: 'ghost', instanceId: 'a', sessionScope: 'sess-1', config: {}, enabled: true }]),
@@ -226,6 +240,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('does not throw when listing instances fails (reconciliation is best-effort)', async () => {
     const { loader, audit, sessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest.fn().mockRejectedValue(new Error('db down')),
     } as unknown as PluginInstanceService;
 
@@ -237,6 +252,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('logs a failure after the listing without blaming the listing', async () => {
     const { loader, audit, sessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -252,12 +268,33 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     expect(error).toHaveBeenCalledWith('Scope-binding reconciliation failed', 'Error: bind failed');
   });
 
+  // A database that refuses the hand-back must not keep the gateway from starting.
+  it('starts when the takeovers on the sessions a plugin no longer runs on cannot be handed back', async () => {
+    const { loader, audit, sessions } = build(true, ['sess-1']);
+    const releaseLeftTakeovers = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
+    const instances = {
+      releaseLeftTakeovers,
+      listAll: jest.fn().mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
+    const svc = new ScopeBindingService(instances, loader, audit, sessions);
+    const warn = jest.spyOn(loggerOf(svc), 'warn').mockImplementation(() => undefined);
+
+    await expect(svc.onApplicationBootstrap()).resolves.toBeUndefined();
+
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot', undefined, ['sess-1']);
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ action: 'takeover_release_failed', pluginId: 'chatwoot', error: 'Error: SQLITE_BUSY' }),
+    );
+  });
+
   // A scope pointing at a deleted session binds the plugin to nothing, and every other signal an
   // operator can read (instance `enabled`, plugin `status`, healthCheck) stays green — so the log line
   // is the only place the inertness can surface.
   it('warns when an enabled instance is bound to a session that no longer exists', async () => {
     const { loader, audit, setPluginSessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -283,6 +320,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('does not warn when the bound session exists', async () => {
     const { loader, audit, sessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -303,6 +341,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   it('stays quiet when the session lookup fails for a reason other than a missing row', async () => {
     const { loader, audit } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       listAll: jest
         .fn()
         .mockResolvedValue([
@@ -326,6 +365,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     const plugin = { manifest: { id: 'chatwoot' }, activeSessions: [] as string[] };
     const loader = {
       getPlugin: jest.fn(() => plugin),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: jest.fn((_id: string, sessions: string[]) => {
         plugin.activeSessions = sessions;
@@ -344,6 +384,7 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
     ] as const) {
       plugin.activeSessions = [];
       const instances = {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(rowOrder),
         list: jest.fn().mockResolvedValue([]),
       } as unknown as PluginInstanceService;
@@ -379,7 +420,10 @@ describe('ScopeBindingService.applyScopeBinding retires an instance without leak
     const sessions = { findOne: jest.fn().mockResolvedValue({ id: 'sess-1' }) } as unknown as Repository<Session>;
     const svc = (rows: unknown[]): ScopeBindingService =>
       new ScopeBindingService(
-        { list: jest.fn().mockResolvedValue(rows) } as unknown as PluginInstanceService,
+        {
+          releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+          list: jest.fn().mockResolvedValue(rows),
+        } as unknown as PluginInstanceService,
         loader,
         audit,
         sessions,
@@ -465,6 +509,7 @@ describe('ScopeBindingService.resyncAfterImport', () => {
     const plugin = { manifest: { id: 'chatwoot' }, ...initial };
     const loader = {
       getPlugin: jest.fn((id: string) => (id === 'chatwoot' ? plugin : undefined)),
+      getAllPlugins: jest.fn(() => [plugin]),
       setPluginSessionConfig: jest.fn((_id: string, scope: string, config: Record<string, unknown>) => {
         plugin.sessionConfig = { ...plugin.sessionConfig, [scope]: config };
       }),
@@ -481,6 +526,7 @@ describe('ScopeBindingService.resyncAfterImport', () => {
       (restored as Array<{ pluginId: string }>).filter(r => r.pluginId === pluginId);
     return new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn((pluginId: string) => Promise.resolve(rowsFor(pluginId))),
       } as unknown as PluginInstanceService,
@@ -562,7 +608,10 @@ describe('ScopeBindingService.resyncAfterImport', () => {
   it('rejects when the restored rows cannot be listed, so the caller can report it', async () => {
     const { loader } = statefulLoader({ activeSessions: [], sessionConfig: {} });
     const service = new ScopeBindingService(
-      { listAll: jest.fn().mockRejectedValue(new Error('db down')) } as unknown as PluginInstanceService,
+      {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+        listAll: jest.fn().mockRejectedValue(new Error('db down')),
+      } as unknown as PluginInstanceService,
       loader as unknown as PluginLoaderService,
       { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService,
       {} as Repository<Session>,
@@ -614,7 +663,12 @@ describe('ScopeBindingService.applyScopeBinding retracts a secret an instance no
     const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
     const sessions = { findOne: jest.fn().mockResolvedValue({ id: 'sess-1' }) } as unknown as Repository<Session>;
     const list = jest.fn().mockResolvedValue([]);
-    const svc = new ScopeBindingService({ list } as unknown as PluginInstanceService, loader, audit, sessions);
+    const svc = new ScopeBindingService(
+      { releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined), list } as unknown as PluginInstanceService,
+      loader,
+      audit,
+      sessions,
+    );
     return { svc, list, updatePluginConfig, setPluginSessionConfig, setPluginSessions };
   }
 

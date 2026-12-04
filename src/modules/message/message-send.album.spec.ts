@@ -164,6 +164,20 @@ describe('MessageSendService.sendAlbum', () => {
     expect(media.map(item => item.caption)).toEqual(['photo 0', 'photo 1', 'photo 2']);
   });
 
+  // WhatsApp writes a group in lower case, and Baileys reads one by its exact server.
+  it('sends to a group written in upper case, and files each row, under the id WhatsApp writes', async () => {
+    const paced = jest.spyOn(pacing, 'assertSendAllowed');
+
+    await sender.sendAlbum('s1', album(2, { chatId: '120363401234567890@G.US' }));
+
+    expect(engine.sendAlbumMessage.mock.calls[0][0]).toBe('120363401234567890@g.us');
+    expect((await rows()).map(row => row.chatId)).toEqual(['120363401234567890@g.us', '120363401234567890@g.us']);
+    expect(paced.mock.calls.map(([, chatId]) => chatId)).toEqual([
+      '120363401234567890@g.us',
+      '120363401234567890@g.us',
+    ]);
+  });
+
   it('writes each row just before its photo, so no row waits behind another photo', async () => {
     const pending: number[] = [];
     beforeSent = async () => {

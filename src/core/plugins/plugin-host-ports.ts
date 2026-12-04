@@ -113,6 +113,8 @@ export interface PluginInstancePort {
     manifest: ConfigLayerManifest,
     options?: { retryOnFailure?: boolean },
   ): Promise<void>;
+  /** Hand back the plugin's takeovers on the sessions an activation change (`before` to `after`) left unserved. */
+  releaseLeftTakeovers?(pluginId: string, before?: string[], after?: string[]): Promise<void>;
 }
 
 /**

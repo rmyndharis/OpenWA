@@ -272,11 +272,11 @@ export class PluginsController {
   @ApiResponse({ status: 404, description: 'Plugin not found' })
   @ApiResponse({ status: 409, description: UNINSTALLING_CONFLICT })
   @ApiResponse({ status: 500, description: 'The plugin registry could not be written; nothing was changed' })
-  updateSessions(@Param('id') id: string, @Body() dto: PluginSessionsDto): PluginDto {
+  async updateSessions(@Param('id') id: string, @Body() dto: PluginSessionsDto): Promise<PluginDto> {
     // This is a full-replacement PUT (setPluginSessions overwrites the entire activeSessions array),
     // so a scoped key must never reach it: sending [] or its own session would delete every other
     // tenant's activation. The @RequireUnrestrictedKey fence above enforces that before the handler runs.
-    const plugin = this.pluginsService.updateSessions(id, dto.sessions);
+    const plugin = await this.pluginsService.updateSessions(id, dto.sessions);
     this.record(AuditAction.PLUGIN_SESSIONS_UPDATED, id, { sessions: dto.sessions });
     return plugin;
   }

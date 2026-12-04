@@ -31,6 +31,7 @@ import { EventsGateway } from '../events/events.gateway';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionLidResolver } from '../session/session-lid-resolver.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 import { waitUntil } from '../../../test/helpers/wait-until';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -159,12 +160,7 @@ describe('What the database refused, across a restart', () => {
   /** The process dies while the database is away: no pass of its own runs again, and the journal is all that is left. */
   const crash = (): Promise<void> => {
     outage = 'on';
-    const queue = node.delivery.recoveryQueue() as unknown as {
-      stopped: Set<string>;
-      timer?: ReturnType<typeof setTimeout>;
-    };
-    clearTimeout(queue.timer);
-    for (const lane of ['send', 'receive', 'change', 'dispatch']) queue.stopped.add(lane);
+    stopRecovery(node.delivery.recoveryQueue());
     node.journal.close();
     // Nothing of the dead process reaches the file the next one opens.
     node.journal.put = () => false;
@@ -286,6 +282,7 @@ describe('What the database refused, across a restart', () => {
     await node.outbox.onModuleDestroy();
     node.journal.close();
     await ds.destroy();
+    stopRecovery(node.delivery.recoveryQueue());
     jest.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
   });
