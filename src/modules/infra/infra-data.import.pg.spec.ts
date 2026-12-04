@@ -25,6 +25,7 @@ import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.ent
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
+import { ScopeBindingService } from '../integration/scope-binding.service';
 
 /**
  * The replace-all import trims send_idempotency_keys with a statement that compares the claim's
@@ -380,5 +381,71 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     expect(dump.tables.lidMappings.filter(row => row.sessionId === sessionId).map(row => row.lid)).toEqual(lids);
     expect(dump.counts.messages).toBe(dump.tables.messages.length);
     expect(await messages.count({ where: { sessionId } })).toBe(0);
+  });
+
+  // The resync retires the bindings of the instance rows the restore deleted, as the import read them before its
+  // delete. A row another request writes between that read and the delete must be read too, or outlive the restore.
+  it('hands the resync every instance row the restore deletes, one written while the import runs included', async () => {
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    let handed: Array<{ instanceId?: string }> = [];
+    const moduleRef = {
+      get: (token: unknown) =>
+        token === ScopeBindingService
+          ? { resyncAfterImport: (previous: typeof handed) => Promise.resolve(void (handed = previous)) }
+          : undefined,
+    };
+    const service = new InfraDataService(
+      cfg as never,
+      ds,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      moduleRef as never,
+    );
+    const dump = await new InfraDataController(service).exportData().then(readExport);
+    const writer = await new DataSource({ ...ds.options, synchronize: false }).initialize();
+    const createQueryRunner = ds.createQueryRunner.bind(ds);
+    let write: Promise<unknown> | undefined;
+    let written = false;
+    const spy = jest.spyOn(ds, 'createQueryRunner').mockImplementation(mode => {
+      const runner = createQueryRunner(mode);
+      const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+      runner.query = (async (sql: string, ...rest: unknown[]) => {
+        const result = await query(sql, ...rest);
+        if (!write && sql.startsWith('SELECT "pluginId", "instanceId", "sessionScope"')) {
+          write = writer
+            .query(
+              `INSERT INTO plugin_instances (id, "pluginId", "instanceId", "sessionScope", secret, enabled)
+               VALUES ('chatwoot-adapter:late', 'chatwoot-adapter', 'late', 'sess-late', 's', true)`,
+            )
+            .finally(() => (written = true));
+          // Until the row is written, or its insert waits on a lock the import holds.
+          for (;;) {
+            if (written) break;
+            const [{ waiting }] = await admin.query<Array<{ waiting: number }>>(
+              `SELECT count(*)::int AS waiting FROM pg_stat_activity
+               WHERE wait_event_type = 'Lock' AND query LIKE 'INSERT INTO plugin_instances%'`,
+            );
+            if (waiting > 0) break;
+          }
+        }
+        return result;
+      }) as typeof runner.query;
+      return runner;
+    });
+
+    try {
+      const result = await new InfraDataController(service).importData(dump);
+      await write;
+
+      expect(result).toMatchObject({ imported: true });
+      const left = (await ds.getRepository(PluginInstance).find()).map(row => row.instanceId);
+      expect([...handed.map(row => row.instanceId), ...left]).toContain('late');
+    } finally {
+      spy.mockRestore();
+      await writer.destroy();
+    }
   });
 });

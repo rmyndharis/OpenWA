@@ -1390,7 +1390,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           // about to be deleted. Remember which scopes they bound so the post-commit resync can retire
           // the ones the restore drops. Probed first: on PostgreSQL a failed SELECT would abort the
           // transaction, and a missing table is tolerated by clearTable below.
-          previousPluginBindings = (await queryRunner.hasTable('plugin_instances'))
+          const hasPluginInstances = await queryRunner.hasTable('plugin_instances');
+          // Locked to the commit on PostgreSQL, where nothing holds other writers back: an instance another request
+          // writes between this read and the delete below would be dropped unread, and the binding it made never
+          // retired. On SQLite the shared connection is held.
+          if (hasPluginInstances && isPostgres) {
+            await queryRunner.query('LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE');
+          }
+          previousPluginBindings = hasPluginInstances
             ? (
                 (await queryRunner.query(
                   'SELECT "pluginId", "instanceId", "sessionScope", enabled, config FROM plugin_instances',

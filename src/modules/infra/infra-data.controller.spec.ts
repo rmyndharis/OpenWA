@@ -653,13 +653,19 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     const runner = ds.createQueryRunner();
     const realQuery = runner.query.bind(runner);
     const sessionSettings: string[] = [];
+    const locks: string[] = [];
     jest.spyOn(ds, 'createQueryRunner').mockImplementation(() => {
       let aborted = false;
       runner.query = ((...callArgs: Parameters<typeof realQuery>) => {
         const sql = callArgs[0];
-        // PostgreSQL accepts the transaction-local settings the import opens with; SQLite has no SET.
+        // PostgreSQL accepts the transaction-local settings the import opens with, and its table lock; SQLite has
+        // neither SET nor LOCK.
         if (/^SET LOCAL /.test(sql)) {
           sessionSettings.push(sql);
+          return Promise.resolve([]);
+        }
+        if (/^LOCK TABLE /.test(sql)) {
+          locks.push(sql);
           return Promise.resolve([]);
         }
         if (aborted && sql !== 'ROLLBACK') {
@@ -693,6 +699,8 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     // The clears scale with the live tables, so the runtime statement timeout is lifted for this
     // transaction (a lock wait keeps its bound).
     expect(sessionSettings).toEqual(['SET LOCAL statement_timeout = 0', 'SET LOCAL lock_timeout = 30000']);
+    // An instance written between the import's read of the rows and its delete would be dropped unread.
+    expect(locks).toEqual(['LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE']);
   });
 
   it('leaves a session that had no claim unclaimed rather than inventing one', async () => {
