@@ -7528,7 +7528,7 @@ A move to another `sessionScope` hands back the chats the plugin had taken over 
 
 #### DELETE /api/integration/plugins/:pluginId/instances/:instanceId
 
-Delete the instance and tear down its session-scope binding. A chat the instance had taken over is handed back to the bot, and so is one its plugin had taken over in a session the delete takes the plugin off, as the start of this section describes. Its conversation mappings stay, so the same instance provisioned again keeps its provider conversations.
+Delete the instance and tear down its session-scope binding. A chat the instance had taken over is handed back to the bot, with a key restricted to sessions only in those sessions, and so is one its plugin had taken over in a session the delete takes the plugin off, as the start of this section describes. Its conversation mappings stay, so the same instance provisioned again keeps its provider conversations.
 
 **Auth:** API key (ADMIN)
 

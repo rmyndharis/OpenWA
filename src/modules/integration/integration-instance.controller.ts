@@ -229,7 +229,11 @@ export class IntegrationInstanceController {
     const scope = inst.sessionScope;
     // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
     // remaining instances to decide whether to retire '*', and that check must not count this instance.
-    await this.instances.remove(pluginId, instanceId);
+    await this.instances.remove(
+      pluginId,
+      instanceId,
+      isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
+    );
     // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
     await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
       previousConfig: contributedConfig(inst),

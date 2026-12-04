@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Taking a plugin off a session, by moving, narrowing, disabling or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless one of its instances, enabled or not, still binds that session; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
 - Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
 - Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
+- Integrations: an instance deleted with a session-restricted key hands back only the takeovers in that key's sessions, where it reached those of any session filed under the instance's id.
 - Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
 
 ## [0.35.0] - 2026-12-03

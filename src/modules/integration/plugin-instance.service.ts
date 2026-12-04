@@ -340,7 +340,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     });
   }
 
-  remove(pluginId: string, instanceId: string): Promise<boolean> {
+  /** `sessions`, the allowedSessions of a restricted key that deletes it, bounds the takeovers it hands back. */
+  remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<boolean> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
       // On SQLite every caller shares one connection: opened beside another caller's transaction, this one would be a
@@ -355,10 +356,16 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         // Its conversation mappings stay, so the same instance provisioned again keeps its provider
         // conversations. A takeover they hold does not: it is scoped to the chat, not to the plugin, and
         // with the instance gone nothing can hand the chat back, so it would keep every other plugin
-        // silent there for good.
+        // silent there for good. A row keyed by session carries its session id as its instance id, which a
+        // restricted key may give an instance of its own, so that key reaches only its own sessions' rows.
         await manager.update(
           ConversationMapping,
-          { pluginId, instanceId, handoverState: In(['human', 'closed']) },
+          {
+            pluginId,
+            instanceId,
+            handoverState: In(['human', 'closed']),
+            ...(sessions && { sessionId: In(sessions) }),
+          },
           { handoverState: 'bot' },
         );
         return (result.affected ?? 0) > 0;

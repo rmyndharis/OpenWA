@@ -1250,7 +1250,7 @@ describe('an instance change that takes a plugin that keys its rows by session o
       });
     const handover = async (sessionId: string, chatId: string) =>
       (await mappings.findHandoverForChat(sessionId, chatId))?.handoverState ?? 'bot';
-    return { controller, binding, plugin, getPlugin, takeOver, handover };
+    return { controller, binding, plugin, getPlugin, takeOver, handover, mappings };
   };
 
   it('hands back the chats its plugin took over on the session of its only instance there', async () => {
@@ -1387,6 +1387,21 @@ describe('an instance change that takes a plugin that keys its rows by session o
 
     await controller.remove('chatwoot-adapter', 'main', key);
     expect(plugin.activeSessions).toContain('*');
+    expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // A session-keyed row carries its session id as its instance id, which a restricted key may give its own instance.
+  it("hands back only its own sessions' takeovers when a restricted key deletes an instance named like another session", async () => {
+    const { controller, takeOver, handover, mappings } = wire();
+    const key = { allowedSessions: ['sess-1'] } as ApiKey;
+    await takeOver('sess-2', '2@c.us');
+    await controller.create('chatwoot-adapter', { instanceId: 'sess-2', sessionScope: 'sess-1' }, key);
+    const own = { sessionId: 'sess-1', chatId: '1@c.us', pluginId: 'chatwoot-adapter', instanceId: 'sess-2' };
+    await mappings.upsert(own, 'conv-own', { handoverState: 'human' });
+
+    await controller.remove('chatwoot-adapter', 'sess-2', key);
+
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
     expect(await handover('sess-2', '2@c.us')).toBe('human');
   });
 
