@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard: two backticks, or two triple backticks, with nothing between them stay as text in a chat bubble, where they rendered as an empty code span or block and disappeared.
 - Storage: an archive import whose store refuses an entry before reading it, such as one whose path leaves the storage root, counts the entry as failed, where it could end the gateway process.
 - Storage: an archive import that cannot create its temporary directory closes the archive file, where it left it open, and no longer ends the process when that file cannot be opened either.
+- Storage: an archive import into S3 counts an entry whose temporary file fails to read as failed at once, where a read error during the upload ended the gateway process and one before it held the import for the 30-second socket timeout.
 
 ## [0.35.0] - 2026-12-03
 
