@@ -402,6 +402,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       { sessionScope: null, config: undefined },
       undefined,
       { net: undefined, beneath: undefined },
+      undefined,
     );
     expect(view.sessionScope).toBeNull();
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {}); // old scope torn down
@@ -801,6 +802,41 @@ describe('IntegrationInstanceController session-scope fence', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it("hands the key's sessions to each write, which judges them again on the row it writes", async () => {
+    const own = { ...baseInstance, sessionScope: 'sess-1' };
+    const resolve = jest.fn().mockResolvedValue(own);
+    const regenerateSecret = jest.fn().mockResolvedValue(own);
+    const update = jest.fn().mockResolvedValue(own);
+    const remove = jest.fn().mockResolvedValue(true);
+    const list = jest.fn().mockResolvedValue([]);
+    const { controller } = build({ resolve, regenerateSecret, update, remove, list });
+
+    await controller.regenerate('chatwoot-adapter', 'acct1', scopedKey);
+    await controller.patch('chatwoot-adapter', 'acct1', { enabled: false }, scopedKey);
+    await controller.remove('chatwoot-adapter', 'acct1', scopedKey);
+
+    expect(regenerateSecret).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
+    expect(update).toHaveBeenCalledWith(
+      'chatwoot-adapter',
+      'acct1',
+      expect.any(Object),
+      undefined,
+      expect.any(Object),
+      ['sess-1'],
+    );
+    expect(remove).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
+  });
+
+  it('answers 404, and tears nothing down, for a delete that finds the row gone or outside the key sessions', async () => {
+    const resolve = jest.fn().mockResolvedValue({ ...baseInstance, sessionScope: 'sess-1' });
+    const remove = jest.fn().mockResolvedValue(false);
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
+    const { controller } = build({ resolve, remove, releaseLeftTakeovers });
+
+    await expect(controller.remove('chatwoot-adapter', 'acct1', scopedKey)).rejects.toThrow(NotFoundException);
+    expect(releaseLeftTakeovers).not.toHaveBeenCalled();
+  });
+
   it('answers 404 when patching an out-of-scope instance', async () => {
     const update = jest.fn();
     const { controller } = build({ resolve: jest.fn().mockResolvedValue(baseInstance), update });
@@ -840,10 +876,14 @@ describe('IntegrationInstanceController session-scope fence', () => {
 
     await controller.patch('chatwoot-adapter', 'acct1', { config: { baseUrl: 'https://x.example' } }, scopedKey);
 
-    expect(update).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', expect.any(Object), undefined, {
-      net,
-      beneath: { baseUrl: 'https://base.example' },
-    });
+    expect(update).toHaveBeenCalledWith(
+      'chatwoot-adapter',
+      'acct1',
+      expect.any(Object),
+      undefined,
+      { net, beneath: { baseUrl: 'https://base.example' } },
+      ['sess-1'],
+    );
   });
 
   // An instance row outlives its plugin. With the manifest gone there are no host keys to check a write against,
@@ -877,6 +917,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       { enabled: false, sessionScope: undefined, config: undefined },
       undefined,
       { net: undefined, beneath: undefined },
+      ['sess-1'],
     );
   });
 });
@@ -1129,6 +1170,7 @@ describe('IntegrationInstanceController update audit', () => {
       { enabled: false, sessionScope: 'sess-2', config: { apiToken: 'rotated-token' } },
       undefined,
       { net: undefined, beneath: undefined },
+      undefined,
     );
   });
 

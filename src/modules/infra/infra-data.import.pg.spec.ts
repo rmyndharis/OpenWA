@@ -1,7 +1,9 @@
 /* istanbul ignore file: PG-gated, only runs under DATABASE_TYPE=postgres (test-postgres CI job);
    skipped in the default test job, so its lines would be unread and skew the global coverage gate. */
 import 'reflect-metadata';
+import { AsyncResource } from 'async_hooks';
 import { randomBytes, randomUUID } from 'crypto';
+import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { InfraDataController } from './infra-data.controller';
 import { InfraDataService, type InfraExportDataResult } from './infra-data.service';
@@ -26,6 +28,10 @@ import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { ScopeBindingService } from '../integration/scope-binding.service';
+import { PluginInstanceService } from '../integration/plugin-instance.service';
+import { IntegrationInstanceController } from '../integration/integration-instance.controller';
+import type { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import type { ApiKey } from '../auth/entities/api-key.entity';
 
 /**
  * The replace-all import trims send_idempotency_keys with a statement that compares the claim's
@@ -450,5 +456,228 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       spy.mockRestore();
       await writer.destroy();
     }
+  });
+
+  // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
+  // has holds of its own, so each change it serves has to wait for the restore at the instance table, and read the rows
+  // it writes once it has the table.
+  describe('instance changes during the import', () => {
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const [own, archived]: string[] = [randomUUID(), randomUUID()];
+    const scopedKey = { allowedSessions: [own] } as unknown as ApiKey;
+    const manifest = {
+      net: { allowConfigHosts: ['baseUrl'] },
+      configSchema: {
+        type: 'object' as const,
+        properties: {
+          baseUrl: { type: 'string' as const },
+          apiKey: { type: 'string' as const, secret: true },
+          label: { type: 'string' as const },
+        },
+      },
+    };
+    let peer: DataSource;
+
+    beforeAll(async () => {
+      peer = await new DataSource({ ...ds.options, synchronize: false }).initialize();
+    });
+    afterAll(async () => {
+      await peer?.destroy();
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    const gateway = (source: DataSource) => {
+      const plugin = { manifest: { id: 'chatwoot' }, activeSessions: [own, archived], sessionConfig: {} };
+      const loader = {
+        getPlugin: (id: string) => (id === 'chatwoot' ? plugin : undefined),
+        getAllPlugins: () => [plugin],
+        setPluginSessionConfig: () => undefined,
+        setPluginSessions: (_id: string, sessions: string[]) => void (plugin.activeSessions = sessions),
+        updatePluginConfig: jest.fn(),
+      } as unknown as PluginLoaderService;
+      const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as never;
+      const instances = new PluginInstanceService(source.getRepository(PluginInstance));
+      const scopeBinding = new ScopeBindingService(instances, loader, audit, source.getRepository(Session));
+      const provided = new Map<unknown, unknown>([
+        [ScopeBindingService, scopeBinding],
+        [PluginInstanceService, instances],
+      ]);
+      const moduleRef = { get: (token: unknown) => provided.get(token) };
+      return {
+        instances,
+        integration: new IntegrationInstanceController(instances, loader, audit, scopeBinding),
+        service: new InfraDataService(
+          cfg as never,
+          source,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          moduleRef as never,
+        ),
+      };
+    };
+
+    // The backup holds `dropped` in the archived session under a secret and config of its own; the live row is in the
+    // session the restricted key owns.
+    const seed = async (service: InfraDataService) => {
+      await ds.query('DELETE FROM conversation_mappings');
+      await ds.query('DELETE FROM plugin_instances');
+      for (const id of [own, archived]) {
+        await ds
+          .getRepository(Session)
+          .save({ id, name: `gateway-${id.slice(0, 8)}`, status: SessionStatus.DISCONNECTED, config: {} });
+      }
+      const rows = ds.getRepository(PluginInstance);
+      await rows.insert({
+        id: 'chatwoot:dropped',
+        pluginId: 'chatwoot',
+        instanceId: 'dropped',
+        sessionScope: archived,
+        secret: 'archived',
+        verifyToken: 'v',
+        config: { apiKey: 'archived-key', label: 'archived' },
+        enabled: true,
+      });
+      const dump = await new InfraDataController(service).exportData('true').then(readExport);
+      await rows.update(
+        { id: 'chatwoot:dropped' },
+        { sessionScope: own, secret: 'live', config: { apiKey: 'live-key', label: 'live' } },
+      );
+      return dump.tables;
+    };
+    const dropped = () => ds.getRepository(PluginInstance).findOneByOrFail({ id: 'chatwoot:dropped' });
+    const redirect = (instances: PluginInstanceService) =>
+      instances.sanitizeForBaseRedirect(
+        'chatwoot',
+        { baseUrl: 'https://a.example' },
+        { baseUrl: 'https://b.example' },
+        manifest,
+      );
+
+    const waitsForInstanceTable = async (): Promise<boolean> => {
+      const [{ waiting }] = await admin.query<Array<{ waiting: number }>>(
+        `SELECT count(*)::int AS waiting FROM pg_locks l
+         JOIN pg_class c ON c.oid = l.relation JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE NOT l.granted AND c.relname = 'plugin_instances' AND n.nspname = $1`,
+        [schema],
+      );
+      return waiting > 0;
+    };
+
+    /**
+     * Once a transaction on `source` has locked the instance table, start `action` outside the caller's async context,
+     * and keep that transaction where it is until a statement waits for the table or the action has ended.
+     */
+    const onTableLock = <T>(source: DataSource, action: () => Promise<T>): (() => Promise<T> | undefined) => {
+      const start = AsyncResource.bind(action);
+      const createQueryRunner = source.createQueryRunner.bind(source);
+      let started: Promise<T> | undefined;
+      jest.spyOn(source, 'createQueryRunner').mockImplementation(mode => {
+        const runner = createQueryRunner(mode);
+        const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+        runner.query = (async (sql: string, ...rest: unknown[]) => {
+          const result = await query(sql, ...rest);
+          if (!started && sql.startsWith('LOCK TABLE plugin_instances')) {
+            const run = start();
+            started = run;
+            let ended = false;
+            const end = (): void => void (ended = true);
+            run.then(end, end);
+            while (!ended && !(await waitsForInstanceTable())) await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          return result;
+        }) as typeof runner.query;
+        return runner;
+      });
+      return () => started;
+    };
+
+    describe('served by this gateway', () => {
+      it('holds a secret regeneration until the import has ended, and judges it by the restored row', async () => {
+        const here = gateway(ds);
+        const tables = await seed(here.service);
+
+        const restore = here.service.importData({ tables });
+        const change = here.integration.regenerate('chatwoot', 'dropped', scopedKey);
+
+        await expect(change).rejects.toBeInstanceOf(NotFoundException);
+        expect((await restore).imported).toBe(true);
+        expect(await dropped()).toMatchObject({ sessionScope: archived, secret: 'archived' });
+      });
+
+      it('holds a host redirect strip sent during the restore, then strips the restored rows', async () => {
+        const here = gateway(ds);
+        const tables = await seed(here.service);
+        const hold = here.instances.holdSanitization.bind(here.instances);
+        let strip: Promise<void> | undefined;
+        jest.spyOn(here.instances, 'holdSanitization').mockImplementation(async () => {
+          const release = await hold();
+          strip = redirect(here.instances);
+          return release;
+        });
+
+        expect((await here.service.importData({ tables })).imported).toBe(true);
+        await strip;
+        expect((await dropped()).config).toEqual({ label: 'archived' });
+      });
+    });
+
+    describe('served by another gateway on the same database', () => {
+      it('refuses a secret regeneration the restore moved out of the key sessions', async () => {
+        const [here, there] = [gateway(ds), gateway(peer)];
+        const tables = await seed(here.service);
+        const change = onTableLock(ds, () => there.integration.regenerate('chatwoot', 'dropped', scopedKey));
+
+        expect((await here.service.importData({ tables })).imported).toBe(true);
+        await expect(change()).rejects.toBeInstanceOf(NotFoundException);
+        expect(await dropped()).toMatchObject({ sessionScope: archived, secret: 'archived' });
+      });
+
+      it('refuses an update the restore moved out of the key sessions', async () => {
+        const [here, there] = [gateway(ds), gateway(peer)];
+        const tables = await seed(here.service);
+        const change = onTableLock(ds, () =>
+          there.integration.patch('chatwoot', 'dropped', { enabled: false }, scopedKey),
+        );
+
+        expect((await here.service.importData({ tables })).imported).toBe(true);
+        await expect(change()).rejects.toBeInstanceOf(NotFoundException);
+        expect(await dropped()).toMatchObject({ sessionScope: archived, enabled: true });
+      });
+
+      it('refuses a delete the restore moved out of the key sessions', async () => {
+        const [here, there] = [gateway(ds), gateway(peer)];
+        const tables = await seed(here.service);
+        const change = onTableLock(ds, () => there.integration.remove('chatwoot', 'dropped', scopedKey));
+
+        expect((await here.service.importData({ tables })).imported).toBe(true);
+        await expect(change()).rejects.toBeInstanceOf(NotFoundException);
+        expect(await dropped()).toMatchObject({ sessionScope: archived, secret: 'archived' });
+      });
+
+      it('lets a delete that locked the table first end before the restore, which then puts the row back', async () => {
+        const [here, there] = [gateway(ds), gateway(peer)];
+        const tables = await seed(here.service);
+        const restore = onTableLock(peer, () => here.service.importData({ tables }));
+
+        await expect(there.integration.remove('chatwoot', 'dropped', scopedKey)).resolves.toBeUndefined();
+        const started = restore();
+        expect(started).toBeDefined();
+        expect((await started)?.imported).toBe(true);
+        expect(await dropped()).toMatchObject({ sessionScope: archived, secret: 'archived' });
+      });
+
+      it('strips the restored rows for a host redirect it applies during the restore', async () => {
+        const [here, there] = [gateway(ds), gateway(peer)];
+        const tables = await seed(here.service);
+        const strip = onTableLock(ds, () => redirect(there.instances));
+
+        expect((await here.service.importData({ tables })).imported).toBe(true);
+        await strip();
+        expect((await dropped()).config).toEqual({ label: 'archived' });
+      });
+    });
   });
 });

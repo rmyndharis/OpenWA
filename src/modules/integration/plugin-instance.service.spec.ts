@@ -445,7 +445,7 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     await service.remove('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     expect(await service.update('chatwoot', 'acct1', { enabled: false })).toBeNull();
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
@@ -455,7 +455,7 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     const rotated = await service.regenerateSecret('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     await service.update('chatwoot', 'acct1', { enabled: false });
 
@@ -468,10 +468,42 @@ describe('PluginInstanceService provisioning', () => {
     await service.create('chatwoot', 'acct1', {});
     const stale = await service.resolve('chatwoot', 'acct1');
     await service.remove('chatwoot', 'acct1');
-    jest.spyOn(service, 'resolve').mockResolvedValueOnce(stale);
+    jest.spyOn(ds.getRepository(PluginInstance), 'findOneBy').mockResolvedValueOnce(stale);
 
     await expect(service.regenerateSecret('chatwoot', 'acct1')).resolves.toBeNull();
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
+  });
+
+  // The caller checks a restricted key's sessions on its own read. Another gateway can move the row, or a data import
+  // replace it, before the write, so the write judges the key again on the row it writes.
+  it('leaves a row outside the sessions of the key that writes it as it was, takeovers included', async () => {
+    const created = await service.create('chatwoot', 'acct1', { sessionScope: 'sess-2' });
+    const mappings = ds.getRepository(ConversationMapping);
+    await mappings.save(
+      mappings.create({
+        sessionId: 'sess-1',
+        chatId: '1@c.us',
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        providerConversationId: 'c-1',
+        handoverState: 'human',
+      }),
+    );
+
+    await expect(service.regenerateSecret('chatwoot', 'acct1', ['sess-1'])).resolves.toBeNull();
+    await expect(
+      service.update('chatwoot', 'acct1', { enabled: false }, undefined, undefined, ['sess-1']),
+    ).resolves.toBeNull();
+    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBe(false);
+
+    expect(await service.resolve('chatwoot', 'acct1')).toMatchObject({
+      secret: created.secret,
+      enabled: true,
+      sessionScope: 'sess-2',
+    });
+    expect((await mappings.findOneByOrFail({ chatId: '1@c.us' })).handoverState).toBe('human');
+    // A key whose sessions hold the row still writes it.
+    expect((await service.regenerateSecret('chatwoot', 'acct1', ['sess-2']))?.secret).not.toBe(created.secret);
   });
 
   it('normalizes an empty sessionScope to null (all-sessions) on create/update, never a literal ""', async () => {

@@ -138,8 +138,9 @@ export class IntegrationInstanceController {
   ): Promise<InstanceView> {
     return this.scopeBinding.runChange(pluginId, async () => {
       await this.resolveVisible(pluginId, instanceId, apiKey);
-      const inst = await this.instances.regenerateSecret(pluginId, instanceId);
-      // regenerateSecret() answers null when the row was deleted after resolveVisible read it.
+      const inst = await this.instances.regenerateSecret(pluginId, instanceId, apiKey?.allowedSessions);
+      // regenerateSecret() answers null when the row it would write is gone, or outside the key's sessions: another
+      // gateway or a data import can have deleted or replaced it after resolveVisible read it.
       if (!inst) throw new NotFoundException('instance not found');
       void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_SECRET_REGENERATED, {
         metadata: { pluginId, instanceId },
@@ -187,8 +188,9 @@ export class IntegrationInstanceController {
           { enabled: dto.enabled, sessionScope: dto.sessionScope, config: dto.config },
           this.schemaFor(pluginId),
           { net: plugin?.manifest.net, beneath: plugin?.config },
+          apiKey?.allowedSessions,
         );
-        // update() answers null when the row was deleted after resolveVisible read it.
+        // update() answers null as regenerateSecret() does.
         if (!inst) throw new NotFoundException('instance not found');
       }
       const updated = inst;
@@ -236,11 +238,13 @@ export class IntegrationInstanceController {
       const scope = inst.sessionScope;
       // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
       // remaining instances to decide whether to retire '*', and that check must not count this instance.
-      await this.instances.remove(
+      // remove() answers false as regenerateSecret() answers null, and then deletes nothing.
+      const removed = await this.instances.remove(
         pluginId,
         instanceId,
         isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
       );
+      if (!removed) throw new NotFoundException('instance not found');
       // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
       await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
         previousConfig: contributedConfig(inst),
