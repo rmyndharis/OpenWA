@@ -26,7 +26,7 @@ import { IsChatIdConstraint } from './is-chat-id.validator';
  */
 export const ALLOWED_CHATS_MAX = 2000;
 
-/** The most IP entries one key may hold: every request the key makes is matched against each of them. */
+/** The most IP entries one key may hold. */
 export const ALLOWED_IPS_MAX = 2000;
 
 export class CreateApiKeyDto {

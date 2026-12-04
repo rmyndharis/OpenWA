@@ -160,14 +160,9 @@ export function ipEntryWithin(entry: string, target: string): boolean {
   return (inner.bits ?? width) >= (outer.bits ?? width) && ipMatches(inner.address, target);
 }
 
-/**
- * True if every entry equals a target or falls within one (`ipEntryWithin`). Each target is read once into the networks
- * of its family and prefix length, and each entry is looked up at every prefix length its family holds, so no BlockList
- * is built per pair.
- */
+/** True if every entry equals a target or falls within one (`ipEntryWithin`). */
 export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
   const named = new Set(targets);
-  // Keyed by string, which a Set hashes in full.
   const networks = { ipv4: new Map<number, Set<string>>(), ipv6: new Map<number, Set<string>>() };
   for (const target of targets) {
     const net = readNetwork(target);
