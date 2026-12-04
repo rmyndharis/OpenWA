@@ -417,9 +417,16 @@ A key restricted to sessions hands back only the takeovers in its own sessions; 
 back as a row the instance did not serve does. In a plugin that keys its rows by session, a takeover the delete
 kept in the session named like the instance is held for the instance that serves that session now: leave it. In
 a plugin that keys its rows by instance, a kept takeover is the deleted instance's, and until it goes back the
-chat stays taken over, with every other plugin silent in it. To hand such takeovers back at once, create an
-instance with the same id again, enabled and scoped to the session its id names, or to any session when it names
-none, and delete it with a key that is not restricted to sessions.
+chat stays taken over, with every other plugin silent in it. To hand such takeovers back at once, pick a session
+no instance of the plugin is scoped to, with no per-session config, and not on the plugin's list of sessions when
+it runs on a list rather than on all sessions. With an admin key restricted to that session and to the sessions
+that hold the takeovers, create an instance with the same id again, without config and scoped to the session you
+picked, then delete it with the same key. The delete hands back the instance's takeovers in the key's sessions
+and leaves the plugin's sessions and config as they were; when the plugin runs on a list of sessions, the
+takeovers it holds in the session you picked go back too, other instances' included. An instance whose id names
+a session hands back its takeovers there only when it is scoped to that session. A key that is not restricted to
+sessions is no substitute: its create and delete can take the plugin off sessions it runs on, clear a session's
+config and hand back the takeovers of other instances.
 
 `ctx.net.fetch` returns a serializable response (`{ ok, status, statusText, headers, body }`, body as
 a string) — no streaming and no live `Response` object, because it must cross the worker boundary via
