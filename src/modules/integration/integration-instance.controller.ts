@@ -244,12 +244,13 @@ export class IntegrationInstanceController {
         instanceId,
         isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
       );
-      if (!removed) throw new NotFoundException('instance not found');
-      // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
+      // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding). It runs
+      // when nothing was deleted too: another gateway deleted or replaced the row this one bound after it read it.
       await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
         previousConfig: contributedConfig(inst),
         additive: isScopedKey(apiKey),
       });
+      if (!removed) throw new NotFoundException('instance not found');
       void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });
     });
   }

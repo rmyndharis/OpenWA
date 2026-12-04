@@ -716,7 +716,8 @@ describe('IntegrationInstanceController session-scope fence', () => {
       setPluginSessions: jest.fn(),
       updatePluginConfig: jest.fn(),
     } as unknown as PluginLoaderService;
-    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const logInfo = jest.fn();
+    const audit = { logInfo, logWarn: jest.fn() } as unknown as AuditService;
     const svc = {
       releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       maskedView: (i: unknown) => i,
@@ -728,7 +729,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       audit,
       new ScopeBindingService(svc, loader, audit, sessions),
     );
-    return { controller, svc };
+    return { controller, svc, logInfo };
   }
 
   const baseInstance = {
@@ -827,14 +828,22 @@ describe('IntegrationInstanceController session-scope fence', () => {
     expect(remove).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
   });
 
-  it('answers 404, and tears nothing down, for a delete that finds the row gone or outside the key sessions', async () => {
+  // Another gateway deleted or replaced the row this one bound after it read it: nothing is deleted or audited, but the
+  // binding of the scope it read is torn down here all the same, as the delete would have done.
+  it('answers 404 for a delete that finds the row gone or outside the key sessions, and tears down the scope it read', async () => {
     const resolve = jest.fn().mockResolvedValue({ ...baseInstance, sessionScope: 'sess-1' });
     const remove = jest.fn().mockResolvedValue(false);
     const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
-    const { controller } = build({ resolve, remove, releaseLeftTakeovers });
+    const { controller, logInfo } = build({
+      resolve,
+      remove,
+      releaseLeftTakeovers,
+      list: jest.fn().mockResolvedValue([]),
+    });
 
     await expect(controller.remove('chatwoot-adapter', 'acct1', scopedKey)).rejects.toThrow(NotFoundException);
-    expect(releaseLeftTakeovers).not.toHaveBeenCalled();
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['sess-1'], []);
+    expect(logInfo).not.toHaveBeenCalled();
   });
 
   it('answers 404 when patching an out-of-scope instance', async () => {
