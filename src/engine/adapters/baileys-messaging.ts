@@ -1307,7 +1307,7 @@ export class BaileysMessaging {
     const pn = this.host.toEngineJid(chatId);
     // WhatsApp leaves the LID query unanswered for digits that can be no phone number, holding the caller for the
     // whole budget; the recipient check that follows answers for them at once.
-    if (!canBePhoneNumber(phoneDigits(chatId))) return pn;
+    if (!canBePhoneNumber(user.replace(/\D/g, ''))) return pn;
     try {
       const lid = await withQueryDeadline(
         Promise.resolve(sock.signalRepository?.lidMapping?.getLIDForPN(pn)),

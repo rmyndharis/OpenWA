@@ -632,7 +632,7 @@ export class WwebjsMessaging {
     const failed = (): void => {
       if (this.resolvedSendIds.get(chatId) === wid) this.unreportedLids.add(chatId);
     };
-    const phone = phoneDigits(chatId);
+    const phone = userPart(chatId);
     void Promise.resolve(store.findPhoneForLid?.(wid))
       .then(reported =>
         reported && reported !== phone ? true : store.remember(userPart(wid), phone, this.host.config.sessionId),

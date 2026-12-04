@@ -329,7 +329,7 @@ export class WwebjsContacts {
     // holds no LID): the check `GET contacts/check/{number}` reserves for OPERATOR keys, run for any key through
     // this route. Any other kind names no phone at all.
     const parsed = parseWaId(contactId);
-    if (parsed.kind === 'user') return phoneDigits(contactId) || null;
+    if (parsed.kind === 'user') return parsed.userPart.replace(/\D/g, '') || null;
     if (parsed.kind !== 'lid') return null;
     // Queried one id at a time: the batch form is prone to "Evaluation failed" and rate-limiting
     // (whatsapp-web.js #3857/#3969). `pn` is the phone JID (`<digits>@c.us`) when the account knows
