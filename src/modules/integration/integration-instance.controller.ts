@@ -75,24 +75,26 @@ export class IntegrationInstanceController {
   ): Promise<InstanceView> {
     const routes = this.assertIngressCapable(pluginId);
     this.assertScopeWritable(apiKey, dto.sessionScope);
-    try {
-      const inst = await this.instances.create(pluginId, dto.instanceId, {
-        sessionScope: dto.sessionScope,
-        verifyToken: dto.verifyToken,
-        secret: dto.secret,
-        config: dto.config,
-      });
-      void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_CREATED, {
-        metadata: { pluginId, instanceId: dto.instanceId },
-      });
-      await this.scopeBinding.applyScopeBinding(pluginId, inst.sessionScope, inst.config ?? {}, inst.enabled, {
-        additive: isScopedKey(apiKey),
-      });
-      return this.view(inst, routes, /* reveal */ true);
-    } catch (err) {
-      if (err instanceof InstanceExistsError) throw new ConflictException(err.message);
-      throw err;
-    }
+    return this.scopeBinding.runChange(pluginId, async () => {
+      try {
+        const inst = await this.instances.create(pluginId, dto.instanceId, {
+          sessionScope: dto.sessionScope,
+          verifyToken: dto.verifyToken,
+          secret: dto.secret,
+          config: dto.config,
+        });
+        void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_CREATED, {
+          metadata: { pluginId, instanceId: dto.instanceId },
+        });
+        await this.scopeBinding.applyScopeBinding(pluginId, inst.sessionScope, inst.config ?? {}, inst.enabled, {
+          additive: isScopedKey(apiKey),
+        });
+        return this.view(inst, routes, /* reveal */ true);
+      } catch (err) {
+        if (err instanceof InstanceExistsError) throw new ConflictException(err.message);
+        throw err;
+      }
+    });
   }
 
   @Capability(ApiKeyCapability.INTEGRATIONS_MANAGE)
@@ -134,14 +136,16 @@ export class IntegrationInstanceController {
     @Param('instanceId') instanceId: string,
     @CurrentApiKey() apiKey?: ApiKey,
   ): Promise<InstanceView> {
-    await this.resolveVisible(pluginId, instanceId, apiKey);
-    const inst = await this.instances.regenerateSecret(pluginId, instanceId);
-    // regenerateSecret() answers null when the row was deleted after resolveVisible read it.
-    if (!inst) throw new NotFoundException('instance not found');
-    void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_SECRET_REGENERATED, {
-      metadata: { pluginId, instanceId },
+    return this.scopeBinding.runChange(pluginId, async () => {
+      await this.resolveVisible(pluginId, instanceId, apiKey);
+      const inst = await this.instances.regenerateSecret(pluginId, instanceId);
+      // regenerateSecret() answers null when the row was deleted after resolveVisible read it.
+      if (!inst) throw new NotFoundException('instance not found');
+      void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_SECRET_REGENERATED, {
+        metadata: { pluginId, instanceId },
+      });
+      return this.view(inst, this.pluginRoutes(pluginId), true);
     });
-    return this.view(inst, this.pluginRoutes(pluginId), true);
   }
 
   @Capability(ApiKeyCapability.INTEGRATIONS_MANAGE)
@@ -162,53 +166,55 @@ export class IntegrationInstanceController {
     @Body() dto: UpdateInstanceDto,
     @CurrentApiKey() apiKey?: ApiKey,
   ): Promise<InstanceView> {
-    let inst: PluginInstance | null = await this.resolveVisible(pluginId, instanceId, apiKey);
-    if (dto.sessionScope !== undefined) this.assertScopeWritable(apiKey, dto.sessionScope);
-    const previousScope = inst.sessionScope;
-    const previousConfig = contributedConfig(inst);
-    // One update() writes every field in a single save. Restoring the masked config can refuse the
-    // PATCH with a 400 before that save, so a rejected body changes nothing, `enabled` included.
-    if (dto.enabled !== undefined || dto.sessionScope !== undefined || dto.config !== undefined) {
-      const plugin = this.loader.getPlugin(pluginId);
-      // An instance row outlives its plugin. Without the manifest there are no host keys to tell a moved host
-      // from an unchanged one, and echoing the mask would put every stored secret back beside whatever host
-      // the body names, so a config write waits for the plugin to be loaded.
-      if (dto.config && !plugin) {
-        throw new ConflictException(`Plugin ${pluginId} is not loaded, so its instance config cannot be changed`);
+    return this.scopeBinding.runChange(pluginId, async () => {
+      let inst: PluginInstance | null = await this.resolveVisible(pluginId, instanceId, apiKey);
+      if (dto.sessionScope !== undefined) this.assertScopeWritable(apiKey, dto.sessionScope);
+      const previousScope = inst.sessionScope;
+      const previousConfig = contributedConfig(inst);
+      // One update() writes every field in a single save. Restoring the masked config can refuse the
+      // PATCH with a 400 before that save, so a rejected body changes nothing, `enabled` included.
+      if (dto.enabled !== undefined || dto.sessionScope !== undefined || dto.config !== undefined) {
+        const plugin = this.loader.getPlugin(pluginId);
+        // An instance row outlives its plugin. Without the manifest there are no host keys to tell a moved host
+        // from an unchanged one, and echoing the mask would put every stored secret back beside whatever host
+        // the body names, so a config write waits for the plugin to be loaded.
+        if (dto.config && !plugin) {
+          throw new ConflictException(`Plugin ${pluginId} is not loaded, so its instance config cannot be changed`);
+        }
+        inst = await this.instances.update(
+          pluginId,
+          instanceId,
+          { enabled: dto.enabled, sessionScope: dto.sessionScope, config: dto.config },
+          this.schemaFor(pluginId),
+          { net: plugin?.manifest.net, beneath: plugin?.config },
+        );
+        // update() answers null when the row was deleted after resolveVisible read it.
+        if (!inst) throw new NotFoundException('instance not found');
       }
-      inst = await this.instances.update(
-        pluginId,
-        instanceId,
-        { enabled: dto.enabled, sessionScope: dto.sessionScope, config: dto.config },
-        this.schemaFor(pluginId),
-        { net: plugin?.manifest.net, beneath: plugin?.config },
-      );
-      // update() answers null when the row was deleted after resolveVisible read it.
-      if (!inst) throw new NotFoundException('instance not found');
-    }
-    const updated = inst;
-    // If the bound session changed, tear down the OLD scope (incl. a wildcard/null scope) so it stops
-    // firing with stale config. The new scope is (re)bound right after; teardown runs first with the new
-    // scope already persisted, so the wildcard retirement check sees the current state correctly.
-    if (previousScope !== updated.sessionScope) {
-      // A move between the spellings of the wildcard scope is re-bound right below: retracting here would
-      // only hand the running plugin a config without its secrets for the length of one call.
-      await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
-        previousConfig: isAllSessionsScope(updated.sessionScope) ? undefined : previousConfig,
+      const updated = inst;
+      // If the bound session changed, tear down the OLD scope (incl. a wildcard/null scope) so it stops
+      // firing with stale config. The new scope is (re)bound right after; teardown runs first with the new
+      // scope already persisted, so the wildcard retirement check sees the current state correctly.
+      if (previousScope !== updated.sessionScope) {
+        // A move between the spellings of the wildcard scope is re-bound right below: retracting here would
+        // only hand the running plugin a config without its secrets for the length of one call.
+        await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
+          previousConfig: isAllSessionsScope(updated.sessionScope) ? undefined : previousConfig,
+          additive: isScopedKey(apiKey),
+        });
+      }
+      await this.scopeBinding.applyScopeBinding(pluginId, updated.sessionScope, updated.config ?? {}, updated.enabled, {
+        previousConfig,
         additive: isScopedKey(apiKey),
       });
-    }
-    await this.scopeBinding.applyScopeBinding(pluginId, updated.sessionScope, updated.config ?? {}, updated.enabled, {
-      previousConfig,
-      additive: isScopedKey(apiKey),
+      // Audit the successful update with the CHANGED FIELD NAMES only — never the values: a config patch
+      // can carry credentials, and audit metadata is not a credential store.
+      const updatedFields = (['enabled', 'sessionScope', 'config'] as const).filter(f => dto[f] !== undefined);
+      void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+        metadata: { pluginId, instanceId, updated: updatedFields },
+      });
+      return this.view(updated, this.pluginRoutes(pluginId), false);
     });
-    // Audit the successful update with the CHANGED FIELD NAMES only — never the values: a config patch
-    // can carry credentials, and audit metadata is not a credential store.
-    const updatedFields = (['enabled', 'sessionScope', 'config'] as const).filter(f => dto[f] !== undefined);
-    void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
-      metadata: { pluginId, instanceId, updated: updatedFields },
-    });
-    return this.view(updated, this.pluginRoutes(pluginId), false);
   }
 
   @Capability(ApiKeyCapability.INTEGRATIONS_MANAGE)
@@ -225,21 +231,23 @@ export class IntegrationInstanceController {
     @Param('instanceId') instanceId: string,
     @CurrentApiKey() apiKey?: ApiKey,
   ): Promise<void> {
-    const inst = await this.resolveVisible(pluginId, instanceId, apiKey);
-    const scope = inst.sessionScope;
-    // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
-    // remaining instances to decide whether to retire '*', and that check must not count this instance.
-    await this.instances.remove(
-      pluginId,
-      instanceId,
-      isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
-    );
-    // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
-    await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
-      previousConfig: contributedConfig(inst),
-      additive: isScopedKey(apiKey),
+    return this.scopeBinding.runChange(pluginId, async () => {
+      const inst = await this.resolveVisible(pluginId, instanceId, apiKey);
+      const scope = inst.sessionScope;
+      // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
+      // remaining instances to decide whether to retire '*', and that check must not count this instance.
+      await this.instances.remove(
+        pluginId,
+        instanceId,
+        isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
+      );
+      // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
+      await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
+        previousConfig: contributedConfig(inst),
+        additive: isScopedKey(apiKey),
+      });
+      void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });
     });
-    void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });
   }
 
   // Resolve an instance the calling key may see: a session-scoped key only reaches instances bound

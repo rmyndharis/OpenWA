@@ -1250,7 +1250,7 @@ describe('an instance change that takes a plugin that keys its rows by session o
       });
     const handover = async (sessionId: string, chatId: string) =>
       (await mappings.findHandoverForChat(sessionId, chatId))?.handoverState ?? 'bot';
-    return { controller, binding, plugin, getPlugin, takeOver, handover, mappings };
+    return { controller, binding, plugin, getPlugin, takeOver, handover, mappings, instances };
   };
 
   it('hands back the chats its plugin took over on the session of its only instance there', async () => {
@@ -1556,6 +1556,90 @@ describe('an instance change that takes a plugin that keys its rows by session o
     ).rejects.toBeInstanceOf(NotFoundException);
 
     expect(await handover('sess-2', '2@c.us')).toBe('human');
+  });
+
+  // A change reads the instance before it writes: to check the key's sessions, and to know the scope it leaves.
+  it.each<[string, (c: IntegrationInstanceController, k: ApiKey) => Promise<unknown>]>([
+    ['a delete', (c, k) => c.remove('chatwoot-adapter', 'acme', k)],
+    ['an update', (c, k) => c.patch('chatwoot-adapter', 'acme', { enabled: false }, k)],
+    ['a secret regeneration', (c, k) => c.regenerate('chatwoot-adapter', 'acme', k)],
+  ])('refuses %s by a restricted key sent right after a move off its sessions', async (_change, change) => {
+    const { controller, instances } = wire();
+    const key = { allowedSessions: ['sess-1'] } as ApiKey;
+    await controller.create('chatwoot-adapter', { instanceId: 'acme', sessionScope: 'sess-1' }, key);
+    const before = await instances.resolve('chatwoot-adapter', 'acme');
+
+    const move = controller.patch('chatwoot-adapter', 'acme', { sessionScope: 'sess-2' });
+    await expect(change(controller, key)).rejects.toBeInstanceOf(NotFoundException);
+    await move;
+
+    const after = await instances.resolve('chatwoot-adapter', 'acme');
+    expect(after).toMatchObject({ sessionScope: 'sess-2', enabled: true, secret: before?.secret });
+  });
+
+  it.each<[string, (c: IntegrationInstanceController) => Promise<unknown>, string[]]>([
+    ['deleted', c => c.remove('chatwoot-adapter', 'acme'), []],
+    ['moved again', c => c.patch('chatwoot-adapter', 'acme', { sessionScope: 'sess-3' }), ['sess-3']],
+  ])(
+    'binds the plugin only where an instance ends up when it is %s right after a move',
+    async (_change, change, bound) => {
+      const { controller, plugin } = wire();
+      await controller.create('chatwoot-adapter', { instanceId: 'acme', sessionScope: 'sess-1' });
+
+      await Promise.all([controller.patch('chatwoot-adapter', 'acme', { sessionScope: 'sess-2' }), change(controller)]);
+
+      expect(plugin.activeSessions).toEqual(bound);
+    },
+  );
+
+  // Create binds the plugin from the row it inserted, so a change sent before that binding must wait for it.
+  it.each<[string, (c: IntegrationInstanceController) => Promise<unknown>, string[]]>([
+    ['deleted', c => c.remove('chatwoot-adapter', 'acme'), []],
+    ['moved', c => c.patch('chatwoot-adapter', 'acme', { sessionScope: 'sess-2' }), ['sess-2']],
+  ])(
+    'binds the plugin only where an instance ends up when it is %s as it is created',
+    async (_change, change, bound) => {
+      const { controller, binding, plugin } = wire();
+      const bind = binding.applyScopeBinding.bind(binding);
+      let sent: Promise<unknown> | undefined;
+      let settled = false;
+      // Sent once create has inserted the row, and given turns to finish before create binds it.
+      jest.spyOn(binding, 'applyScopeBinding').mockImplementationOnce(async (...args) => {
+        sent = change(controller).finally(() => (settled = true));
+        for (let turn = 0; turn < 50 && !settled; turn++) await new Promise(resolve => setImmediate(resolve));
+        return bind(...args);
+      });
+
+      await controller.create('chatwoot-adapter', { instanceId: 'acme', sessionScope: 'sess-1' });
+      await sent;
+
+      expect(plugin.activeSessions).toEqual(bound);
+    },
+  );
+
+  // An import rebinds every plugin from the rows it reads, so a change sent while it reads them must wait for it.
+  it('binds the plugin only where an instance ends up when it is deleted as an import rebinds it', async () => {
+    const { controller, binding, instances, plugin } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'acme', sessionScope: 'sess-1' });
+    const listAll = instances.listAll.bind(instances);
+    let sent: Promise<unknown> | undefined;
+    let settled = false;
+    jest
+      .spyOn(instances, 'listAll')
+      .mockImplementationOnce(listAll)
+      .mockImplementationOnce(async () => {
+        const rows = await listAll();
+        sent = controller.remove('chatwoot-adapter', 'acme').finally(() => (settled = true));
+        for (let turn = 0; turn < 50 && !settled; turn++) await new Promise(resolve => setImmediate(resolve));
+        return rows;
+      });
+
+    await binding.resyncAfterImport([
+      { pluginId: 'chatwoot-adapter', instanceId: 'acme', sessionScope: 'sess-1', enabled: true },
+    ]);
+    await sent;
+
+    expect(plugin.activeSessions).toEqual([]);
   });
 
   // Boot only restores bindings: it adds an enabled instance's scope and narrows nothing.
