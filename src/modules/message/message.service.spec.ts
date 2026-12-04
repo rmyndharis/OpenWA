@@ -1168,6 +1168,23 @@ describe('MessageService', () => {
       expect(pacing.assertSendAllowed).toHaveBeenCalledWith('sess-1', 'test@c.us', { hold: false });
     });
 
+    // As for every sender, the gate and pacing read the chat as a send files it, so a plugin matches an edit by the id
+    // it saw on the send. The engine still edits in the chat the caller named.
+    it('hands the gate and pacing the chat as a send files it, and the engine the chat as the caller named it', async () => {
+      await service.editMessage('sess-1', { chatId: '6281234567890:5@C.US', messageId: 'wa-msg-1', body: 'edited' });
+
+      expect(hookManager.execute).toHaveBeenCalledWith(
+        'message:sending',
+        expect.objectContaining({
+          type: 'edit',
+          input: expect.objectContaining({ chatId: '6281234567890@c.us' }) as unknown,
+        }),
+        expect.any(Object),
+      );
+      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('sess-1', '6281234567890@c.us', { hold: false });
+      expect(mockEngine.editMessage).toHaveBeenCalledWith('6281234567890:5@C.US', 'wa-msg-1', 'edited');
+    });
+
     it('lets a plugin block an edit before the engine is called', async () => {
       (hookManager.execute as jest.Mock).mockResolvedValueOnce({ continue: false, data: {} });
 

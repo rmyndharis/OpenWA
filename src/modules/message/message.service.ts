@@ -27,6 +27,7 @@ import {
   messageIdByAuthor,
   messageIdInChat,
   parseWaId,
+  sendChatId,
 } from '../../engine/identity/wa-id';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
@@ -915,8 +916,10 @@ export class MessageService implements PluginMessagePort {
     const engine = this.getEngine(sessionId);
     // An edit replaces the text the recipient sees, so it is content leaving the account and goes
     // through the same moderation chokepoint as every other sender. A plugin can rewrite `body`
-    // here exactly as it can for a first send.
-    const finalDto = await this.applySendingGate(sessionId, 'edit', dto);
+    // here exactly as it can for a first send. Pacing and plugins read the chat as a send files it, as for every other
+    // sender; the gate puts that chat back, and the edit acts on the chat its caller named.
+    const gated = await this.applySendingGate(sessionId, 'edit', { ...dto, chatId: sendChatId(dto.chatId) });
+    const finalDto = { ...gated, chatId: dto.chatId };
     const chatId = await this.engineChatOf(sessionId, finalDto);
     const result = finalDto.mentions?.length
       ? await engine.editMessage(chatId, finalDto.messageId, finalDto.body, finalDto.mentions)
