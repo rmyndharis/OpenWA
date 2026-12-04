@@ -324,7 +324,9 @@ export async function importFromStream(
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tar-imp-'));
   } catch (error) {
-    // Nothing reads the archive yet, so close it here, as `fail` does once the import runs.
+    // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
+    // a failed open after the close, and an 'error' event nothing listens for would end the process.
+    inputStream.on('error', () => undefined);
     inputStream.destroy();
     throw error;
   }
