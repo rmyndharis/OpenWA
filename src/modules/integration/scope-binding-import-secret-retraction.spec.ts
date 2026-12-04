@@ -162,6 +162,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -198,6 +199,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -237,6 +239,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ];
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue(restored),
         list: jest.fn().mockResolvedValue(restored),
       } as unknown as PluginInstanceService,
@@ -273,6 +276,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     });
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue([]),
         list: jest.fn().mockResolvedValue([]),
       } as unknown as PluginInstanceService,
@@ -303,6 +307,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     );
     const svc = new ScopeBindingService(
       {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         listAll: jest.fn().mockResolvedValue([]),
         list: jest.fn().mockResolvedValue([]),
       } as unknown as PluginInstanceService,

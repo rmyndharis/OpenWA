@@ -221,6 +221,9 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * `previousConfig` is what an enabled wildcard instance contributed to the base config before the change
    * being applied. The base config merges, so a secret that the instance no longer defines (activation) or
    * no longer contributes at all (teardown) would otherwise stay in it; see retractedSecrets.
+   *
+   * A session the change takes the plugin off has its takeovers handed back unless an instance still binds it:
+   * see PluginInstanceService.releaseLeftTakeovers.
    */
   async applyScopeBinding(
     pluginId: string,
@@ -228,6 +231,31 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     config: Record<string, unknown>,
     activate: boolean,
     opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null } = {},
+  ): Promise<void> {
+    const active = this.loader.getPlugin(pluginId)?.activeSessions;
+    // A teardown also ends the instance's binding of its scope, which kept a disabled instance's takeovers.
+    const before = activate ? active : [...new Set([...(active ?? ['*']), scope || '*'])];
+    await this.bindScope(pluginId, scope, config, activate, opts);
+    const plugin = this.loader.getPlugin(pluginId);
+    // A global plugin runs on every session whatever its activation says, and one that is not loaded leaves its
+    // takeovers to its uninstall.
+    if (!plugin || plugin.manifest.sessionScoped === false) return;
+    try {
+      await this.instances.releaseLeftTakeovers(pluginId, before, plugin.activeSessions);
+    } catch (err) {
+      // The binding change stands either way; a repeat of it would leave nothing and so release nothing.
+      void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+        metadata: { pluginId, scope, releaseError: String(err) },
+      });
+    }
+  }
+
+  private async bindScope(
+    pluginId: string,
+    scope: string | null,
+    config: Record<string, unknown>,
+    activate: boolean,
+    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null },
   ): Promise<void> {
     try {
       // A global (sessionScoped: false) plugin has no session activation or per-session config, and the loader

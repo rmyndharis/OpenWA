@@ -23,6 +23,7 @@ import { SECRET_SENTINEL } from './redact-config';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { PluginStorageService } from '../../core/plugins/plugin-storage.service';
 import { PluginStatus, PluginType } from '../../core/plugins/plugin.interfaces';
+import { PLUGIN_INSTANCE_PORT } from '../../core/plugins/plugin-host-ports';
 import { HookExecutionError, HookManager } from '../../core/hooks';
 
 const manifest = { id: 'svc-plg', name: 'Svc Plugin', version: '1.0.0', type: 'extension', main: 'index.js' };
@@ -920,8 +921,8 @@ describe('PluginsService — per-session config', () => {
       expect(loader.getRegistryEntry('schemaless-host')?.config).toEqual({ baseUrl: 'https://attacker.example' });
     });
 
-    it('still allows pre-staging per-session config for an inactive session', () => {
-      service.updateSessions('base-host', ['sess-active']);
+    it('still allows pre-staging per-session config for an inactive session', async () => {
+      await service.updateSessions('base-host', ['sess-active']);
       const res = service.updateSessionConfig('base-host', 'sess-inactive', {
         baseUrl: 'https://staged.example',
         apiKey: 'STAGED-KEY',
@@ -1101,10 +1102,43 @@ describe('PluginsService — per-session config', () => {
   // The route is fenced with @RequireUnscopedKey, so the service signature no longer carries a
   // scope argument. updateSessions is a FULL replacement: each write overwrites the entire active
   // set, so the exact array survives each call (setPluginSessions assigns plugin.activeSessions).
-  it('fully replaces the active set on each write (single, wildcard, then cleared)', () => {
-    expect(service.updateSessions('sess-cfg', ['sess-A']).activeSessions).toEqual(['sess-A']);
-    expect(service.updateSessions('sess-cfg', ['*']).activeSessions).toEqual(['*']);
-    expect(service.updateSessions('sess-cfg', []).activeSessions).toEqual([]);
+  it('fully replaces the active set on each write (single, wildcard, then cleared)', async () => {
+    expect((await service.updateSessions('sess-cfg', ['sess-A'])).activeSessions).toEqual(['sess-A']);
+    expect((await service.updateSessions('sess-cfg', ['*'])).activeSessions).toEqual(['*']);
+    expect((await service.updateSessions('sess-cfg', [])).activeSessions).toEqual([]);
+  });
+
+  // ctx.handover only reaches a session the plugin runs on, so a session the new list drops has nothing left to
+  // hand back a takeover there; the integration store releases the ones no instance of the plugin still binds.
+  it('hands the sessions a new activation list drops to the takeover release, which cannot fail the write', async () => {
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
+    const config = {
+      get: (k: string) => (k === 'plugins.dir' ? pluginsDir : k === 'dataDir' ? tmpDir : undefined),
+    } as unknown as ConfigService;
+    const moduleRef = {
+      get: (token: unknown) => {
+        if (token !== PLUGIN_INSTANCE_PORT) throw new Error('not provided');
+        return { releaseLeftTakeovers };
+      },
+    } as unknown as ModuleRef;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    const svc = new PluginsService(
+      new PluginLoaderService(config, new HookManager(), new PluginStorageService(config), moduleRef),
+      config,
+    );
+    const z = new AdmZip();
+    z.addFile('manifest.json', Buffer.from(JSON.stringify(schemaManifest)));
+    z.addFile('index.js', Buffer.from('module.exports = class {};'));
+    svc.install({ buffer: z.toBuffer() });
+    await svc.updateSessions('sess-cfg', ['sess-A', 'sess-B']);
+
+    await svc.updateSessions('sess-cfg', ['sess-A']);
+    expect(releaseLeftTakeovers).toHaveBeenLastCalledWith('sess-cfg', ['sess-A', 'sess-B'], ['sess-A']);
+
+    releaseLeftTakeovers.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
+    expect((await svc.updateSessions('sess-cfg', [])).activeSessions).toEqual([]);
+    expect(releaseLeftTakeovers).toHaveBeenLastCalledWith('sess-cfg', ['sess-A'], []);
   });
 
   it('clears the override when an empty slice is written', () => {

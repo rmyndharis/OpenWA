@@ -245,11 +245,12 @@ export class PluginsService {
     }
   }
 
-  updateSessions(id: string, sessions: string[]): PluginDto {
+  async updateSessions(id: string, sessions: string[]): Promise<PluginDto> {
     const plugin = this.pluginLoader.getPlugin(id);
     if (!plugin) {
       throw new NotFoundException(`Plugin ${id} not found`);
     }
+    const before = plugin.activeSessions;
     // Full-replacement PUT: setPluginSessions overwrites the ENTIRE activeSessions array. The route
     // is fenced with @RequireUnscopedKey, so only an unrestricted key can reach this — a scoped key
     // must never be allowed to delete another tenant's activation by sending [] or its own session.
@@ -260,6 +261,8 @@ export class PluginsService {
       if (error instanceof PluginUninstallingError) throw new ConflictException(error.message);
       throw new BadRequestException(error instanceof Error ? error.message : String(error));
     }
+    // A session the new list drops has its takeovers handed back, unless an instance of the plugin still binds it.
+    await this.pluginLoader.releaseLeftTakeovers(id, before);
     return this.findOne(id);
   }
 

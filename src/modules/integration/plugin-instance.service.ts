@@ -367,25 +367,27 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
   }
 
   /**
-   * After an instance is deleted, hand back the plugin's takeovers in every session it no longer runs on
-   * (`activeSessions`, read once the binding is torn down) that no remaining instance binds, enabled or not.
-   * remove() releases the rows keyed by the instance, but an adapter may key its rows by session, as
-   * chatwoot-adapter does, and with the plugin gone from the session nothing is left to hand those back. That
-   * includes a session the instance was moved off before its delete. A takeover on a session a remaining instance
-   * binds, or in a row keyed by one, stays: that instance can run there again, and its own delete hands it back.
-   * `within` holds a session-scoped caller to its own sessions.
+   * Hand back the plugin's takeovers on the sessions an activation change took it off (`before` and `after` are its
+   * `activeSessions` around the change, none recorded reading as all sessions), unless an instance of the plugin still
+   * binds the session, a disabled one included: enabling it runs the plugin there again, and the takeovers apply
+   * again. Otherwise nothing can hand them back, since ctx.handover only reaches a session the plugin runs on, and
+   * an adapter may key its rows by session, as chatwoot-adapter does, so no instance delete reaches them either.
    */
-  async releaseUnservedTakeovers(pluginId: string, activeSessions: string[], within?: string[]): Promise<void> {
-    if (activeSessions.includes('*')) return;
-    const remaining = await this.repo.findBy({ pluginId });
-    if (remaining.some(i => isAllSessionsScope(i.sessionScope))) return;
-    const served = [...activeSessions, ...remaining.flatMap(i => i.sessionScope ?? [])];
+  async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[]): Promise<void> {
+    const now = after ?? ['*'];
+    if (now.includes('*')) return;
+    const was = before ?? ['*'];
+    const left = was.includes('*') ? null : was.filter(s => !now.includes(s));
+    if (left?.length === 0) return;
+    const instances = await this.repo.findBy({ pluginId });
+    if (instances.some(i => isAllSessionsScope(i.sessionScope))) return;
+    const served = [...now, ...instances.flatMap(i => i.sessionScope ?? [])];
     await this.repo.manager.update(
       ConversationMapping,
       {
         pluginId,
-        instanceId: Not(In(remaining.map(i => i.instanceId))),
-        sessionId: within ? In(within.filter(s => !served.includes(s))) : Not(In(served)),
+        // An all-sessions activation left every session but the ones still served.
+        sessionId: left ? In(left.filter(s => !served.includes(s))) : Not(In(served)),
         handoverState: In(['human', 'closed']),
       },
       { handoverState: 'bot' },

@@ -230,27 +230,11 @@ export class IntegrationInstanceController {
     // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
     // remaining instances to decide whether to retire '*', and that check must not count this instance.
     await this.instances.remove(pluginId, instanceId);
+    // The teardown also hands back the takeovers on a session it takes the plugin off (applyScopeBinding).
     await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
       previousConfig: contributedConfig(inst),
       additive: isScopedKey(apiKey),
     });
-    // A takeover in a session the plugin no longer runs on, and no other instance of it binds, has nothing left to hand
-    // it back. A global plugin runs on every session, and one that is not loaded leaves its takeovers to its uninstall.
-    const plugin = this.loader.getPlugin(pluginId);
-    if (plugin && plugin.manifest.sessionScoped !== false) {
-      // The instance is already gone, so a failure here is recorded rather than answered: a repeat would find nothing.
-      await this.instances
-        .releaseUnservedTakeovers(
-          pluginId,
-          plugin.activeSessions ?? ['*'],
-          isScopedKey(apiKey) ? (apiKey?.allowedSessions ?? []) : undefined,
-        )
-        .catch((err: unknown) => {
-          void this.audit.logWarn(AuditAction.INTEGRATION_INSTANCE_DELETED, {
-            metadata: { pluginId, instanceId, releaseError: String(err) },
-          });
-        });
-    }
     void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });
   }
 

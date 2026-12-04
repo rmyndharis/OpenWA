@@ -41,6 +41,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
   it('bridges instance config into per-session config + activates the session on create', async () => {
     const { loader, audit, setPluginSessionConfig, setPluginSessions } = build();
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       create: jest.fn().mockResolvedValue({
         id: 'chatwoot-adapter:acct1',
         pluginId: 'chatwoot-adapter',
@@ -86,6 +87,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       config: { baseUrl: 'https://x' },
     };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, enabled: true }),
       update: jest.fn().mockResolvedValue({ ...base, enabled: false }),
       list: jest.fn().mockResolvedValue([]), // no sibling shares the scope
@@ -113,6 +115,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     });
     const base = { pluginId: 'chatwoot-adapter', instanceId: 'acct1', sessionScope: '*', config: {} };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, enabled: true }),
       update: jest.fn().mockResolvedValue({ ...base, enabled: false }),
       list: jest.fn().mockResolvedValue([{ ...base, enabled: false }]), // only this one, now disabled
@@ -139,6 +142,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     });
     const base = { pluginId: 'chatwoot-adapter', instanceId: 'acct1', sessionScope: '*', config: {} };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, enabled: true }),
       update: jest.fn().mockResolvedValue({ ...base, enabled: false }),
       list: jest.fn().mockResolvedValue([
@@ -167,6 +171,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       activeSessions: ['sess-1'],
     });
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({
         pluginId: 'chatwoot-adapter',
         instanceId: 'acct1',
@@ -231,7 +236,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         resolve: jest.fn().mockResolvedValue(before),
         update: jest.fn().mockResolvedValue(after),
         remove: jest.fn().mockResolvedValue(true),
-        releaseUnservedTakeovers: jest.fn().mockResolvedValue(undefined),
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
         list: jest.fn().mockResolvedValue([after, ...others]),
         maskedView: (i: unknown) => i,
       } as unknown as PluginInstanceService;
@@ -375,6 +380,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     const base = { pluginId: 'chatwoot-adapter', instanceId: 'acct1', config: { baseUrl: 'https://x' }, enabled: true };
     const update = jest.fn().mockResolvedValue({ ...base, sessionScope: null });
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, sessionScope: 'sess-1' }),
       update,
       // The row is already unscoped when the old scope's teardown lists instances.
@@ -411,6 +417,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     });
     const base = { pluginId: 'chatwoot-adapter', instanceId: 'acct1', sessionScope: 'sess-1', config: {} };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, enabled: true }),
       update: jest.fn().mockResolvedValue({ ...base, enabled: false }),
       // The row is already disabled when the teardown lists instances; an ENABLED sibling still binds sess-1.
@@ -451,7 +458,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         enabled: true,
       }),
       remove: jest.fn().mockResolvedValue(true),
-      releaseUnservedTakeovers: jest.fn().mockResolvedValue(undefined),
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       // The row is already deleted when the teardown lists instances; only the ENABLED sibling remains.
       list: jest
         .fn()
@@ -485,7 +492,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     setPluginSessions.mockImplementation((_id: string, active: string[]) => {
       plugin.activeSessions = active;
     });
-    const releaseUnservedTakeovers = jest.fn().mockResolvedValue(undefined);
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
     const instances = {
       resolve: jest.fn().mockResolvedValue({
         pluginId: 'chatwoot-adapter',
@@ -495,7 +502,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         enabled: true,
       }),
       remove: jest.fn().mockResolvedValue(true),
-      releaseUnservedTakeovers,
+      releaseLeftTakeovers,
       list: jest.fn().mockResolvedValue([]), // no instances left at all
       maskedView: (i: unknown) => i,
     } as unknown as PluginInstanceService;
@@ -510,8 +517,8 @@ describe('IntegrationInstanceController provisioning bridge', () => {
 
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {});
     expect(setPluginSessions).toHaveBeenCalledWith('chatwoot-adapter', []);
-    // Read once the session is torn down, so the takeovers there are handed back.
-    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', [], undefined);
+    // Read around the teardown, so the session it left has its takeovers handed back.
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['sess-1'], []);
   });
 
   it('records a takeover release that fails after the delete instead of failing the delete', async () => {
@@ -522,7 +529,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     const logInfo = jest.fn();
     const logWarn = jest.fn();
     const audit = { logInfo, logWarn } as unknown as AuditService;
-    const releaseUnservedTakeovers = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
+    const releaseLeftTakeovers = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
     const instances = {
       resolve: jest.fn().mockResolvedValue({
         pluginId: 'chatwoot-adapter',
@@ -532,7 +539,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         enabled: true,
       }),
       remove: jest.fn().mockResolvedValue(true),
-      releaseUnservedTakeovers,
+      releaseLeftTakeovers,
       list: jest.fn().mockResolvedValue([]),
       maskedView: (i: unknown) => i,
     } as unknown as PluginInstanceService;
@@ -545,45 +552,13 @@ describe('IntegrationInstanceController provisioning bridge', () => {
 
     await expect(controller.remove('chatwoot-adapter', 'acct1')).resolves.toBeUndefined();
 
-    // No activation recorded reads as every session, which hands nothing back.
-    expect(releaseUnservedTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['*'], undefined);
-    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
-      metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1', releaseError: 'Error: SQLITE_BUSY' },
+    expect(releaseLeftTakeovers).toHaveBeenCalled();
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+      metadata: { pluginId: 'chatwoot-adapter', scope: 'sess-1', releaseError: 'Error: SQLITE_BUSY' },
     });
     expect(logInfo).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
       metadata: { pluginId: 'chatwoot-adapter', instanceId: 'acct1' },
     });
-  });
-
-  it('leaves the takeovers of a global plugin, and of one that is not loaded, to their own paths', async () => {
-    for (const plugin of [{ manifest: { id: 'chatwoot-adapter', sessionScoped: false } }, undefined]) {
-      const { loader, audit } = build();
-      (loader.getPlugin as jest.Mock).mockReturnValue(plugin);
-      const releaseUnservedTakeovers = jest.fn().mockResolvedValue(undefined);
-      const instances = {
-        resolve: jest.fn().mockResolvedValue({
-          pluginId: 'chatwoot-adapter',
-          instanceId: 'acct1',
-          sessionScope: 'sess-1',
-          config: {},
-          enabled: true,
-        }),
-        remove: jest.fn().mockResolvedValue(true),
-        releaseUnservedTakeovers,
-        list: jest.fn().mockResolvedValue([]),
-        maskedView: (i: unknown) => i,
-      } as unknown as PluginInstanceService;
-      const controller = new IntegrationInstanceController(
-        instances,
-        loader,
-        audit,
-        new ScopeBindingService(instances, loader, audit, sessions),
-      );
-
-      await controller.remove('chatwoot-adapter', 'acct1');
-
-      expect(releaseUnservedTakeovers).not.toHaveBeenCalled();
-    }
   });
 
   it('keeps the OLD scope ACTIVE for an ENABLED sibling on a scope move, and binds the new one', async () => {
@@ -593,6 +568,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       activeSessions: ['sess-1'],
     });
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({
         pluginId: 'chatwoot-adapter',
         instanceId: 'acct1',
@@ -638,6 +614,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
     });
     const base = { pluginId: 'chatwoot-adapter', instanceId: 'acct1', sessionScope: 'sess-1', config: {} };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue({ ...base, enabled: true }),
       update: jest.fn().mockResolvedValue({ ...base, enabled: false }),
       list: jest.fn().mockResolvedValue([
@@ -667,6 +644,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       activeSessions: ['*'],
     });
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       create: jest.fn().mockResolvedValue({
         id: 'chatwoot-adapter:acct2',
         pluginId: 'chatwoot-adapter',
@@ -738,7 +716,11 @@ describe('IntegrationInstanceController session-scope fence', () => {
       updatePluginConfig: jest.fn(),
     } as unknown as PluginLoaderService;
     const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
-    const svc = { maskedView: (i: unknown) => i, ...instances } as unknown as PluginInstanceService;
+    const svc = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      maskedView: (i: unknown) => i,
+      ...instances,
+    } as unknown as PluginInstanceService;
     const controller = new IntegrationInstanceController(
       svc,
       loader,
@@ -963,6 +945,7 @@ describe('IntegrationInstanceController reveal masking', () => {
       updatedAt: new Date(0),
     };
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       create: jest.fn().mockResolvedValue(instance),
       resolve: jest.fn().mockResolvedValue(instance),
       regenerateSecret: jest.fn().mockResolvedValue({ ...instance, secret: 'new-plaintext-secret' }),
@@ -1057,6 +1040,7 @@ describe('IntegrationInstanceController update audit', () => {
     };
     const update = jest.fn().mockResolvedValue({ ...instance, config: { apiToken: 'rotated-token' } });
     const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
       resolve: jest.fn().mockResolvedValue(instance),
       update,
       list: jest.fn().mockResolvedValue([]),
@@ -1186,7 +1170,7 @@ describe('a session-restricted key provisioning an instance', () => {
           present = false;
           return Promise.resolve(true);
         }),
-        releaseUnservedTakeovers: jest.fn(() => Promise.resolve()),
+        releaseLeftTakeovers: jest.fn(() => Promise.resolve()),
         list: jest.fn(() => Promise.resolve(present ? [row] : [])),
         maskedView: (instance: unknown) => instance,
       } as unknown as PluginInstanceService;
@@ -1218,9 +1202,10 @@ describe('a session-restricted key provisioning an instance', () => {
   );
 });
 
-// The real instance service on SQLite. chatwoot-adapter keys its rows by session id, so the release by instance id
-// alone left its takeover in place once the plugin no longer ran on the session.
-describe('deleting an instance of a plugin that keys its rows by session', () => {
+// The real instance service and scope binding on SQLite. chatwoot-adapter keys its rows by session id, so the release
+// by instance id alone left a takeover in place once the plugin no longer ran on its session, and nothing could hand
+// it back: ctx.handover only reaches a session the plugin runs on.
+describe('an instance change that takes a plugin that keys its rows by session off a session', () => {
   let ds: DataSource;
   beforeEach(async () => {
     ds = new DataSource({
@@ -1246,8 +1231,9 @@ describe('deleting an instance of a plugin that keys its rows by session', () =>
       manifest: { id: 'chatwoot-adapter', ingress: [{ route: 'chatwoot' }], permissions: ['webhook:ingress'] },
       activeSessions: ['*'],
     };
+    const getPlugin = jest.fn((): typeof plugin | undefined => plugin);
     const loader = {
-      getPlugin: () => plugin,
+      getPlugin,
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: (_id: string, active: string[]) => {
         plugin.activeSessions = active;
@@ -1266,7 +1252,7 @@ describe('deleting an instance of a plugin that keys its rows by session', () =>
       });
     const handover = async (sessionId: string, chatId: string) =>
       (await mappings.findHandoverForChat(sessionId, chatId))?.handoverState ?? 'bot';
-    return { controller, plugin, takeOver, handover };
+    return { controller, plugin, getPlugin, takeOver, handover };
   };
 
   it('hands back the chats its plugin took over on the session of its only instance there', async () => {
@@ -1282,17 +1268,29 @@ describe('deleting an instance of a plugin that keys its rows by session', () =>
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
   });
 
-  it('hands back the chats its plugin took over on a session the instance was moved off', async () => {
+  it('hands back the chats its plugin took over on a session the instance moves off', async () => {
     const { controller, plugin, takeOver, handover } = wire();
     await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
     await takeOver('sess-1', '1@c.us');
+
     await controller.patch('chatwoot-adapter', 'main', { sessionScope: 'sess-2' });
+
     expect(plugin.activeSessions).toEqual(['sess-2']);
-    // A move can be undone while the instance lasts, and the takeover then applies again.
+    expect(await handover('sess-1', '1@c.us')).toBe('bot');
+  });
+
+  it('keeps the takeovers of a disabled instance, which apply again once it is enabled', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    await takeOver('sess-1', '1@c.us');
+
+    await controller.patch('chatwoot-adapter', 'main', { enabled: false });
+
+    expect(plugin.activeSessions).toEqual([]);
     expect(await handover('sess-1', '1@c.us')).toBe('human');
-
+    await controller.patch('chatwoot-adapter', 'main', { enabled: true });
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
     await controller.remove('chatwoot-adapter', 'main');
-
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
   });
 
@@ -1306,26 +1304,56 @@ describe('deleting an instance of a plugin that keys its rows by session', () =>
     await controller.remove('chatwoot-adapter', 'main');
 
     expect(plugin.activeSessions).toEqual([]);
-    // Enabled again, the spare runs on the session, and the takeover applies again.
     expect(await handover('sess-1', '1@c.us')).toBe('human');
     await controller.remove('chatwoot-adapter', 'spare');
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
   });
 
-  it('hands back only the sessions a session-scoped key may reach', async () => {
+  it('hands back the takeovers on every session an all-sessions instance leaves that nothing else serves', async () => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'wide' });
+    await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
+    expect(plugin.activeSessions).toContain('*');
+    await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-5', '5@c.us');
+
+    await controller.remove('chatwoot-adapter', 'wide');
+
+    expect(plugin.activeSessions).toEqual(['sess-1']);
+    expect(await handover('sess-5', '5@c.us')).toBe('bot');
+    expect(await handover('sess-1', '1@c.us')).toBe('human');
+  });
+
+  it('leaves the takeovers of a global plugin, and of one that is not loaded, to its uninstall', async () => {
+    for (const kind of ['global', 'unloaded']) {
+      const { controller, plugin, getPlugin, takeOver, handover } = wire();
+      await controller.create('chatwoot-adapter', { instanceId: kind, sessionScope: 'sess-1' });
+      await takeOver('sess-1', `${kind}@c.us`);
+      // A global plugin runs on every session whatever its activation list says, a stale one included.
+      if (kind === 'global')
+        Object.assign(plugin, { activeSessions: [], manifest: { ...plugin.manifest, sessionScoped: false } });
+      else getPlugin.mockReturnValue(undefined);
+
+      await controller.remove('chatwoot-adapter', kind);
+
+      expect(await handover('sess-1', `${kind}@c.us`)).toBe('human');
+    }
+  });
+
+  it('touches only the sessions the change leaves', async () => {
     const { controller, takeOver, handover } = wire();
     await controller.create('chatwoot-adapter', { instanceId: 'main', sessionScope: 'sess-1' });
-    await controller.create('chatwoot-adapter', { instanceId: 'other', sessionScope: 'sess-9' });
-    await controller.patch('chatwoot-adapter', 'other', { sessionScope: 'sess-8' });
+    await controller.create('chatwoot-adapter', { instanceId: 'other', sessionScope: 'sess-2' });
     await takeOver('sess-1', '1@c.us');
+    await takeOver('sess-2', '2@c.us');
+    // A takeover on a session nothing serves, from before these changes.
     await takeOver('sess-9', '9@c.us');
 
     await controller.remove('chatwoot-adapter', 'main', { allowedSessions: ['sess-1'] } as ApiKey);
+    await controller.remove('chatwoot-adapter', 'other');
 
     expect(await handover('sess-1', '1@c.us')).toBe('bot');
-    // Another tenant's session, which this key cannot see.
+    expect(await handover('sess-2', '2@c.us')).toBe('bot');
     expect(await handover('sess-9', '9@c.us')).toBe('human');
-    await controller.remove('chatwoot-adapter', 'other');
-    expect(await handover('sess-9', '9@c.us')).toBe('bot');
   });
 });
