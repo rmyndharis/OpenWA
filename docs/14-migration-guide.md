@@ -207,6 +207,12 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > has ended and rebound its plugins, then acts on the instances the import left; one already under way
 > when the import starts finishes first. A plugin config change that moves a host key to another
 > origin waits for the restore to end before it strips the secrets of the instances that inherit it.
+> Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
+> its instance changes: one waits for the restore to commit, then acts on the restored rows, or fails
+> without writing anything when the restore outlasts `DATABASE_STATEMENT_TIMEOUT_MS`. Its plugin
+> bindings stay as they were. Restart it to bind the restored instances, then check each plugin there
+> against them (`GET /api/plugins/:id`) and remove the sessions and config, secrets included, that an
+> instance the import dropped or disabled left (`PUT /api/plugins/:id/sessions`, `PUT /api/plugins/:id/config`).
 > A request that carries a body waits with its body unread, ahead of the in-flight body
 > budget, and goes on once the restore ends; one whose client left meanwhile is dropped. At most 256
 > such requests wait at once; beyond that a request is refused with `503` and `Retry-After`, its body
