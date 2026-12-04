@@ -225,3 +225,15 @@ test('a marker pair with nothing between them stays literal instead of an empty 
     { type: 'bold', children: [text('b')] },
   ]);
 });
+
+test('a code marker pair with nothing between them stays literal instead of an empty code span', () => {
+  assert.deepEqual(parseMessageBody('a `` b'), [text('a `` b')]);
+  assert.deepEqual(parseMessageBody('``'), [text('``')]);
+  assert.deepEqual(parseMessageBody('a `````` b'), [text('a `````` b')]);
+  // The pair stays in the text around it, so a span across it and a code span after it still form.
+  assert.deepEqual(parseMessageBody('*a `` b* `c`'), [
+    { type: 'bold', children: [text('a `` b')] },
+    text(' '),
+    { type: 'code', value: 'c' },
+  ]);
+});
