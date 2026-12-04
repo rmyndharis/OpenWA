@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: a `message:sending` hook gets a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where it got the id as the request wrote it.
 - Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries that differ only in how they spell one chat collapse as exact duplicates.
 - Plugins: each start hands back a plugin's takeovers in any session it no longer runs on and no instance of it binds, so chats an earlier version left taken over there go back to the bot at the first start after the upgrade.
+- Plugins: a chat a plugin had taken over stays with the bot when the plugin comes back to its session, as when an instance moves away and back or `PUT /api/plugins/:id/sessions` drops the session and adds it again.
 - Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions.
 
 ### Fixed
