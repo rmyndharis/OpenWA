@@ -105,18 +105,21 @@ describe('BaileysMessaging and a number with a leading 0', () => {
 // The digits of the whole user part of `<n>.1@c.us` are another number, which some stranger may hold: the send went to
 // whoever WhatsApp answered for them.
 describe('BaileysMessaging and a phone id naming an agent other than .0', () => {
-  it('refuses a send to it without asking WhatsApp about another number', async () => {
-    const sock = makeFakeSock();
+  it.each(['6281234567890.1@c.us', '6281234567890_1@c.us'])(
+    'refuses a send to %s without asking about another number',
+    async id => {
+      const sock = makeFakeSock();
 
-    const caught: unknown = await new BaileysMessaging(makeHost(() => sock))
-      .sendTextMessage('6281234567890.1@c.us', 'hi')
-      .catch((error: unknown) => error);
+      const caught: unknown = await new BaileysMessaging(makeHost(() => sock))
+        .sendTextMessage(id, 'hi')
+        .catch((error: unknown) => error);
 
-    expect(caught).toBeInstanceOf(BadRequestException);
-    expect(provesNothingSent(caught)).toBe(true);
-    expect(sock.onWhatsApp).not.toHaveBeenCalled();
-    expect(sock.sendMessage).not.toHaveBeenCalled();
-  });
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect(provesNothingSent(caught)).toBe(true);
+      expect(sock.onWhatsApp).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    },
+  );
 
   // WhatsApp leaves the LID query for digits that can be no phone number unanswered, holding the call for the budget.
   it('asks no LID for it before showing typing', async () => {
@@ -165,6 +168,7 @@ describe('BaileysMessaging number check of an id that names no phone', () => {
     // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
     '6281234567890.1@c.us',
     '6281234567890.1.0@s.whatsapp.net',
+    '6281234567890_1@c.us',
   ])('answers %s as not registered without asking WhatsApp', async id => {
     const sock = makeFakeSock();
     const messaging = new BaileysMessaging(makeHost(() => sock));

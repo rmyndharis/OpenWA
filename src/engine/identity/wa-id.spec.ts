@@ -451,8 +451,14 @@ describe('wa-id', () => {
       expect(phoneDigits(value)).toBe(digits);
     });
 
-    // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
+    // An agent other than `.0`, written WhatsApp Web's way (`.1`) or Baileys' way (`_1`), is not the account, and the
+    // digits of the whole user part are another number. Digits grouped with dots cannot be told from an agent.
     it.each([
+      '628123456789_1@c.us',
+      '628123456789_0@c.us',
+      '628123456789_1:5@s.whatsapp.net',
+      '484848484848_1@lid',
+      '62.812.3456.789@c.us',
       '628123456789.1@c.us',
       '628123456789.01@c.us',
       '628123456789.10@c.us',

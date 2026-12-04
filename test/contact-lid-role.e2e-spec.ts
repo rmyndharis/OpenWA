@@ -154,6 +154,7 @@ describe('Contact LID lookup gate (e2e)', () => {
       request(app.getHttpServer()).get(`/api/sessions/${sessionId}/contacts/check/${id}`).set('X-API-Key', operatorKey);
 
     await checkOf('6281234567890.1@c.us').expect(400);
+    await checkOf('6281234567890_1@c.us').expect(400);
     expect(check).not.toHaveBeenCalled();
 
     await checkOf('6281234567890.0.0@c.us').expect(200);
