@@ -213,3 +213,15 @@ test('text right after a closing triple backtick is kept', () => {
 test('a space right after the opening marker keeps the span literal even when a closer follows', () => {
   assert.deepEqual(parseMessageBody('* a*'), [text('* a*')]);
 });
+
+test('a marker pair with nothing between them stays literal instead of an empty span', () => {
+  assert.deepEqual(parseMessageBody('a ** b'), [text('a ** b')]);
+  assert.deepEqual(parseMessageBody('a ~~ b'), [text('a ~~ b')]);
+  assert.deepEqual(parseMessageBody('**'), [text('**')]);
+  assert.deepEqual(parseMessageBody('a __'), [text('a __')]);
+  assert.deepEqual(parseMessageBody('*a* ** *b*'), [
+    { type: 'bold', children: [text('a')] },
+    text(' ** '),
+    { type: 'bold', children: [text('b')] },
+  ]);
+});
