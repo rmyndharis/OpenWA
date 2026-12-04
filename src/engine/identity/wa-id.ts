@@ -126,14 +126,18 @@ export function phoneDigits(value: string): string {
 /**
  * The chat a send addresses, as its row and every key derived from it are filed: a group, a lid, a channel, a broadcast
  * list or the status broadcast in the neutral lower case WhatsApp writes, and a phone id in lower case in its own
- * dialect, or neutral when it carries the `.0` agent suffix. An id of no known kind is left as written. Baileys reads a
- * group or a channel by its exact server, so it sent one written `@G.US` as a one-to-one message.
+ * dialect without a `:<n>` device suffix, since the chat is the account's and the engines already send to it, or
+ * neutral when it carries the `.0` agent suffix. A hosted id keeps the `:99` it is written with. An id of no known kind
+ * is left as written. Baileys reads a group or a channel by its exact server, so it sent one written `@G.US` as a
+ * one-to-one message.
  */
 export function sendChatId(chatId: string): string {
-  const { kind } = parseWaId(chatId);
+  const { kind, userPart: account, device } = parseWaId(chatId);
   if (kind === 'unknown') return chatId;
   if (kind !== 'user') return toNeutralJid(chatId);
-  return chatId.split('@')[0].split(':')[0].endsWith('.0') ? toNeutralJid(chatId) : chatId.toLowerCase();
+  if (chatId.split('@')[0].split(':')[0].endsWith('.0')) return toNeutralJid(chatId);
+  const domain = chatId.trim().toLowerCase().split('@')[1];
+  return device === undefined || domain === 'hosted' ? chatId.toLowerCase() : `${account}@${domain}`;
 }
 
 /**

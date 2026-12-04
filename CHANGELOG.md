@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes (behavior changes)
 
 - Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.
-- Plugins: the `message:sending`, `message:persisted` and `message:failed` hooks get a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix), where they got the id as the request wrote it.
-- Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries whose chat ids differ only in letter case or a `.0` agent suffix collapse as exact duplicates.
+- Plugins: the `message:sending`, `message:persisted` and `message:failed` hooks get a send's chat id as it is filed (in lower case, and a phone or privacy id without the `.0` agent suffix or a `:<n>` device suffix), where they got the id as the request wrote it.
+- Bulk messages: each `messages[].chatId` is kept, and reported in the batch status, as the send files it, so entries whose chat ids differ only in letter case, a `.0` agent suffix or a device suffix collapse as exact duplicates.
 - API keys: a key restricted to `<n>@c.us` or `<n>@lid` reaches `<n>.0@c.us` or `<n>.0@lid`, which name the same account, where it was refused with `403`.
 - Plugins: each start and each data import hands back a loaded plugin's takeovers in any session it no longer runs on and no instance of it binds, as an earlier version left them or a backup restores them, so those chats go back to the bot; a global plugin, and one that is not loaded, keep theirs until their uninstall.
 - Plugins: a chat a plugin had taken over stays with the bot when the plugin comes back to its session, as when an instance moves away and back or `PUT /api/plugins/:id/sessions` drops the session and adds it again.
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: `ctx.engine.checkNumberExists` answers `false` for a group, channel or privacy id on both engines instead of asking WhatsApp about its digits as a phone number.
 - Contacts and messages: a phone id with the `.0` agent suffix (`<n>.0@c.us`) names the number `<n>`, not `<n>0`, in number checks, LID lookups, contact cards and whatsapp-web.js sends, which went to `<n>0`, and the phone lookup answers `<n>` on both engines.
 - A phone or privacy id with the `.0` agent suffix names the account without it in chat filters, `allowedChats`, stored LID mappings and Baileys chat and message actions, and contact, group member, channel admin and mention routes take it where they answered `400`.
-- Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
+- Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix or a device suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
 - Baileys: a message, reaction, edit, delete, pin or unpin addressed to a group, channel or status id in upper case no longer goes out as a one-to-one message, and sends, message actions, typing states and presence subscriptions hand WhatsApp a group, channel, broadcast list or status id in lower case however it is written.
 - Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case.
 - Baileys: the phone lookup answers a phone id with its digits, and `null` for one with none, as whatsapp-web.js does, where it answered the id's local part as written, such as `+6281234567890` for `+6281234567890@c.us`.
