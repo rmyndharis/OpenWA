@@ -896,7 +896,8 @@
       "hint": "每行一个 IP 地址或 CIDR 范围。留空则接受任意地址。",
       "invalid": "不是 IPv4 地址或 CIDR 范围：{{value}}",
       "ownCreateHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。留空则沿用该列表。",
-      "ownEditHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。此密钥的列表不能留空。"
+      "ownEditHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。此密钥的列表不能留空。",
+      "tooMany": "IP 地址和范围过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
     },
     "chats": {
       "label": "聊天访问（可选）",
