@@ -1089,8 +1089,9 @@ describe('IntegrationInstanceController update audit', () => {
       updatedAt: new Date(0),
     };
     const update = jest.fn().mockResolvedValue({ ...instance, config: { apiToken: 'rotated-token' } });
+    const releaseLeftTakeovers = jest.fn().mockResolvedValue(undefined);
     const instances = {
-      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      releaseLeftTakeovers,
       resolve: jest.fn().mockResolvedValue(instance),
       update,
       list: jest.fn().mockResolvedValue([]),
@@ -1102,7 +1103,7 @@ describe('IntegrationInstanceController update audit', () => {
       audit as unknown as AuditService,
       new ScopeBindingService(instances, loader, audit as unknown as AuditService, sessions),
     );
-    return { controller, audit, instances, update, setPluginSessions };
+    return { controller, audit, instances, update, setPluginSessions, releaseLeftTakeovers };
   }
 
   it('emits INTEGRATION_INSTANCE_UPDATED (INFO) on a successful patch with clean metadata', async () => {
@@ -1140,12 +1141,14 @@ describe('IntegrationInstanceController update audit', () => {
     expect(audit.logInfo).not.toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, expect.anything());
   });
 
-  it('answers 404, not 500, when the instance is deleted while the patch is in flight', async () => {
-    const { controller, audit, update, setPluginSessions } = build();
+  // Another gateway deleted or replaced the row this one bound after it read it: nothing is written or audited, but the
+  // binding of the scope it read is torn down here all the same, as a delete's is.
+  it('answers 404, not 500, when the instance is deleted while the patch is in flight, and tears down its scope', async () => {
+    const { controller, audit, update, releaseLeftTakeovers } = build();
     update.mockResolvedValue(null);
 
     await expect(controller.patch('chatwoot-adapter', 'acct1', { enabled: false })).rejects.toThrow(NotFoundException);
-    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(releaseLeftTakeovers).toHaveBeenCalledWith('chatwoot-adapter', ['sess-1'], []);
     expect(audit.logInfo).not.toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, expect.anything());
   });
 

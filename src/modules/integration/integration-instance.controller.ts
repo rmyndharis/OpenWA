@@ -190,8 +190,15 @@ export class IntegrationInstanceController {
           { net: plugin?.manifest.net, beneath: plugin?.config },
           apiKey?.allowedSessions,
         );
-        // update() answers null as regenerateSecret() does.
-        if (!inst) throw new NotFoundException('instance not found');
+        // update() answers null as regenerateSecret() does. The row this gateway bound is then gone, so its binding
+        // comes down as a delete's does.
+        if (!inst) {
+          await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
+            previousConfig,
+            additive: isScopedKey(apiKey),
+          });
+          throw new NotFoundException('instance not found');
+        }
       }
       const updated = inst;
       // If the bound session changed, tear down the OLD scope (incl. a wildcard/null scope) so it stops
