@@ -111,6 +111,7 @@ import { AuditService } from '../audit/audit.service';
 import { SessionController } from './session.controller';
 import { ChatScopeService } from '../auth/chat-scope.service';
 import type { ApiKey } from '../auth/entities/api-key.entity';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 
 /** The (action, context) pair of one audit call, typed so assertions do not fall back to `any`. */
 const auditCall = (mock: jest.Mock, index = 0): [string, { sessionId?: string; metadata?: Record<string, unknown> }] =>
@@ -384,6 +385,8 @@ describe('SessionService', () => {
     registry = module.get<EngineRegistry>(EngineRegistry);
     shutdown = module.get(ShutdownService);
   });
+
+  afterEach(() => stopRecovery(recovery));
 
   // ── shutdown ──────────────────────────────────────────────────────
 

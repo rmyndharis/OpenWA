@@ -39,6 +39,7 @@ import { QUEUE_NAMES } from '../queue/queue-names';
 import { producerConnectWaitMs } from '../queue/redis-connection';
 import { getWebhookDeliveryFailuresTotal } from '../../common/metrics/webhook-delivery-metrics';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 
 const storedWebhooks = new Map<string, Webhook>();
 function createMockWebhook(overrides: Partial<Webhook> = {}): Webhook {
@@ -227,6 +228,8 @@ describe('WebhookDeliveryService', () => {
 
     service = module.get<WebhookDeliveryService>(WebhookDeliveryService);
   });
+
+  afterEach(() => stopRecovery(service.recoveryQueue()));
 
   it.each(['message.edited', 'message.reaction', 'session.status'])(
     'keeps separate %s occurrences distinct within one clock millisecond',
