@@ -47,8 +47,10 @@ describe('Session request forwarding (e2e)', () => {
       if (req.url?.endsWith('/media')) {
         res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(DOWNLOAD_BYTES) });
         if (req.url.includes('/broken/')) {
-          res.write(downloadBytes.subarray(0, FORWARD_BUFFER_LIMIT_BYTES + 1024 * 1024));
-          setTimeout(() => req.socket.destroy(), 50);
+          // Broken off once every byte written has left this process, past what the forwarding node holds. A fixed
+          // wait could end first on a slow loop, and the destroy would drop what was still queued: the forwarding
+          // node, still short of its limit, then answers 502 instead of cutting the relay.
+          res.write(downloadBytes.subarray(0, FORWARD_BUFFER_LIMIT_BYTES + 1024 * 1024), () => req.socket.destroy());
         } else {
           res.end(downloadBytes);
         }
