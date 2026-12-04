@@ -139,6 +139,7 @@ function KeyLimitFields({
   expiresRef,
   ipsHint,
   expiryHint,
+  keepsExpiry = false,
 }: {
   idPrefix: string;
   role: string;
@@ -157,6 +158,8 @@ function KeyLimitFields({
   /** Shown in place of the default IP and expiry hints, which say an empty field leaves the key unlimited. */
   ipsHint?: string;
   expiryHint?: string;
+  /** The key's expiry may be changed but not removed: the gateway refuses an update that clears it. */
+  keepsExpiry?: boolean;
 }) {
   const { t } = useTranslation();
   // A datetime-local with a blank segment reports value '', like an empty field, so only badInput says
@@ -339,7 +342,7 @@ function KeyLimitFields({
           // badInput is read again when focus leaves the field (clicking Create or Save does that).
           onBlur={e => setPartialExpiry(e.currentTarget.validity.badInput)}
         />
-        {(expires || partialExpiry) && (
+        {!keepsExpiry && (expires || partialExpiry) && (
           <button
             type="button"
             className="btn-secondary"
@@ -941,6 +944,7 @@ export function ApiKeys() {
             expiresRef={editExpiresRef}
             ipsHint={withinOwnIps ? t('apiKeys.ips.ownEditHint') : undefined}
             expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownEditHint') : undefined}
+            keepsExpiry={withinOwnExpiry}
           />
         </Modal>
       )}

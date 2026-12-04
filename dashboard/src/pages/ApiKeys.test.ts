@@ -591,10 +591,15 @@ test('the create form keeps the open-key hints for an unrestricted signed-in key
 });
 
 test('the editor offers no empty IP list or expiry under a restricted signed-in key that has them', async () => {
-  const fenced = { ...billingBot, deniedPermissions: ['messages:read'], allowedIps: ['10.0.0.5'] };
-  for (const [limits, hints] of [
-    [ownLimits, [ownIps, ownExpiry]],
-    [{}, [anyAddress, neverExpires]],
+  const fenced = {
+    ...billingBot,
+    deniedPermissions: ['messages:read'],
+    allowedIps: ['10.0.0.5'],
+    expiresAt: '2027-01-02T03:04:00.000Z',
+  };
+  for (const [limits, hints, removable] of [
+    [ownLimits, [ownIps, ownExpiry], false],
+    [{}, [anyAddress, neverExpires], true],
   ] as const) {
     keyList = [fenced, signedInRow(limits)];
     renderApiKeys(['messages:read']);
@@ -602,6 +607,12 @@ test('the editor offers no empty IP list or expiry under a restricted signed-in 
     assert.ok(row);
     rtl.fireEvent.click(rtl.within(row).getByTitle('Edit access'));
     assert.deepEqual(limitHints(), hints, JSON.stringify(limits));
+    // The gateway refuses an update that removes the expiry, so the editor does not offer it.
+    assert.equal(
+      rtl.screen.queryByRole('button', { name: 'Remove expiry' }) !== null,
+      removable,
+      JSON.stringify(limits),
+    );
     rtl.cleanup();
   }
 });
