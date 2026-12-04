@@ -1529,6 +1529,33 @@ describe('BulkMessageService.processBatch', () => {
     expect(release.mock.calls).toEqual([[true]]);
   });
 
+  // An earlier version stored an entry under the chat id as its caller wrote it, and a batch it left unfinished runs on
+  // after the upgrade; this one stores the id as written beside the one the send files. Either way the item goes out,
+  // is filed and is reported under the chat as WhatsApp writes it, and pacing also finds the history the earlier
+  // version filed under the written id.
+  it.each([
+    ['an earlier version stored', { chatId: '628111:12@S.WHATSAPP.NET' }],
+    ['this version stores', { chatId: '628111@s.whatsapp.net', writtenAs: '628111:12@S.WHATSAPP.NET' }],
+  ])('sends an entry %s under its chat as WhatsApp writes it', async (_label, stored) => {
+    const batch = makeBatch(1);
+    batch.messages[0] = { ...batch.messages[0], ...stored };
+    repo.findOne.mockResolvedValue(batch);
+
+    await runProcessBatch();
+
+    expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '628111@s.whatsapp.net', {
+      untilSettled: true,
+      writtenAs: '628111:12@S.WHATSAPP.NET',
+    });
+    const [event, payload] = hookManager.execute.mock.calls[0] as [string, { input: { chatId: string } }];
+    expect([event, payload.input.chatId]).toEqual(['message:sending', '628111@s.whatsapp.net']);
+    const [sentTo] = engine.sendTextMessage.mock.calls[0] as [string];
+    expect(sentTo).toBe('628111@s.whatsapp.net');
+    const [, row] = messageService.saveOutgoingMessage.mock.calls[0] as [string, { chatId: string }];
+    expect(row.chatId).toBe('628111@s.whatsapp.net');
+    expect(batch.results.map(r => r.chatId)).toEqual(['628111@s.whatsapp.net']);
+  });
+
   it('sends a bulk audio item with ptt as a voice note and persists type "voice"', async () => {
     engine.sendAudioMessage = jest.fn().mockResolvedValue({ id: 'wa2', timestamp: 222 });
     const batch = {
@@ -2992,6 +3019,13 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
     const batch = await service.createBatch('s1', dto);
 
     expect(batch.messages.map(m => m.chatId)).toEqual(['120363401234567890@g.us', '484848484848@lid']);
+    // The id as written stays beside it, for the history an earlier version filed under it; an entry WhatsApp
+    // writes as its caller did carries none.
+    expect(batch.messages.map(m => m.writtenAs)).toEqual(['120363401234567890@G.US', '484848484848@LID']);
+    const plain = await service.createBatch('s1', {
+      messages: [{ chatId: '628111@c.us', type: 'text', content: { text: 'hi' } }],
+    } as unknown as SendBulkMessageDto);
+    expect(plain.messages[0]).not.toHaveProperty('writtenAs');
   });
 
   it('keeps distinct messages to the same chatId (different type/content/variables are not duplicates)', async () => {

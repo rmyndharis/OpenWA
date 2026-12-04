@@ -462,6 +462,9 @@ export class MessageSendService {
     // message's own row already makes that chat warm, so the gate is a no-op there.
     const routed = withSendChatId(input);
     const target = routed as { chatId?: string; toChatId?: string };
+    const written = input as { chatId?: string; toChatId?: string };
+    const chatId = target.chatId ?? target.toChatId;
+    const writtenAs = written.chatId ?? written.toChatId;
     const lifetime = captureSessionWrites(
       this.messageRepository.manager?.connection ?? this.messageRepository,
       sessionId,
@@ -472,9 +475,11 @@ export class MessageSendService {
     // row it never counts, and holding it would refuse the caller's next send near the cap.
     let persisted = false;
     try {
-      release = await this.pacing.assertSendAllowed(sessionId, target.chatId ?? target.toChatId, {
-        whilePreparing: true,
-      });
+      release = await this.pacing.assertSendAllowed(
+        sessionId,
+        chatId,
+        writtenAs === chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs },
+      );
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
       const finalDto = await applySendingGate(this.hookManager, sessionId, type, routed, 'MessageService');
@@ -663,9 +668,11 @@ export class MessageSendService {
     };
     try {
       // Nothing is handed to the engine while the album is gated, whatever fails: a keyed send frees its key.
-      const gated = await this.gateAlbum(sessionId, dto, lifetime, admissions).catch((error: unknown) => {
-        throw markNothingSent(error);
-      });
+      const gated = await this.gateAlbum(sessionId, dto, request.chatId, lifetime, admissions).catch(
+        (error: unknown) => {
+          throw markNothingSent(error);
+        },
+      );
       return await this.deliverAlbum(sessionId, dto.chatId, gated, lifetime, spend, initiatedDuringMessageSent);
     } finally {
       for (const release of admissions) release?.(false);
@@ -677,11 +684,13 @@ export class MessageSendService {
   private async gateAlbum(
     sessionId: string,
     dto: SendAlbumMessageDto,
+    writtenAs: string,
     lifetime: SessionWriteScope,
     admissions: Array<SettleAdmission | undefined>,
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
+    const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
     for (const index of dto.items.keys()) {
-      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, { whilePreparing: true });
+      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, opts);
       admissions[index] = release;
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();

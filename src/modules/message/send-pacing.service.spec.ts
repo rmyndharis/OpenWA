@@ -554,6 +554,25 @@ describe('SendPacingService cold-reachout cap', () => {
     });
   });
 
+  // An earlier version filed a send under the chat id as its caller wrote it, so a send naming that spelling finds
+  // its history there too.
+  it('looks for history under the chat id as its caller wrote it as well', async () => {
+    const { service, exists } = build(cold(), 0, sessionAged(0), { hasHistory: true, coldToday: 99 });
+
+    await expect(
+      service.assertSendAllowed('s1', '628111@s.whatsapp.net', { writtenAs: '628111:12@S.WHATSAPP.NET' }),
+    ).resolves.toBeInstanceOf(Function);
+
+    expect(exists).toHaveBeenCalledWith({
+      where: [
+        { sessionId: 's1', chatId: '628111@s.whatsapp.net' },
+        { sessionId: 's1', chatId: '628111@c.us' },
+        { sessionId: 's1', chatId: '628111:12@S.WHATSAPP.NET' },
+        { sessionId: 's1', chatId: '628111:12@c.us' },
+      ],
+    });
+  });
+
   it("allows a cold reachout while the day's allowance remains", async () => {
     const { service } = build(cold(), 0, sessionAged(0), { hasHistory: false, coldToday: 2 });
 

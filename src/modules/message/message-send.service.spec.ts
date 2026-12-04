@@ -2116,6 +2116,23 @@ describe('MessageSendService', () => {
       expect(assertSendAllowed).toHaveBeenCalledWith('sess-1', 'to@c.us', { whilePreparing: true });
     });
 
+    // Pacing also reads the chat's history under the id as written, where an earlier version filed its sends.
+    it('hands pacing the destination as its caller wrote it when the send files it under another', async () => {
+      const { assertSendAllowed } = (service as unknown as { pacing: { assertSendAllowed: jest.Mock } }).pacing;
+
+      await service.forward('sess-1', {
+        fromChatId: 'from@c.us',
+        toChatId: '628111:12@C.US',
+        messageId: 'wa-msg-to-fwd',
+      });
+      await service.sendText('sess-1', { chatId: '628222@S.WHATSAPP.NET', text: 'hi' });
+
+      expect(assertSendAllowed.mock.calls).toEqual([
+        ['sess-1', '628111@c.us', { whilePreparing: true, writtenAs: '628111:12@C.US' }],
+        ['sess-1', '628222@s.whatsapp.net', { whilePreparing: true, writtenAs: '628222@S.WHATSAPP.NET' }],
+      ]);
+    });
+
     it('hands the gate the source chat as a send files it, and the engine the source chat as the caller named it', async () => {
       await service.forward('sess-1', {
         fromChatId: '6281234567890:5@C.US',
