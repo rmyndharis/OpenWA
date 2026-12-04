@@ -8303,6 +8303,15 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
     });
 
+    // The route promises MSISDN digits, and whatsapp-web.js answers a phone id the same way.
+    it('answers a phone id with its digits only, and null for one with none', async () => {
+      const lidStore = makeLidStore();
+      const adapter = await readyWith(lidStore);
+      expect(await adapter.resolveContactPhone('+628333@c.us')).toBe('628333');
+      expect(await adapter.resolveContactPhone('abc@c.us')).toBeNull();
+      expect(lidStore.findPhoneForLid).not.toHaveBeenCalled();
+    });
+
     it.each(['history', 'contact', 'signal'])(
       'keeps a newer shared phone when a sender lookup reads an earlier %s mapping',
       async source => {

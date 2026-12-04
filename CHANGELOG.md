@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages: a send to a phone, group, privacy, channel, broadcast list or status id in upper case, or to a phone id with the `.0` agent suffix, is filed and paced under the id WhatsApp writes, so the chat's history shows it.
 - Baileys: a message, reaction, edit, delete, pin, unpin, typing state or presence subscription addressed to a group, channel, broadcast list or status id in upper case no longer goes out as a one-to-one message.
 - Baileys: chat actions, contact picture and phone lookups and plugin group reads reach a phone, group or privacy id written in upper case.
+- Baileys: the phone lookup answers a phone id with its digits, and `null` for one with none, as whatsapp-web.js does, where it answered the id's local part as written, such as `+6281234567890` for `+6281234567890@c.us`.
 - Dashboard: for an admin key with blocked capabilities and its own IP list or expiry, the API key form says a key must stay within them, that a new key left without either takes them and that an edit cannot clear them, instead of promising any address or no expiry.
 - API keys: a `403` refusing a capability-restricted admin's key create, update, revoke or delete is audited as `api_key_auth_failed`, naming the target key, as the guard's refusals are.
 - MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
