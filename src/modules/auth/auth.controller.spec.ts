@@ -477,6 +477,35 @@ describe('AuthController — API-key lifecycle audit logging', () => {
 
       expect(authService.update).toHaveBeenCalledWith('k1', { name: 'renamed' });
     });
+
+    it("reads each entry of a key's IP list and of its own at most twice", async () => {
+      // Each read of an entry calls isIP once.
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const net = require('net') as { isIP: (input: string) => number };
+      const isIP = net.isIP;
+      let reads = 0;
+      net.isIP = input => {
+        reads++;
+        return isIP(input);
+      };
+      // Each requested address lies within the last entry of the key's own list only.
+      const ownIps = [...Array.from({ length: 99 }, (_, i) => `198.18.${i >> 8}.${i & 255}`), '10.0.0.0/8'];
+      const allowedIps = Array.from({ length: 100 }, (_, i) => `10.0.${i >> 8}.${i & 255}`);
+      const actor = { ...confined, allowedIps: ownIps } as ApiKey;
+      try {
+        await controller.create({ name: 'new-key', allowedIps }, makeReq(), actor);
+        expect(authService.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ allowedIps }));
+        expect(reads).toBeGreaterThanOrEqual(ownIps.length + allowedIps.length);
+        expect(reads).toBeLessThanOrEqual(2 * (ownIps.length + allowedIps.length));
+
+        await expect(
+          controller.create({ name: 'new-key', allowedIps: [...allowedIps, '192.0.2.1'] }, makeReq(), actor),
+        ).rejects.toThrow('addresses within that list');
+        expect(authService.createApiKey).toHaveBeenCalledTimes(1);
+      } finally {
+        net.isIP = isIP;
+      }
+    });
   });
 
   // The fence is the delegation fence of a capability-restricted key. A key that blocks no capability is the

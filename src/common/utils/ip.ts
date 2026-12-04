@@ -159,3 +159,55 @@ export function ipEntryWithin(entry: string, target: string): boolean {
   const width = inner.type === 'ipv6' ? 128 : 32;
   return (inner.bits ?? width) >= (outer.bits ?? width) && ipMatches(inner.address, target);
 }
+
+/**
+ * True if every entry equals a target or falls within one (`ipEntryWithin`). Each target is read once into the networks
+ * of its family and prefix length, and each entry is looked up at every prefix length its family holds, so no BlockList
+ * is built per pair.
+ */
+export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
+  const named = new Set(targets);
+  const networks = { ipv4: new Map<number, Set<bigint>>(), ipv6: new Map<number, Set<bigint>>() };
+  for (const target of targets) {
+    const net = readNetwork(target);
+    if (!net) continue;
+    const prefixes = networks[net.type].get(net.bits) ?? new Set<bigint>();
+    networks[net.type].set(net.bits, prefixes.add(net.value >> BigInt(net.width - net.bits)));
+  }
+  return entries.every(entry => {
+    if (named.has(entry)) return true;
+    const net = readNetwork(entry);
+    if (!net) return false;
+    for (const [bits, prefixes] of networks[net.type]) {
+      if (bits <= net.bits && prefixes.has(net.value >> BigInt(net.width - bits))) return true;
+    }
+    return false;
+  });
+}
+
+/** An entry's family, prefix length and address as a number, read as BlockList reads it; null if it cannot be. */
+function readNetwork(entry: string): { type: IpTarget['type']; width: number; bits: number; value: bigint } | null {
+  const parsed = parseIpTarget(entry);
+  if (!parsed) return null;
+  // BlockList drops a zone id and reads no more than 39 characters in front of it.
+  const zone = parsed.address.indexOf('%');
+  const text = zone === -1 ? parsed.address : parsed.address.slice(0, Math.min(zone, 39));
+  if (zone > 39 && isIP(text) !== 6) return null;
+  const [head, tail] = text.split('::');
+  const left = words(head);
+  const right = words(tail ?? '');
+  const gap = tail === undefined ? 0 : 8 - left.length - right.length;
+  const value = [...left, ...new Array<number>(gap).fill(0), ...right].reduce((n, w) => (n << 16n) | BigInt(w), 0n);
+  const width = parsed.type === 'ipv6' ? 128 : 32;
+  return { type: parsed.type, width, bits: parsed.bits ?? width, value };
+}
+
+/** The 16-bit words of address text that holds no `::`; a dotted IPv4 part makes two. */
+function words(text: string): number[] {
+  if (!text) return [];
+  return text.split(':').flatMap(part => {
+    if (!part.includes('.')) return [parseInt(part, 16)];
+    const [a, b, c, d] = part.split('.').map(Number);
+    return [a * 256 + b, c * 256 + d];
+  });
+}

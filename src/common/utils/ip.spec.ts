@@ -7,6 +7,7 @@ import {
   invalidTrustedProxies,
   parseTrustedProxies,
   ipEntryWithin,
+  ipEntriesWithin,
 } from './ip';
 
 describe('normalizeIp', () => {
@@ -195,5 +196,291 @@ describe('ipEntryWithin', () => {
     ['', ''],
   ])('reads %s as not within %s', (entry, target) => {
     expect(ipEntryWithin(entry, target)).toBe(false);
+  });
+});
+
+describe('ipEntriesWithin', () => {
+  // The answer of a check of every pair: each entry equals a target or lies within one.
+  const pairwise = (entries: readonly string[], targets: readonly string[]): boolean =>
+    entries.every(entry => targets.some(target => entry === target || ipEntryWithin(entry, target)));
+
+  it.each([
+    [['10.0.0.0/25', '10.0.0.128/25'], ['10.0.0.0/24']],
+    [['10.0.0.5/24'], ['10.0.0.0/24']],
+    [['office-vpn'], ['10.0.0.0/8', 'office-vpn']],
+    [[], ['10.0.0.0/8']],
+    [[], []],
+    [['10.0.0.1/032'], ['10.0.0.1']],
+    [['::ffff:10.0.0.1/24'], ['10.0.0.0/24']],
+    [['::ffff:10.0.0.1/120'], ['::ffff:10.0.0.1/120']],
+    [['fe80::1%eth0'], ['fe80::/10']],
+    [['fe80::/64'], ['fe80::1%eth0/10']],
+    [['::1.2.3.4'], ['::102:304']],
+    [['64:ff9b::1.2.3.4'], ['64:FF9B::/96']],
+    // BlockList reads no more than 39 characters in front of a zone id, so this names ::ffff:1.22.33.4.
+    [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:2104']],
+  ])('reads %j as within %j', (entries, targets) => {
+    expect(ipEntriesWithin(entries, targets)).toBe(true);
+    expect(pairwise(entries, targets)).toBe(true);
+  });
+
+  it.each([
+    // Within the two ranges together, but within neither of them.
+    [['10.0.0.0/24'], ['10.0.0.0/25', '10.0.0.128/25']],
+    [['office-vpn'], ['10.0.0.0/8']],
+    [['10.0.0.1'], []],
+    [['10.0.0.0/33'], ['0.0.0.0/0']],
+    [['::/129'], ['::/0']],
+    [['::ffff:10.0.0.1/120'], ['::/0', '0.0.0.0/0']],
+    [['0:0:0:0:0:ffff:10.0.0.1'], ['10.0.0.1']],
+    [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:212c']],
+    [['0000:0000:0000:0000:0000:ffff:11.22.33.44%eth0'], ['::/0']],
+  ])('reads %j as not within %j', (entries, targets) => {
+    expect(ipEntriesWithin(entries, targets)).toBe(false);
+    expect(pairwise(entries, targets)).toBe(false);
+  });
+
+  const GARBAGE = [
+    '',
+    ' ',
+    'office-vpn',
+    'not-an-ip',
+    '10.0.0.256',
+    '1.2.3',
+    '01.2.3.4',
+    'fe80::1%',
+    '::1::2',
+    '[::1]',
+    '1.2.3.4%eth0',
+    '10.0.0.0/',
+    '10.0.0.0/+8',
+    '10.0.0.1 /8',
+    '10.0.0.0/8/8',
+    'fd00::zz/8',
+  ];
+
+  interface Net {
+    v6: boolean;
+    value: bigint;
+    bits: number;
+  }
+
+  const widthOf = (net: Net): number => (net.v6 ? 128 : 32);
+  const dotted = (value: bigint): string => [24n, 16n, 8n, 0n].map(shift => (value >> shift) & 255n).join('.');
+
+  // Seeded (mulberry32), so a corpus replays exactly.
+  function generator(seed: number) {
+    const rand = (): number => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const int = (n: number): number => Math.floor(rand() * n);
+    const pick = <T>(items: readonly T[]): T => items[int(items.length)];
+
+    // Four words in ten are zero, so compressed spellings and shared prefixes come up often.
+    const randomValue = (v6: boolean): bigint => {
+      let value = 0n;
+      for (let i = 0; i < (v6 ? 8 : 2); i++) value = (value << 16n) | BigInt(rand() < 0.4 ? 0 : int(0x10000));
+      return v6 && rand() < 0.15 ? (0xffffn << 32n) | (value & 0xffffffffn) : value;
+    };
+    const randomNet = (): Net => {
+      const v6 = rand() < 0.5;
+      return { v6, value: randomValue(v6), bits: int(v6 ? 129 : 33) };
+    };
+
+    // A network near `net`: the same one with other host bits, one bit narrower (past the width when it is already
+    // a single address), one bit wider, its last prefix bit flipped, or a single address inside it.
+    const derive = (net: Net): Net => {
+      const width = widthOf(net);
+      const inside = (bits: number): bigint => {
+        const host = (1n << BigInt(width - Math.min(bits, width))) - 1n;
+        return (net.value & ~host) | (randomValue(net.v6) & host);
+      };
+      switch (int(8)) {
+        case 0:
+        case 1:
+          return { ...net, value: inside(net.bits) };
+        case 2:
+          return { ...net, bits: net.bits + 1, value: inside(net.bits + 1) };
+        case 3:
+          return { ...net, bits: Math.max(net.bits - 1, 0) };
+        case 4:
+          return net.bits ? { ...net, value: net.value ^ (1n << BigInt(width - net.bits)) } : net;
+        default:
+          return { ...net, bits: width, value: inside(net.bits) };
+      }
+    };
+
+    // Compressed or not, leading zeros or not, a dotted tail, upper case, a zone id; IPv4 at times as `::ffff:`.
+    const spell = (net: Net): string => {
+      if (!net.v6) return (rand() < 0.2 ? pick(['::ffff:', '::FFFF:']) : '') + dotted(net.value);
+      const tail = rand() < 0.3 ? [dotted(net.value & 0xffffffffn)] : [];
+      const full = rand() < 0.3;
+      const groups = Array.from({ length: 8 - 2 * tail.length }, (_, i) => {
+        const word = Number((net.value >> BigInt(112 - 16 * i)) & 0xffffn).toString(16);
+        return full ? word.padStart(4, '0') : word;
+      });
+      const zeros = groups.flatMap((group, i) => (/^0+$/.test(group) ? [i] : []));
+      let text = [...groups, ...tail].join(':');
+      if (zeros.length && rand() < 0.6) {
+        const start = pick(zeros);
+        let end = start + 1;
+        while (zeros.includes(end)) end++;
+        text = `${groups.slice(0, start).join(':')}::${[...groups.slice(end), ...tail].join(':')}`;
+      }
+      if (rand() < 0.25) text = text.toUpperCase();
+      return rand() < 0.2 ? text + pick(['%eth0', '%1', '%en0.5']) : text;
+    };
+    const render = (net: Net): string => {
+      const bits = net.bits === widthOf(net) && rand() < 0.5 ? '' : `/${rand() < 0.15 ? '0' : ''}${net.bits}`;
+      return pick(['', '', '', ' ', '\t']) + spell(net) + bits + pick(['', '', '', ' ']);
+    };
+
+    const listPair = (): [string[], string[]] => {
+      const nets = Array.from({ length: 1 + int(4) }, randomNet);
+      const targets = nets.map(net => (rand() < 0.05 ? pick(GARBAGE) : render(net)));
+      const entries = Array.from({ length: int(4) }, () => {
+        const roll = rand();
+        if (roll < 0.05) return pick(GARBAGE);
+        if (roll < 0.12) return pick(targets);
+        if (roll < 0.17) return render(randomNet());
+        return render(derive(pick(nets)));
+      });
+      return [entries, targets];
+    };
+
+    return { int, randomValue, derive, render, listPair };
+  }
+
+  it('answers as the check of every pair on a seeded corpus of list pairs, many of them admitted', () => {
+    const { listPair } = generator(20261203);
+    const pairs = 4000;
+    const differ: string[][][] = [];
+    let admitted = 0;
+    for (let i = 0; i < pairs; i++) {
+      const [entries, targets] = listPair();
+      const expected = pairwise(entries, targets);
+      if (ipEntriesWithin(entries, targets) !== expected) differ.push([entries, targets]);
+      if (expected && entries.length > 0) admitted++;
+    }
+    expect(differ).toEqual([]);
+    expect(admitted).toBeGreaterThanOrEqual(pairs / 4);
+  });
+
+  it('answers as the check of every pair for each pair of a few hundred spellings', () => {
+    const { int, randomValue, derive, render } = generator(42);
+    // Six full groups and a dotted tail put 39 to 45 characters in front of a zone id.
+    const cut = [
+      ['0000:0000:0000:0000:0000:ffff:', '::ffff:'],
+      ['2001:0db8:00ab:0000:0000:0000:', '2001:db8:ab::'],
+    ].flatMap(([full, short]) =>
+      ['1.22.33.4', '1.22.33.44', '12.22.33.4', '11.22.33.44', '111.222.233.244'].flatMap(tail => {
+        const [a, b, c, d] = tail.split('.').map(Number);
+        const hex = `${short}${(a * 256 + b).toString(16)}:${(c * 256 + d).toString(16)}`;
+        return [full + tail, `${full}${tail}%eth0`, `${full}${tail}%eth0/120`, hex, `${hex}/120`];
+      }),
+    );
+    const tricky = [
+      'fe80::1%eth0',
+      'fe80::1',
+      'FE80::1',
+      'fe80::/10',
+      'fe80::1%eth0/10',
+      'fe80::1%25eth0/64',
+      '::1.2.3.4',
+      '::102:304',
+      '64:ff9b::1.2.3.4',
+      '64:ff9b::/96',
+      '64:FF9B::102:304/120',
+      '::ffff:10.0.0.1',
+      '::FFFF:10.0.0.1',
+      '::ffff:10.0.0.1/120',
+      '::ffff:10.0.0.1/24',
+      '0:0:0:0:0:ffff:10.0.0.1',
+      '::ffff:a00:1',
+      '::ffff:a00:0/104',
+      '10.0.0.1',
+      '10.0.0.5/24',
+      '10.0.0.0/24',
+      '10.0.0.0/25',
+      '10.0.0.128/25',
+      '10.0.0.1/032',
+      '10.0.0.0/33',
+      '0.0.0.0/0',
+      ' 10.0.0.1 ',
+      '10.0.0.1\t',
+      '::/129',
+      '::/0',
+      '::1',
+      '::1/0128',
+      '::',
+    ];
+    const pool = new Set([...tricky, ...cut, ...GARBAGE]);
+    for (let i = 0; i < 12; i++) {
+      // Prefixes of middling length, so the networks near each base nest in each other often.
+      const v6 = i % 2 === 1;
+      const base: Net = { v6, value: randomValue(v6), bits: v6 ? 16 + int(96) : 8 + int(20) };
+      for (let k = 0; k < 6; k++) {
+        const net = k ? derive(base) : base;
+        for (let s = 0; s < 3; s++) pool.add(render(net));
+      }
+    }
+    const strings = [...pool];
+    const differ: string[][] = [];
+    let admitted = 0;
+    for (const entry of strings) {
+      for (const target of strings) {
+        const expected = entry === target || ipEntryWithin(entry, target);
+        if (ipEntriesWithin([entry], [target]) !== expected) differ.push([entry, target]);
+        if (expected && entry !== target) admitted++;
+      }
+    }
+    expect(strings.length).toBeGreaterThanOrEqual(250);
+    expect(differ).toEqual([]);
+    expect(admitted).toBeGreaterThanOrEqual(2000);
+  });
+
+  // Each read of an entry or a target calls isIP once.
+  describe('reads', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const net = require('net') as { isIP: (input: string) => number };
+    const isIP = net.isIP;
+    let reads = 0;
+
+    beforeEach(() => {
+      reads = 0;
+      net.isIP = input => {
+        reads++;
+        return isIP(input);
+      };
+    });
+    afterEach(() => {
+      net.isIP = isIP;
+    });
+
+    // `n` addresses that each lie within the last of `m` targets only.
+    const lists = (n: number, m: number): [string[], string[]] => [
+      Array.from({ length: n }, (_, i) => `10.0.${i >> 8}.${i & 255}`),
+      [...Array.from({ length: m - 1 }, (_, i) => `198.18.${i >> 8}.${i & 255}`), '10.0.0.0/8'],
+    ];
+
+    it('counts the reads of the reference check', () => {
+      const [entries, targets] = lists(40, 30);
+      expect(pairwise(entries, targets)).toBe(true);
+      expect(reads).toBeGreaterThanOrEqual(40 * 30);
+    });
+
+    it('reads each entry and each target at most twice', () => {
+      const [entries, targets] = lists(200, 100);
+      expect(ipEntriesWithin(entries, targets)).toBe(true);
+      expect(reads).toBeGreaterThanOrEqual(entries.length + targets.length);
+      expect(reads).toBeLessThanOrEqual(2 * (entries.length + targets.length));
+
+      reads = 0;
+      expect(ipEntriesWithin([...entries, '192.0.2.1'], targets)).toBe(false);
+      expect(reads).toBeLessThanOrEqual(2 * (entries.length + 1 + targets.length));
+    });
   });
 });
