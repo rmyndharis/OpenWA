@@ -100,7 +100,8 @@ export class AuthController {
     if (!own.every(c => key.blocks.includes(c))) return 'blocks';
     const ownIps = actor.allowedIps ?? [];
     const ips = key.allowedIps ?? [];
-    if (ownIps.length > 0 && !(ips.length > 0 && ipEntriesWithin(ips, ownIps))) return 'ips';
+    // The list a created key takes from the actor is the actor's own, so it is not compared with itself.
+    if (ownIps.length > 0 && ips !== ownIps && !(ips.length > 0 && ipEntriesWithin(ips, ownIps))) return 'ips';
     const expiresAt = readableExpiry(key.expiresAt ?? null);
     if (actor.expiresAt && !(expiresAt && expiresAt.getTime() <= actor.expiresAt.getTime())) return 'expiry';
     return undefined;
@@ -133,12 +134,6 @@ export class AuthController {
     if (!actor || inherited.length === 0) return dto;
     const requested = normalizeDeniedCapabilities(dto.deniedPermissions) ?? [];
     const allowedIps = dto.allowedIps?.length ? dto.allowedIps : actor.allowedIps;
-    // A list stored before the bound can be longer than a request may name; a key created under it does not take it.
-    if (allowedIps && allowedIps.length > ALLOWED_IPS_MAX) {
-      throw new BadRequestException(
-        `This API key's own IP list holds ${allowedIps.length} entries, more than the ${ALLOWED_IPS_MAX} a key may hold, so a key it creates must name allowedIps`,
-      );
-    }
     const expiresAt = dto.expiresAt || actor.expiresAt?.toISOString();
     const confined: CreateApiKeyDto = {
       ...dto,
@@ -152,6 +147,12 @@ export class AuthController {
         actor,
       ),
     );
+    // A list stored before the bound can be longer than a request may name; a key created under it does not take it.
+    if (allowedIps && allowedIps.length > ALLOWED_IPS_MAX) {
+      throw new BadRequestException(
+        `This API key's own IP list holds ${allowedIps.length} entries, more than the ${ALLOWED_IPS_MAX} a key may hold, so a key it creates must name allowedIps`,
+      );
+    }
     return confined;
   }
 
