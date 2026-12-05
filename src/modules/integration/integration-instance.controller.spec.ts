@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { DECORATORS } from '@nestjs/swagger';
 import { IntegrationInstanceController } from './integration-instance.controller';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -743,6 +744,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: jest.fn(),
       updatePluginConfig: jest.fn(),
+      getRegistryEntry: jest.fn(),
     } as unknown as PluginLoaderService;
     const logInfo = jest.fn();
     const audit = { logInfo, logWarn: jest.fn() } as unknown as AuditService;
@@ -757,7 +759,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       audit,
       new ScopeBindingService(svc, loader, audit, sessions),
     );
-    return { controller, svc, logInfo };
+    return { controller, svc, logInfo, loader };
   }
 
   const baseInstance = {
@@ -939,6 +941,52 @@ describe('IntegrationInstanceController session-scope fence', () => {
       ),
     ).rejects.toThrow(ConflictException);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  // An installed plugin keeps its sessions and per-session config in its registry entry, which a binding change cannot
+  // reach while the plugin is not loaded: it would load again bound as before the change, with the instance's config.
+  it('refuses every change and a delete while the plugin is installed but not loaded', async () => {
+    const inst = { ...baseInstance, sessionScope: 'sess-1' };
+    for (const binding of [
+      { activeSessions: [] },
+      { sessionConfig: { 'sess-1': { baseUrl: 'https://x' } } },
+      { config: { apiToken: 'T1' } },
+    ]) {
+      const update = jest.fn().mockResolvedValue({ ...inst, enabled: false });
+      const remove = jest.fn().mockResolvedValue(true);
+      const resolve = jest.fn().mockResolvedValue(inst);
+      const { controller, loader } = build({ resolve, update, remove }, undefined, undefined, false);
+      (loader.getRegistryEntry as jest.Mock).mockReturnValue({ id: 'chatwoot-adapter', config: {}, ...binding });
+
+      for (const body of [{ enabled: false }, { enabled: true }, { sessionScope: 'sess-2' }, { sessionScope: null }]) {
+        await expect(controller.patch('chatwoot-adapter', 'acct1', body)).rejects.toThrow(ConflictException);
+      }
+      await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(ConflictException);
+      expect(update).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    }
+    for (const route of ['patch', 'remove']) {
+      const handler = Object.getOwnPropertyDescriptor(IntegrationInstanceController.prototype, route)?.value as object;
+      expect(Object.keys(Reflect.getMetadata(DECORATORS.API_RESPONSE, handler) as object)).toContain('409');
+    }
+  });
+
+  // An uninstall removes the plugin's entry, or empties it when it stops part-way: no binding is left to miss.
+  it('changes and deletes an instance of a plugin an uninstall removed or emptied the entry of', async () => {
+    const inst = { ...baseInstance, sessionScope: 'sess-1' };
+    for (const entry of [undefined, { id: 'chatwoot-adapter', config: {}, enabledByOperator: false }]) {
+      const update = jest.fn().mockResolvedValue({ ...inst, enabled: false });
+      const remove = jest.fn().mockResolvedValue(true);
+      const resolve = jest.fn().mockResolvedValue(inst);
+      const { controller, loader } = build({ resolve, update, remove }, undefined, undefined, false);
+      (loader.getRegistryEntry as jest.Mock).mockReturnValue(entry);
+
+      await controller.patch('chatwoot-adapter', 'acct1', { enabled: false });
+      await controller.remove('chatwoot-adapter', 'acct1');
+
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(remove).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('lets a scoped key patch an in-scope instance without touching sessionScope', async () => {
@@ -1317,6 +1365,8 @@ describe('an instance change that takes a plugin that keys its rows by session o
     const getPlugin = jest.fn((): typeof plugin | undefined => plugin);
     const loader = {
       getPlugin,
+      // Installed, as the takeovers show: an uninstall deletes the plugin's conversation mappings, takeovers included.
+      getRegistryEntry: () => ({ id: 'chatwoot-adapter', config: {}, activeSessions: plugin.activeSessions }),
       getAllPlugins: () => [getPlugin()].filter(loaded => loaded !== undefined),
       setPluginSessionConfig: jest.fn(),
       setPluginSessions: (_id: string, active: string[]) => {
@@ -1410,11 +1460,14 @@ describe('an instance change that takes a plugin that keys its rows by session o
       await controller.create('chatwoot-adapter', { instanceId: kind, sessionScope: 'sess-1' });
       await takeOver('sess-1', `${kind}@c.us`);
       // A global plugin runs on every session whatever its activation list says, a stale one included.
-      if (kind === 'global')
+      if (kind === 'global') {
         Object.assign(plugin, { activeSessions: [], manifest: { ...plugin.manifest, sessionScoped: false } });
-      else getPlugin.mockReturnValue(undefined);
-
-      await controller.remove('chatwoot-adapter', kind);
+        await controller.remove('chatwoot-adapter', kind);
+      } else {
+        // An installed plugin that is not loaded keeps its instances until it loads again.
+        getPlugin.mockReturnValue(undefined);
+        await expect(controller.remove('chatwoot-adapter', kind)).rejects.toThrow(ConflictException);
+      }
 
       expect(await handover('sess-1', `${kind}@c.us`)).toBe('human');
     }

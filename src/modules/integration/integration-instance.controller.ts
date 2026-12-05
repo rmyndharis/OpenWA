@@ -18,7 +18,7 @@ import { type ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
-import { isAllSessionsScope, sessionScopeKey } from '../../core/plugins/plugin-activation';
+import { isAllSessionsScope, recordsBinding, sessionScopeKey } from '../../core/plugins/plugin-activation';
 import { InstanceExistsError, PluginInstanceService } from './plugin-instance.service';
 import { ScopeBindingService } from './scope-binding.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -159,8 +159,8 @@ export class IntegrationInstanceController {
   @ApiResponse({
     status: 409,
     description:
-      'The body changes config while the plugin is not loaded. Nothing is written; a body without config still ' +
-      'applies enabled and sessionScope.',
+      'The plugin is installed but not loaded with the sessions it runs on or its config recorded, or the body ' +
+      'changes config while the plugin is not loaded. Nothing is written.',
   })
   async patch(
     @Param('pluginId') pluginId: string,
@@ -184,6 +184,7 @@ export class IntegrationInstanceController {
         if (dto.config && !plugin) {
           throw new ConflictException(`Plugin ${pluginId} is not loaded, so its instance config cannot be changed`);
         }
+        this.assertBindingReachable(pluginId);
         inst = await this.instances.update(
           pluginId,
           instanceId,
@@ -241,6 +242,11 @@ export class IntegrationInstanceController {
   @ApiResponse({ status: 204, description: 'Instance deleted and its session scope torn down.' })
   @ApiResponse({ status: 404, description: "Unknown instance, or one outside the key's allowedSessions." })
   @ApiResponse({
+    status: 409,
+    description:
+      'The plugin is installed but not loaded with the sessions it runs on or its config recorded. Nothing is deleted.',
+  })
+  @ApiResponse({
     status: 503,
     description: 'On SQLite, another database transaction stayed open for 10 s; nothing was deleted, so retry.',
   })
@@ -251,6 +257,7 @@ export class IntegrationInstanceController {
   ): Promise<void> {
     return this.scopeBinding.runChange(pluginId, async () => {
       const inst = await this.resolveVisible(pluginId, instanceId, apiKey);
+      this.assertBindingReachable(pluginId);
       const scope = inst.sessionScope;
       // Delete the row FIRST, then tear down its scope: for a wildcard/null scope the teardown lists the
       // remaining instances to decide whether to retire '*', and that check must not count this instance.
@@ -282,6 +289,14 @@ export class IntegrationInstanceController {
       throw new NotFoundException('instance not found');
     }
     return inst;
+  }
+
+  // An installed plugin that is not loaded keeps where it runs and its config in its registry entry, which an instance
+  // change cannot reach: the plugin would load again bound as before the change.
+  private assertBindingReachable(pluginId: string): void {
+    if (!this.loader.getPlugin(pluginId) && recordsBinding(this.loader.getRegistryEntry(pluginId))) {
+      throw new ConflictException(`Plugin ${pluginId} is installed but not loaded, so its instances cannot change`);
+    }
   }
 
   // A scoped key may only bind an instance to a session inside its own fence — never to another

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { PluginConfigField, PluginManifest } from './plugin.interfaces';
+import type { PluginConfigField, PluginManifest, PluginRegistryEntry } from './plugin.interfaces';
 
 /**
  * The all-sessions scope is spelled null, undefined or '*' depending on where it was stored; this maps
@@ -9,6 +9,16 @@ export const sessionScopeKey = (scope: string | null | undefined): string => (!s
 
 /** Whether `scope` is the all-sessions scope, in any of its spellings. */
 export const isAllSessionsScope = (scope: string | null | undefined): boolean => sessionScopeKey(scope) === '*';
+
+/**
+ * Whether a registry entry records sessions its plugin runs on, their config or a base config, which the plugin loads
+ * bound to. An uninstall removes the entry, or empties it of all three when it stops part-way.
+ */
+export const recordsBinding = (entry: PluginRegistryEntry | undefined): boolean =>
+  !!entry &&
+  (entry.activeSessions !== undefined ||
+    Object.keys(entry.sessionConfig ?? {}).length > 0 ||
+    Object.keys(entry.config ?? {}).length > 0);
 
 /**
  * Per-session activation gate. A plugin declares whether it is session-scoped (the default); the

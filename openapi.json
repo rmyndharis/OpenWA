@@ -18766,7 +18766,7 @@
             }
           },
           "409": {
-            "description": "The body changes config while the plugin is not loaded. Nothing is written; a body without config still applies enabled and sessionScope.",
+            "description": "The plugin is installed but not loaded with the sessions it runs on or its config recorded, or the body changes config while the plugin is not loaded. Nothing is written.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18826,6 +18826,16 @@
           },
           "404": {
             "description": "Unknown instance, or one outside the key's allowedSessions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The plugin is installed but not loaded with the sessions it runs on or its config recorded. Nothing is deleted.",
             "content": {
               "application/json": {
                 "schema": {

@@ -7435,6 +7435,13 @@ data import follow the same rule. Each start of the gateway and each data import
 takeovers a plugin holds in a session it no longer runs on and no instance of it binds, such as those
 an earlier version left in place or a backup restores.
 
+While a plugin is installed but not loaded, an update or delete of its instances answers `409` and
+changes nothing: the sessions the plugin runs on and its config are recorded with the plugin, where
+the change cannot reach them, so the plugin would load again bound as before the change. Retry once
+it is loaded. The instances of a plugin that is uninstalled, or that has no session activation and
+no config recorded, as an uninstall that stopped part-way leaves it, can still be deleted, and
+updated without `config`.
+
 #### POST /api/integration/plugins/:pluginId/instances
 
 Create an instance of an ingress-capable plugin.
@@ -7531,7 +7538,7 @@ A move to another `sessionScope` hands back the chats the plugin had taken over 
 
 **Response** `200` — the updated `InstanceView`.
 
-**Errors:** `400` validation · `401` · `403` key role < ADMIN, or the new `sessionScope` outside the key's `allowedSessions` (`null` included) · `404` unknown instance, or one outside the key's scope · `409` the body changes `config` while the plugin is not loaded; nothing is written, and a body without `config` still applies `enabled` and `sessionScope`
+**Errors:** `400` validation · `401` · `403` key role < ADMIN, or the new `sessionScope` outside the key's `allowedSessions` (`null` included) · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes, or the body changes `config` while the plugin is not loaded; nothing is written
 
 #### DELETE /api/integration/plugins/:pluginId/instances/:instanceId
 
@@ -7541,7 +7548,7 @@ Delete the instance and tear down its session-scope binding. A chat the instance
 
 **Response** `204`
 
-**Errors:** `401` · `403` · `404` unknown instance, or one outside the key's scope · `503` on SQLite, another database transaction stayed open for 10 s (nothing is deleted; retry)
+**Errors:** `401` · `403` · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes (nothing is deleted; retry once it is loaded) · `503` on SQLite, another database transaction stayed open for 10 s (nothing is deleted; retry)
 
 #### POST /api/integration/plugins/:pluginId/instances/:instanceId/regenerate-secret
 
