@@ -854,8 +854,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       // it stopped, as a process that dies part-way does.
       await this.leaveDelete(id, request, ownsClaim);
       // The row survived. A claim left on it lapses with nothing to renew it, and a peer would then
-      // adopt and restart the session the operator was deleting.
-      if (claimed) await this.releaseAfterTeardown(id, ownsClaim);
+      // adopt and restart the session the operator was deleting. Handed back once no restore runs, so it reaches the
+      // row a restore puts back; one that outlasts the wait leaves the claim to lapse.
+      if (claimed) {
+        await this.engineLifecycle.restoreEnded()?.catch(() => undefined);
+        await this.releaseAfterTeardown(id, ownsClaim);
+      }
       this.discardStopMarkForMissingSession(id, request, error);
       this.engineLifecycle.settleStopping(id, request.mark);
       throw error;

@@ -400,6 +400,15 @@ export class SessionEngineControls {
     });
   }
 
+  /** Resolves once no restore of a PostgreSQL database holds its lock. Undefined on any other database. */
+  restoreEnded(): Promise<void> | undefined {
+    const dataSource = this.host.dataSource();
+    if (dataSource.options.type !== 'postgres') return undefined;
+    return dataSource.transaction(async manager => {
+      await awaitRestoreShare((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+    });
+  }
+
   /** Count a delete of the session as running until the returned call; see isDeleting. */
   holdDelete(id: string): () => void {
     this.deleting.set(id, (this.deleting.get(id) ?? 0) + 1);
