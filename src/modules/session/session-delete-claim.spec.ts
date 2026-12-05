@@ -4219,8 +4219,142 @@ describe('A session deleted on one node while a peer shares the database', () =>
     expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
   });
 
+  /** Deletes `id` on node A while a restore takes the database between its claim and its record; ends it on `release`. */
+  async function refuseDelete(id: string, afterClaim: () => void = () => undefined): Promise<() => Promise<void>> {
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holder: Promise<unknown> | undefined;
+    const claim = a.ownership.claim.bind(a.ownership);
+    jest.spyOn(a.ownership, 'claim').mockImplementationOnce(async (...args: Parameters<typeof claim>) => {
+      const claimed = await claim(...args);
+      await new Promise<void>(holding => {
+        holder = b.db.transaction(async manager => {
+          await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+          holding();
+          await released;
+        });
+      });
+      afterClaim();
+      return claimed;
+    });
+    const end = async (): Promise<void> => {
+      release();
+      await holder;
+    };
+    try {
+      await expect(a.service.delete(id)).rejects.toThrow('a restore of the database is running');
+    } catch (error) {
+      await end();
+      throw error;
+    }
+    return end;
+  }
+
+  (pg ? it : it.skip)('goes on handing a refused claim back after a try fails', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const end = await refuseDelete(id);
+    const failed = jest.spyOn(a.db, 'transaction').mockRejectedValueOnce(new Error('database unavailable'));
+    try {
+      await waitUntil(() => failed.mock.calls.length > 0, 5000);
+    } finally {
+      await end();
+    }
+    expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
+  });
+
+  // A start in flight when the delete is refused, or after, hands nothing back should the restore fail it.
+  (pg ? it : it.skip)('hands a refused claim back though a start was in flight when it was refused', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const starts = (a.service as unknown as { startReservations: Map<string, number> }).startReservations;
+    const end = await refuseDelete(id, () => starts.set(id, 1));
+    starts.delete(id);
+    await end();
+    expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
+  });
+
+  (pg ? it : it.skip)('hands a refused claim back past a start that fails while the restore runs', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const slow = await bootNode('node-c', { statement_timeout: 1000 });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const restore = new InfraDataService(cfg as never, restorer, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+    let restoring: Promise<unknown> | undefined;
+    let cleared!: () => void;
+    const sessionsCleared = new Promise<void>(resolve => (cleared = resolve));
+    const createQueryRunner = restorer.createQueryRunner.bind(restorer);
+    jest.spyOn(restorer, 'createQueryRunner').mockImplementation(mode => {
+      const runner = createQueryRunner(mode);
+      const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+      runner.query = (async (sql: string, ...rest: unknown[]) => {
+        const result = await query(sql, ...rest);
+        if (sql === 'DELETE FROM sessions') {
+          cleared();
+          await new Promise(resolve => setTimeout(resolve, 4000));
+        }
+        return result;
+      }) as typeof runner.query;
+      return runner;
+    });
+    const claim = slow.ownership.claim.bind(slow.ownership);
+    jest.spyOn(slow.ownership, 'claim').mockImplementationOnce(async (...args: Parameters<typeof claim>) => {
+      const claimed = await claim(...args);
+      restoring = restore.importData({ tables: dump.tables });
+      await sessionsCleared;
+      return claimed;
+    });
+    try {
+      deletion = slow.service.delete(id);
+      await expect(deletion).rejects.toBeInstanceOf(ServiceUnavailableException);
+      // The restore has removed the row, so the start fails at its claim, releasing nothing.
+      await expect(slow.service.start(id, { explicit: true })).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await expect(restoring).resolves.toMatchObject({ imported: true });
+      expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
+    } finally {
+      await restoring?.catch(() => undefined);
+      await restorer.destroy();
+      await slow.service.onModuleDestroy();
+      await slow.db.destroy();
+    }
+  });
+
+  (pg ? it : it.skip)('refuses a stop of a lapsed session at once, even with its row removed', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED, nodeId: 'node-dead', leaseExpiresAt: lapsed() });
+    a.ownership.onAdoption(() => Promise.resolve(), true);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>(resolve => (holding = resolve));
+    const holder = b.db.transaction(async manager => {
+      await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+      await manager.getRepository(Session).delete(id);
+      holding();
+      await released;
+      throw new Error('rolled back');
+    });
+    const rolledBack = expect(holder).rejects.toThrow('rolled back');
+    await held;
+    let gaveUp = false;
+    const giveUp = setTimeout(() => {
+      gaveUp = true;
+      release();
+    }, 10_000);
+    try {
+      await expect(a.ownership.stopExpiredForeignClaim(id)).rejects.toThrow('a restore of the database is running');
+      expect(gaveUp).toBe(false);
+    } finally {
+      clearTimeout(giveUp);
+      release();
+      await rolledBack;
+    }
+  });
+
   // A takeover cleans up after the lapsed holder in the transaction that claims the row, writing rows a restore removes
-  // before sessions: it waits for the restore rather than deadlocking it.
+  // before sessions: a restore that comes meanwhile waits for it rather than deadlocking it.
   (pg ? it : it.skip)('claims a lapsed session during a restore without deadlocking it', async () => {
     const id = await seed({ status: SessionStatus.DISCONNECTED, nodeId: 'node-dead', leaseExpiresAt: lapsed() });
     await a.db.getRepository(MessageBatch).save({

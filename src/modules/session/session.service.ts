@@ -1173,7 +1173,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         this.startReservations.delete(id);
         // No start of the session runs now to look at the stop requests that have returned.
         this.dropEndedStops(id);
-        if (this.releaseOwed.delete(id)) await this.releaseUnlessEngineActive(id, undefined, { correctStatus: true });
+        if (this.releaseOwed.delete(id)) await this.releaseUnlessEngineActive(id, { correctStatus: true });
       }
     }
   }
@@ -1197,14 +1197,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       // could start the session. Released only when nothing is actually alive locally, and then with
       // the status corrected: an "already starting/started" refusal means this node genuinely runs
       // the engine, and releasing then would invite a peer to open a second connection.
-      await this.releaseUnlessEngineActive(id, undefined, { correctStatus: true });
+      await this.releaseUnlessEngineActive(id, { correctStatus: true });
       throw error;
     }
     await this.keepDownIfStoppedDuringStart(id, explicit, stopRequestsBefore);
     // A start retired by a concurrent stop() resolves normally but leaves no engine, and that stop
     // skipped its release while this start still held the session. Hand the claim back here, or the
     // row keeps naming this node until the lease lapses and a peer adopts the stopped session.
-    await this.releaseUnlessEngineActive(id, undefined, { correctStatus: true });
+    await this.releaseUnlessEngineActive(id, { correctStatus: true });
     return session;
   }
 
@@ -1600,16 +1600,16 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * The claim release for an operator teardown (stop, logout, force-kill). A start() of the same id
    * that is still waiting on its claim owns it, though nothing runs here yet for the engine check to
    * see: releasing would leave the engine it is about to launch on a row no node holds. That start
-   * hands the claim back itself if it yields or fails.
+   * hands the claim back itself if it yields or fails. A delete's captured claim is checked for both where
+   * it is released, which may be once a restore has ended that failed such a start.
    */
   private async releaseAfterTeardown(id: string, ownsClaim?: () => boolean): Promise<void> {
+    if (ownsClaim) {
+      const inUse = (): boolean => this.startReservations.has(id) || this.engineLifecycle.isEngineActive(id);
+      return this.releaseClaimBestEffort(id, ownsClaim, inUse);
+    }
     if (this.startReservations.has(id)) return;
-    await this.releaseUnlessEngineActive(
-      id,
-      ownsClaim
-        ? () => ownsClaim() && !this.startReservations.has(id) && !this.engineLifecycle.isEngineActive(id)
-        : undefined,
-    );
+    await this.releaseUnlessEngineActive(id);
   }
 
   /**
@@ -1618,11 +1618,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * released: nothing runs it here, and a row no node holds is never revisited by the lapsed-claim
    * correction or the takeover sweep, so a READY a vanished node left on it would stand until a boot.
    */
-  private async releaseUnlessEngineActive(
-    id: string,
-    ownsClaim?: () => boolean,
-    { correctStatus = false } = {},
-  ): Promise<void> {
+  private async releaseUnlessEngineActive(id: string, { correctStatus = false } = {}): Promise<void> {
     if (!this.ownership || this.engineLifecycle.isEngineActive(id)) {
       return;
     }
@@ -1633,7 +1629,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     this.releaseOwed.delete(id);
-    await this.releaseClaimBestEffort(id, ownsClaim);
+    await this.releaseClaimBestEffort(id);
     if (correctStatus) await this.disconnectReleasedRow(id);
   }
 
@@ -1677,7 +1673,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * replace that outcome (a started session reported as failed, a stopped one as an error, a committed
    * delete as a 500 whose retry answers 404 and writes no audit row).
    */
-  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean): Promise<void> {
+  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean, inUse?: () => boolean): Promise<void> {
     if (!this.ownership) return;
     // What is kept of the row lands only under this claim: the claim stays, to lapse with its lease, while it cannot.
     const rows = this.engineLifecycle.rows;
@@ -1690,7 +1686,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     try {
-      if (ownsClaim) await this.ownership.release(id, ownsClaim);
+      if (ownsClaim) await this.ownership.release(id, ownsClaim, inUse);
       else await this.ownership.release(id);
     } catch (error) {
       this.logger.warn(`Could not hand back the claim of session ${id}; it lapses with its lease`, {
