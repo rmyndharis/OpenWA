@@ -509,14 +509,29 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await expect(service.assertSendAllowed(sessionId, STRANGER)).resolves.toBeDefined();
     });
 
-    // whatsapp-web.js read `<n>.0@c.us` as the number `<n>0`, so such a row is no history of `<n>`.
-    it('reads no history under an id with the `.0` agent suffix', async () => {
+    // WhatsApp reads `<n>.0@c.us` as `<n>`, so a send filed under that id that went out is history of `<n>`.
+    it('reads the history under an id with the `.0` agent suffix of a send that went out', async () => {
       await add(STRANGER, NINE);
-      await add(`${HELD}.0@c.us`, YESTERDAY);
+      await add(`${HELD}.0@s.whatsapp.net`, YESTERDAY);
 
       await expect(
         service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: `${HELD}.0@c.us` }),
-      ).rejects.toMatchObject(refused);
+      ).resolves.toBeDefined();
     });
+
+    // whatsapp-web.js asked about `<n>0` for such an id and Baileys about `<n>.0`, so a row left under it that never
+    // went out shows no contact with `<n>`.
+    it.each([MessageStatus.FAILED, MessageStatus.PENDING])(
+      'reads no history under an id with the `.0` agent suffix from a send left %s',
+      async status => {
+        await add(STRANGER, NINE);
+        await add(`${HELD}.0@c.us`, YESTERDAY);
+        await messages.update({ chatId: `${HELD}.0@c.us` }, { status });
+
+        await expect(
+          service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: `${HELD}.0@c.us` }),
+        ).rejects.toMatchObject(refused);
+      },
+    );
   });
 });
