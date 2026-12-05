@@ -633,6 +633,39 @@ describe('ScopeBindingService.resyncAfterImport', () => {
     expect(unreached).toEqual(['base-config', 'not-loaded']);
   });
 
+  // A restore that keeps a scope bound retires nothing, while the rebind reaches a loaded plugin only: an unloaded one
+  // keeps the config of the instance the restore replaced or rolled back, a wildcard's secrets in its base config.
+  it('names an installed plugin that is not loaded when the restore changes what a scope binds', async () => {
+    const { loader } = statefulLoader({ activeSessions: [], sessionConfig: {} });
+    loader.getRegistryEntry.mockImplementation(
+      (id: string) => ({ id, config: { apiToken: 'T1' } }) as unknown as PluginRegistryEntry,
+    );
+    const on = (pluginId: string, instanceId: string, sessionScope: string | null, config: object | null) => ({
+      pluginId,
+      instanceId,
+      sessionScope,
+      enabled: true,
+      config: config as Record<string, unknown> | null,
+    });
+    const restored = [
+      on('replaced', 'b', '*', { baseUrl: 'https://crm' }),
+      on('rolled-back', 'a', null, { baseUrl: 'https://crm' }),
+      on('concrete', 'a', 'sess-1', { apiToken: 'T0' }),
+      on('respelled', 'a', null, { apiToken: 'T1' }),
+      on('no-config', 'a', 'sess-2', {}),
+    ];
+
+    const unreached = await svc(loader, restored).resyncAfterImport([
+      on('replaced', 'a', null, { baseUrl: 'https://crm', apiToken: 'T1' }),
+      on('rolled-back', 'a', '*', { baseUrl: 'https://crm', apiToken: 'T1' }),
+      on('concrete', 'a', 'sess-1', { apiToken: 'T1' }),
+      on('respelled', 'a', '*', { apiToken: 'T1' }),
+      on('no-config', 'a', 'sess-2', null),
+    ]);
+
+    expect(unreached).toEqual(['concrete', 'replaced', 'rolled-back']);
+  });
+
   it('rejects when the restored rows cannot be listed, so the caller can report it', async () => {
     const { loader } = statefulLoader({ activeSessions: [], sessionConfig: {} });
     const service = new ScopeBindingService(
