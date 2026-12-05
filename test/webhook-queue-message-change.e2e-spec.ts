@@ -56,6 +56,7 @@ import { WebhookReconcilerService } from '../src/modules/webhook/webhook-reconci
 import { MessageProjector } from '../src/modules/session/message-projector.service';
 import { SessionOwnershipService } from '../src/modules/session/session-ownership.service';
 import { BetterSqlite3QueryRunner } from 'typeorm/driver/better-sqlite3/BetterSqlite3QueryRunner';
+import { queueHandle } from './helpers/queue-handle';
 
 const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 20000): Promise<void> => {
   const start = Date.now();
@@ -96,7 +97,7 @@ describeQueueOn('A queued message delivery after its message changed (e2e)', () 
     app = moduleFixture.createNestApplication();
     applyGlobalValidation(app);
     await app.init();
-    webhookQueue = app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK));
+    webhookQueue ??= queueHandle(app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK)));
     webhookService = app.get(WebhookService);
     reconciler = app.get(WebhookReconcilerService);
     projector = app.get(MessageProjector);
@@ -135,6 +136,7 @@ describeQueueOn('A queued message delivery after its message changed (e2e)', () 
     await new Promise<void>(resolve => receiver?.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
+    await webhookQueue?.close();
     await app?.close();
   });
 
