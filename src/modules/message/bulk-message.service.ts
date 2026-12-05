@@ -846,9 +846,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
 
     const msg = batch.messages[i];
-    // A batch an earlier version stored holds each chat id as its caller wrote it.
-    const chatId = sendChatId(msg.chatId);
-    const writtenAs = msg.writtenAs ?? msg.chatId;
+    const { chatId, writtenAs } = msg;
     const result: BatchMessageResult = {
       chatId,
       status: BatchMessageStatus.PENDING,
@@ -876,7 +874,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       settleAdmission = await this.pacing.assertSendAllowed(
         batch.sessionId,
         chatId,
-        writtenAs === chatId ? { untilSettled: true } : { untilSettled: true, writtenAs },
+        writtenAs ? { untilSettled: true, writtenAs } : { untilSettled: true },
       );
 
       // Per-message moderation gate — the SAME message:sending hook single sends use, so a
