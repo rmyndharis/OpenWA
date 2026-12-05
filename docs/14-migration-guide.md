@@ -206,8 +206,12 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > updated, deleted or given a new secret through the API while the import runs waits until the import
 > has ended and rebound its plugins, then acts on the instances the import left; one already under way
 > when the import starts finishes first. A plugin config change that moves a host key to another
-> origin waits for the restore to end before it strips the secrets of the instances that inherit it.
-> Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
+> origin waits for the restore to end before it strips the secrets of the instances that inherit it,
+> and until it has, every read of that plugin's instances waits with it: its ingress routes, the
+> dispatch of its events and its outbound requests. On PostgreSQL, a `PUT /api/plugins/:id/sessions`
+> that takes a plugin off a session where it holds a taken-over chat waits for the restore to commit
+> before it answers, at most `DATABASE_STATEMENT_TIMEOUT_MS`; the import hands those chats back either
+> way. Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
 > its instance changes: one waits for the restore to commit, then acts on the restored rows, or fails
 > without writing anything when the restore outlasts `DATABASE_STATEMENT_TIMEOUT_MS`. Its plugin
 > bindings stay as they were. Restart it to bind the restored instances, then check each plugin there

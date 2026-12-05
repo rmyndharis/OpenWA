@@ -8285,6 +8285,21 @@ describe('BaileysAdapter contact + chat reads', () => {
       expect(lidStore.remember).not.toHaveBeenCalled();
     });
 
+    // Baileys is asked about the lid as it writes it, so the table is read and written under that lid too, not under
+    // the id as its caller wrote it.
+    it.each([' 111@lid', '111@LID ', '111:5@lid', '111.0@lid'])(
+      'reads and records the mapping of %j under the lid 111',
+      async id => {
+        const lidStore = makeLidStore();
+        const getPNForLID = jest.fn().mockResolvedValue('628222:0@s.whatsapp.net');
+        fakeSock.signalRepository = { lidMapping: { getLIDForPN: jest.fn(), getPNForLID } };
+        const adapter = await readyWith(lidStore);
+        expect(await adapter.resolveContactPhone(id)).toBe('628222');
+        expect(lidStore.findPhoneForLid).toHaveBeenCalledWith('111@lid');
+        expect(lidStore.rememberIfUnknown).toHaveBeenCalledWith('111', '628222', 'sess-1');
+      },
+    );
+
     it('rejects instead of answering null when nothing maps the lid, so no null is stored', async () => {
       const lidStore = makeLidStore();
       fakeSock.signalRepository = {

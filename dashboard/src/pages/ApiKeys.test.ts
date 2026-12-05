@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ALLOWED_CHATS_MAX } from '../utils/sessionScope.ts';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX } from '../utils/sessionScope.ts';
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -591,10 +591,15 @@ test('the create form keeps the open-key hints for an unrestricted signed-in key
 });
 
 test('the editor offers no empty IP list or expiry under a restricted signed-in key that has them', async () => {
-  const fenced = { ...billingBot, deniedPermissions: ['messages:read'], allowedIps: ['10.0.0.5'] };
-  for (const [limits, hints] of [
-    [ownLimits, [ownIps, ownExpiry]],
-    [{}, [anyAddress, neverExpires]],
+  const fenced = {
+    ...billingBot,
+    deniedPermissions: ['messages:read'],
+    allowedIps: ['10.0.0.5'],
+    expiresAt: '2027-01-02T03:04:00.000Z',
+  };
+  for (const [limits, hints, removable] of [
+    [ownLimits, [ownIps, ownExpiry], false],
+    [{}, [anyAddress, neverExpires], true],
   ] as const) {
     keyList = [fenced, signedInRow(limits)];
     renderApiKeys(['messages:read']);
@@ -602,6 +607,12 @@ test('the editor offers no empty IP list or expiry under a restricted signed-in 
     assert.ok(row);
     rtl.fireEvent.click(rtl.within(row).getByTitle('Edit access'));
     assert.deepEqual(limitHints(), hints, JSON.stringify(limits));
+    // The gateway refuses an update that removes the expiry, so the editor does not offer it.
+    assert.equal(
+      rtl.screen.queryByRole('button', { name: 'Remove expiry' }) !== null,
+      removable,
+      JSON.stringify(limits),
+    );
     rtl.cleanup();
   }
 });
@@ -795,6 +806,50 @@ test('a stored list past the limit does not block an unrelated edit, and a new o
   const edited = await openEdit({ ...billingBot, allowedChats: stored });
   fireEvent.change(screen.getByLabelText('Chat access (optional)'), {
     target: { value: chatList(ALLOWED_CHATS_MAX + 1, 100_000) },
+  });
+  assert.equal(edited.disabled, true);
+});
+
+// The gateway caps the IP list the same way.
+const ipList = (count: number, offset = 0): string =>
+  Array.from({ length: count }, (_, i) => {
+    const n = offset + i;
+    return `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
+  }).join('\n');
+
+test('the form holds the IP limit the gateway publishes', () => {
+  const contract = JSON.parse(
+    readFileSync(fileURLToPath(new URL('../../../openapi.json', import.meta.url)), 'utf8'),
+  ) as {
+    components: { schemas: Record<string, { properties: { allowedIps: { maxItems: number } } }> };
+  };
+  for (const dto of ['CreateApiKeyDto', 'UpdateApiKeyDto']) {
+    assert.equal(contract.components.schemas[dto].properties.allowedIps.maxItems, ALLOWED_IPS_MAX);
+  }
+});
+
+test('an IP list at the limit keeps Create enabled and one past it disables it with the reason', async () => {
+  const { screen, fireEvent } = rtl;
+  const create = await openCreate();
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+  const ips = screen.getByLabelText('Allowed IP addresses (optional)');
+  fireEvent.change(ips, { target: { value: ipList(ALLOWED_IPS_MAX) } });
+  assert.equal(create.disabled, false);
+  fireEvent.change(ips, { target: { value: ipList(ALLOWED_IPS_MAX + 1) } });
+  assert.equal(create.disabled, true);
+  screen.getByText('Too many IP addresses and ranges (2001): a key may list at most 2000.');
+});
+
+test('a stored IP list past the limit does not block an unrelated edit, and a new one does', async () => {
+  const { screen, fireEvent } = rtl;
+  const stored = ipList(ALLOWED_IPS_MAX + 1).split('\n');
+  const save = await openEdit({ ...billingBot, allowedIps: stored });
+  assert.equal(save.disabled, false);
+
+  rtl.cleanup();
+  const edited = await openEdit({ ...billingBot, allowedIps: stored });
+  fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), {
+    target: { value: ipList(ALLOWED_IPS_MAX + 1, 100_000) },
   });
   assert.equal(edited.disabled, true);
 });

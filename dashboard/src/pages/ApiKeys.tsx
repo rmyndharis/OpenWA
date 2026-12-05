@@ -46,6 +46,7 @@ import {
   canScopeSessions,
   invalidChatEntry,
   ALLOWED_CHATS_MAX,
+  ALLOWED_IPS_MAX,
   invalidIpEntry,
   isExpired,
   normalizeChatScope,
@@ -93,6 +94,7 @@ interface LimitErrors {
   chat: string | null;
   /** How many chats were listed, when that is more than the gateway takes. */
   chatCount: number | null;
+  ipCount: number | null;
 }
 
 function limitErrors(
@@ -106,10 +108,12 @@ function limitErrors(
   const unchanged = (list: string[], storedList: string[] | undefined) =>
     !!stored && sameSessionScope(list, storedList ?? []);
   const checksChats = canScopeSessions(role) && !unchanged(chatList, stored?.allowedChats);
+  const checksIps = !unchanged(ipList, stored?.allowedIps);
   return {
-    ip: unchanged(ipList, stored?.allowedIps) ? null : invalidIpEntry(ipList),
+    ip: checksIps ? invalidIpEntry(ipList) : null,
     chat: checksChats ? invalidChatEntry(chatList) : null,
     chatCount: checksChats && chatList.length > ALLOWED_CHATS_MAX ? chatList.length : null,
+    ipCount: checksIps && ipList.length > ALLOWED_IPS_MAX ? ipList.length : null,
   };
 }
 
@@ -139,6 +143,7 @@ function KeyLimitFields({
   expiresRef,
   ipsHint,
   expiryHint,
+  keepsExpiry = false,
 }: {
   idPrefix: string;
   role: string;
@@ -157,6 +162,8 @@ function KeyLimitFields({
   /** Shown in place of the default IP and expiry hints, which say an empty field leaves the key unlimited. */
   ipsHint?: string;
   expiryHint?: string;
+  /** The key's expiry may be changed but not removed: the gateway refuses an update that clears it. */
+  keepsExpiry?: boolean;
 }) {
   const { t } = useTranslation();
   // A datetime-local with a blank segment reports value '', like an empty field, so only badInput says
@@ -291,6 +298,11 @@ function KeyLimitFields({
           {t('apiKeys.ips.invalid', { value: errors.ip })}
         </span>
       )}
+      {errors.ipCount !== null && (
+        <span className="key-field-hint error" role="alert">
+          {t('apiKeys.ips.tooMany', { count: errors.ipCount, max: ALLOWED_IPS_MAX })}
+        </span>
+      )}
       <span className="key-field-hint">{ipsHint ?? t('apiKeys.ips.hint')}</span>
       {canScopeSessions(role) && (
         <>
@@ -339,7 +351,7 @@ function KeyLimitFields({
           // badInput is read again when focus leaves the field (clicking Create or Save does that).
           onBlur={e => setPartialExpiry(e.currentTarget.validity.badInput)}
         />
-        {(expires || partialExpiry) && (
+        {!keepsExpiry && (expires || partialExpiry) && (
           <button
             type="button"
             className="btn-secondary"
@@ -522,9 +534,14 @@ export function ApiKeys() {
     !nameTooLong &&
     newErrors.ip === null &&
     newErrors.chat === null &&
-    newErrors.chatCount === null;
+    newErrors.chatCount === null &&
+    newErrors.ipCount === null;
   const canSave =
-    !updateMutation.isPending && editErrors?.ip === null && editErrors.chat === null && editErrors.chatCount === null;
+    !updateMutation.isPending &&
+    editErrors?.ip === null &&
+    editErrors.chat === null &&
+    editErrors.chatCount === null &&
+    editErrors.ipCount === null;
 
   const handleRevoke = async (id: string) => {
     try {
@@ -926,7 +943,7 @@ export function ApiKeys() {
             deniedPermissions={editDraft.deniedPermissions}
             unknownPermissions={editingKey.deniedPermissions?.filter(name => !API_KEY_CAPABILITIES.includes(name))}
             expires={editDraft.expires}
-            errors={editErrors ?? { ip: null, chat: null, chatCount: null }}
+            errors={editErrors ?? { ip: null, chat: null, chatCount: null, ipCount: null }}
             onChange={patch =>
               setEditDraft(prev => {
                 if (!prev) return prev;
@@ -941,6 +958,7 @@ export function ApiKeys() {
             expiresRef={editExpiresRef}
             ipsHint={withinOwnIps ? t('apiKeys.ips.ownEditHint') : undefined}
             expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownEditHint') : undefined}
+            keepsExpiry={withinOwnExpiry}
           />
         </Modal>
       )}

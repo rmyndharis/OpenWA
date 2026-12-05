@@ -902,7 +902,8 @@
       "hint": "Un indirizzo IP o un intervallo CIDR per riga. Lascia vuoto per accettare qualsiasi indirizzo.",
       "invalid": "Non è un indirizzo IPv4 né un intervallo CIDR: {{value}}",
       "ownCreateHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Lascia vuoto per usare quell'elenco.",
-      "ownEditHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. L'elenco di questa chiave non può restare vuoto."
+      "ownEditHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. L'elenco di questa chiave non può restare vuoto.",
+      "tooMany": "Troppi indirizzi IP e intervalli ({{count}}): una chiave può elencarne al massimo {{max}}."
     },
     "chats": {
       "label": "Accesso alle chat (facoltativo)",

@@ -56,7 +56,11 @@ export class CatalogService {
    */
   async sendProduct(sessionId: string, to: string, productId: string, body?: string): Promise<MessageResult> {
     const chatId = sendChatId(to);
-    const settle = await this.pacing.assertSendAllowed(sessionId, chatId, { untilSettled: true });
+    const settle = await this.pacing.assertSendAllowed(
+      sessionId,
+      chatId,
+      to === chatId ? { untilSettled: true } : { untilSettled: true, writtenAs: to },
+    );
     let engineAsked = false;
     try {
       const gated = await applySendingGate(

@@ -142,7 +142,11 @@ describe('CatalogService', () => {
 
       await svc.sendProduct('s1', '120363401234567890@G.US', 'prod-1');
 
-      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '120363401234567890@g.us', { untilSettled: true });
+      // Pacing also reads the chat's history under the id as written, where an earlier version filed its sends.
+      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('s1', '120363401234567890@g.us', {
+        untilSettled: true,
+        writtenAs: '120363401234567890@G.US',
+      });
       expect(sendProduct).toHaveBeenCalledWith('120363401234567890@g.us', 'prod-1', undefined);
     });
 

@@ -274,11 +274,14 @@ export class SendPacingService {
    * Returns the settle for the admission it held, or undefined when it held none. A caller whose send
    * fails before writing a row, and before WhatsApp may have taken it, calls it with nothing so that
    * send stops counting against the caps at once instead of refusing the next one.
+   *
+   * `writtenAs` is the chat id as the caller wrote it, when the send files it under another: an earlier
+   * version filed a send under the id as written, so the chat's history is looked for there too.
    */
   async assertSendAllowed(
     sessionId: string,
     chatId?: string,
-    opts: { hold?: boolean; untilSettled?: boolean; whilePreparing?: boolean } = {},
+    opts: { hold?: boolean; untilSettled?: boolean; whilePreparing?: boolean; writtenAs?: string } = {},
   ): Promise<SettleAdmission | undefined> {
     const config = resolveSendPacingConfig(this.configService);
     if (!config.enabled) return;
@@ -310,7 +313,7 @@ export class SendPacingService {
     }
     // The overall cap is the cheaper check and bounds everything, so it settles before the cold probe.
     this.assertUnderDailyCap(sessionId, dayStart, ageDays, allowance, sentToday);
-    const cold = await this.readColdReachouts(sessionId, chatId, dayStart, ageDays, config);
+    const cold = await this.readColdReachouts(sessionId, chatId, dayStart, ageDays, config, opts.writtenAs);
     if (startOfUtcDay(new Date()).getTime() !== dayStart.getTime()) {
       return this.assertSendAllowed(sessionId, chatId, opts);
     }
@@ -688,15 +691,16 @@ export class SendPacingService {
     dayStart: Date,
     ageDays: number,
     config: SendPacingConfig,
+    writtenAs?: string,
   ): Promise<{ allowance: number; coldToday: number } | null> {
     if (!chatId || config.coldSchedule.length === 0) return null;
 
     // Any row at all, either direction, any time: one message from them, or one from us last month,
     // and this is an existing relationship rather than a reachout. Probed under both user-id
-    // dialects (see dialectVariants). The send being checked has not persisted its own row yet —
-    // the gate runs before saveOutgoingMessage — so this cannot see it.
+    // dialects (see dialectVariants), and under the id as its caller wrote it. The send being checked
+    // has not persisted its own row yet — the gate runs before saveOutgoingMessage — so this cannot see it.
     const spellings = this.spellingsOf(sessionId, chatId);
-    const variants = [...new Set(spellings.flatMap(dialectVariants))];
+    const variants = [...new Set([...spellings, ...(writtenAs ? [writtenAs] : [])].flatMap(dialectVariants))];
     const hasHistory = await this.messageRepository.exists({
       where: variants.map(id => ({ sessionId, chatId: id })),
     });

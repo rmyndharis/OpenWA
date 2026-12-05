@@ -58,6 +58,8 @@ export class MessageBatch {
   @Column({ type: jsonColumnType() })
   messages!: Array<{
     chatId: string;
+    /** The chat id as the caller wrote it, when the send files it under another. */
+    writtenAs?: string;
     type: string;
     content: Record<string, unknown>;
     variables?: Record<string, string>;

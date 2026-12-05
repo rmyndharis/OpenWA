@@ -172,9 +172,10 @@ describe('MessageSendService.sendAlbum', () => {
 
     expect(engine.sendAlbumMessage.mock.calls[0][0]).toBe('120363401234567890@g.us');
     expect((await rows()).map(row => row.chatId)).toEqual(['120363401234567890@g.us', '120363401234567890@g.us']);
-    expect(paced.mock.calls.map(([, chatId]) => chatId)).toEqual([
-      '120363401234567890@g.us',
-      '120363401234567890@g.us',
+    // Pacing also reads the chat's history under the id as written, where an earlier version filed its sends.
+    expect(paced.mock.calls.map(([, chatId, opts]) => [chatId, opts?.writtenAs])).toEqual([
+      ['120363401234567890@g.us', '120363401234567890@G.US'],
+      ['120363401234567890@g.us', '120363401234567890@G.US'],
     ]);
   });
 

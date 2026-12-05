@@ -976,14 +976,31 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       throw new Error('S3 client not initialized');
     }
 
-    await this.s3Client.send(
-      new PutObjectCommand({
-        Bucket: this.s3Bucket,
-        Key: `${this.s3KeyRoot}${filePath}`,
-        Body: stream,
-        ContentLength: sizeBytes,
-      }),
-    );
+    // The SDK reads a body through a stream of its own, which re-emits a body error with no listener, ending the
+    // process, and the request then waits out the socket timeout for bytes that never come. It gets a body that never
+    // errors instead: a read error aborts the request and is what the upload fails with.
+    // One that failed before it got here, such as a file that could not be opened, would leave the request waiting.
+    if (stream.errored) throw stream.errored;
+    const abort = new AbortController();
+    const body = new PassThrough();
+    stream.on('error', error => {
+      abort.abort(error);
+      body.destroy();
+    });
+    stream.pipe(body);
+    try {
+      await this.s3Client.send(
+        new PutObjectCommand({
+          Bucket: this.s3Bucket,
+          Key: `${this.s3KeyRoot}${filePath}`,
+          Body: body,
+          ContentLength: sizeBytes,
+        }),
+        { abortSignal: abort.signal },
+      );
+    } catch (error) {
+      throw abort.signal.aborted ? abort.signal.reason : error;
+    }
   }
 
   private async deleteS3File(filePath: string): Promise<void> {
