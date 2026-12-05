@@ -49,6 +49,7 @@ import { WebhookOutboxEvent } from '../src/modules/webhook/entities/webhook-outb
 import { WebhookDeliveryFailure } from '../src/modules/webhook/entities/webhook-delivery-failure.entity';
 import { Session } from '../src/modules/session/entities/session.entity';
 import { WebhookService } from '../src/modules/webhook/webhook.service';
+import { queueHandle } from './helpers/queue-handle';
 
 const waitFor = async (predicate: () => boolean | Promise<boolean>, timeoutMs = 15000): Promise<void> => {
   const start = Date.now();
@@ -72,6 +73,7 @@ describeQueueOn('Webhook delivery of messages whose id could not be read, throug
   let receiverUrl: string;
   let receiverStatus: number;
   let webhookQueue: Queue;
+  let webhookHandle: Queue;
   let webhookService: WebhookService;
   let webhooks: Repository<Webhook>;
   let outbox: Repository<WebhookOutboxEvent>;
@@ -89,6 +91,7 @@ describeQueueOn('Webhook delivery of messages whose id could not be read, throug
     await app.init();
 
     webhookQueue = app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK));
+    webhookHandle = queueHandle(webhookQueue);
     webhookService = app.get(WebhookService);
     webhooks = app.get<Repository<Webhook>>(getRepositoryToken(Webhook, 'data'));
     outbox = app.get<Repository<WebhookOutboxEvent>>(getRepositoryToken(WebhookOutboxEvent, 'data'));
@@ -117,6 +120,7 @@ describeQueueOn('Webhook delivery of messages whose id could not be read, throug
     await new Promise<void>(resolve => receiver?.close(() => resolve()));
     if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
     else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
+    await webhookHandle?.close();
     await app?.close();
   });
 
@@ -144,7 +148,7 @@ describeQueueOn('Webhook delivery of messages whose id could not be read, throug
    * queue has accepted the job, so a job of an earlier dispatch is never missed here.
    */
   const queueIdle = async (): Promise<boolean> =>
-    Object.values(await webhookQueue.getJobCounts('active', 'waiting', 'delayed', 'prioritized')).every(n => n === 0);
+    Object.values(await webhookHandle.getJobCounts('active', 'waiting', 'delayed', 'prioritized')).every(n => n === 0);
 
   const dispatchUnreadable = (sessionId: string, text: string): Promise<void> =>
     webhookService.dispatch(sessionId, 'message.received', {

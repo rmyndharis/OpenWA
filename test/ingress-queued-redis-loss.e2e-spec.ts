@@ -55,6 +55,7 @@ import { Webhook } from '../src/modules/webhook/entities/webhook.entity';
 import { WebhookOutboxEvent } from '../src/modules/webhook/entities/webhook-outbox-event.entity';
 import { Session } from '../src/modules/session/entities/session.entity';
 import { QUEUE_NAMES } from '../src/modules/queue/queue-names';
+import { queueHandle } from './helpers/queue-handle';
 
 /**
  * A delivery acknowledged to the provider with the queue on survives a restart of the gateway, because its job waits
@@ -69,6 +70,7 @@ import { QUEUE_NAMES } from '../src/modules/queue/queue-names';
 describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QUEUE_ENABLED=true)', () => {
   let app: INestApplication<App>;
   let ingressQueue: Queue<IngressJobData>;
+  let ingressHandle: Queue<IngressJobData>;
   let dispatchWebhookForInstance: jest.Mock;
   let eventRepo: Repository<IngressEvent>;
   let failureRepo: Repository<IntegrationDeliveryFailure>;
@@ -116,6 +118,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
     );
     await app.init();
     ingressQueue = app.get<Queue<IngressJobData>>(getQueueToken(QUEUE_NAMES.INGRESS));
+    ingressHandle = queueHandle(ingressQueue);
 
     const loader = app.get(PluginLoaderService);
     const realGetPlugin = loader.getPlugin.bind(loader);
@@ -147,6 +150,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
   }, 60000);
 
   afterAll(async () => {
+    await ingressHandle?.close();
     await app?.close();
   });
 
@@ -176,22 +180,22 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
 
   it('is dispatched once from its row by the recovery passes when Redis loses its job', async () => {
     // The job waits in Redis, as it does behind a backlog or while its plugin is restored.
-    await ingressQueue.pause();
+    await ingressHandle.pause();
     const deliveryId = `redis-loss-${Date.now()}`;
     try {
       const res = await deliver(deliveryId);
       expect(res.status).toBe(202);
       const jobId = jobIdOf(deliveryId);
-      expect(await ingressQueue.getJobState(jobId)).toBe('waiting');
+      expect(await ingressHandle.getJobState(jobId)).toBe('waiting');
       // The job is only how the delivery reaches the plugin: the row keeps its payload until it settles.
       const queued = await rowOf(deliveryId);
       expect(queued).toMatchObject({ dispatchState: 'pending' });
       expect(queued.payload).not.toBeNull();
 
-      await ingressQueue.remove(jobId);
-      expect(await ingressQueue.getJobState(jobId)).toBe('unknown');
+      await ingressHandle.remove(jobId);
+      expect(await ingressHandle.getJobState(jobId)).toBe('unknown');
     } finally {
-      await ingressQueue.resume();
+      await ingressHandle.resume();
     }
 
     // Every recovery pass the gateway has: the reconciler sweep, then the retention hand-off.
@@ -222,7 +226,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
   }, 30000);
 
   it('leaves a delivery whose job is still waiting untouched, and the worker settles it later', async () => {
-    await ingressQueue.pause();
+    await ingressHandle.pause();
     const deliveryId = `waiting-${Date.now()}`;
     try {
       expect((await deliver(deliveryId)).status).toBe(202);
@@ -233,9 +237,9 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
       const row = await rowOf(deliveryId);
       expect(row.dispatchState).toBe('pending');
       expect(row.payload).not.toBeNull();
-      expect(await ingressQueue.getJobState(jobIdOf(deliveryId))).toBe('waiting');
+      expect(await ingressHandle.getJobState(jobIdOf(deliveryId))).toBe('waiting');
     } finally {
-      await ingressQueue.resume();
+      await ingressHandle.resume();
     }
 
     await waitFor('the row to settle', async () => (await rowOf(deliveryId)).dispatchState === 'dispatched');
@@ -248,7 +252,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
     expect((await deliver(deliveryId)).status).toBe(202);
     await waitFor(
       'the job to complete',
-      async () => (await ingressQueue.getJobState(jobIdOf(deliveryId))) === 'completed',
+      async () => (await ingressHandle.getJobState(jobIdOf(deliveryId))) === 'completed',
     );
     await waitFor('the row to settle', async () => (await rowOf(deliveryId)).dispatchState === 'dispatched');
     const row = await rowOf(deliveryId);
@@ -277,7 +281,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
 
     expect(dispatchesOf(deliveryId)).toBe(1);
     expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'dispatched', payload: null });
-    expect(await ingressQueue.getJobState(jobIdOf(deliveryId))).toBe('unknown');
+    expect(await ingressHandle.getJobState(jobIdOf(deliveryId))).toBe('unknown');
   }, 30000);
 
   // The inline fallback fails too: the row stays pending with its payload and a dead letter is filed. Once Redis is
@@ -303,18 +307,18 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
   }, 30000);
 
   it('dead-letters a delivery whose job keeps vanishing once the replay budget is spent', async () => {
-    await ingressQueue.pause();
+    await ingressHandle.pause();
     const deliveryId = `vanishing-${Date.now()}`;
     try {
       expect((await deliver(deliveryId)).status).toBe(202);
       const reconciler = app.get(IngressReconcilerService);
       const options = { ...sweepOptions, maxAttempts: 2 };
       for (let pass = 1; pass <= 4; pass++) {
-        await ingressQueue.remove(jobIdOf(deliveryId));
+        await ingressHandle.remove(jobIdOf(deliveryId));
         await reconciler.sweep(options, new Date(Date.now() + 1000 * pass));
       }
     } finally {
-      await ingressQueue.resume();
+      await ingressHandle.resume();
     }
 
     expect(await rowOf(deliveryId)).toMatchObject({ dispatchState: 'failed', payload: null });
@@ -338,7 +342,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
     });
     await new Promise<void>(resolve => receiver.listen(0, '127.0.0.1', resolve));
     const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hook`;
-    const webhookQueue = app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK));
+    const webhookQueue = queueHandle(app.get<Queue>(getQueueToken(QUEUE_NAMES.WEBHOOK)));
     try {
       const sessions = app.get<Repository<Session>>(getRepositoryToken(Session, 'data'));
       const webhooks = app.get<Repository<Webhook>>(getRepositoryToken(Webhook, 'data'));
@@ -374,6 +378,7 @@ describeQueueOn('An acknowledged ingress delivery whose job Redis loses (e2e, QU
       expect(received).toHaveLength(1);
     } finally {
       await new Promise<void>(resolve => receiver.close(() => resolve()));
+      await webhookQueue.close();
       if (prevSsrf === undefined) delete process.env.WEBHOOK_SSRF_PROTECT;
       else process.env.WEBHOOK_SSRF_PROTECT = prevSsrf;
     }
