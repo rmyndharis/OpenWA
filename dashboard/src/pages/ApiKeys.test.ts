@@ -552,6 +552,8 @@ const ownExpiryOrEmpty =
   "In this browser's time zone, no later than the expiry of your current API key. Leave empty to use that expiry.";
 const ownIps =
   "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.";
+const ownIpsNamed =
+  'One IP address or CIDR range per line, within the list of your current API key. That list is longer than a new key can take, so this field cannot be left empty.';
 const ownExpiry =
   "In this browser's time zone, no later than the expiry of your current API key. This key's expiry cannot be removed.";
 const limitHints = () =>
@@ -838,6 +840,23 @@ test('an IP list at the limit keeps Create enabled and one past it disables it w
   fireEvent.change(ips, { target: { value: ipList(ALLOWED_IPS_MAX + 1) } });
   assert.equal(create.disabled, true);
   screen.getByText('Too many IP addresses and ranges (2001): a key may list at most 2000.');
+});
+
+test('a restricted signed-in key whose own IP list is past the limit holds Create until the new key names one', async () => {
+  const { screen, fireEvent } = rtl;
+  for (const [count, hint, createsEmpty] of [
+    [ALLOWED_IPS_MAX, ownIpsOrEmpty, true],
+    [ALLOWED_IPS_MAX + 1, ownIpsNamed, false],
+  ] as const) {
+    keyList = [billingBot, signedInRow({ allowedIps: ipList(count).split('\n') })];
+    const create = await openCreate(['messages:read']);
+    assert.deepEqual(limitHints(), [hint, neverExpires], String(count));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+    assert.equal(create.disabled, !createsEmpty, String(count));
+    fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), { target: { value: '10.0.0.1' } });
+    assert.equal(create.disabled, false, String(count));
+    rtl.cleanup();
+  }
 });
 
 test('a stored IP list past the limit does not block an unrelated edit, and a new one does', async () => {

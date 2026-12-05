@@ -425,6 +425,8 @@ export function ApiKeys() {
   // empty takes them, and an update that clears or widens them is refused. They are read from its own row in the list.
   const ownLimits = inheritedDeniedPermissions.length > 0 ? apiKeys.find(isSignedInKey) : undefined;
   const withinOwnIps = Boolean(ownLimits?.allowedIps?.length);
+  // A list stored before the limit can be longer than a key may hold; a key it creates cannot take it and must name one.
+  const ownIpsTooLong = (ownLimits?.allowedIps?.length ?? 0) > ALLOWED_IPS_MAX;
   const withinOwnExpiry = Boolean(ownLimits?.expiresAt);
   const invalidExpiry = withinOwnExpiry ? t('apiKeys.expiry.ownInvalid') : t('apiKeys.expiry.invalid');
 
@@ -535,7 +537,8 @@ export function ApiKeys() {
     newErrors.ip === null &&
     newErrors.chat === null &&
     newErrors.chatCount === null &&
-    newErrors.ipCount === null;
+    newErrors.ipCount === null &&
+    (!ownIpsTooLong || parseScopeList(newKey.ips).length > 0);
   const canSave =
     !updateMutation.isPending &&
     editErrors?.ip === null &&
@@ -880,7 +883,11 @@ export function ApiKeys() {
                 disabled={createMutation.isPending}
                 lockedPermissions={inheritedDeniedPermissions}
                 expiresRef={newExpiresRef}
-                ipsHint={withinOwnIps ? t('apiKeys.ips.ownCreateHint') : undefined}
+                ipsHint={
+                  withinOwnIps
+                    ? t(ownIpsTooLong ? 'apiKeys.ips.ownCreateNamedHint' : 'apiKeys.ips.ownCreateHint')
+                    : undefined
+                }
                 expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownCreateHint') : undefined}
               />
             </>
