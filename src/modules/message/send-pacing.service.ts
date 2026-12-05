@@ -230,11 +230,15 @@ export class SendPacingService {
    * doc explains why); it resets by UTC day, and also on restart — which for this half of the budget
    * means a restart FORGETS what was already spent and hands out the allowance again. That errs
    * toward more reachouts, not fewer. The chat half is counted from the messages table and survives a
-   * restart; the resolved numbers (see rememberResolvedNumber) are the other thing a restart forgets.
+   * restart; the resolved numbers (see rememberResolvedNumber) and the ids sends were written as (see
+   * readColdReachouts) are the other things a restart forgets.
    */
   private readonly groupReachoutTally = new Map<string, { dayStartMs: number; count: number }>();
   private readonly holds = new Map<string, AdmissionHold>();
-  /** Per session, the written chat ids whose number WhatsApp resolved to another one (see rememberResolvedNumber). */
+  /**
+   * Per session, written chat ids with the id the send went to: a number WhatsApp resolved to another one (see
+   * rememberResolvedNumber), or an id an earlier version filed sends under (see readColdReachouts).
+   */
   private readonly resolvedNumbers = new Map<string, Map<string, string>>();
   private readonly refusalSamples = new Map<string, RefusalSample>();
 
@@ -694,13 +698,17 @@ export class SendPacingService {
     writtenAs?: string,
   ): Promise<{ allowance: number; coldToday: number } | null> {
     if (!chatId || config.coldSchedule.length === 0) return null;
+    // An earlier version filed a send under the id as its caller wrote it. Noted as a spelling of the chat, so the
+    // day's count reads those rows as the chat's history as this probe does; not one with the `.0` agent suffix,
+    // which whatsapp-web.js read as another number.
+    if (writtenAs && !hasAgentSuffix(writtenAs)) this.noteSpelling(sessionId, writtenAs, phoneId(chatId));
 
     // Any row at all, either direction, any time: one message from them, or one from us last month,
-    // and this is an existing relationship rather than a reachout. Probed under both user-id
-    // dialects (see dialectVariants), and under the id as its caller wrote it. The send being checked
+    // and this is an existing relationship rather than a reachout. Probed under both user-id dialects
+    // (see dialectVariants) and every spelling of the number (see spellingsOf). The send being checked
     // has not persisted its own row yet — the gate runs before saveOutgoingMessage — so this cannot see it.
     const spellings = this.spellingsOf(sessionId, chatId);
-    const variants = [...new Set([...spellings, ...(writtenAs ? [writtenAs] : [])].flatMap(dialectVariants))];
+    const variants = [...new Set(spellings.flatMap(dialectVariants))];
     const hasHistory = await this.messageRepository.exists({
       where: variants.map(id => ({ sessionId, chatId: id })),
     });
@@ -983,8 +991,11 @@ export class SendPacingService {
     // Only the cold rule reads a note, and numberSpellings already reads two ids of one numberKey as one.
     if (!config.enabled || config.coldSchedule.length === 0) return;
     if (numberKey(writtenChatId) === numberKey(resolvedChatId)) return;
-    const written = phoneId(writtenChatId);
-    const resolved = phoneId(resolvedChatId);
+    this.noteSpelling(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
+  }
+
+  /** Enter `written` as a spelling of the chat `resolved` names (see spellingsOf). */
+  private noteSpelling(sessionId: string, written: string, resolved: string): void {
     const numbers = this.resolvedNumbers.get(sessionId) ?? new Map<string, string>();
     // The session and the id are entered anew, so each bound drops the one that noted longest ago.
     this.resolvedNumbers.delete(sessionId);
@@ -1069,6 +1080,11 @@ function numberSpellings(chatId: string): string[] {
   if (kind !== 'user' || !/^\d+$/.test(number)) return [chatId];
   const others = phoneSpellings(number).filter(spelling => spelling !== number);
   return [chatId, ...others.map(spelling => `${spelling}@c.us`)];
+}
+
+/** Whether the id's account part ends in the `.0` agent suffix (`<n>.0@c.us`, `<n>.0:12@s.whatsapp.net`). */
+function hasAgentSuffix(chatId: string): boolean {
+  return chatId.slice(0, chatId.lastIndexOf('@')).split(':')[0].endsWith('.0');
 }
 
 /** A phone id in the neutral dialect, without a device suffix; any other id as it is. */
