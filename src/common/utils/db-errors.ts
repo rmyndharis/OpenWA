@@ -105,6 +105,12 @@ export function isMissingTableError(err: unknown): boolean {
  */
 const TRANSIENT_DB_CODES = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', '57P01', '57P03', '53300']);
 
+/** A statement PostgreSQL canceled (57014), as on its statement timeout: it changed nothing. */
+export function isCanceledStatement(err: unknown): boolean {
+  const e = err as DriverErrorWrapperShape | undefined;
+  return (e?.driverError?.code ?? e?.code) === '57014';
+}
+
 /**
  * Socket codes saying the database's host cannot be reached now: a name that does not resolve, no route to the host
  * or its network, a connection aborted or broken. Read only on an error that is the database's (a failed statement, or

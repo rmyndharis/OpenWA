@@ -65,7 +65,7 @@ import { SessionOwnershipService } from './session-ownership.service';
 import { sessionNotFound } from './session-id.pipe';
 import { paginate, ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { ListingMemo } from '../../common/utils/listing-memo';
-import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
+import { isCanceledStatement, isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
 import { markAfterEffect } from '../../common/filters/database-unavailable.filter';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { resolveFeatureFlags } from '../../config/feature-flags';
@@ -1083,7 +1083,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * applied it, which a repeat of the request settles: the record is idempotent, and a delete reads the row first.
    */
   private unavailableIfRecordFailed(error: unknown, verb: 'stop' | 'delete', id: string): unknown {
-    if (error instanceof HttpException || !isTransientDbError(error)) return error;
+    // A write canceled on the statement timeout, as while a PostgreSQL restore holds its row, recorded nothing either.
+    if (error instanceof HttpException || !(isTransientDbError(error) || isCanceledStatement(error))) return error;
     const done = LIFECYCLE_DONE[verb];
     this.logger.warn(`Could not record the ${verb} of session ${id}; nothing was ${done}`, {
       sessionId: id,
@@ -1686,7 +1687,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     try {
-      if (ownsClaim) await this.ownership.release(id, ownsClaim, inUse);
+      // A later try of a release a restore held off lands what is kept again first, as above.
+      const settle = (): Promise<boolean> => rows?.landKept(id) ?? Promise.resolve(true);
+      if (ownsClaim) await this.ownership.release(id, ownsClaim, { inUse, settle });
       else await this.ownership.release(id);
     } catch (error) {
       this.logger.warn(`Could not hand back the claim of session ${id}; it lapses with its lease`, {

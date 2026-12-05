@@ -4262,6 +4262,44 @@ describe('A session deleted on one node while a peer shares the database', () =>
     expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
   });
 
+  (pg ? it : it.skip)('keeps a refused claim while a write of its row is kept, and then hands it back', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const end = await refuseDelete(id);
+    const unlanded = jest.spyOn(a.lifecycle.rows, 'landKept').mockResolvedValue(false);
+    await end();
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    expect(await a.db.getRepository(Session).findOneByOrFail({ id })).toMatchObject({ nodeId: 'node-a' });
+    unlanded.mockRestore();
+    expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
+  });
+
+  // A stop whose record waits out the statement timeout on a row a restore removed wrote nothing.
+  (pg ? it : it.skip)('answers 503 for a stop whose record a restore holds past the statement timeout', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const slow = await bootNode('node-c', { statement_timeout: 1000 });
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>(resolve => (holding = resolve));
+    const holder = b.db.transaction(async manager => {
+      await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+      await manager.getRepository(Session).delete(id);
+      holding();
+      await released;
+      throw new Error('rolled back');
+    });
+    const rolledBack = expect(holder).rejects.toThrow('rolled back');
+    await held;
+    try {
+      await expect(slow.service.stop(id)).rejects.toBeInstanceOf(ServiceUnavailableException);
+    } finally {
+      release();
+      await rolledBack;
+      await slow.service.onModuleDestroy();
+      await slow.db.destroy();
+    }
+  });
+
   // A start in flight when the delete is refused, or after, hands nothing back should the restore fail it.
   (pg ? it : it.skip)('hands a refused claim back though a start was in flight when it was refused', async () => {
     const id = await seed({ status: SessionStatus.DISCONNECTED });

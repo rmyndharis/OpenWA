@@ -26,6 +26,14 @@ import { shareRestoreLock } from '../../database/postgres-restore-lock';
 /** How soon a claim release a PostgreSQL restore held off is tried again, and the longest wait after failed tries. */
 const RESTORE_RETRY_MS = 500;
 const RELEASE_RETRY_MAX_MS = 30_000;
+
+/** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
+export interface CapturedReleaseChecks {
+  /** Whether something runs under the claim now. */
+  inUse?: () => boolean;
+  /** Before a later try of a release a restore held off: false while the claim is not to be handed back yet. */
+  settle?: () => Promise<boolean>;
+}
 const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
 const pgExpirySql = (ttlMs: number): string =>
   `${PG_NOW_UTC} + (${Math.max(0, Math.trunc(ttlMs))} * interval '1 millisecond')`;
@@ -477,12 +485,13 @@ export class SessionOwnershipService {
    * Without a captured claim it ends the claim in memory at once and clears the row, and a claim of this node that
    * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead and left
    * alone while `inUse` says something runs under it; while a PostgreSQL restore runs it is tried again later, without
-   * waiting for the restore here.
+   * waiting for the restore here, and each later try first asks `settle`, putting itself off while that answers false.
    */
-  async release(sessionId: string, ownsClaim?: () => boolean, inUse: () => boolean = () => false): Promise<void> {
+  async release(sessionId: string, ownsClaim?: () => boolean, checks: CapturedReleaseChecks = {}): Promise<void> {
     if (ownsClaim) {
-      if ((await this.releaseCaptured(sessionId, ownsClaim, inUse)) === 'restoring') {
-        this.releaseOnceRestored(sessionId, ownsClaim, inUse);
+      const { inUse = () => false, settle = () => Promise.resolve(true) } = checks;
+      if ((await this.releaseCaptured(sessionId, ownsClaim, inUse)) === 'later') {
+        this.releaseLater(sessionId, ownsClaim, inUse, settle);
       }
       return;
     }
@@ -491,12 +500,12 @@ export class SessionOwnershipService {
     await this.whileReleasing([sessionId], this.clearRow(sessionId, new Date()));
   }
 
-  /** One try at releasing a captured claim: 'restoring' when a PostgreSQL restore held it off. */
+  /** One try at releasing a captured claim: 'later' when a PostgreSQL restore held it off. */
   private async releaseCaptured(
     sessionId: string,
     ownsClaim: () => boolean,
     inUse: () => boolean,
-  ): Promise<'done' | 'restoring'> {
+  ): Promise<'done' | 'later'> {
     if (!ownsClaim()) return 'done';
     const dataSource = this.sessions.manager.connection;
     if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
@@ -529,23 +538,29 @@ export class SessionOwnershipService {
         this.claimGen.delete(sessionId);
       }
     });
-    return restoring ? 'restoring' : 'done';
+    return restoring ? 'later' : 'done';
   }
 
   /**
-   * Try a release a restore held off again, holding nothing meanwhile, until a try finds no restore running or the
-   * captured claim is replaced or released, as by a shutdown. A try that fails is made again, further apart.
+   * Try a release a restore held off again, holding nothing meanwhile, until a try finds no restore running and nothing
+   * to settle, or the captured claim is replaced or released, as by a shutdown. A try that fails is made again,
+   * further apart.
    */
-  private releaseOnceRestored(
+  private releaseLater(
     sessionId: string,
     ownsClaim: () => boolean,
     inUse: () => boolean,
+    settle: () => Promise<boolean>,
     delayMs = RESTORE_RETRY_MS,
   ): void {
+    const attempt = async (): Promise<'done' | 'later'> => {
+      if (ownsClaim() && !(await settle())) return 'later';
+      return this.releaseCaptured(sessionId, ownsClaim, inUse);
+    };
     setTimeout(() => {
-      this.releaseCaptured(sessionId, ownsClaim, inUse).then(
+      attempt().then(
         outcome => {
-          if (outcome === 'restoring') this.releaseOnceRestored(sessionId, ownsClaim, inUse);
+          if (outcome === 'later') this.releaseLater(sessionId, ownsClaim, inUse, settle);
         },
         (error: unknown) => {
           this.logger.warn(`Could not hand back the claim of session ${sessionId} yet`, {
@@ -553,7 +568,7 @@ export class SessionOwnershipService {
             action: 'session_claim_release_failed',
             error: error instanceof Error ? error.message : String(error),
           });
-          this.releaseOnceRestored(sessionId, ownsClaim, inUse, Math.min(delayMs * 2, RELEASE_RETRY_MAX_MS));
+          this.releaseLater(sessionId, ownsClaim, inUse, settle, Math.min(delayMs * 2, RELEASE_RETRY_MAX_MS));
         },
       );
     }, delayMs).unref();
