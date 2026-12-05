@@ -3179,12 +3179,15 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
     await seedSession('s1');
     const outer = ds.createQueryRunner();
     // Another transaction holds the connection by the time the engines are stopped.
-    const stopOrphanEngines = jest.fn(async (ids: string[]) => {
+    const stopOrphanEngines = jest.fn(async () => {
       await outer.connect();
       await outer.startTransaction();
-      return { stopped: ids, notRunning: [], failed: [] };
+      // One engine stopped, and one session waiting to relaunch, whose relaunch the stop cancelled.
+      return { stopped: ['ghost'], notRunning: ['waiting'], failed: [] };
     });
-    const controller = build({ sessionService: { getActiveSessionIds: () => ['ghost'], stopOrphanEngines } });
+    const controller = build({
+      sessionService: { getActiveSessionIds: () => ['ghost', 'waiting'], stopOrphanEngines },
+    });
     const dump = await controller.exportData().then(readExport);
 
     try {
@@ -3194,6 +3197,7 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
           message: expect.stringContaining('stay stopped: ghost') as string,
           stoppedOrphanEngines: ['ghost'],
           failedOrphanEngines: [],
+          notices: [expect.stringContaining('waiting; they will not start') as string],
         },
       });
     } finally {

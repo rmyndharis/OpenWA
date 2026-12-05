@@ -443,7 +443,6 @@ describe('the reads behind the 404 and the 409 of a stop or delete record', () =
       isEngineActive: () => false,
       holdDelete: () => () => undefined,
       refuseDeleteDuringRestore: () => undefined,
-      restoreEnded: () => undefined,
       stop: async (id: string, hooks: { afterRead?: () => Promise<void> }) => {
         const found = await sessions.findOneByOrFail({ id });
         await hooks.afterRead?.();

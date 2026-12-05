@@ -445,7 +445,8 @@ export class SessionController {
     status: 503,
     description:
       'The database did not answer the read of the session, the check of whether another node holds it or the ' +
-      'write that records the stop, so nothing was stopped. A stop whose record the database did not confirm may ' +
+      'write that records the stop, or, on PostgreSQL, a restore is running where the stop would take over the ' +
+      'session from a lapsed node, so nothing was stopped. A stop whose record the database did not confirm may ' +
       'have been recorded, and repeating it is safe. Retry the stop.',
   })
   async stop(@Param('sessionId', SessionIdPipe) id: string): Promise<SessionResponseDto> {

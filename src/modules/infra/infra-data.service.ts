@@ -390,11 +390,16 @@ const RESTORE_TURNS_PER_CHUNK = 32;
 const EMPTY_ARCHIVE_WARNING = 'Backup contained no rows to restore; refused to replace existing data. Check the file.';
 
 /** Closes the message of a restore refused after it stopped orphan engines, with what that leaves behind. */
-const engineNote = ({ stoppedOrphanEngines = [], failedOrphanEngines = [] }: Partial<InfraImportDataResult>): string =>
+const engineNote = ({
+  stoppedOrphanEngines = [],
+  failedOrphanEngines = [],
+  notices = [],
+}: Partial<InfraImportDataResult>): string =>
   (stoppedOrphanEngines.length ? ` The engines stopped for it stay stopped: ${stoppedOrphanEngines.join(', ')}.` : '') +
   (failedOrphanEngines.length
     ? ` Teardown failed for ${failedOrphanEngines.join(', ')}: restart the gateway to end those engines.`
-    : '');
+    : '') +
+  notices.map(notice => ` ${notice}`).join('');
 
 /** The 409 of a PostgreSQL restore that gave way to session deletes, with the engines it had stopped by then. */
 const gaveWayToDeletes = (reason: string, after: Partial<InfraImportDataResult> = {}): ConflictException =>
@@ -1116,6 +1121,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
     let stoppedOrphanEngines: string[] = [];
     let failedOrphanEngines: string[] = [];
+    // The notice of the starts and relaunches a stop cancelled, which a refused restore leaves cancelled.
+    let cancelled: string[] = [];
     let restartRequired = false;
 
     // notices collect non-fatal operator-facing messages (orphan-engine reconciliation details) that
@@ -1167,10 +1174,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // on the stop mark, and one waiting to relaunch after a failed reconnect had its relaunch cancelled.
       // Neither is counted as stopped here.
       if (result.notRunning.length > 0) {
-        notices.push(
+        cancelled = [
           `${result.notRunning.length} orphan session(s) had no live engine yet (initializing or waiting to ` +
             `reconnect): ${result.notRunning.join(', ')}; they will not start.`,
-        );
+        ];
+        notices.push(...cancelled);
       }
     } else if (orphanedEngines.length > 0 && !data.force) {
       // Carries a code like the other two refusals, and for a stronger reason: this is the ONLY 409
@@ -1211,6 +1219,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       stoppedOrphanEngines,
       failedOrphanEngines,
     };
+    // A refusal carries, of the notices, only the one about what it leaves behind.
+    const engineStateAfterRefusal = { ...engineStateAfterRollback, notices: cancelled };
 
     // Silence the ownership heartbeat's loss detection for the whole transaction — but ONLY where the
     // hazard exists. On SQLite every query runner shares one connection, so a heartbeat tick executes
@@ -1288,9 +1298,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           error: 'Conflict',
           message:
             'Another database transaction is in progress on this connection, so a restore could not be ' +
-            `made durable. Retry with no other data operation in flight.${engineNote(engineStateAfterRollback)}`,
+            `made durable. Retry with no other data operation in flight.${engineNote(engineStateAfterRefusal)}`,
           code: 'IMPORT_NESTED_TRANSACTION',
-          ...engineStateAfterRollback,
+          ...engineStateAfterRefusal,
         });
       const refuseNestedTransaction = (): void => {
         if (sharedRunner.isTransactionActive) throw nestedTransaction();
@@ -1358,14 +1368,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             // recorded makes the restore refuse instead, before it removes anything (see postgres-restore-lock).
             const query = (sql: string, parameters: unknown[]): Promise<unknown> => queryRunner.query(sql, parameters);
             await holdRestoreLock(query, this.dataDataSource.options).catch((error: unknown) => {
-              // 55P03: the lock wait ran out while a delete, or another restore, still held it.
+              // 55P03: the lock wait ran out while a delete, a takeover or another restore still held it.
               if ((error as { driverError?: { code?: string } }).driverError?.code !== '55P03') throw error;
               throw gaveWayToDeletes(
-                'a session delete or another restore held the database past the lock wait',
-                engineStateAfterRollback,
+                'a session delete, a takeover or another restore held the database past the lock wait',
+                engineStateAfterRefusal,
               );
             });
-            await this.refuseWhileDeleting(query, engineStateAfterRollback);
+            await this.refuseWhileDeleting(query, engineStateAfterRefusal);
             // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
             // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
             if (await queryRunner.hasTable('pacing_chat_spellings')) {
