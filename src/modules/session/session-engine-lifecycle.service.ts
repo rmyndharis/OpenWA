@@ -616,6 +616,11 @@ export class SessionEngineLifecycle {
     return this.controls.refuseDeleteDuringRestore(id, manager);
   }
 
+  /** Delegate: SessionEngineControls.restoreRunning. */
+  restoreRunning(): Promise<boolean> {
+    return this.controls.restoreRunning();
+  }
+
   /** Delegate: SessionEngineControls.restoreEnded. */
   restoreEnded(): Promise<void> | undefined {
     return this.controls.restoreEnded();

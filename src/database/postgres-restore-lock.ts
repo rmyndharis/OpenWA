@@ -10,8 +10,11 @@ import { PG_NOW_UTC } from './postgres-utc';
  * (sessionsBeingDeleted), as it does when it cannot take the lock within its lock wait. A delete asks for a share before
  * it claims anything (shareRestoreLock), and takes one again in the transaction that records it, before anything is torn
  * down: either that refuses it, or the restore finds its record. Each of its transactions after that waits for a share
- * (awaitRestoreShare), which a restore refusing itself gives up at once. A delete that failed waits for one before it
- * hands its claim back, as a restore under way puts the row back with the claim it read.
+ * (awaitRestoreShare), which a restore refusing itself gives up at once. So does a claim that takes a session over and
+ * cleans up after its lapsed holder in one transaction, before it holds the row (see SessionOwnershipService).
+ *
+ * A delete that failed hands its claim back once no restore runs, in the transaction that clears it (awaitRestoreEnd),
+ * as a restore under way puts the row back with the claim it read.
  *
  * The lock is keyed to the schema, so deployments sharing one database do not wait on each other. Each function takes a
  * transaction's or the data source's query.
@@ -40,6 +43,12 @@ export const shareRestoreLock = async (query: Query, options: DataSourceOptions)
 /** Share the lock until the transaction of `query` ends, waiting while a restore holds it. */
 export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Promise<unknown> =>
   query(`SELECT pg_advisory_xact_lock_shared(${RESTORE_LOCK})`, keys(options));
+
+/** Share the lock until the transaction of `query` ends, waiting out a restore however long it runs. */
+export const awaitRestoreEnd = async (query: Query, options: DataSourceOptions): Promise<void> => {
+  await query('SET LOCAL statement_timeout = 0', []);
+  await awaitRestoreShare(query, options);
+};
 
 /**
  * The sessions being deleted: recorded as a delete's (see SessionService.keepDownForDelete), under a claim still running

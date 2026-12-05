@@ -21,6 +21,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { awaitNoOpenTransaction, SHARED_CONNECTION_DIALECTS } from '../../common/utils/shared-connection';
 import { PG_NOW_UTC } from '../../database/postgres-utc';
+import { awaitRestoreEnd, awaitRestoreShare } from '../../database/postgres-restore-lock';
 
 const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
 const pgExpirySql = (ttlMs: number): string =>
@@ -465,13 +466,17 @@ export class SessionOwnershipService {
    * left alone — releasing that would strand a peer's running engine.
    *
    * Without a captured claim it ends the claim in memory at once and clears the row, and a claim of this node that
-   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead.
+   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead, and with
+   * `pastRestore` it first waits out a PostgreSQL restore and holds the next one off until it commits.
    */
-  async release(sessionId: string, ownsClaim?: () => boolean): Promise<void> {
+  async release(sessionId: string, ownsClaim?: () => boolean, { pastRestore = false } = {}): Promise<void> {
     if (ownsClaim) {
       const dataSource = this.sessions.manager.connection;
       if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
       await dataSource.transaction(async manager => {
+        if (pastRestore && this.isPostgres) {
+          await awaitRestoreEnd((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+        }
         // A delete releases only its captured ownership, even when a peer's newer lease has expired.
         const { affected } = await manager
           .createQueryBuilder()
@@ -642,7 +647,14 @@ export class SessionOwnershipService {
     if (!this.onAdopted?.transactional) return work(this.sessions);
     const dataSource = this.sessions.manager.connection;
     if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
-    return dataSource.transaction(manager => work(manager.getRepository(Session), manager));
+    return dataSource.transaction(async manager => {
+      // The cleanup writes rows a PostgreSQL restore removes before sessions: a restore is waited out first, with no
+      // row held, so neither transaction comes to wait for the other (see postgres-restore-lock).
+      if (this.isPostgres) {
+        await awaitRestoreShare((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+      }
+      return work(manager.getRepository(Session), manager);
+    });
   }
 
   /** Isolate SQL errors where they abort the transaction, while keeping successful ownership changes. */
