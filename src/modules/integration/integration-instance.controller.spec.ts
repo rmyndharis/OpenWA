@@ -1459,6 +1459,31 @@ describe('an instance change that takes a plugin that keys its rows by session o
     expect(await handover('sess-3', '3@c.us')).toBe('human');
   });
 
+  // A disabled instance binds nothing, so a change that leaves it disabled has no binding to take down: the plugin
+  // stays on the sessions the operator or its enabled instances put it on, with the chats taken over there.
+  it.each([
+    ['all-sessions instance is edited', undefined, ['*'], 'edit'],
+    ['all-sessions instance is edited, the plugin with no recorded activation', undefined, undefined, 'edit'],
+    ['instance on one session is edited', 'sess-1', ['sess-1', 'sess-3'], 'edit'],
+    ['all-sessions instance moves', undefined, ['*'], 'move'],
+    ['instance on one session moves', 'sess-1', ['sess-1', 'sess-3'], 'move'],
+    ['all-sessions instance is deleted', undefined, ['*'], 'delete'],
+    ['instance on one session is deleted', 'sess-1', ['sess-1', 'sess-3'], 'delete'],
+  ])('leaves a plugin on the sessions it runs on when a disabled %s', async (_label, scope, active, change) => {
+    const { controller, plugin, takeOver, handover } = wire();
+    await controller.create('chatwoot-adapter', { instanceId: 'main', ...(scope ? { sessionScope: scope } : {}) });
+    await controller.patch('chatwoot-adapter', 'main', { enabled: false });
+    plugin.activeSessions = active && [...active];
+    await takeOver('sess-3', '3@c.us');
+
+    if (change === 'edit') await controller.patch('chatwoot-adapter', 'main', { config: { inboxId: 7 } });
+    else if (change === 'move') await controller.patch('chatwoot-adapter', 'main', { sessionScope: 'sess-2' });
+    else await controller.remove('chatwoot-adapter', 'main');
+
+    expect(plugin.activeSessions).toEqual(active);
+    expect(await handover('sess-3', '3@c.us')).toBe('human');
+  });
+
   // The dispatch gate and the API read no recorded activation as every session, so a session-restricted key, which
   // narrows nothing outside its own sessions, must leave such a plugin on every session too.
   it('keeps a plugin with no recorded activation on every session when a restricted key binds and releases', async () => {

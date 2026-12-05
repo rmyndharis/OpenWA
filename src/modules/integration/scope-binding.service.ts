@@ -294,18 +294,27 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * see PluginInstanceService.releaseLeftTakeovers.
    *
    * `action` is the audit action of the change, under which a binding or a handback that fails is recorded.
+   *
+   * `bound: false` says the instance did not bind `scope` before the change, as a disabled one does not. Its teardown
+   * then takes down nothing, since what runs the plugin there is another instance's binding or the operator's choice,
+   * and only hands back the takeovers on the scope.
    */
   async applyScopeBinding(
     pluginId: string,
     scope: string | null,
     config: Record<string, unknown>,
     activate: boolean,
-    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null; action?: AuditAction } = {},
+    opts: {
+      additive?: boolean;
+      previousConfig?: Record<string, unknown> | null;
+      action?: AuditAction;
+      bound?: boolean;
+    } = {},
   ): Promise<void> {
     const active = this.loader.getPlugin(pluginId)?.activeSessions;
     // A teardown also ends the instance's binding of its scope, which kept a disabled instance's takeovers.
     const before = activate ? active : [...new Set([...(active ?? ['*']), scope || '*'])];
-    await this.bindScope(pluginId, scope, config, activate, opts);
+    if (activate || opts.bound !== false) await this.bindScope(pluginId, scope, config, activate, opts);
     const plugin = this.loader.getPlugin(pluginId);
     // A global plugin runs on every session whatever its activation says, and one that is not loaded leaves its
     // takeovers to its uninstall.
