@@ -666,6 +666,38 @@ describe('ScopeBindingService.resyncAfterImport', () => {
     expect(unreached).toEqual(['concrete', 'replaced', 'rolled-back']);
   });
 
+  // An instance the restore adds or enables is not bound either: loaded later in this process, as a reinstall does, the
+  // plugin would run without it until a restart.
+  it('names an installed plugin that is not loaded when the restore adds or enables an instance for it', async () => {
+    const { loader } = statefulLoader({ activeSessions: [], sessionConfig: {} });
+    loader.getRegistryEntry.mockImplementation((id: string) =>
+      id === 'uninstalled' ? undefined : ({ id, config: {}, activeSessions: ['sess-A'] } as PluginRegistryEntry),
+    );
+    const on = (pluginId: string, instanceId: string, sessionScope: string, enabled = true) => ({
+      pluginId,
+      instanceId,
+      sessionScope,
+      enabled,
+      config: {},
+    });
+    const restored = [
+      on('added', 'a', 'sess-A'),
+      on('added', 'b', 'sess-B'),
+      on('enabled', 'a', 'sess-B'),
+      on('uninstalled', 'a', 'sess-B'),
+      on('unchanged', 'a', 'sess-A'),
+      on('disabled', 'a', 'sess-B', false),
+    ];
+
+    const unreached = await svc(loader, restored).resyncAfterImport([
+      on('added', 'a', 'sess-A'),
+      on('enabled', 'a', 'sess-B', false),
+      on('unchanged', 'a', 'sess-A'),
+    ]);
+
+    expect(unreached).toEqual(['added', 'enabled']);
+  });
+
   it('rejects when the restored rows cannot be listed, so the caller can report it', async () => {
     const { loader } = statefulLoader({ activeSessions: [], sessionConfig: {} });
     const service = new ScopeBindingService(
