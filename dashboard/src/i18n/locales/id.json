@@ -896,7 +896,8 @@
       "hint": "Satu alamat IP atau rentang CIDR per baris. Kosongkan untuk menerima alamat apa pun.",
       "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}",
       "ownCreateHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Kosongkan untuk memakai daftar itu.",
-      "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan."
+      "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan.",
+      "tooMany": "Terlalu banyak alamat IP dan rentang ({{count}}): satu kunci paling banyak memuat {{max}}."
     },
     "chats": {
       "label": "Akses obrolan (opsional)",

@@ -896,7 +896,8 @@
       "hint": "One IP address or CIDR range per line. Leave empty to accept any address.",
       "invalid": "Not an IPv4 address or CIDR range: {{value}}",
       "ownCreateHint": "One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.",
-      "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty."
+      "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.",
+      "tooMany": "Too many IP addresses and ranges ({{count}}): a key may list at most {{max}}."
     },
     "chats": {
       "label": "Chat access (optional)",

@@ -1181,7 +1181,11 @@ describe('MessageService', () => {
         }),
         expect.any(Object),
       );
-      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('sess-1', '6281234567890@c.us', { hold: false });
+      // Pacing also reads the chat's history under the id as written, where an earlier version filed its sends.
+      expect(pacing.assertSendAllowed).toHaveBeenCalledWith('sess-1', '6281234567890@c.us', {
+        hold: false,
+        writtenAs: '6281234567890:5@C.US',
+      });
       expect(mockEngine.editMessage).toHaveBeenCalledWith('6281234567890:5@C.US', 'wa-msg-1', 'edited');
     });
 

@@ -902,7 +902,8 @@
       "hint": "Une adresse IP ou une plage CIDR par ligne. Laissez vide pour accepter toute adresse.",
       "invalid": "Ni une adresse IPv4 ni une plage CIDR : {{value}}",
       "ownCreateHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. Laissez vide pour reprendre cette liste.",
-      "ownEditHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. La liste de cette clé ne peut pas rester vide."
+      "ownEditHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. La liste de cette clé ne peut pas rester vide.",
+      "tooMany": "Trop d'adresses IP et de plages ({{count}}) : une clé peut en lister au plus {{max}}."
     },
     "chats": {
       "label": "Accès aux discussions (facultatif)",

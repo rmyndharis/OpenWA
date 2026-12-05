@@ -896,7 +896,8 @@
       "hint": "Her satıra bir IP adresi veya CIDR aralığı. Tüm adresleri kabul etmek için boş bırakın.",
       "invalid": "IPv4 adresi veya CIDR aralığı değil: {{value}}",
       "ownCreateHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu listeyi kullanmak için boş bırakın.",
-      "ownEditHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu anahtarın listesi boş bırakılamaz."
+      "ownEditHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu anahtarın listesi boş bırakılamaz.",
+      "tooMany": "Çok fazla IP adresi ve aralığı ({{count}}): bir anahtar en fazla {{max}} giriş listeleyebilir."
     },
     "chats": {
       "label": "Sohbet erişimi (isteğe bağlı)",

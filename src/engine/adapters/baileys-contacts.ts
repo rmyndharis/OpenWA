@@ -400,13 +400,15 @@ export class BaileysContacts {
     if (parsed.kind === 'user') return phoneDigits(contactId) || null;
     const cached = this.host.resolvePhone(contactId);
     if (cached || parsed.kind !== 'lid') return cached;
-    const persisted = await this.host.findPersistedLidPhone(contactId);
+    // The lid as WhatsApp writes it, which Baileys is asked about: the table is read and written under it too.
+    const lid = `${parsed.userPart}@lid`;
+    const persisted = await this.host.findPersistedLidPhone(lid);
     if (persisted) return persisted;
     const pn = await this.sock()
       .signalRepository?.lidMapping?.getPNForLID(this.host.toEngineJid(contactId))
       .catch(() => null);
     if (pn) {
-      this.host.recordLidMapping(contactId, pn, false);
+      this.host.recordLidMapping(lid, pn, false);
       return userPart(pn);
     }
     throw new LidNotMappedError(contactId);

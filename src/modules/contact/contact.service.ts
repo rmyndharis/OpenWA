@@ -42,7 +42,8 @@ export class ContactService {
   }
 
   async getContactById(sessionId: string, contactId: string) {
-    const contact = await this.getEngine(sessionId).getContactById(contactId);
+    // As the write routes read it: whatsapp-web.js refuses an id that repeats the `.0` agent suffix.
+    const contact = await this.getEngine(sessionId).getContactById(this.toAddressableId(contactId));
     if (!contact) {
       throw new NotFoundException(`Contact ${contactId} not found`);
     }
@@ -116,7 +117,7 @@ export class ContactService {
   }
 
   getProfilePicture(sessionId: string, contactId: string) {
-    return this.getEngine(sessionId).getProfilePicture(contactId);
+    return this.getEngine(sessionId).getProfilePicture(this.toAddressableId(contactId));
   }
 
   /** Upper bound for one batch call — keeps a huge `ids` list from pinning the engine for minutes. */
@@ -155,7 +156,7 @@ export class ContactService {
               timedOut = true;
               resolve([id, null] as const);
             }, ContactService.PROFILE_PICTURE_LOOKUP_TIMEOUT_MS);
-            engine.getProfilePicture(id).then(
+            engine.getProfilePicture(this.toAddressableId(id)).then(
               url => {
                 clearTimeout(timer);
                 resolve([id, url] as const);

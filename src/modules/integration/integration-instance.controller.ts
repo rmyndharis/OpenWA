@@ -88,6 +88,7 @@ export class IntegrationInstanceController {
         });
         await this.scopeBinding.applyScopeBinding(pluginId, inst.sessionScope, inst.config ?? {}, inst.enabled, {
           additive: isScopedKey(apiKey),
+          action: AuditAction.INTEGRATION_INSTANCE_CREATED,
         });
         return this.view(inst, routes, /* reveal */ true);
       } catch (err) {
@@ -171,6 +172,7 @@ export class IntegrationInstanceController {
       let inst: PluginInstance | null = await this.resolveVisible(pluginId, instanceId, apiKey);
       if (dto.sessionScope !== undefined) this.assertScopeWritable(apiKey, dto.sessionScope);
       const previousScope = inst.sessionScope;
+      const previousEnabled = inst.enabled;
       const previousConfig = contributedConfig(inst);
       // One update() writes every field in a single save. Restoring the masked config can refuse the
       // PATCH with a 400 before that save, so a rejected body changes nothing, `enabled` included.
@@ -212,9 +214,12 @@ export class IntegrationInstanceController {
           additive: isScopedKey(apiKey),
         });
       }
+      // An update that leaves the session and state alone, such as a config edit, makes no decision about where the
+      // plugin runs: it narrows nothing, as a restricted key's does not.
+      const unmoved = previousScope === updated.sessionScope && previousEnabled === updated.enabled;
       await this.scopeBinding.applyScopeBinding(pluginId, updated.sessionScope, updated.config ?? {}, updated.enabled, {
         previousConfig,
-        additive: isScopedKey(apiKey),
+        additive: isScopedKey(apiKey) || unmoved,
       });
       // Audit the successful update with the CHANGED FIELD NAMES only — never the values: a config patch
       // can carry credentials, and audit metadata is not a credential store.
@@ -256,6 +261,7 @@ export class IntegrationInstanceController {
       await this.scopeBinding.applyScopeBinding(pluginId, scope, {}, false, {
         previousConfig: contributedConfig(inst),
         additive: isScopedKey(apiKey),
+        action: AuditAction.INTEGRATION_INSTANCE_DELETED,
       });
       if (!removed) throw new NotFoundException('instance not found');
       void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });

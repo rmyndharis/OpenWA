@@ -462,6 +462,9 @@ export class MessageSendService {
     // message's own row already makes that chat warm, so the gate is a no-op there.
     const routed = withSendChatId(input);
     const target = routed as { chatId?: string; toChatId?: string };
+    const written = input as { chatId?: string; toChatId?: string };
+    const chatId = target.chatId ?? target.toChatId;
+    const writtenAs = written.chatId ?? written.toChatId;
     const lifetime = captureSessionWrites(
       this.messageRepository.manager?.connection ?? this.messageRepository,
       sessionId,
@@ -472,9 +475,11 @@ export class MessageSendService {
     // row it never counts, and holding it would refuse the caller's next send near the cap.
     let persisted = false;
     try {
-      release = await this.pacing.assertSendAllowed(sessionId, target.chatId ?? target.toChatId, {
-        whilePreparing: true,
-      });
+      release = await this.pacing.assertSendAllowed(
+        sessionId,
+        chatId,
+        writtenAs === chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs },
+      );
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
       const finalDto = await applySendingGate(this.hookManager, sessionId, type, routed, 'MessageService');
@@ -663,9 +668,11 @@ export class MessageSendService {
     };
     try {
       // Nothing is handed to the engine while the album is gated, whatever fails: a keyed send frees its key.
-      const gated = await this.gateAlbum(sessionId, dto, lifetime, admissions).catch((error: unknown) => {
-        throw markNothingSent(error);
-      });
+      const gated = await this.gateAlbum(sessionId, dto, request.chatId, lifetime, admissions).catch(
+        (error: unknown) => {
+          throw markNothingSent(error);
+        },
+      );
       return await this.deliverAlbum(sessionId, dto.chatId, gated, lifetime, spend, initiatedDuringMessageSent);
     } finally {
       for (const release of admissions) release?.(false);
@@ -677,11 +684,13 @@ export class MessageSendService {
   private async gateAlbum(
     sessionId: string,
     dto: SendAlbumMessageDto,
+    writtenAs: string,
     lifetime: SessionWriteScope,
     admissions: Array<SettleAdmission | undefined>,
   ): Promise<{ engine: IWhatsAppEngine; photos: AlbumPhoto[] }> {
+    const opts = writtenAs === dto.chatId ? { whilePreparing: true } : { whilePreparing: true, writtenAs };
     for (const index of dto.items.keys()) {
-      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, { whilePreparing: true });
+      const release = await this.pacing.assertSendAllowed(sessionId, dto.chatId, opts);
       admissions[index] = release;
       if (release) lifetime.onRetire(release);
       lifetime.assertCurrent();
@@ -1096,7 +1105,9 @@ export class MessageSendService {
       'reply',
       dto,
       async finalDto => {
-        const quotedBody = await this.resolveQuotedBody(sessionId, finalDto.quotedMessageId, finalDto.chatId);
+        // Read under the chat as its caller wrote it, which the gate keeps: an earlier version filed a send to that
+        // spelling under it, and its candidates hold the chat a send files it under now.
+        const quotedBody = await this.resolveQuotedBody(sessionId, finalDto.quotedMessageId, dto.chatId);
         return {
           chatId: finalDto.chatId,
           body: finalDto.text,
@@ -1109,8 +1120,9 @@ export class MessageSendService {
     );
 
     // The reply goes where a send to the caller's chat goes; only the check that the quoted message is in that chat
-    // takes the chat an API send it quotes was delivered to.
-    const quotedChatId = await this.engineChatOf(sessionId, finalDto.chatId, finalDto.quotedMessageId);
+    // takes the chat an API send it quotes was delivered to, read as the quoted body is.
+    const routedQuote = await this.engineChatOf(sessionId, dto.chatId, finalDto.quotedMessageId);
+    const quotedChatId = routedQuote === dto.chatId ? finalDto.chatId : routedQuote;
     let result: MessageResult;
     try {
       // Widened only as far as the caller asked, exactly like the send path: a reply with no tags
