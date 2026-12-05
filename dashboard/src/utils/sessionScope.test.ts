@@ -6,6 +6,7 @@ import {
   canScopeSessions,
   invalidChatEntry,
   invalidIpEntry,
+  ipEntriesWithin,
   isExpired,
   normalizeChatScope,
   parseScopeList,
@@ -217,6 +218,32 @@ test('an IP entry must be an IPv4 address or an IPv4 CIDR range, as the gateway 
   for (const bad of ['10.0.0.0/33', '::1', '1.2.3', '256.1.1.1', '01.2.3.4', '10.0.0.0/', '10.0.0.0/8/8', 'host']) {
     assert.equal(invalidIpEntry(['10.0.0.1', bad]), bad, bad);
   }
+});
+
+test('an IP list lies within another when each entry is named there or inside one of its networks', () => {
+  const own = ['10.0.0.0/8', '192.168.1.7', '172.16.0.0/12'];
+  for (const inside of [
+    ['10.0.0.1'],
+    ['10.20.0.0/16', '10.0.0.0/8'],
+    ['192.168.1.7', '192.168.1.7/32'],
+    ['172.31.255.255'],
+    ['10.0.0.5/8'],
+  ]) {
+    assert.equal(ipEntriesWithin(inside, own), true, inside.join());
+  }
+  for (const outside of [
+    ['11.0.0.1'],
+    ['10.0.0.0/7'],
+    ['10.0.0.1', '192.168.1.8'],
+    ['192.168.1.0/24'],
+    ['172.32.0.0'],
+  ]) {
+    assert.equal(ipEntriesWithin(outside, own), false, outside.join());
+  }
+  assert.equal(ipEntriesWithin(['203.0.113.9', '0.0.0.0/0'], ['0.0.0.0/0']), true);
+  // A key's list holds IPv4 entries only (see invalidIpEntry); any other lies within a list only by being named in it.
+  assert.equal(ipEntriesWithin(['::1'], ['::1']), true);
+  assert.equal(ipEntriesWithin(['::1'], ['0.0.0.0/0']), false);
 });
 
 test('a chat entry must be a phone number, a group or a contact id, as the gateway requires', () => {

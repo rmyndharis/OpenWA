@@ -9,6 +9,7 @@ import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { PluginStorageService } from '../../core/plugins/plugin-storage.service';
+import type { PluginRegistryEntry } from '../../core/plugins/plugin.interfaces';
 import { PLUGIN_INSTANCE_PORT } from '../../core/plugins/plugin-host-ports';
 import { HookManager } from '../../core/hooks';
 import { PluginsService } from '../plugins/plugins.service';
@@ -517,6 +518,8 @@ describe('ScopeBindingService.resyncAfterImport', () => {
         plugin.activeSessions = sessions;
       }),
       updatePluginConfig: jest.fn(),
+      // Only the loaded plugin is installed.
+      getRegistryEntry: jest.fn<PluginRegistryEntry | undefined, [string]>(() => undefined),
     };
     return { plugin, loader };
   }
@@ -603,6 +606,31 @@ describe('ScopeBindingService.resyncAfterImport', () => {
 
     expect(loader.setPluginSessionConfig).not.toHaveBeenCalled();
     expect(loader.setPluginSessions).not.toHaveBeenCalled();
+  });
+
+  // An installed plugin that is not loaded keeps the sessions it runs on and their config in its registry entry, out of
+  // the rebind's reach: it would load again bound as the dropped instance left it, so the import has to say so.
+  it('names an installed plugin that is not loaded when the restore drops a binding it holds', async () => {
+    const { loader } = statefulLoader({ activeSessions: ['sess-1'], sessionConfig: {} });
+    const entries: Record<string, Partial<PluginRegistryEntry>> = {
+      'not-loaded': { id: 'not-loaded', config: {}, activeSessions: ['sess-9'] },
+      'base-config': { id: 'base-config', config: { apiToken: 'T1' } },
+      // As an uninstall that stopped part-way leaves it: nothing recorded for the plugin to load bound to.
+      emptied: { id: 'emptied', config: {}, enabledByOperator: false },
+    };
+    loader.getRegistryEntry.mockImplementation((id: string) => entries[id] as PluginRegistryEntry | undefined);
+
+    const unreached = await svc(loader, [{ ...row('kept', 'sess-4'), pluginId: 'kept-scope' }]).resyncAfterImport([
+      { pluginId: 'not-loaded', sessionScope: 'sess-9', enabled: true },
+      { pluginId: 'base-config', sessionScope: null, enabled: true },
+      { pluginId: 'emptied', sessionScope: 'sess-8', enabled: true },
+      { pluginId: 'uninstalled', sessionScope: 'sess-7', enabled: true },
+      { pluginId: 'kept-scope', sessionScope: 'sess-4', enabled: true },
+      { pluginId: 'was-disabled', sessionScope: 'sess-6', enabled: false },
+      { pluginId: 'chatwoot', sessionScope: 'sess-1', enabled: true },
+    ]);
+
+    expect(unreached).toEqual(['base-config', 'not-loaded']);
   });
 
   it('rejects when the restored rows cannot be listed, so the caller can report it', async () => {

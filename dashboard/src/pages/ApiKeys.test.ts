@@ -571,6 +571,34 @@ const signedInRow = (limits: Record<string, unknown>) => ({
 });
 const ownLimits = { allowedIps: ['10.0.0.0/8'], expiresAt: '2027-03-04T05:06:59.000Z' };
 
+test('a restricted signed-in key with an IP list and an expiry offers its actions only on keys within them, and on itself', async () => {
+  const inside = {
+    deniedPermissions: ['messages:read'],
+    allowedIps: ['10.1.2.0/24'],
+    expiresAt: '2027-01-02T03:04:00Z',
+  };
+  keyList = [
+    { ...billingBot, ...inside },
+    { ...billingBot, ...inside, id: 'key-2', name: 'any-address', allowedIps: [] },
+    { ...billingBot, ...inside, id: 'key-3', name: 'elsewhere', allowedIps: ['10.0.0.1', '192.168.0.1'] },
+    { ...billingBot, ...inside, id: 'key-4', name: 'wider', allowedIps: ['10.0.0.0/7'] },
+    { ...billingBot, ...inside, id: 'key-5', name: 'never-expires', expiresAt: null },
+    { ...billingBot, ...inside, id: 'key-6', name: 'expires-later', expiresAt: '2027-03-04T05:07:00Z' },
+    signedInRow(ownLimits),
+  ];
+  renderApiKeys(['messages:read']);
+  await rtl.screen.findByText('owa_k1ef****');
+  const offered = (name: string) => {
+    const row = rtl.screen.getByText(name).closest('tr')!;
+    return ['Edit access', 'Revoke', 'Delete'].map(title => row.querySelectorAll(`[title="${title}"]`).length);
+  };
+  assert.deepEqual(offered('billing-bot'), [1, 1, 1]);
+  for (const name of ['any-address', 'elsewhere', 'wider', 'never-expires', 'expires-later']) {
+    assert.deepEqual(offered(name), [0, 0, 0], name);
+  }
+  assert.deepEqual(offered('me'), [1, 1, 1]);
+});
+
 test('the create form says a key left without an IP list or expiry takes those of a restricted signed-in key', async () => {
   for (const [limits, hints] of [
     [ownLimits, [ownIpsOrEmpty, ownExpiryOrEmpty]],
@@ -631,11 +659,21 @@ test('a half-filled expiry under a restricted signed-in key that expires names t
   assert.equal(createBody, undefined);
 
   rtl.cleanup();
-  keyList = [{ ...billingBot, deniedPermissions: ['messages:read'], allowedIps: ['10.0.0.5'] }, signedInRow(ownLimits)];
+  keyList = [
+    {
+      ...billingBot,
+      deniedPermissions: ['messages:read'],
+      allowedIps: ['10.0.0.5'],
+      expiresAt: '2027-01-02T03:04:00.000Z',
+    },
+    signedInRow(ownLimits),
+  ];
   renderApiKeys(['messages:read']);
   const row = (await screen.findByText('billing-bot')).closest('tr');
   assert.ok(row);
   fireEvent.click(rtl.within(row).getByTitle('Edit access'));
+  // A blank segment leaves the input without a value, as no expiry at all does.
+  fireEvent.change(screen.getByLabelText('Expires at (optional)'), { target: { value: '' } });
   markExpiryIncomplete();
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid);

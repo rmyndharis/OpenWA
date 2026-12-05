@@ -5,7 +5,7 @@ import { Repository } from 'typeorm';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
-import { sessionScopeKey } from '../../core/plugins/plugin-activation';
+import { recordsBinding, sessionScopeKey } from '../../core/plugins/plugin-activation';
 import { updatePluginConfigDurable } from '../../core/plugins/plugin-lifecycle';
 import { Session } from '../session/entities/session.entity';
 import { PluginInstanceService } from './plugin-instance.service';
@@ -173,6 +173,9 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * the retired scope without also retiring an operator's '*'. A retired wildcard still loses its '*'
    * unless a restored wildcard row keeps it. applyScopeBinding runs after the commit, so its sibling
    * checks read the restored rows.
+   *
+   * Resolves to the installed plugins that are not loaded and hold a binding the restore dropped: their registry entry
+   * is out of reach, so each would load again bound as the dropped instance left it.
    */
   async resyncAfterImport(
     previous: ReadonlyArray<{
@@ -182,7 +185,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       enabled: boolean;
       config?: Record<string, unknown> | null;
     }>,
-  ): Promise<void> {
+  ): Promise<string[]> {
+    const unreached = new Set<string>();
     // Every plugin's turn, taken one after another in id order: a change holds one and waits for no other, and the
     // order keeps two rebinds from each holding a turn the other waits for.
     const plugins = [...new Set(this.loader.getAllPlugins().map(plugin => plugin.manifest.id))].sort();
@@ -217,7 +221,10 @@ export class ScopeBindingService implements OnApplicationBootstrap {
           if (row.enabled && !bound.has(key)) retired.set(key, row);
         }
         for (const { pluginId, sessionScope } of retired.values()) {
-          if (!this.loader.getPlugin(pluginId)) continue;
+          if (!this.loader.getPlugin(pluginId)) {
+            if (recordsBinding(this.loader.getRegistryEntry(pluginId))) unreached.add(pluginId);
+            continue;
+          }
           const isWildcard = sessionScopeKey(sessionScope) === '*';
           await this.applyScopeBinding(pluginId, sessionScope, {}, false, {
             additive: true,
@@ -230,6 +237,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       },
     );
     await rebind();
+    return [...unreached].sort();
   }
 
   /**

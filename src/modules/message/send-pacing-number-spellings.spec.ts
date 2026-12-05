@@ -365,6 +365,20 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
     });
 
+    it('keeps it through 1000 sends to chats an earlier version filed under the id as written', async () => {
+      await add(RESOLVED, YESTERDAY);
+      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      const known = Array.from({ length: 1000 }, (_, other) => `62850000${String(other).padStart(4, '0')}`);
+      for (let at = 0; at < known.length; at += 250) {
+        await Promise.all(known.slice(at, at + 250).map(number => add(`${number}@c.us`, YESTERDAY)));
+      }
+      for (const number of known) {
+        await service.assertSendAllowed(sessionId, `${number}@c.us`, { hold: false, writtenAs: `${number}@C.US` });
+      }
+
+      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+    }, 60_000);
+
     it.each([
       ['the written id, with the history under the resolved one', '6281234567890:3@s.whatsapp.net', RESOLVED],
       ['the resolved id, with the history under the written one', '628123456789:3@s.whatsapp.net', WROTE],
@@ -495,14 +509,29 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await expect(service.assertSendAllowed(sessionId, STRANGER)).resolves.toBeDefined();
     });
 
-    // whatsapp-web.js read `<n>.0@c.us` as the number `<n>0`, so such a row is no history of `<n>`.
-    it('reads no history under an id with the `.0` agent suffix', async () => {
+    // WhatsApp reads `<n>.0@c.us` as `<n>`, so a send filed under that id that went out is history of `<n>`.
+    it('reads the history under an id with the `.0` agent suffix of a send that went out', async () => {
       await add(STRANGER, NINE);
-      await add(`${HELD}.0@c.us`, YESTERDAY);
+      await add(`${HELD}.0@s.whatsapp.net`, YESTERDAY);
 
       await expect(
         service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: `${HELD}.0@c.us` }),
-      ).rejects.toMatchObject(refused);
+      ).resolves.toBeDefined();
     });
+
+    // whatsapp-web.js asked about `<n>0` for such an id and Baileys about `<n>.0`, so a row left under it that never
+    // went out shows no contact with `<n>`.
+    it.each([MessageStatus.FAILED, MessageStatus.PENDING])(
+      'reads no history under an id with the `.0` agent suffix from a send left %s',
+      async status => {
+        await add(STRANGER, NINE);
+        await add(`${HELD}.0@c.us`, YESTERDAY);
+        await messages.update({ chatId: `${HELD}.0@c.us` }, { status });
+
+        await expect(
+          service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: `${HELD}.0@c.us` }),
+        ).rejects.toMatchObject(refused);
+      },
+    );
   });
 });

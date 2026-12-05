@@ -3694,6 +3694,24 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
     );
   });
 
+  it('names a plugin whose bindings the rebind could not reach in a notice with restartRequired', async () => {
+    await seed();
+    const dump = await new InfraDataController(serviceWith(undefined)).exportData().then(readExport);
+    const resyncAfterImport = jest.fn().mockResolvedValue(['chatwoot']);
+    const moduleRef = {
+      get: (token: unknown) =>
+        token === ScopeBindingService
+          ? { holdChanges: () => Promise.resolve(() => undefined), resyncAfterImport }
+          : undefined,
+    };
+
+    const res = await new InfraDataController(serviceWith(moduleRef)).importData({ tables: dump.tables });
+
+    expect(res.imported).toBe(true);
+    expect(res.restartRequired).toBe(true);
+    expect(res.notices.filter(n => n.includes('chatwoot') && n.includes('not loaded'))).toHaveLength(1);
+  });
+
   // A change checks the calling key's sessions against the instance row it reads, then writes the row by its id. One
   // that straddles the restore writes the row the import put in that id's place, in a session it never checked.
   describe('and an instance change at the same time', () => {

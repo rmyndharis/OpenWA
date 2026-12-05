@@ -125,6 +125,29 @@ export function invalidIpEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isIpOrCidr(entry)) ?? null;
 }
 
+/** An IPv4 entry as its address and prefix length; null for any other. */
+function ipv4Network(entry: string): { value: number; bits: number } | null {
+  if (!isIpOrCidr(entry)) return null;
+  const [ip, bits] = entry.split('/');
+  return { value: ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0), bits: Number(bits ?? 32) };
+}
+
+/**
+ * Whether each entry is named in `targets` or lies inside one of their networks, as the gateway judges a list against
+ * a restricted admin key's own (ipEntriesWithin). A key's list holds IPv4 entries only (see invalidIpEntry).
+ */
+export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
+  const networks = targets.map(ipv4Network).filter(net => net !== null);
+  const prefix = (value: number, bits: number) => Math.floor(value / 2 ** (32 - bits));
+  return entries.every(entry => {
+    if (targets.includes(entry)) return true;
+    const net = ipv4Network(entry);
+    return (
+      !!net && networks.some(own => own.bits <= net.bits && prefix(net.value, own.bits) === prefix(own.value, own.bits))
+    );
+  });
+}
+
 export function invalidChatEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isChatId(entry)) ?? null;
 }

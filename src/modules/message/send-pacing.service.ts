@@ -1,8 +1,8 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
-import { Message, MessageDirection } from './entities/message.entity';
+import { In, MoreThanOrEqual, Not, Raw, Repository } from 'typeorm';
+import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
 import { resolveSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
@@ -184,6 +184,48 @@ const MAX_RESOLVED_NUMBERS = 1000;
 const LOOKUP_CHUNK = 500;
 
 /**
+ * Per session, written chat ids with the id each stands for, readable from either side in one lookup. A session
+ * keeps the MAX_RESOLVED_NUMBERS ids it noted last, for the MAX_REFUSAL_KEYS sessions that noted one last.
+ */
+class SpellingNotes {
+  private readonly sessions = new Map<string, { to: Map<string, string>; from: Map<string, Set<string>> }>();
+
+  note(sessionId: string, written: string, resolved: string): void {
+    const notes = this.sessions.get(sessionId) ?? {
+      to: new Map<string, string>(),
+      from: new Map<string, Set<string>>(),
+    };
+    // The session and the id are entered anew, so each bound drops the one that noted longest ago.
+    this.sessions.delete(sessionId);
+    this.sessions.set(sessionId, notes);
+    if (this.sessions.size > MAX_REFUSAL_KEYS) this.sessions.delete(this.sessions.keys().next().value!);
+    this.drop(notes, written);
+    notes.to.set(written, resolved);
+    notes.from.set(resolved, (notes.from.get(resolved) ?? new Set<string>()).add(written));
+    if (notes.to.size > MAX_RESOLVED_NUMBERS) this.drop(notes, notes.to.keys().next().value!);
+  }
+
+  /** The id `written` was noted to stand for. */
+  resolvedOf(sessionId: string, written: string): string | undefined {
+    return this.sessions.get(sessionId)?.to.get(written);
+  }
+
+  /** The ids noted to stand for `resolved`. */
+  writtenFor(sessionId: string, resolved: string): string[] {
+    return [...(this.sessions.get(sessionId)?.from.get(resolved) ?? [])];
+  }
+
+  private drop(notes: { to: Map<string, string>; from: Map<string, Set<string>> }, written: string): void {
+    const resolved = notes.to.get(written);
+    if (resolved === undefined) return;
+    notes.to.delete(written);
+    const from = notes.from.get(resolved)!;
+    from.delete(written);
+    if (from.size === 0) notes.from.delete(resolved);
+  }
+}
+
+/**
  * Refuses outbound sends that a young or misbehaving session should not be making.
  *
  * Two rules, both aimed at the way WhatsApp actually bans automated accounts:
@@ -236,10 +278,12 @@ export class SendPacingService {
   private readonly groupReachoutTally = new Map<string, { dayStartMs: number; count: number }>();
   private readonly holds = new Map<string, AdmissionHold>();
   /**
-   * Per session, written chat ids with the id the send went to: a number WhatsApp resolved to another one (see
-   * rememberResolvedNumber), or an id an earlier version filed sends under (see readColdReachouts).
+   * Per session, written chat ids with the number WhatsApp resolved each to (see rememberResolvedNumber), and apart
+   * from them the ids sends were written as with the id each was filed under (see readColdReachouts). Apart, so that
+   * the many sends written in another form never push out a resolved number, which only a send to it shows again.
    */
-  private readonly resolvedNumbers = new Map<string, Map<string, string>>();
+  private readonly resolvedNumbers = new SpellingNotes();
+  private readonly writtenIds = new SpellingNotes();
   private readonly refusalSamples = new Map<string, RefusalSample>();
 
   constructor(
@@ -699,9 +743,12 @@ export class SendPacingService {
   ): Promise<{ allowance: number; coldToday: number } | null> {
     if (!chatId || config.coldSchedule.length === 0) return null;
     // An earlier version filed a send under the id as its caller wrote it. Noted as a spelling of the chat, so the
-    // day's count reads those rows as the chat's history as this probe does; not one with the `.0` agent suffix,
-    // which whatsapp-web.js read as another number.
-    if (writtenAs && !hasAgentSuffix(writtenAs)) this.noteSpelling(sessionId, writtenAs, phoneId(chatId));
+    // day's count reads those rows as the chat's history as this probe does. An id with the `.0` agent suffix is noted
+    // only once a send under it went out: whatsapp-web.js asked about `<n>0` for it and filed what it sent there under
+    // `<n>0`, and Baileys asked about `<n>.0`, so a row left failed or pending under it shows no contact with `<n>`.
+    if (writtenAs && (!hasAgentSuffix(writtenAs) || (await this.wentOutUnder(sessionId, writtenAs)))) {
+      this.writtenIds.note(sessionId, writtenAs, phoneId(chatId));
+    }
 
     // Any row at all, either direction, any time: one message from them, or one from us last month,
     // and this is an existing relationship rather than a reachout. Probed under both user-id dialects
@@ -733,6 +780,14 @@ export class SendPacingService {
       allowance: this.allowanceForAge(config.coldSchedule, ageDays),
       coldToday: await this.countColdReachoutsToday(sessionId, dayStart),
     };
+  }
+
+  /** Whether a row under `chatId`, in either user dialect, is a message received or a send that went out. */
+  private wentOutUnder(sessionId: string, chatId: string): Promise<boolean> {
+    const status = Not(In([MessageStatus.FAILED, MessageStatus.PENDING]));
+    return this.messageRepository.exists({
+      where: dialectVariants(chatId).map(id => ({ sessionId, chatId: id, status })),
+    });
   }
 
   /** Refuse a cold reachout once the day's allowance for them is spent. */
@@ -991,39 +1046,25 @@ export class SendPacingService {
     // Only the cold rule reads a note, and numberSpellings already reads two ids of one numberKey as one.
     if (!config.enabled || config.coldSchedule.length === 0) return;
     if (numberKey(writtenChatId) === numberKey(resolvedChatId)) return;
-    this.noteSpelling(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
+    this.resolvedNumbers.note(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
   }
 
-  /** Enter `written` as a spelling of the chat `resolved` names (see spellingsOf). */
-  private noteSpelling(sessionId: string, written: string, resolved: string): void {
-    const numbers = this.resolvedNumbers.get(sessionId) ?? new Map<string, string>();
-    // The session and the id are entered anew, so each bound drops the one that noted longest ago.
-    this.resolvedNumbers.delete(sessionId);
-    this.resolvedNumbers.set(sessionId, numbers);
-    if (this.resolvedNumbers.size > MAX_REFUSAL_KEYS) {
-      this.resolvedNumbers.delete(this.resolvedNumbers.keys().next().value!);
-    }
-    numbers.delete(written);
-    numbers.set(written, resolved);
-    if (numbers.size > MAX_RESOLVED_NUMBERS) numbers.delete(numbers.keys().next().value!);
-  }
-
-  /** The number a send of this session showed this id resolves to (see rememberResolvedNumber), else the id. */
+  /** The id a send of this session showed this id stands for (see resolvedNumbers), else the id. */
   private resolvedNumberOf(sessionId: string, chatId: string): string {
-    return this.resolvedNumbers.get(sessionId)?.get(phoneId(chatId)) ?? chatId;
+    const id = phoneId(chatId);
+    return this.resolvedNumbers.resolvedOf(sessionId, id) ?? this.writtenIds.resolvedOf(sessionId, id) ?? chatId;
   }
 
   /**
    * A chat id with every other id the cold-reachout rule reads as the same number: its other spelling by rule
-   * (numberSpellings), the number a send of this session showed it resolves to, and the ids written for it.
+   * (numberSpellings), the id a send of this session showed it stands for, and the ids written for it.
    */
   private spellingsOf(sessionId: string, chatId: string): string[] {
-    const numbers = this.resolvedNumbers.get(sessionId);
-    if (!numbers) return numberSpellings(chatId);
     const id = phoneId(chatId);
-    const resolved = numbers.get(id);
-    const written = [...numbers].filter(([, to]) => to === id).map(([from]) => from);
-    return [...new Set([...numberSpellings(chatId), ...(resolved ? [resolved] : []), ...written])];
+    const notes = [this.resolvedNumbers, this.writtenIds];
+    const resolved = notes.map(n => n.resolvedOf(sessionId, id)).filter((to): to is string => to !== undefined);
+    const written = notes.flatMap(n => n.writtenFor(sessionId, id));
+    return [...new Set([...numberSpellings(chatId), ...resolved, ...written])];
   }
 
   private refuse(
