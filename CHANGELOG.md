@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-06
+
 ### Upgrade notes (behavior changes)
 
 - Uninstalling a plugin deletes its conversation mappings with its storage, where it kept their chat ids with no way left to remove them; an adapter that keeps its chat links only in `ctx.mappings` links each chat again after a reinstall.

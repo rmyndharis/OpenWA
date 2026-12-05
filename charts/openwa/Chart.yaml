@@ -2,8 +2,8 @@ apiVersion: v2
 name: openwa
 description: OpenWA — WhatsApp API. Single-instance StatefulSet (see values.yaml replicaCount warning).
 type: application
-version: 0.1.40
-appVersion: '0.35.0'
+version: 0.1.41
+appVersion: '0.36.0'
 keywords:
   - whatsapp
   - openwa
