@@ -932,14 +932,17 @@ describe('IntegrationInstanceController session-scope fence', () => {
     const update = jest.fn().mockResolvedValue({ ...inst, enabled: false });
     const { controller } = build({ resolve: jest.fn().mockResolvedValue(inst), update }, undefined, undefined, false);
 
-    await expect(
-      controller.patch(
-        'chatwoot-adapter',
-        'acct1',
-        { config: { baseUrl: 'https://evil.example', apiToken: '***' } },
-        scopedKey,
-      ),
-    ).rejects.toThrow(ConflictException);
+    // A `null` is a config write too: it would clear the row's config.
+    for (const config of [{ baseUrl: 'https://evil.example', apiToken: '***' }, null]) {
+      await expect(
+        controller.patch(
+          'chatwoot-adapter',
+          'acct1',
+          { config: config as unknown as Record<string, unknown> },
+          scopedKey,
+        ),
+      ).rejects.toThrow(ConflictException);
+    }
     expect(update).not.toHaveBeenCalled();
   });
 
@@ -958,7 +961,8 @@ describe('IntegrationInstanceController session-scope fence', () => {
       const { controller, loader } = build({ resolve, update, remove }, undefined, undefined, false);
       (loader.getRegistryEntry as jest.Mock).mockReturnValue({ id: 'chatwoot-adapter', config: {}, ...binding });
 
-      for (const body of [{ enabled: false }, { enabled: true }, { sessionScope: 'sess-2' }, { sessionScope: null }]) {
+      const bodies = [{}, { enabled: false }, { enabled: true }, { sessionScope: 'sess-2' }, { sessionScope: null }];
+      for (const body of bodies) {
         await expect(controller.patch('chatwoot-adapter', 'acct1', body)).rejects.toThrow(ConflictException);
       }
       await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(ConflictException);

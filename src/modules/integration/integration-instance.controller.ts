@@ -174,17 +174,17 @@ export class IntegrationInstanceController {
       const previousScope = inst.sessionScope;
       const previousEnabled = inst.enabled;
       const previousConfig = contributedConfig(inst);
+      this.assertBindingReachable(pluginId);
       // One update() writes every field in a single save. Restoring the masked config can refuse the
       // PATCH with a 400 before that save, so a rejected body changes nothing, `enabled` included.
       if (dto.enabled !== undefined || dto.sessionScope !== undefined || dto.config !== undefined) {
         const plugin = this.loader.getPlugin(pluginId);
         // An instance row outlives its plugin. Without the manifest there are no host keys to tell a moved host
         // from an unchanged one, and echoing the mask would put every stored secret back beside whatever host
-        // the body names, so a config write waits for the plugin to be loaded.
-        if (dto.config && !plugin) {
+        // the body names, so a config write, a clearing `null` included, waits for the plugin to be loaded.
+        if (dto.config !== undefined && !plugin) {
           throw new ConflictException(`Plugin ${pluginId} is not loaded, so its instance config cannot be changed`);
         }
-        this.assertBindingReachable(pluginId);
         inst = await this.instances.update(
           pluginId,
           instanceId,

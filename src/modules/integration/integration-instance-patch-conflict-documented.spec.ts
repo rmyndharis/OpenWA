@@ -24,7 +24,10 @@ describe('PATCH /integration/plugins/:pluginId/instances/:instanceId documents i
       }),
       update,
     } as unknown as PluginInstanceService;
-    const loader = { getPlugin: jest.fn().mockReturnValue(undefined) } as unknown as PluginLoaderService;
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(undefined),
+      getRegistryEntry: jest.fn().mockReturnValue(undefined),
+    } as unknown as PluginLoaderService;
     const controller = new IntegrationInstanceController(
       instances,
       loader,
