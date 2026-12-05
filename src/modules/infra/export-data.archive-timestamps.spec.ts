@@ -21,6 +21,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 
 /**
  * What docs/14 (Timestamps travel as UTC) says a SQLite-made archive holds, checked against an export from
@@ -63,6 +64,7 @@ describe('a SQLite-made export archive', () => {
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       migrations: migrations as never,

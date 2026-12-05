@@ -8,7 +8,7 @@ import { createLogger } from '../services/logger.service';
  * a chat purge removed whose `message:deleted` is not handed to every plugin yet.
  */
 export type JournalLane =
-  'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'copy' | 'deletion';
+  'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'spelling' | 'copy' | 'deletion';
 const JOURNAL_LANES: readonly JournalLane[] = [
   'session',
   'send',
@@ -17,6 +17,7 @@ const JOURNAL_LANES: readonly JournalLane[] = [
   'change',
   'purge',
   'dispatch',
+  'spelling',
   'copy',
   'deletion',
 ];

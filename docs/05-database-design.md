@@ -63,6 +63,7 @@ OpenWA v0.2+ implements a **dual-database architecture** that separates boot con
 │                             │ • lid_mappings (engine)           │
 │                             │ • chat_states (engine)            │
 │                             │ • automation_rules                │
+│                             │ • pacing_chat_spellings           │
 └─────────────────────────────┴───────────────────────────────────┘
 ```
 
@@ -328,7 +329,7 @@ erDiagram
     }
 ```
 
-Only `webhooks`, `templates`, `automation_rules` and `baileys_stored_messages` declare an `ON DELETE CASCADE` foreign key to `sessions.id`. `messages`, `message_batches`, `chat_states`, `status_updates`, `webhook_outbox_events`, `webhook_delivery_failures`, `integration_delivery_failures` and `send_idempotency_keys` reference it through a plain `sessionId` (`session_id` on `message_batches`) with no foreign key. Deleting a session through the API removes their rows explicitly; a raw `DELETE FROM sessions` leaves them behind.
+Only `webhooks`, `templates`, `automation_rules`, `pacing_chat_spellings` and `baileys_stored_messages` declare an `ON DELETE CASCADE` foreign key to `sessions.id`. `messages`, `message_batches`, `chat_states`, `status_updates`, `webhook_outbox_events`, `webhook_delivery_failures`, `integration_delivery_failures` and `send_idempotency_keys` reference it through a plain `sessionId` (`session_id` on `message_batches`) with no foreign key. Deleting a session through the API removes their rows explicitly; a raw `DELETE FROM sessions` leaves them behind.
 
 ## 5.3 Table Specifications
 
@@ -543,6 +544,26 @@ CREATE TABLE automation_rules (
     "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
     "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
 );
+```
+
+---
+
+### 5.3.2b pacing_chat_spellings
+
+Pairs of chat ids the send-pacing cold-reachout rule reads as one contact of a session: a number
+WhatsApp resolved to another (`written` to `filed`), or an id an earlier version filed sends under as
+written. A row is stored once a send shows the pairing, while send pacing has a cold-reachout cap, so
+history under either id still counts after a restart.
+
+```sql
+CREATE TABLE pacing_chat_spellings (
+    "sessionId" VARCHAR NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    written VARCHAR NOT NULL,
+    filed VARCHAR NOT NULL,
+    "createdAt" TIMESTAMP NOT NULL DEFAULT NOW(),
+    PRIMARY KEY ("sessionId", written)
+);
+CREATE INDEX "IDX_pacing_chat_spellings_filed" ON pacing_chat_spellings ("sessionId", filed);
 ```
 
 ---
@@ -968,10 +989,10 @@ flowchart LR
 
 OpenWA runs **two separate TypeORM connections**, each with its own migrations directory and CLI DataSource:
 
-| Connection | DataSource            | Migrations dir                  | Owns                                                                                                                                                                                                                                                                                                                                                      |
-| ---------- | --------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **main**   | `data-source-main.ts` | `src/database/migrations-main/` | `api_keys`, `audit_logs`, `browser_sessions`, always SQLite (`./data/main.sqlite` by default)                                                                                                                                                                                                                                                             |
-| **data**   | `data-source.ts`      | `src/database/migrations/`      | `sessions`, `webhooks`, `messages`, `message_batches`, `templates`, `status_updates`, `automation_rules`, `webhook_delivery_failures`, `webhook_outbox_events`, `send_idempotency_keys`, the integration tables (`plugin_instances`, `ingress_events`, `conversation_mappings`, `integration_delivery_failures`), engine tables, SQLite **or** PostgreSQL |
+| Connection | DataSource            | Migrations dir                  | Owns                                                                                                                                                                                                                                                                                                                                                                               |
+| ---------- | --------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **main**   | `data-source-main.ts` | `src/database/migrations-main/` | `api_keys`, `audit_logs`, `browser_sessions`, always SQLite (`./data/main.sqlite` by default)                                                                                                                                                                                                                                                                                      |
+| **data**   | `data-source.ts`      | `src/database/migrations/`      | `sessions`, `webhooks`, `messages`, `message_batches`, `templates`, `status_updates`, `automation_rules`, `pacing_chat_spellings`, `webhook_delivery_failures`, `webhook_outbox_events`, `send_idempotency_keys`, the integration tables (`plugin_instances`, `ingress_events`, `conversation_mappings`, `integration_delivery_failures`), engine tables, SQLite **or** PostgreSQL |
 
 Migrations are hand-authored and idempotent (`IF NOT EXISTS`) so they are safe to adopt on a database originally created by `synchronize`. The two connections differ in how schema is managed:
 
@@ -1046,7 +1067,8 @@ src/database/migrations/           # data connection (pluggable)
 ├── 1792000000000-AddMessageEngineRef.ts   # messages.engineRef, the engine's chat of a message a hook filed under another
 ├── 1792100000000-AddWebhookOutboxEngineRef.ts   # webhook_outbox_events.engineRef, the same for the message a delivery carries
 ├── 1792200000000-AddMessageEchoOf.ts   # messages.echoOf, the echo row an API send's row is still to be merged onto
-└── 1792300000000-AddIntegrationDeliveryFailureClaimedAt.ts   # integration_delivery_failures.claimedAt, when a redrive took the row for its dispatch
+├── 1792300000000-AddIntegrationDeliveryFailureClaimedAt.ts   # integration_delivery_failures.claimedAt, when a redrive took the row for its dispatch
+└── 1792400000000-AddPacingChatSpellings.ts   # pacing_chat_spellings, the chat ids send pacing reads as one contact
 ```
 
 > [!NOTE]
@@ -1081,7 +1103,7 @@ export class AddMessagesWaMessageIdUnique1781300000000 implements MigrationInter
 
 ### Retention Policies
 
-Seven tables have an automated _time-based_ retention job, across six services: **`audit_logs`**, **`status_updates`**, **`webhook_delivery_failures`**, **`webhook_outbox_events`** (settled rows only), **`ingress_events`**, **`integration_delivery_failures`** and **`send_idempotency_keys`**. Separately, **`baileys_stored_messages`** is capped per session rather than by age: each write keeps the newest `BAILEYS_MESSAGE_STORE_LIMIT` rows (default 5000) for that session and deletes the rest. Everything else is kept indefinitely (api keys, sessions, webhooks, pending and processing batches, templates, plugin instances, chat states, automation rules) and is removed only by user action (e.g. deleting a session) or operational backup/restore. Conversation mappings and lid mappings are kept indefinitely as well, and deleting a session leaves them in place on purpose: a re-paired session is rebound to its provider conversations, and lid mappings are a global cache (see [`DELETE /api/sessions/:sessionId`](./06-api-specification.md#delete-apisessionssessionid)). An unlink of a Baileys session's account, through `POST /api/sessions/:sessionId/logout` or initiated by WhatsApp, also deletes that session's `baileys_stored_messages` and `chat_states` rows (see that route in [06 - API Specification](./06-api-specification.md)). Two more, `messages` and finished `message_batches`, have an opt-in time-based job (`MESSAGE_RETENTION_DAYS`, off by default); until it is set they are kept indefinitely too.
+Seven tables have an automated _time-based_ retention job, across six services: **`audit_logs`**, **`status_updates`**, **`webhook_delivery_failures`**, **`webhook_outbox_events`** (settled rows only), **`ingress_events`**, **`integration_delivery_failures`** and **`send_idempotency_keys`**. Separately, **`baileys_stored_messages`** is capped per session rather than by age: each write keeps the newest `BAILEYS_MESSAGE_STORE_LIMIT` rows (default 5000) for that session and deletes the rest. Everything else is kept indefinitely (api keys, sessions, webhooks, pending and processing batches, templates, plugin instances, chat states, automation rules, send-pacing chat spellings) and is removed only by user action (e.g. deleting a session) or operational backup/restore. Conversation mappings and lid mappings are kept indefinitely as well, and deleting a session leaves them in place on purpose: a re-paired session is rebound to its provider conversations, and lid mappings are a global cache (see [`DELETE /api/sessions/:sessionId`](./06-api-specification.md#delete-apisessionssessionid)). An unlink of a Baileys session's account, through `POST /api/sessions/:sessionId/logout` or initiated by WhatsApp, also deletes that session's `baileys_stored_messages` and `chat_states` rows (see that route in [06 - API Specification](./06-api-specification.md)). Two more, `messages` and finished `message_batches`, have an opt-in time-based job (`MESSAGE_RETENTION_DAYS`, off by default); until it is set they are kept indefinitely too.
 
 | Data Type                     | Default Retention | Configurable                                                    |
 | ----------------------------- | ----------------- | --------------------------------------------------------------- |

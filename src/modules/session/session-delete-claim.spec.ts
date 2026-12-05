@@ -43,6 +43,7 @@ import { WebhookService } from '../webhook/webhook.service';
 import { HookManager } from '../../core/hooks';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionTakeoverService } from '../takeover/session-takeover.service';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
 // The waits in this file are deadlines of thirty seconds, which is more than a test may take by default.
@@ -62,6 +63,7 @@ const entities = [
   BaileysStoredMessage,
   ChatState,
   StatusUpdate,
+  PacingChatSpelling,
 ];
 
 const deferred = () => {

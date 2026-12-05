@@ -22,6 +22,7 @@ import type {
   IntegrationDeliveryFailureRow,
   StatusUpdateRow,
   AutomationRuleRow,
+  PacingChatSpellingRow,
 } from './migration-tables.types';
 
 // A per-table restore step for importData: which backup key to read, the exact INSERT text (kept in
@@ -609,6 +610,21 @@ export const TABLE_IMPORTERS: AnyTableImporter[] = [
       rule.updatedAt,
     ],
   }),
+  // Import the pacing chat spellings (FK sessions ON DELETE CASCADE, like the rules). A send running during the
+  // restore may store the same pairing first, so the restored row replaces it rather than failing the import.
+  defineTableImporter({
+    key: 'pacingChatSpellings',
+    label: 'pacing chat spelling',
+    sql: `INSERT INTO pacing_chat_spellings ("sessionId", written, filed, "createdAt") VALUES ($1, $2, $3, $4)
+               ON CONFLICT ("sessionId", written) DO UPDATE SET filed = excluded.filed`,
+    id: (spelling: PacingChatSpellingRow) => `${spelling.sessionId}/${spelling.written}`,
+    map: (spelling: PacingChatSpellingRow) => [
+      spelling.sessionId,
+      nulFree(spelling.written),
+      nulFree(spelling.filed),
+      spelling.createdAt,
+    ],
+  }),
 ];
 
 // The `as TableCounts` cast in importData means a dropped or mis-keyed descriptor is invisible to
@@ -631,6 +647,7 @@ const EXPECTED_TABLE_KEYS: ReadonlyArray<keyof MigrationTables> = [
   'integrationDeliveryFailures',
   'statusUpdates',
   'automationRules',
+  'pacingChatSpellings',
 ];
 const importerKeys = TABLE_IMPORTERS.map(importer => importer.key);
 for (const key of EXPECTED_TABLE_KEYS) {

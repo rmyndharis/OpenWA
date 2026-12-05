@@ -67,8 +67,16 @@ const build = (
       key === 'sendPacing' ? { ...computeSendPacingConfig({}), enabled: true, ...config } : undefined,
   } as unknown as ConfigService;
   const audit = { logWarn: jest.fn().mockResolvedValue(null), logInfo: jest.fn().mockResolvedValue(null) };
+  // No stored pairing of chat spellings.
+  const manager = {
+    getRepository: () => ({
+      find: jest.fn().mockResolvedValue([]),
+      existsBy: jest.fn().mockResolvedValue(false),
+      upsert: jest.fn(),
+    }),
+  };
   const service = new SendPacingService(
-    { count, exists, createQueryBuilder } as unknown as Repository<Message>,
+    { count, exists, createQueryBuilder, manager } as unknown as Repository<Message>,
     { findOne } as unknown as Repository<Session>,
     configService,
     audit as unknown as ConstructorParameters<typeof SendPacingService>[3],
@@ -565,8 +573,6 @@ describe('SendPacingService cold-reachout cap', () => {
 
     expect(exists).toHaveBeenCalledWith({
       where: [
-        { sessionId: 's1', chatId: '628111@s.whatsapp.net' },
-        { sessionId: 's1', chatId: '628111@c.us' },
         { sessionId: 's1', chatId: '628111:12@S.WHATSAPP.NET' },
         { sessionId: 's1', chatId: '628111:12@c.us' },
       ],

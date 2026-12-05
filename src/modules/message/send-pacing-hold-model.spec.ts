@@ -3,6 +3,7 @@ import type { ConfigService } from '@nestjs/config';
 import { HttpException } from '@nestjs/common';
 import { SendPacingService, type SettleAdmission } from './send-pacing.service';
 import { Message } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { computeSendPacingConfig } from './send-pacing.config';
 
@@ -93,7 +94,7 @@ describe('send pacing hold model', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();

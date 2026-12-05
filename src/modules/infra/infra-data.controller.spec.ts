@@ -29,6 +29,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { ScopeBindingService } from '../integration/scope-binding.service';
 import { PluginInstanceService } from '../integration/plugin-instance.service';
@@ -100,6 +101,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       synchronize: true,
@@ -660,7 +662,7 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
       let aborted = false;
       runner.query = ((...callArgs: Parameters<typeof realQuery>) => {
         const sql = callArgs[0];
-        // PostgreSQL accepts the transaction-local settings the import opens with, and its table lock; SQLite has
+        // PostgreSQL accepts the transaction-local settings the import opens with, and its table locks; SQLite has
         // neither SET nor LOCK.
         if (/^SET LOCAL /.test(sql)) {
           sessionSettings.push(sql);
@@ -701,8 +703,12 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     // The clears scale with the live tables, so the runtime statement timeout is lifted for this
     // transaction (a lock wait keeps its bound).
     expect(sessionSettings).toEqual(['SET LOCAL statement_timeout = 0', 'SET LOCAL lock_timeout = 30000']);
-    // An instance written between the import's read of the rows and its delete would be dropped unread.
-    expect(locks).toEqual(['LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE']);
+    // An instance written between the import's read of the rows and its delete would be dropped unread, and a chat
+    // spelling a send stores meanwhile could deadlock the restore.
+    expect(locks).toEqual([
+      'LOCK TABLE pacing_chat_spellings IN SHARE ROW EXCLUSIVE MODE',
+      'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE',
+    ]);
   });
 
   it('leaves a session that had no claim unclaimed rather than inventing one', async () => {
@@ -1799,6 +1805,7 @@ describe('InfraDataController.import/export preserves every data-DB table', () =
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
       ],
       synchronize: true,
     });
@@ -2386,6 +2393,7 @@ describe('InfraDataController audit trail — import emits only on a committed r
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
       ],
       synchronize: true,
     });
@@ -2749,6 +2757,7 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
       ],
       synchronize: true,
     });
@@ -2977,6 +2986,24 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
     expect(restored.cooldownSeconds).toBe(120);
     expect(restored.enabled).toBe(true);
     expect(restored.conditions).toEqual({ conditions: [{ field: 'body', operator: 'contains', value: 'hello' }] });
+  });
+
+  it('exports and restores the pacing chat spellings, which the session wipe would otherwise cascade away', async () => {
+    await seedSession('s1');
+    const spellings = ds.getRepository(PacingChatSpelling);
+    await spellings.insert({ sessionId: 's1', written: '5511987654321@c.us', filed: '551187654321@c.us' });
+
+    const controller = build();
+    const dump = await controller.exportData().then(readExport);
+    expect(dump.counts.pacingChatSpellings).toBe(1);
+
+    const res = await controller.importData({ tables: dump.tables });
+
+    expect(res.imported).toBe(true);
+    expect(res.counts.pacingChatSpellings).toBe(1);
+    await expect(spellings.findBy({ sessionId: 's1' })).resolves.toEqual([
+      expect.objectContaining({ written: '5511987654321@c.us', filed: '551187654321@c.us' }),
+    ]);
   });
 
   it('exports and restores status_updates (the table the docs promise is covered)', async () => {
@@ -3550,6 +3577,7 @@ describe('InfraDataController.importData re-syncs plugin instance bindings', () 
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
       ],
       synchronize: true,
     });

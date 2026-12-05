@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
 import { resolveSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
@@ -19,6 +20,13 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { parseWaId, toParticipantWid } from '../../engine/identity/wa-id';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
+import { MessageProjector } from '../session/message-projector.service';
+import {
+  HeldWriteError,
+  type RecoveryLoss,
+  type RecoveryQueue,
+  type RecoveryRecord,
+} from '../../common/utils/recovery-queue';
 
 /** Body code on a pacing refusal. The throttler's own 429 carries no `code`, which is what tells the two apart. */
 export const SEND_PACING_LIMITED = 'SEND_PACING_LIMITED';
@@ -178,50 +186,93 @@ interface RefusalSample {
 const REFUSAL_AUDIT_WINDOW_MS = 60_000;
 /** Bound on the sampling map, so a churn of session ids cannot grow it without limit. */
 const MAX_REFUSAL_KEYS = 1000;
-/** Written chat ids a session keeps the resolved number of (see rememberResolvedNumber). */
-const MAX_RESOLVED_NUMBERS = 1000;
 /** Ids per IN list in a history read: SQLite binds at most 32766 variables in a statement, PostgreSQL 65535. */
 const LOOKUP_CHUNK = 500;
 
-/**
- * Per session, written chat ids with the id each stands for, readable from either side in one lookup. A session
- * keeps the MAX_RESOLVED_NUMBERS ids it noted last, for the MAX_REFUSAL_KEYS sessions that noted one last.
- */
-class SpellingNotes {
-  private readonly sessions = new Map<string, { to: Map<string, string>; from: Map<string, Set<string>> }>();
+/** The pairings of some chat ids (see PacingChatSpelling), read from either side. */
+interface Spellings {
+  /** The id `written` stands for. */
+  resolvedOf(written: string): string | undefined;
+  /** The ids that stand for `filed`. */
+  writtenFor(filed: string): string[];
+}
 
-  note(sessionId: string, written: string, resolved: string): void {
-    const notes = this.sessions.get(sessionId) ?? {
-      to: new Map<string, string>(),
-      from: new Map<string, Set<string>>(),
-    };
-    // The session and the id are entered anew, so each bound drops the one that noted longest ago.
-    this.sessions.delete(sessionId);
-    this.sessions.set(sessionId, notes);
-    if (this.sessions.size > MAX_REFUSAL_KEYS) this.sessions.delete(this.sessions.keys().next().value!);
-    this.drop(notes, written);
-    notes.to.set(written, resolved);
-    notes.from.set(resolved, (notes.from.get(resolved) ?? new Set<string>()).add(written));
-    if (notes.to.size > MAX_RESOLVED_NUMBERS) this.drop(notes, notes.to.keys().next().value!);
+/** How long a send waits for the write of a chat spelling before it goes on; the write lands on its own. */
+export const SPELLING_WRITE_WAIT_MS = 2000;
+/** Spelling writes sends run at once; the recovery queue takes the rest. */
+const MAX_SPELLING_WRITES = 2;
+/** How long a retried spelling write waits for a lock on PostgreSQL before its record waits again. */
+const SPELLING_RETRY_LOCK_WAIT_MS = 1000;
+/** PostgreSQL codes of a write a lock held past its bound, as a restore of the database holds the spellings. */
+const HELD_WRITE_CODES = new Set(['55P03', '57014']);
+
+/** A chat spelling on its way to the database (see SendPacingService.saveSpelling). */
+interface Spelling {
+  sessionId: string;
+  written: string;
+  filed: string;
+  since: number;
+}
+
+const isSpelling = (value: unknown): value is Spelling => {
+  const spelling = value as Partial<Spelling> | null;
+  return (
+    typeof spelling === 'object' &&
+    spelling !== null &&
+    typeof spelling.sessionId === 'string' &&
+    typeof spelling.written === 'string' &&
+    typeof spelling.filed === 'string' &&
+    typeof spelling.since === 'number'
+  );
+};
+
+const spellingKey = ({ sessionId, written }: Spelling): string => `${sessionId}:${written}`;
+
+/** A send's spelling write put off to the recovery queue while as many as sends may run are in flight. */
+class SpellingWritesFull extends Error {}
+
+/** A {@link Spelling} not stored yet; one the database refused waits in the recovery queue until it takes it. */
+class SpellingRecord implements RecoveryRecord {
+  readonly lane = 'spelling' as const;
+  private readonly size: number;
+
+  constructor(
+    readonly spelling: Spelling,
+    private readonly owner: {
+      retrySpelling(record: SpellingRecord): Promise<boolean>;
+      spellingGone(record: SpellingRecord, loss?: RecoveryLoss): void;
+    },
+  ) {
+    this.size = JSON.stringify(spelling).length;
   }
 
-  /** The id `written` was noted to stand for. */
-  resolvedOf(sessionId: string, written: string): string | undefined {
-    return this.sessions.get(sessionId)?.to.get(written);
+  get sessionId(): string {
+    return this.spelling.sessionId;
   }
 
-  /** The ids noted to stand for `resolved`. */
-  writtenFor(sessionId: string, resolved: string): string[] {
-    return [...(this.sessions.get(sessionId)?.from.get(resolved) ?? [])];
+  get since(): number {
+    return this.spelling.since;
   }
 
-  private drop(notes: { to: Map<string, string>; from: Map<string, Set<string>> }, written: string): void {
-    const resolved = notes.to.get(written);
-    if (resolved === undefined) return;
-    notes.to.delete(written);
-    const from = notes.from.get(resolved)!;
-    from.delete(written);
-    if (from.size === 0) notes.from.delete(resolved);
+  bytes(): number {
+    return this.size;
+  }
+
+  // Small, and what it says stays true: kept until it is stored, or its lane is full.
+  ageCapped(): boolean {
+    return false;
+  }
+
+  retry(): Promise<boolean> {
+    return this.owner.retrySpelling(this);
+  }
+
+  lost(reason: RecoveryLoss): void {
+    this.owner.spellingGone(this, reason);
+  }
+
+  dropped(): void {
+    this.owner.spellingGone(this);
   }
 }
 
@@ -271,20 +322,19 @@ export class SendPacingService {
    * afresh, making the cap per-request instead of per-day. In memory like the breaker (the service
    * doc explains why); it resets by UTC day, and also on restart — which for this half of the budget
    * means a restart FORGETS what was already spent and hands out the allowance again. That errs
-   * toward more reachouts, not fewer. The chat half is counted from the messages table and survives a
-   * restart; the resolved numbers (see rememberResolvedNumber) and the ids sends were written as (see
-   * readColdReachouts) are the other things a restart forgets.
+   * toward more reachouts, not fewer. The chat half is counted from the messages table, with the spellings
+   * of a number stored beside it (see PacingChatSpelling), and survives a restart.
    */
   private readonly groupReachoutTally = new Map<string, { dayStartMs: number; count: number }>();
   private readonly holds = new Map<string, AdmissionHold>();
-  /**
-   * Per session, written chat ids with the number WhatsApp resolved each to (see rememberResolvedNumber), and apart
-   * from them the ids sends were written as with the id each was filed under (see readColdReachouts). Apart, so that
-   * the many sends written in another form never push out a resolved number, which only a send to it shows again.
-   */
-  private readonly resolvedNumbers = new SpellingNotes();
-  private readonly writtenIds = new SpellingNotes();
   private readonly refusalSamples = new Map<string, RefusalSample>();
+  /** Chat spellings not stored yet, per session by written id (see saveSpelling); the cold rule reads them too. */
+  private readonly unstored = new Map<string, Map<string, SpellingRecord>>();
+  /** Spelling writes sends have in flight, each holding a database connection. */
+  private writesInFlight = 0;
+  /** The last write of each written id still unanswered, which the next of that id waits for. */
+  private readonly lastWrites = new Map<string, Promise<void>>();
+  private readonly recovery?: RecoveryQueue;
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -301,7 +351,18 @@ export class SendPacingService {
     // a chat is matched under its two user dialects only, never under a lid.
     @Optional()
     private readonly lidMappingStore?: LidMappingStoreService,
-  ) {}
+    // @Optional for the same reason. It holds the recovery queue; without one, a chat spelling the database refuses is
+    // stored by the next send that shows it.
+    @Optional()
+    messageProjector?: MessageProjector,
+  ) {
+    // Registered as the service is built, before the queue's first pass: what the last process kept comes back first.
+    this.recovery = messageProjector?.recoveryQueue?.();
+    this.recovery?.register('spelling', {
+      encode: record => (record as SpellingRecord).spelling,
+      decode: (_key, value) => (isSpelling(value) ? this.holdSpelling(value) : undefined),
+    });
+  }
 
   /**
    * Throw unless this session may send right now. Called at the top of every outbound send path.
@@ -492,12 +553,14 @@ export class SendPacingService {
     // contact is probed under every form it is stored under (see storedForms): a contact known under the other
     // user-id spelling, or under its lid or phone, is not a stranger.
     const named = new Map<string, string>();
-    for (const id of contactIds.map(toParticipantWid)) {
-      const key = numberKey(this.resolvedNumberOf(sessionId, id));
+    const participants = contactIds.map(toParticipantWid);
+    const notes = await this.readSpellings(sessionId, participants);
+    for (const id of participants) {
+      const key = numberKey(this.resolvedNumberOf(notes, id));
       if (!named.has(key)) named.set(key, id);
     }
     const unique = [...named.values()];
-    const formsByContact = await this.storedForms(sessionId, unique);
+    const { forms: formsByContact } = await this.storedForms(sessionId, unique);
     const knownRows = await this.messageRepository
       .createQueryBuilder('m')
       .select('DISTINCT m.chatId', 'chatId')
@@ -730,8 +793,8 @@ export class SendPacingService {
    * A number is looked for under each of its spellings (see spellingsOf): the history sits under the
    * one WhatsApp holds, whichever the caller writes.
    *
-   * The cheap probe runs first and settles most sends in one indexed lookup; the aggregate that
-   * counts the day's cold reachouts only runs when this send is itself cold.
+   * The cheap probe runs first and settles most sends with the chat's pairings and one indexed lookup; the
+   * aggregate that counts the day's cold reachouts only runs when this send is itself cold.
    */
   private async readColdReachouts(
     sessionId: string,
@@ -742,33 +805,37 @@ export class SendPacingService {
     writtenAs?: string,
   ): Promise<{ allowance: number; coldToday: number } | null> {
     if (!chatId || config.coldSchedule.length === 0) return null;
-    // An earlier version filed a send under the id as its caller wrote it. Noted as a spelling of the chat, so the
-    // day's count reads those rows as the chat's history as this probe does. Not one with the `.0` agent suffix:
-    // earlier versions asked WhatsApp about `<n>0` or `<n>.0` for it and could file a send that reached `<n>0` under
-    // it, so a contact known only there is charged as new once rather than passing a stranger.
-    if (writtenAs && !hasAgentSuffix(writtenAs)) this.writtenIds.note(sessionId, writtenAs, phoneId(chatId));
+    const notes = await this.readSpellings(sessionId, [chatId]);
+    // An earlier version filed a send under the id as its caller wrote it. Rows under it are the chat's history, and
+    // the pairing is stored, so the day's count reads them as this probe does, after a restart too. Not one with the
+    // `.0` agent suffix: earlier versions asked WhatsApp about `<n>0` or `<n>.0` for it and could file a send that
+    // reached `<n>0` under it, so a contact known only there is charged as new once rather than passing a stranger.
+    if (
+      writtenAs &&
+      !hasAgentSuffix(writtenAs) &&
+      !notes.writtenFor(phoneId(chatId)).includes(writtenAs) &&
+      (await this.hasRows(sessionId, dialectVariants(writtenAs)))
+    ) {
+      await this.saveSpelling(sessionId, writtenAs, phoneId(chatId));
+      return null;
+    }
 
     // Any row at all, either direction, any time: one message from them, or one from us last month,
     // and this is an existing relationship rather than a reachout. Probed under both user-id dialects
     // (see dialectVariants) and every spelling of the number (see spellingsOf). The send being checked
     // has not persisted its own row yet — the gate runs before saveOutgoingMessage — so this cannot see it.
-    const spellings = this.spellingsOf(sessionId, chatId);
+    const spellings = this.spellingsOf(notes, chatId);
     const variants = [...new Set(spellings.flatMap(dialectVariants))];
-    const hasHistory = await this.messageRepository.exists({
-      where: variants.map(id => ({ sessionId, chatId: id })),
-    });
-    if (hasHistory) return null;
+    if (await this.hasRows(sessionId, variants)) return null;
 
     // Only on a miss: the same contact under the forms the lid table pairs with this one, as the message
     // list reads it. History stored under its lid makes a send addressed by phone a reply, and the reverse.
     // The pair is recorded with the number WhatsApp holds, so each spelling is looked up, and a phone the table
     // gives for a lid is read under its other spelling as well.
     const directory = this.lidDirectory();
-    const forms = await Promise.all(spellings.map(id => resolveJidCandidates(id, directory)));
-    const every = forms
-      .flat()
-      .flatMap(id => this.spellingsOf(sessionId, id))
-      .flatMap(dialectVariants);
+    const forms = (await Promise.all(spellings.map(id => resolveJidCandidates(id, directory)))).flat();
+    const formNotes = await this.readSpellings(sessionId, forms);
+    const every = forms.flatMap(id => this.spellingsOf(formNotes, id)).flatMap(dialectVariants);
     const twins = [...new Set(every)].filter(id => !variants.includes(id));
     if (twins.length > 0 && (await this.messageRepository.exists({ where: { sessionId, chatId: In(twins) } }))) {
       return null;
@@ -778,6 +845,11 @@ export class SendPacingService {
       allowance: this.allowanceForAge(config.coldSchedule, ageDays),
       coldToday: await this.countColdReachoutsToday(sessionId, dayStart),
     };
+  }
+
+  /** Whether a row of this session sits under one of these ids, in either direction. */
+  private hasRows(sessionId: string, chatIds: string[]): Promise<boolean> {
+    return this.messageRepository.exists({ where: chatIds.map(chatId => ({ sessionId, chatId })) });
   }
 
   /** Refuse a cold reachout once the day's allowance for them is spent. */
@@ -874,7 +946,7 @@ export class SendPacingService {
    */
   private async countColdReachoutsToday(sessionId: string, dayStart: Date): Promise<number> {
     const chats = await this.startedChatsToday(sessionId, dayStart);
-    const forms = await this.storedForms(sessionId, chats);
+    const { forms, notes } = await this.storedForms(sessionId, chats);
     const twinsOf = new Map<string, string[]>();
     for (const chatId of chats) {
       const own = dialectVariants(chatId);
@@ -898,7 +970,7 @@ export class SendPacingService {
       // reachout, and so are two lids of one phone, the two spellings of one number, and a written id
       // and the number a send showed it resolves to.
       const phone = forms.get(chatId)!.find(id => id.endsWith('@c.us')) ?? chatId;
-      const contact = hasAgentSuffix(chatId) ? chatId : numberKey(this.resolvedNumberOf(sessionId, phone));
+      const contact = hasAgentSuffix(chatId) ? chatId : numberKey(this.resolvedNumberOf(notes, phone));
       if (contacts.has(contact)) continue;
       if (twins.some(id => wrote.has(id)) && (await this.answeredUnderOtherForm(sessionId, dayStart, chatId, twins)))
         continue;
@@ -987,10 +1059,14 @@ export class SendPacingService {
    * is read once for the whole list, not once per chat. A pairing it does not hold, or holds only as a
    * display lookup, links nothing: the chat stays a separate one. A number comes with its other spelling
    * (see numberSpellings) and what the table pairs with that one, its own forms first, and a phone the table
-   * gives for a lid comes with its other spelling too.
+   * gives for a lid comes with its other spelling too. The pairings read for those forms come with them.
    */
-  private async storedForms(sessionId: string, chatIds: string[]): Promise<Map<string, string[]>> {
-    const spelled = new Map(chatIds.map(id => [id, this.spellingsOf(sessionId, id)] as const));
+  private async storedForms(
+    sessionId: string,
+    chatIds: string[],
+  ): Promise<{ forms: Map<string, string[]>; notes: Spellings }> {
+    const own = await this.readSpellings(sessionId, chatIds);
+    const spelled = new Map(chatIds.map(id => [id, this.spellingsOf(own, id)] as const));
     const phones = new Set<string>();
     const lids = new Set<string>();
     for (const id of [...spelled.values()].flat()) {
@@ -1008,18 +1084,21 @@ export class SendPacingService {
       resolveLid: lid => phoneByLid[lid],
       lidsForPhone: phone => lidsByPhone[phone] ?? [],
     };
-    return new Map(
-      await Promise.all(
-        chatIds.map(async id => {
-          const forms = await Promise.all(spelled.get(id)!.map(spelling => resolveJidCandidates(spelling, directory)));
-          const every = forms
-            .flat()
-            .flatMap(form => this.spellingsOf(sessionId, form))
-            .flatMap(dialectVariants);
-          return [id, [...new Set(every)]] as [string, string[]];
-        }),
-      ),
+    const paired = await Promise.all(
+      chatIds.map(async id => {
+        const forms = await Promise.all(spelled.get(id)!.map(spelling => resolveJidCandidates(spelling, directory)));
+        return [id, forms.flat()] as const;
+      }),
     );
+    const notes = await this.readSpellings(
+      sessionId,
+      paired.flatMap(([, forms]) => forms),
+    );
+    const every = paired.map(([id, forms]) => {
+      const spellings = forms.flatMap(form => this.spellingsOf(notes, form)).flatMap(dialectVariants);
+      return [id, [...new Set(spellings)]] as [string, string[]];
+    });
+    return { forms: new Map(every), notes };
   }
 
   /**
@@ -1029,34 +1108,198 @@ export class SendPacingService {
    * first is not judged to start a new conversation on every send. For a Brazilian, Mexican or Argentine mobile
    * the rule is known (numberSpellings); this covers a number no rule names.
    *
-   * Kept in memory only, 1000 written ids a session for the 1000 sessions that noted one last. After a restart, or
-   * once the id was dropped, the first send to the written id is judged as it was before any send had shown the
-   * number: cold, unless rows sit under that id. That send notes it again.
+   * Stored (see saveSpelling), so it holds across restarts.
    */
-  rememberResolvedNumber(sessionId: string, writtenChatId: string, resolvedChatId: string): void {
+  async rememberResolvedNumber(sessionId: string, writtenChatId: string, resolvedChatId: string): Promise<void> {
     const config = resolveSendPacingConfig(this.configService);
     // Only the cold rule reads a note, and numberSpellings already reads two ids of one numberKey as one.
     if (!config.enabled || config.coldSchedule.length === 0) return;
     if (numberKey(writtenChatId) === numberKey(resolvedChatId)) return;
-    this.resolvedNumbers.note(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
+    await this.saveSpelling(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
   }
 
-  /** The id a send of this session showed this id stands for (see resolvedNumbers), else the id. */
-  private resolvedNumberOf(sessionId: string, chatId: string): string {
-    const id = phoneId(chatId);
-    return this.resolvedNumbers.resolvedOf(sessionId, id) ?? this.writtenIds.resolvedOf(sessionId, id) ?? chatId;
+  // Reached through the message repository, so it is always the same data connection.
+  private get pairings(): Repository<PacingChatSpelling> {
+    return this.messageRepository.manager.getRepository(PacingChatSpelling);
+  }
+
+  /**
+   * The pairings of these ids, from either side: the stored ones, then those not stored yet, which are newer. One
+   * statement per chunk of ids (see LOOKUP_CHUNK).
+   */
+  private async readSpellings(sessionId: string, chatIds: readonly string[]): Promise<Spellings> {
+    const ids = [...new Set(chatIds.map(phoneId))];
+    const filedFor = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += LOOKUP_CHUNK) {
+      const chunk = ids.slice(i, i + LOOKUP_CHUNK);
+      const rows = await this.pairings.find({
+        where: [
+          { sessionId, written: In(chunk) },
+          { sessionId, filed: In(chunk) },
+        ],
+      });
+      for (const row of rows) filedFor.set(row.written, row.filed);
+    }
+    const asked = new Set(ids);
+    for (const { spelling } of this.unstored.get(sessionId)?.values() ?? []) {
+      if (asked.has(spelling.written) || asked.has(spelling.filed)) filedFor.set(spelling.written, spelling.filed);
+    }
+    const writtenFor = new Map<string, string[]>();
+    for (const [written, filed] of filedFor) writtenFor.set(filed, [...(writtenFor.get(filed) ?? []), written]);
+    return { resolvedOf: written => filedFor.get(written), writtenFor: filed => writtenFor.get(filed) ?? [] };
+  }
+
+  /**
+   * Store that `written` stands for `filed` (see PacingChatSpelling), unless it is stored already: every send to such a
+   * number shows it, and a write waits while the database is being restored. Until it is stored the cold rule reads it
+   * from memory, and a write the database refuses is kept in the recovery queue until it takes it. No send fails over
+   * it, and none waits for it longer than SPELLING_WRITE_WAIT_MS.
+   */
+  private async saveSpelling(sessionId: string, written: string, filed: string): Promise<void> {
+    const held = this.unstored.get(sessionId)?.get(written);
+    if (held?.spelling.filed === filed) return;
+    // A newer pairing of the written id replaces the one still kept for it.
+    if (held) this.recovery?.settle('spelling', spellingKey(held.spelling));
+    const record = this.holdSpelling({ sessionId, written, filed, since: Date.now() });
+    const write = this.writeSpelling(record).then(
+      () => this.spellingStored(record),
+      (error: unknown) => this.keepSpelling(record, error),
+    );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<'late'>(resolve => {
+      timer = setTimeout(() => resolve('late'), SPELLING_WRITE_WAIT_MS);
+      timer.unref?.();
+    });
+    // A write still unanswered past the bound joins the queue's records, so its journal holds it meanwhile; not one a
+    // newer pairing replaced, whose record the queue keeps under the same key.
+    const late = (await Promise.race([write, bound])) === 'late';
+    clearTimeout(timer);
+    if (late && this.isHeld(record)) this.recovery?.park(spellingKey(record.spelling), record);
+  }
+
+  private holdSpelling(spelling: Spelling): SpellingRecord {
+    const record = new SpellingRecord(spelling, this);
+    const session = this.unstored.get(spelling.sessionId) ?? new Map<string, SpellingRecord>();
+    this.unstored.set(spelling.sessionId, session.set(spelling.written, record));
+    return record;
+  }
+
+  private isHeld(record: SpellingRecord): boolean {
+    return this.unstored.get(record.sessionId)?.get(record.spelling.written) === record;
+  }
+
+  /** Writes of one written id run one after another, so a newer pairing is never overwritten by an older one. */
+  private writeSpelling(record: SpellingRecord, lockWaitMs?: number): Promise<void> {
+    const key = spellingKey(record.spelling);
+    const write = (this.lastWrites.get(key) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => (this.isHeld(record) ? this.upsertSpelling(record.spelling, lockWaitMs) : undefined));
+    this.lastWrites.set(key, write);
+    const done = (): void => {
+      if (this.lastWrites.get(key) === write) this.lastWrites.delete(key);
+    };
+    void write.then(done, done);
+    return write;
+  }
+
+  /**
+   * Write a pairing unless one as it is stored already, which a restore's lock does not hold back; on PostgreSQL,
+   * waiting at most `lockWaitMs` for a lock. A send's write (no `lockWaitMs`) is left to the queue past
+   * MAX_SPELLING_WRITES in flight (SpellingWritesFull).
+   */
+  private async upsertSpelling({ sessionId, written, filed }: Spelling, lockWaitMs?: number): Promise<void> {
+    const store = async (pairings: Repository<PacingChatSpelling>): Promise<void> => {
+      if (await pairings.existsBy({ sessionId, written, filed })) return;
+      // Each write in flight keeps a connection: past a few of the sends', as while a restore holds them, the queue
+      // takes the rest, which it writes one at a time.
+      if (lockWaitMs === undefined && this.recovery && this.writesInFlight >= MAX_SPELLING_WRITES) {
+        throw new SpellingWritesFull();
+      }
+      this.writesInFlight++;
+      try {
+        await pairings.upsert({ sessionId, written, filed }, ['sessionId', 'written']);
+      } finally {
+        this.writesInFlight--;
+      }
+    };
+    if (lockWaitMs === undefined || this.messageRepository.manager.connection?.options.type !== 'postgres') {
+      return store(this.pairings);
+    }
+    await this.messageRepository.manager.transaction(async manager => {
+      await manager.query(`SET LOCAL lock_timeout = ${lockWaitMs}`);
+      await store(manager.getRepository(PacingChatSpelling));
+    });
+  }
+
+  /** Stored: nothing more is kept of it. */
+  private spellingStored(record: SpellingRecord): void {
+    const key = spellingKey(record.spelling);
+    if (this.recovery?.get('spelling', key) === record) this.recovery.settle('spelling', key);
+    this.spellingGone(record);
+  }
+
+  /** A write the database refused is kept until it takes it, unless a newer pairing replaced it meanwhile. */
+  private keepSpelling(record: SpellingRecord, error: unknown): void {
+    if (!this.isHeld(record)) return;
+    if (!(error instanceof SpellingWritesFull)) {
+      this.logger.warn('Could not store a chat spelling for the cold-reachout rule', {
+        sessionId: record.sessionId,
+        error: error instanceof Error ? error.message : String(error),
+        action: 'chat_spelling_kept',
+      });
+    }
+    if (this.recovery) this.recovery.park(spellingKey(record.spelling), record);
+    else this.spellingGone(record);
+  }
+
+  /**
+   * One more try of a kept write, waiting little for a lock: a held one ends the queue's pass, as every spelling waits on
+   * the same lock while a restore holds them.
+   */
+  async retrySpelling(record: SpellingRecord): Promise<boolean> {
+    if (!this.isHeld(record)) return true;
+    // A write of this id is still unanswered: the record waits for it.
+    if (this.lastWrites.has(spellingKey(record.spelling))) return false;
+    try {
+      await this.writeSpelling(record, SPELLING_RETRY_LOCK_WAIT_MS);
+      return true;
+    } catch (error) {
+      const refused = error as { code?: string; driverError?: { code?: string } };
+      if (HELD_WRITE_CODES.has(refused.driverError?.code ?? refused.code ?? '')) {
+        throw new HeldWriteError('A lock holds the write of a chat spelling');
+      }
+      throw error;
+    }
+  }
+
+  /** A spelling stored, replaced, forgotten with its session, or given up on (`loss`), which is logged. */
+  spellingGone(record: SpellingRecord, loss?: RecoveryLoss): void {
+    if (loss) {
+      this.logger.warn('A chat spelling for the cold-reachout rule could not be stored', {
+        sessionId: record.sessionId,
+        reason: loss,
+        action: 'chat_spelling_lost',
+      });
+    }
+    if (!this.isHeld(record)) return;
+    const session = this.unstored.get(record.sessionId)!;
+    session.delete(record.spelling.written);
+    if (session.size === 0) this.unstored.delete(record.sessionId);
+  }
+
+  /** The id this one is paired with as written for it (see PacingChatSpelling), else the id. */
+  private resolvedNumberOf(notes: Spellings, chatId: string): string {
+    return notes.resolvedOf(phoneId(chatId)) ?? chatId;
   }
 
   /**
    * A chat id with every other id the cold-reachout rule reads as the same number: its other spelling by rule
-   * (numberSpellings), the id a send of this session showed it stands for, and the ids written for it.
+   * (numberSpellings), the id it is paired with as written for it, and the ids written for it.
    */
-  private spellingsOf(sessionId: string, chatId: string): string[] {
+  private spellingsOf(notes: Spellings, chatId: string): string[] {
     const id = phoneId(chatId);
-    const notes = [this.resolvedNumbers, this.writtenIds];
-    const resolved = notes.map(n => n.resolvedOf(sessionId, id)).filter((to): to is string => to !== undefined);
-    const written = notes.flatMap(n => n.writtenFor(sessionId, id));
-    return [...new Set([...numberSpellings(chatId), ...resolved, ...written])];
+    const resolved = notes.resolvedOf(id);
+    return [...new Set([...numberSpellings(chatId), ...(resolved ? [resolved] : []), ...notes.writtenFor(id)])];
   }
 
   private refuse(

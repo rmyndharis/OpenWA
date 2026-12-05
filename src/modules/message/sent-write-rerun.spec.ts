@@ -94,6 +94,7 @@ describe('the SENT write of a send the database refused', () => {
         purge: RECOVERY_MAX_AGE_MS,
         change: RECOVERY_MAX_AGE_MS,
         dispatch: RECOVERY_MAX_AGE_MS,
+        spelling: RECOVERY_MAX_AGE_MS,
       },
       // Only the test's own flush runs a pass.
       baseDelayMs: 600_000,

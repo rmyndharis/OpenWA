@@ -1320,6 +1320,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             );
             await queryRunner.query('SET LOCAL statement_timeout = 0');
             await queryRunner.query(`SET LOCAL lock_timeout = ${lockWaitMs}`);
+            // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
+            // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
+            if (await queryRunner.hasTable('pacing_chat_spellings')) {
+              await queryRunner.query('LOCK TABLE pacing_chat_spellings IN SHARE ROW EXCLUSIVE MODE');
+            }
           }
           // Clear existing data (in correct order due to foreign keys). templates,
           // baileys_stored_messages, and automation_rules FK sessions ON DELETE CASCADE, so the
@@ -1403,6 +1408,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           await clearTable('templates');
           await clearTable('baileys_stored_messages');
           await clearTable('automation_rules');
+          await clearTable('pacing_chat_spellings');
           // lid_mappings is not a FK to sessions, so the sessions DELETE below won't clear it; clear it
           // explicitly so a restore replaces the cache rather than colliding on existing lid PKs.
           await clearTable('lid_mappings');

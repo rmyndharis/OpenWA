@@ -274,6 +274,17 @@ export interface AutomationRuleRow {
   updatedAt: string | Date;
 }
 
+/**
+ * A pair of chat ids the send-pacing cold-reachout rule reads as one contact. Like automation_rules it FKs sessions
+ * ON DELETE CASCADE, so a restore must carry it or every pairing is lost with the session wipe.
+ */
+export interface PacingChatSpellingRow {
+  sessionId: string;
+  written: string;
+  filed: string;
+  createdAt: string | Date;
+}
+
 export interface MigrationTables {
   sessions: SessionRow[];
   webhooks: WebhookRow[];
@@ -291,6 +302,7 @@ export interface MigrationTables {
   integrationDeliveryFailures: IntegrationDeliveryFailureRow[];
   statusUpdates: StatusUpdateRow[];
   automationRules: AutomationRuleRow[];
+  pacingChatSpellings: PacingChatSpellingRow[];
 }
 
 export type TableCounts = { [K in keyof MigrationTables]: number };

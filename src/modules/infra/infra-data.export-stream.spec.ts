@@ -35,6 +35,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
 // Thousands of real SQLite rows pass the socket in some tests, so their time grows with a slower or busier runner.
@@ -75,6 +76,7 @@ describe('GET /infra/export-data over HTTP', () => {
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       synchronize: true,

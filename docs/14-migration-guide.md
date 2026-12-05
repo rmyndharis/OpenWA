@@ -120,7 +120,7 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 ```
 
 > [!IMPORTANT]
-> Post the whole exported file, as the `-d @data-backup.json` above does. The import empties all 16
+> Post the whole exported file, as the `-d @data-backup.json` above does. The import empties all 17
 > migration tables before repopulating, so a hand-built body carrying only some keys restores the rest
 > **empty**. The export also bounds the inline media it carries
 > (`EXPORT_INLINE_MEDIA_BUDGET_BYTES`, 8 MiB by default); for a byte-exact copy including media, use
@@ -294,7 +294,8 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
     "webhookOutboxEvents": [...],
     "integrationDeliveryFailures": [...],
     "statusUpdates": [...],
-    "automationRules": [...]
+    "automationRules": [...],
+    "pacingChatSpellings": [...]
   },
   "counts": {
     "sessions": 5,
@@ -312,7 +313,8 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
     "webhookOutboxEvents": 0,
     "integrationDeliveryFailures": 0,
     "statusUpdates": 19,
-    "automationRules": 7
+    "automationRules": 7,
+    "pacingChatSpellings": 3
   },
   "skippedTables": []
 }
@@ -587,8 +589,9 @@ async function migrateSqliteToPostgres(config: MigrationConfig): Promise<Migrati
     'webhook_outbox_events',
     'integration_delivery_failures',
     'status_updates',
-    // ON DELETE CASCADE FK to sessions, so it must follow them.
+    // ON DELETE CASCADE FK to sessions, so they must follow them.
     'automation_rules',
+    'pacing_chat_spellings',
   ];
 
   // 4. Migrate each table
