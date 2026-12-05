@@ -355,6 +355,20 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', held);
     });
 
+    it('is retracted when the instance is disabled as it moves between the spellings of the wildcard scope', async () => {
+      for (const [from, to] of [
+        [null, '*'],
+        ['*', null],
+      ] as const) {
+        const { controller, updatePluginConfig } = patchWith(row(from, held), row(to, held, false));
+
+        await controller.patch('chatwoot-adapter', 'acct1', { enabled: false, sessionScope: to });
+
+        expect(updatePluginConfig).toHaveBeenCalledTimes(1);
+        expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null });
+      }
+    });
+
     it('is not retracted for an instance that was not contributing: disabled, or on a concrete session', async () => {
       const disabled = patchWith(row(null, held, false), row(null, { baseUrl: 'https://crm' }, false));
       await disabled.controller.patch('chatwoot-adapter', 'acct1', { config: { baseUrl: 'https://crm' } });

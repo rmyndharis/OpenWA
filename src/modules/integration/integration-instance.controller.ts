@@ -18,7 +18,7 @@ import { type ApiKey, ApiKeyRole } from '../auth/entities/api-key.entity';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
-import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
+import { isAllSessionsScope, sessionScopeKey } from '../../core/plugins/plugin-activation';
 import { InstanceExistsError, PluginInstanceService } from './plugin-instance.service';
 import { ScopeBindingService } from './scope-binding.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -204,26 +204,26 @@ export class IntegrationInstanceController {
         }
       }
       const updated = inst;
+      // The spellings of the all-sessions scope (null, '*') are one scope.
+      const sameScope = sessionScopeKey(previousScope) === sessionScopeKey(updated.sessionScope);
       // If the bound session changed, tear down the OLD scope (incl. a wildcard/null scope) so it stops
       // firing with stale config. The new scope is (re)bound right after; teardown runs first with the new
       // scope already persisted, so the wildcard retirement check sees the current state correctly.
-      if (previousScope !== updated.sessionScope) {
-        // A move between the spellings of the wildcard scope is re-bound right below: retracting here would
-        // only hand the running plugin a config without its secrets for the length of one call.
+      if (!sameScope) {
         await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
-          previousConfig: isAllSessionsScope(updated.sessionScope) ? undefined : previousConfig,
+          previousConfig,
           additive: isScopedKey(apiKey),
           bound: previousEnabled,
         });
       }
       // An update that leaves the session and state alone, such as a config edit, makes no decision about where the
       // plugin runs: it narrows nothing, as a restricted key's does not.
-      const unmoved = previousScope === updated.sessionScope && previousEnabled === updated.enabled;
+      const unmoved = sameScope && previousEnabled === updated.enabled;
       await this.scopeBinding.applyScopeBinding(pluginId, updated.sessionScope, updated.config ?? {}, updated.enabled, {
         previousConfig,
         additive: isScopedKey(apiKey) || unmoved,
         // A disabled instance binds the scope it ends up on only if it bound it, enabled, before the change.
-        bound: previousEnabled && previousScope === updated.sessionScope,
+        bound: previousEnabled && sameScope,
       });
       // Audit the successful update with the CHANGED FIELD NAMES only — never the values: a config patch
       // can carry credentials, and audit metadata is not a credential store.
