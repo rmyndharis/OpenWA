@@ -4081,8 +4081,8 @@ describe('A session deleted on one node while a peer shares the database', () =>
     expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
   });
 
-  // A second restore taking the database just after the first ends: the claim is handed back on the row it leaves.
-  (pg ? it : it.skip)('hands back a claim on the row of a restore that follows the one it waited for', async () => {
+  // A second restore queued behind the first takes the database as it ends: the claim lands on the row it leaves.
+  (pg ? it : it.skip)('hands back a claim on the row of a restore that follows the one that refused it', async () => {
     const id = await seed({ status: SessionStatus.DISCONNECTED });
     let release!: () => void;
     const released = new Promise<void>(resolve => (release = resolve));
@@ -4100,50 +4100,123 @@ describe('A session deleted on one node while a peer shares the database', () =>
       return claimed;
     });
     let second: Promise<unknown> | undefined;
-    const restoreEnded = a.lifecycle.restoreEnded.bind(a.lifecycle);
-    jest.spyOn(a.lifecycle, 'restoreEnded').mockImplementationOnce(async () => {
-      await restoreEnded();
-      await new Promise<void>(holding => {
-        second = b.db.transaction(async manager => {
-          await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
-          const row = await manager.getRepository(Session).findOneByOrFail({ id });
-          await manager.getRepository(Session).delete(id);
-          await manager.getRepository(Session).insert(row as never);
-          holding();
-          // Until the hand-back waits on this restore, or two seconds pass.
-          const deadline = Date.now() + 2000;
-          while (Date.now() < deadline) {
-            const [{ waiting }] = await a.db.query<Array<{ waiting: number }>>(
-              `SELECT count(*)::int AS waiting FROM pg_stat_activity
-               WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-            );
-            if (waiting > 0) break;
-          }
-        });
-      });
-    });
     try {
-      deletion = a.service.delete(id);
-      const refused = expect(deletion).rejects.toThrow('a restore of the database is running');
-      // Until the refused delete, or the hand-back of its claim, waits for the first restore.
-      const deadline = Date.now() + 20_000;
-      while (Date.now() < deadline) {
-        const [{ waiting }] = await a.db.query<Array<{ waiting: number }>>(
-          `SELECT count(*)::int AS waiting FROM pg_stat_activity
-           WHERE datname = current_database() AND wait_event = 'advisory'`,
-        );
-        if (waiting > 0) break;
-      }
+      await expect(a.service.delete(id)).rejects.toThrow('a restore of the database is running');
+      second = b.db.transaction(async manager => {
+        await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+        const row = await manager.getRepository(Session).findOneByOrFail({ id });
+        await manager.getRepository(Session).delete(id);
+        await manager.getRepository(Session).insert(row as never);
+        // Long enough for the hand-back to try against it.
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      });
+      await untilAdvisoryWaiter();
       release();
       await holder;
-      await refused;
-      expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
       await second;
+      expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
     } finally {
       release();
       await holder?.catch(() => undefined);
       await second?.catch(() => undefined);
     }
+  });
+
+  /** Waits, on a wall-clock deadline, until a connection waits for the restore lock. */
+  async function untilAdvisoryWaiter(): Promise<void> {
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const [{ waiting }] = await a.db.query<Array<{ waiting: number }>>(
+        `SELECT count(*)::int AS waiting FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event = 'advisory'`,
+      );
+      if (waiting > 0) return;
+    }
+  }
+
+  /** Run `work` while another connection holds the database as a restore does, and fail it if it waits for that. */
+  async function whileRestoreHolds(work: () => Promise<void>): Promise<void> {
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>(resolve => (holding = resolve));
+    const holder = b.db.transaction(async manager => {
+      await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+      holding();
+      await released;
+    });
+    await held;
+    let gaveUp = false;
+    const giveUp = setTimeout(() => {
+      gaveUp = true;
+      release();
+    }, 10_000);
+    try {
+      await work();
+      expect(gaveUp).toBe(false);
+    } finally {
+      clearTimeout(giveUp);
+      release();
+      await holder;
+    }
+  }
+
+  // Only a takeover writes rows a restore removes before sessions: any other claim goes ahead beside one. The handler
+  // that makes claims run in a transaction is registered as BulkMessageService registers it.
+  (pg ? it : it.skip)('claims an unclaimed session while a restore holds the database', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    a.ownership.onAdoption(() => Promise.resolve(), true);
+    await whileRestoreHolds(async () => {
+      await expect(a.ownership.claim(id)).resolves.toBe(true);
+    });
+  });
+
+  (pg ? it : it.skip)('refuses a takeover while a restore holds the database, writing nothing', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED, nodeId: 'node-dead', leaseExpiresAt: lapsed() });
+    const adopt = jest.fn(() => Promise.resolve());
+    a.ownership.onAdoption(adopt, true);
+    await whileRestoreHolds(async () => {
+      await expect(a.ownership.claim(id)).rejects.toThrow('a restore of the database is running');
+      await expect(a.ownership.stopExpiredForeignClaim(id)).rejects.toThrow('a restore of the database is running');
+    });
+    expect(adopt).not.toHaveBeenCalled();
+    expect(await a.db.getRepository(Session).findOneByOrFail({ id })).toMatchObject({ nodeId: 'node-dead' });
+    await expect(a.ownership.claim(id)).resolves.toBe(true);
+    expect(adopt).toHaveBeenCalledTimes(1);
+  });
+
+  // A restore that takes the database between a delete's first check and its claim refuses it where it records itself.
+  (pg ? it : it.skip)('answers a delete a restore overtook before its claim, and hands the claim back', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    a.ownership.onAdoption(() => Promise.resolve(), true);
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holder: Promise<unknown> | undefined;
+    const ask = a.lifecycle.refuseDeleteDuringRestore.bind(a.lifecycle);
+    jest.spyOn(a.lifecycle, 'refuseDeleteDuringRestore').mockImplementationOnce(async (...args) => {
+      await ask(...args);
+      await new Promise<void>(holding => {
+        holder = b.db.transaction(async manager => {
+          await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+          holding();
+          await released;
+        });
+      });
+    });
+    let gaveUp = false;
+    const giveUp = setTimeout(() => {
+      gaveUp = true;
+      release();
+    }, 10_000);
+    try {
+      await expect(a.service.delete(id)).rejects.toThrow('a restore of the database is running');
+      expect(gaveUp).toBe(false);
+    } finally {
+      clearTimeout(giveUp);
+      release();
+      await holder;
+    }
+    expect(await handedBack(id)).toMatchObject({ nodeId: null, leaseExpiresAt: null });
   });
 
   // A takeover cleans up after the lapsed holder in the transaction that claims the row, writing rows a restore removes

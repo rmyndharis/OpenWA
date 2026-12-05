@@ -1368,10 +1368,10 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             // recorded makes the restore refuse instead, before it removes anything (see postgres-restore-lock).
             const query = (sql: string, parameters: unknown[]): Promise<unknown> => queryRunner.query(sql, parameters);
             await holdRestoreLock(query, this.dataDataSource.options).catch((error: unknown) => {
-              // 55P03: the lock wait ran out while a delete, or another restore, still held it.
+              // 55P03: the lock wait ran out while a delete, a takeover or another restore still held it.
               if ((error as { driverError?: { code?: string } }).driverError?.code !== '55P03') throw error;
               throw gaveWayToDeletes(
-                'a session delete or another restore held the database past the lock wait',
+                'a session delete, a takeover or another restore held the database past the lock wait',
                 engineStateAfterRefusal,
               );
             });

@@ -616,16 +616,6 @@ export class SessionEngineLifecycle {
     return this.controls.refuseDeleteDuringRestore(id, manager);
   }
 
-  /** Delegate: SessionEngineControls.restoreRunning. */
-  restoreRunning(): Promise<boolean> {
-    return this.controls.restoreRunning();
-  }
-
-  /** Delegate: SessionEngineControls.restoreEnded. */
-  restoreEnded(): Promise<void> | undefined {
-    return this.controls.restoreEnded();
-  }
-
   /**
    * Delegate: SessionEngineControls.shutdown. Once the engines are gone, one bounded pass writes what the database
    * refused while it was away (see MessageProjector.settleParkedChanges).

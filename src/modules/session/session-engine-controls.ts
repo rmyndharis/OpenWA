@@ -23,7 +23,7 @@ import { BaileysStoredMessage } from '../../engine';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
-import { awaitRestoreEnd, awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
+import { awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -397,23 +397,6 @@ export class SessionEngineControls {
       throw new ServiceUnavailableException(
         `Session ${id} was not deleted: a restore of the database is running. Retry the delete.`,
       );
-    });
-  }
-
-  /** Whether a restore of a PostgreSQL database holds or awaits its lock now; false where the database cannot say. */
-  async restoreRunning(): Promise<boolean> {
-    const dataSource = this.host.dataSource();
-    if (dataSource.options.type !== 'postgres') return false;
-    const query = (sql: string, parameters: unknown[]): Promise<unknown> => dataSource.query(sql, parameters);
-    return !(await shareRestoreLock(query, dataSource.options).catch(() => true));
-  }
-
-  /** Resolves once no restore of a PostgreSQL database holds its lock. Undefined on any other database. */
-  restoreEnded(): Promise<void> | undefined {
-    const dataSource = this.host.dataSource();
-    if (dataSource.options.type !== 'postgres') return undefined;
-    return dataSource.transaction(async manager => {
-      await awaitRestoreEnd((sql, parameters) => manager.query(sql, parameters), dataSource.options);
     });
   }
 

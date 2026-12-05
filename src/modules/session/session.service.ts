@@ -855,7 +855,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       await this.leaveDelete(id, request, ownsClaim);
       // The row survived. A claim left on it lapses with nothing to renew it, and a peer would then
       // adopt and restart the session the operator was deleting.
-      if (claimed) await this.handBackFailedDelete(id, ownsClaim);
+      if (claimed) await this.releaseAfterTeardown(id, ownsClaim);
       this.discardStopMarkForMissingSession(id, request, error);
       this.engineLifecycle.settleStopping(id, request.mark);
       throw error;
@@ -1602,35 +1602,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * see: releasing would leave the engine it is about to launch on a row no node holds. That start
    * hands the claim back itself if it yields or fails.
    */
-  private async releaseAfterTeardown(
-    id: string,
-    ownsClaim?: () => boolean,
-    { pastRestore = false } = {},
-  ): Promise<void> {
+  private async releaseAfterTeardown(id: string, ownsClaim?: () => boolean): Promise<void> {
     if (this.startReservations.has(id)) return;
     await this.releaseUnlessEngineActive(
       id,
       ownsClaim
         ? () => ownsClaim() && !this.startReservations.has(id) && !this.engineLifecycle.isEngineActive(id)
         : undefined,
-      { pastRestore },
     );
-  }
-
-  /**
-   * Hand back the claim of a delete that failed. A restore of a PostgreSQL database puts the row back with the claim it
-   * read, so while one runs the claim is handed back once it ends, which the answer does not wait for.
-   */
-  private async handBackFailedDelete(id: string, ownsClaim?: () => boolean): Promise<void> {
-    // Caught from the start: it may fail while the restore is asked about, and the delete's own error is the answer.
-    const handBack = this.releaseAfterTeardown(id, ownsClaim, { pastRestore: true }).catch((error: unknown) =>
-      this.logger.warn(`Could not hand back the claim of session ${id}; it lapses with its lease`, {
-        sessionId: id,
-        action: 'session_claim_release_failed',
-        error: error instanceof Error ? error.message : String(error),
-      }),
-    );
-    if (!(await this.engineLifecycle.restoreRunning())) await handBack;
   }
 
   /**
@@ -1642,7 +1621,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   private async releaseUnlessEngineActive(
     id: string,
     ownsClaim?: () => boolean,
-    { correctStatus = false, pastRestore = false } = {},
+    { correctStatus = false } = {},
   ): Promise<void> {
     if (!this.ownership || this.engineLifecycle.isEngineActive(id)) {
       return;
@@ -1654,7 +1633,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     this.releaseOwed.delete(id);
-    await this.releaseClaimBestEffort(id, ownsClaim, pastRestore);
+    await this.releaseClaimBestEffort(id, ownsClaim);
     if (correctStatus) await this.disconnectReleasedRow(id);
   }
 
@@ -1698,10 +1677,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * replace that outcome (a started session reported as failed, a stopped one as an error, a committed
    * delete as a 500 whose retry answers 404 and writes no audit row).
    */
-  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean, pastRestore = false): Promise<void> {
+  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean): Promise<void> {
     if (!this.ownership) return;
-    // After a restore under way, so what is kept of the row is written to the row it leaves.
-    if (pastRestore) await this.engineLifecycle.restoreEnded()?.catch(() => undefined);
     // What is kept of the row lands only under this claim: the claim stays, to lapse with its lease, while it cannot.
     const rows = this.engineLifecycle.rows;
     if (rows && !(await rows.landKept(id))) {
@@ -1713,9 +1690,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     try {
-      if (!ownsClaim) await this.ownership.release(id);
-      else if (pastRestore) await this.ownership.release(id, ownsClaim, { pastRestore });
-      else await this.ownership.release(id, ownsClaim);
+      if (ownsClaim) await this.ownership.release(id, ownsClaim);
+      else await this.ownership.release(id);
     } catch (error) {
       this.logger.warn(`Could not hand back the claim of session ${id}; it lapses with its lease`, {
         sessionId: id,

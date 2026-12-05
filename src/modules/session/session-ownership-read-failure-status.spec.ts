@@ -58,8 +58,6 @@ function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: 
     }),
     holdDelete: jest.fn(() => () => undefined),
     refuseDeleteDuringRestore: jest.fn(() => undefined),
-    restoreRunning: jest.fn(() => undefined),
-    restoreEnded: jest.fn(() => undefined),
     announceStatus: jest.fn(),
   };
   const ownership = {

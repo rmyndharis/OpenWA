@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { hostname } from 'node:os';
@@ -21,8 +21,10 @@ import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { awaitNoOpenTransaction, SHARED_CONNECTION_DIALECTS } from '../../common/utils/shared-connection';
 import { PG_NOW_UTC } from '../../database/postgres-utc';
-import { awaitRestoreEnd, awaitRestoreShare } from '../../database/postgres-restore-lock';
+import { shareRestoreLock } from '../../database/postgres-restore-lock';
 
+/** How soon a claim release a PostgreSQL restore held off is tried again. */
+const RESTORE_RETRY_MS = 500;
 const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
 const pgExpirySql = (ttlMs: number): string =>
   `${PG_NOW_UTC} + (${Math.max(0, Math.trunc(ttlMs))} * interval '1 millisecond')`;
@@ -466,16 +468,20 @@ export class SessionOwnershipService {
    * left alone — releasing that would strand a peer's running engine.
    *
    * Without a captured claim it ends the claim in memory at once and clears the row, and a claim of this node that
-   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead, and with
-   * `pastRestore` it first waits out a PostgreSQL restore and holds the next one off until it commits.
+   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead, and while a
+   * PostgreSQL restore runs it is tried again once the restore has ended, without waiting for that here.
    */
-  async release(sessionId: string, ownsClaim?: () => boolean, { pastRestore = false } = {}): Promise<void> {
+  async release(sessionId: string, ownsClaim?: () => boolean): Promise<void> {
     if (ownsClaim) {
+      if (!ownsClaim()) return;
       const dataSource = this.sessions.manager.connection;
       if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
+      let restoring = false;
       await dataSource.transaction(async manager => {
-        if (pastRestore && this.isPostgres) {
-          await awaitRestoreEnd((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+        // A restore puts the row back with the claim it read, so a release beside one could miss that row.
+        if (!(await this.shareRestore(manager))) {
+          restoring = true;
+          return;
         }
         // A delete releases only its captured ownership, even when a peer's newer lease has expired.
         const { affected } = await manager
@@ -498,11 +504,28 @@ export class SessionOwnershipService {
           this.claimGen.delete(sessionId);
         }
       });
+      if (restoring) this.releaseOnceRestored(sessionId, ownsClaim);
       return;
     }
     this.owned.delete(sessionId);
     this.claimGen.delete(sessionId);
     await this.whileReleasing([sessionId], this.clearRow(sessionId, new Date()));
+  }
+
+  /**
+   * Try a captured release a restore held off again shortly, holding nothing meanwhile. It ends once the release lands
+   * or the claim is no longer the one captured, as after a shutdown that released it.
+   */
+  private releaseOnceRestored(sessionId: string, ownsClaim: () => boolean): void {
+    setTimeout(() => {
+      void this.release(sessionId, ownsClaim).catch((error: unknown) =>
+        this.logger.warn(`Could not hand back the claim of session ${sessionId}; it lapses with its lease`, {
+          sessionId,
+          action: 'session_claim_release_failed',
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
+    }, RESTORE_RETRY_MS).unref();
   }
 
   /** The statements of a release that captured no claim. */
@@ -647,20 +670,27 @@ export class SessionOwnershipService {
     if (!this.onAdopted?.transactional) return work(this.sessions);
     const dataSource = this.sessions.manager.connection;
     if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
-    return dataSource.transaction(async manager => {
-      // The cleanup writes rows a PostgreSQL restore removes before sessions: a restore is waited out first, with no
-      // row held, so neither transaction comes to wait for the other (see postgres-restore-lock).
-      if (this.isPostgres) {
-        await awaitRestoreShare((sql, parameters) => manager.query(sql, parameters), dataSource.options);
-      }
-      return work(manager.getRepository(Session), manager);
-    });
+    return dataSource.transaction(manager => work(manager.getRepository(Session), manager));
+  }
+
+  /** Share the restore lock of a PostgreSQL database in the transaction of `manager`; false while a restore runs. */
+  private async shareRestore(manager: EntityManager): Promise<boolean> {
+    if (!this.isPostgres) return true;
+    const query = (sql: string, parameters: unknown[]): Promise<unknown> => manager.query(sql, parameters);
+    return shareRestoreLock(query, this.sessions.manager.connection.options);
   }
 
   /** Isolate SQL errors where they abort the transaction, while keeping successful ownership changes. */
   private async followAdoption(sessionId: string, manager?: EntityManager): Promise<void> {
     const handler = this.onAdopted;
     if (!handler) return;
+    // The cleanup writes rows a PostgreSQL restore removes before sessions, while this transaction holds the session
+    // row: a takeover is refused while a restore runs, rather than let either wait for the other.
+    if (manager && handler.transactional && !(await this.shareRestore(manager))) {
+      throw new ServiceUnavailableException(
+        `Session ${sessionId} was not taken over: a restore of the database is running. Retry once it has ended.`,
+      );
+    }
     const failed = (error: unknown): void => {
       this.logger.warn('Session adoption follow-up failed', {
         sessionId,
