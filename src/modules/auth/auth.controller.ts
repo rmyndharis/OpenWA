@@ -9,12 +9,13 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  BadRequestException,
   ForbiddenException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
-import { CreateApiKeyDto, UpdateApiKeyDto, ApiKeyResponseDto, ApiKeyCreatedResponseDto } from './dto';
+import { ALLOWED_IPS_MAX, CreateApiKeyDto, UpdateApiKeyDto, ApiKeyResponseDto, ApiKeyCreatedResponseDto } from './dto';
 import { Capability, RequireRole, CurrentApiKey, RequireUnscopedKey } from './decorators/auth.decorators';
 import { apiKeyDeniedCapabilities, ApiKeyCapability, normalizeDeniedCapabilities } from '../auth/api-key-permissions';
 import { type ApiKey, ApiKeyRole } from './entities/api-key.entity';
@@ -132,6 +133,12 @@ export class AuthController {
     if (!actor || inherited.length === 0) return dto;
     const requested = normalizeDeniedCapabilities(dto.deniedPermissions) ?? [];
     const allowedIps = dto.allowedIps?.length ? dto.allowedIps : actor.allowedIps;
+    // A list stored before the bound can be longer than a request may name; a key created under it does not take it.
+    if (allowedIps && allowedIps.length > ALLOWED_IPS_MAX) {
+      throw new BadRequestException(
+        `This API key's own IP list holds ${allowedIps.length} entries, more than the ${ALLOWED_IPS_MAX} a key may hold, so a key it creates must name allowedIps`,
+      );
+    }
     const expiresAt = dto.expiresAt || actor.expiresAt?.toISOString();
     const confined: CreateApiKeyDto = {
       ...dto,

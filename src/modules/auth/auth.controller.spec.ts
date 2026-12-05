@@ -7,6 +7,8 @@ import type { ApiKey } from './entities/api-key.entity';
 import { ApiKeyCapability } from './api-key-permissions';
 import type { AuthService } from './auth.service';
 import type { AuditService } from '../audit/audit.service';
+import { BadRequestException } from '@nestjs/common';
+import { ALLOWED_IPS_MAX } from './dto/api-key.dto';
 
 // Key-lifecycle routes carry no session dimension, so the guard's allowedSessions fence can never
 // bite on them — the class-level @RequireUnscopedKey marker is what keeps a session-scoped ADMIN
@@ -376,6 +378,27 @@ describe('AuthController — API-key lifecycle audit logging', () => {
         allowedIps: ['203.0.113.0/24', '198.51.100.7'],
         expiresAt: '2030-01-01T00:00:00.000Z',
       });
+    });
+
+    // A key holds at most ALLOWED_IPS_MAX entries. One stored before that bound keeps working, but a key created
+    // under it takes no more than a request could name.
+    it('answers 400 for a key that would take an IP list longer than a key may hold', async () => {
+      const own = Array.from({ length: ALLOWED_IPS_MAX + 1 }, (_, i) => `10.0.${i >> 8}.${i & 255}`);
+      const legacy = { ...confined, allowedIps: own } as ApiKey;
+
+      await expect(controller.create({ name: 'new-key' }, makeReq(), legacy)).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(authService.createApiKey).not.toHaveBeenCalled();
+
+      await controller.create({ name: 'new-key', allowedIps: ['10.0.0.1'] }, makeReq(), legacy);
+      expect(authService.createApiKey).toHaveBeenCalledWith(expect.objectContaining({ allowedIps: ['10.0.0.1'] }));
+
+      const atBound = { ...confined, allowedIps: own.slice(0, ALLOWED_IPS_MAX) } as ApiKey;
+      await controller.create({ name: 'new-key' }, makeReq(), atBound);
+      expect(authService.createApiKey).toHaveBeenLastCalledWith(
+        expect.objectContaining({ allowedIps: own.slice(0, ALLOWED_IPS_MAX) }),
+      );
     });
 
     it('creates a key limited to part of its IP list and an earlier expiry as asked', async () => {

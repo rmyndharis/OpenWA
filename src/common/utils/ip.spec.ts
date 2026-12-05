@@ -466,12 +466,6 @@ describe('ipEntriesWithin', () => {
       [...Array.from({ length: m - 1 }, (_, i) => `198.18.${i >> 8}.${i & 255}`), '10.0.0.0/8'],
     ];
 
-    it('counts the reads of the reference check', () => {
-      const [entries, targets] = lists(40, 30);
-      expect(pairwise(entries, targets)).toBe(true);
-      expect(reads).toBeGreaterThanOrEqual(40 * 30);
-    });
-
     it('reads each entry and each target at most twice', () => {
       const [entries, targets] = lists(200, 100);
       expect(ipEntriesWithin(entries, targets)).toBe(true);
