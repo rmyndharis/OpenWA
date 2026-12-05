@@ -631,7 +631,7 @@ test('a half-filled expiry under a restricted signed-in key that expires names t
   assert.equal(createBody, undefined);
 
   rtl.cleanup();
-  keyList = [{ ...billingBot, deniedPermissions: ['messages:read'] }, signedInRow(ownLimits)];
+  keyList = [{ ...billingBot, deniedPermissions: ['messages:read'], allowedIps: ['10.0.0.5'] }, signedInRow(ownLimits)];
   renderApiKeys(['messages:read']);
   const row = (await screen.findByText('billing-bot')).closest('tr');
   assert.ok(row);
@@ -640,6 +640,53 @@ test('a half-filled expiry under a restricted signed-in key that expires names t
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
   assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid);
   assert.deepEqual(updateBodies, []);
+});
+
+// Under such a key the gateway refuses, and audits, an update that empties a key's IP list or removes its expiry, and a
+// key created or changed to expire after the signed-in key does.
+test('a restricted signed-in key with an IP list and an expiry holds back the changes the gateway refuses', async () => {
+  const { screen, fireEvent } = rtl;
+  const ownExpiryInvalid = 'Enter a complete date and time no later than the expiry of your current API key.';
+  const fenced = {
+    ...billingBot,
+    deniedPermissions: ['messages:read'],
+    allowedIps: ['10.0.0.5'],
+    expiresAt: '2027-01-02T03:04:00.000Z',
+  };
+  const editFenced = async (): Promise<HTMLButtonElement> => {
+    keyList = [fenced, signedInRow(ownLimits)];
+    renderApiKeys(['messages:read']);
+    const row = (await screen.findByText('billing-bot')).closest('tr');
+    assert.ok(row);
+    fireEvent.click(rtl.within(row).getByTitle('Edit access'));
+    return screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+  };
+  // Later than the signed-in key's expiry in every time zone.
+  const later = '2027-03-05T00:00';
+
+  let save = await editFenced();
+  fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), { target: { value: '' } });
+  assert.equal(save.disabled, true, 'an emptied IP list');
+  fireEvent.change(screen.getByLabelText('Allowed IP addresses (optional)'), { target: { value: '10.0.0.6' } });
+  assert.equal(save.disabled, false);
+  rtl.cleanup();
+
+  for (const expires of ['', later]) {
+    save = await editFenced();
+    fireEvent.change(screen.getByLabelText('Expires at (optional)'), { target: { value: expires } });
+    fireEvent.click(save);
+    assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid, expires);
+    assert.deepEqual(updateBodies, [], expires);
+    rtl.cleanup();
+  }
+
+  keyList = [billingBot, signedInRow(ownLimits)];
+  const create = await openCreate(['messages:read']);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+  fireEvent.change(screen.getByLabelText('Expires at (optional)'), { target: { value: later } });
+  fireEvent.click(create);
+  assert.equal((await screen.findByText(/^Enter a complete date and time/)).textContent, ownExpiryInvalid);
+  assert.equal(createBody, undefined);
 });
 
 async function openEdit(key: Record<string, unknown>): Promise<HTMLButtonElement> {
