@@ -1,8 +1,8 @@
 import { BadRequestException, HttpException, HttpStatus, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Not, Raw, Repository } from 'typeorm';
-import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { In, MoreThanOrEqual, Raw, Repository } from 'typeorm';
+import { Message, MessageDirection } from './entities/message.entity';
 import { Session } from '../session/entities/session.entity';
 import { phoneKey, phoneSpellings } from '../session/message-mutation-guard';
 import { resolveSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
@@ -743,12 +743,10 @@ export class SendPacingService {
   ): Promise<{ allowance: number; coldToday: number } | null> {
     if (!chatId || config.coldSchedule.length === 0) return null;
     // An earlier version filed a send under the id as its caller wrote it. Noted as a spelling of the chat, so the
-    // day's count reads those rows as the chat's history as this probe does. An id with the `.0` agent suffix is noted
-    // only once a send under it went out: whatsapp-web.js asked about `<n>0` for it and filed what it sent there under
-    // `<n>0`, and Baileys asked about `<n>.0`, so a row left failed or pending under it shows no contact with `<n>`.
-    if (writtenAs && (!hasAgentSuffix(writtenAs) || (await this.wentOutUnder(sessionId, writtenAs)))) {
-      this.writtenIds.note(sessionId, writtenAs, phoneId(chatId));
-    }
+    // day's count reads those rows as the chat's history as this probe does. Not one with the `.0` agent suffix:
+    // earlier versions asked WhatsApp about `<n>0` or `<n>.0` for it and could file a send that reached `<n>0` under
+    // it, so a contact known only there is charged as new once rather than passing a stranger.
+    if (writtenAs && !hasAgentSuffix(writtenAs)) this.writtenIds.note(sessionId, writtenAs, phoneId(chatId));
 
     // Any row at all, either direction, any time: one message from them, or one from us last month,
     // and this is an existing relationship rather than a reachout. Probed under both user-id dialects
@@ -780,14 +778,6 @@ export class SendPacingService {
       allowance: this.allowanceForAge(config.coldSchedule, ageDays),
       coldToday: await this.countColdReachoutsToday(sessionId, dayStart),
     };
-  }
-
-  /** Whether a row under `chatId`, in either user dialect, is a message received or a send that went out. */
-  private wentOutUnder(sessionId: string, chatId: string): Promise<boolean> {
-    const status = Not(In([MessageStatus.FAILED, MessageStatus.PENDING]));
-    return this.messageRepository.exists({
-      where: dialectVariants(chatId).map(id => ({ sessionId, chatId: id, status })),
-    });
   }
 
   /** Refuse a cold reachout once the day's allowance for them is spent. */
