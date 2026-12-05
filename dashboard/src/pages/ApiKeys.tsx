@@ -48,6 +48,7 @@ import {
   ALLOWED_CHATS_MAX,
   ALLOWED_IPS_MAX,
   invalidIpEntry,
+  ipEntriesWithin,
   isExpired,
   normalizeChatScope,
   parseScopeList,
@@ -697,17 +698,21 @@ export function ApiKeys() {
           header: () => t('apiKeys.columns.actions'),
           cell: info => {
             const apiKey = info.row.original;
-            // A restricted key may change or remove only keys that block everything it blocks, and remove itself. The
-            // API refuses the rest; it also checks the key's IP list and expiry, which are not judged here.
-            const blocksAll = inheritedDeniedPermissions.every(capability =>
-              apiKey.deniedPermissions?.includes(capability),
-            );
-            const mayRemove = blocksAll || apiKey.id === signedInApiKeyId;
+            // A restricted key may change or remove only keys that block everything it blocks and stay within its own
+            // IP list and expiry, and remove itself; the API refuses the rest.
+            const ownIps = ownLimits?.allowedIps ?? [];
+            const ips = apiKey.allowedIps ?? [];
+            const manageable =
+              inheritedDeniedPermissions.every(capability => apiKey.deniedPermissions?.includes(capability)) &&
+              (ownIps.length === 0 || (ips.length > 0 && ipEntriesWithin(ips, ownIps))) &&
+              (!ownLimits?.expiresAt ||
+                (!!apiKey.expiresAt && new Date(apiKey.expiresAt) <= new Date(ownLimits.expiresAt)));
+            const mayRemove = manageable || apiKey.id === signedInApiKeyId;
             return (
               <span className="actions-cell">
                 {/* No per-row copy: the full key only exists once (post-creation modal); the row
                     only has the prefix, so a copy button here could only copy a useless fragment. */}
-                {apiKey.isActive && blocksAll && (
+                {apiKey.isActive && manageable && (
                   <button className="icon-btn" onClick={() => openEdit(apiKey)} title={t('apiKeys.actions.edit')}>
                     <Pencil size={16} />
                   </button>
@@ -735,7 +740,7 @@ export function ApiKeys() {
           },
         }),
       ]),
-    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId],
+    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits],
   );
 
   const table = useTable({
