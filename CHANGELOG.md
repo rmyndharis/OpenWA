@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Integrations: an instance update or delete answers `409` and changes nothing while its plugin is installed but not loaded, where it was carried out and the plugin loaded again still bound to the instance's session and config.
 - API keys: `allowedIps` holds at most 2000 entries, as `allowedChats` does; a create or update with more answers `400`, and the dashboard's key form names the limit before sending. A key that already holds more keeps working; `PUT /api/auth/api-keys/:id` with a shorter list trims it. A key with blocked capabilities that holds more must name `allowedIps` for a key it creates, which cannot take its list, and the dashboard's key form asks for one.
 
+### Added
+
+- Dashboard: the Chats page can announce a new incoming message with a short tone and a browser notification showing the chat and a preview of the message; a click on it opens the chat, switching session if it came from another. Off by default and turned on per session with the bell button in the chat list's header, which asks for notification permission and is kept per browser; a previous global on flag is treated as on for every session until a session is written. Notifications need the dashboard over HTTPS or on localhost, and elsewhere only the tone plays. Enabled sessions are announced even while another session is on screen, and not the account's own messages, muted chats, the chat open while the page has the focus, or edits, reactions and late deliveries.
+
 ### Fixed
 
 - Send pacing: the number WhatsApp resolved a written one to is kept across restarts, in the data database and its backup, where after a restart the next send to the written number could count as a new conversation; so is an id an earlier version filed sends under as written. One the database refuses is kept and stored once it answers.

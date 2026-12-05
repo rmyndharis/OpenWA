@@ -226,6 +226,12 @@
     "today": "Oggi",
     "switchSession": "Cambia sessione",
     "searchMessages": "Cerca messaggi",
+    "alerts": {
+      "toggle": "Avvisi di nuovi messaggi per questa sessione",
+      "blocked": "Le notifiche sono bloccate per questo sito, quindi viene riprodotto solo il suono. Consentile nelle impostazioni del sito del browser per vedere chi ha scritto.",
+      "unsupported": "Questo browser non può mostrare notifiche, quindi viene riprodotto solo il suono.",
+      "insecure": "Le notifiche del browser richiedono la dashboard su HTTPS o su localhost, quindi viene riprodotto solo il suono."
+    },
     "clearSearch": "Cancella ricerca",
     "filters": {
       "label": "Filtra chat",
