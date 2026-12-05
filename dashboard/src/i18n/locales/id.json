@@ -898,6 +898,7 @@
       "ownCreateHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Kosongkan untuk memakai daftar itu.",
       "ownCreateNamedHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar itu lebih panjang daripada yang bisa diambil kunci baru, jadi kolom ini tidak boleh dikosongkan.",
       "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan.",
+      "outsideOwn": "Di luar daftar kunci API Anda saat ini: {{value}}",
       "tooMany": "Terlalu banyak alamat IP dan rentang ({{count}}): satu kunci paling banyak memuat {{max}}."
     },
     "chats": {

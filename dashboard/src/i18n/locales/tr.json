@@ -898,6 +898,7 @@
       "ownCreateHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu listeyi kullanmak için boş bırakın.",
       "ownCreateNamedHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu liste yeni bir anahtarın alabileceğinden uzun, bu yüzden bu alan boş bırakılamaz.",
       "ownEditHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu anahtarın listesi boş bırakılamaz.",
+      "outsideOwn": "Geçerli API anahtarınızın listesi içinde değil: {{value}}",
       "tooMany": "Çok fazla IP adresi ve aralığı ({{count}}): bir anahtar en fazla {{max}} giriş listeleyebilir."
     },
     "chats": {

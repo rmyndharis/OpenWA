@@ -854,6 +854,7 @@
       "ownCreateHint": "Um endereço IP ou intervalo CIDR por linha, dentro da lista da sua chave de API atual. Deixe em branco para usar essa lista.",
       "ownCreateNamedHint": "Um endereço IP ou intervalo CIDR por linha, dentro da lista da sua chave de API atual. Essa lista é maior do que uma nova chave pode receber, então este campo não pode ficar vazio.",
       "ownEditHint": "Um endereço IP ou intervalo CIDR por linha, dentro da lista da sua chave de API atual. A lista desta chave não pode ficar vazia.",
+      "outsideOwn": "Fora da lista da sua chave de API atual: {{value}}",
       "tooMany": "Endereços IP e intervalos demais ({{count}}): uma chave pode listar no máximo {{max}}."
     },
     "chats": {

@@ -904,6 +904,7 @@
       "ownCreateHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Lascia vuoto per usare quell'elenco.",
       "ownCreateNamedHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. Quell'elenco è più lungo di quanto una nuova chiave possa prendere, quindi questo campo non può restare vuoto.",
       "ownEditHint": "Un indirizzo IP o un intervallo CIDR per riga, compreso nell'elenco della tua chiave API corrente. L'elenco di questa chiave non può restare vuoto.",
+      "outsideOwn": "Fuori dall'elenco della tua chiave API corrente: {{value}}",
       "tooMany": "Troppi indirizzi IP e intervalli ({{count}}): una chiave può elencarne al massimo {{max}}."
     },
     "chats": {
