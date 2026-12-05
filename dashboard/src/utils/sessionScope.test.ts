@@ -246,6 +246,21 @@ test('an IP list lies within another when each entry is named there or inside on
   assert.equal(ipEntriesWithin(['::1'], ['0.0.0.0/0']), false);
 });
 
+// Stored lists can hold entries an earlier version accepted or a database edit wrote, which the gateway reads: trimmed,
+// an IPv4-mapped address in its IPv4 form, a prefix of up to three digits, and IPv6. An IPv6 entry beside an IPv6 own
+// entry is not judged here, so the action is offered and the gateway decides.
+test('a stored IP entry is read as the gateway reads it, and IPv6 beside an IPv6 own entry is left to the gateway', () => {
+  const own = ['10.0.0.0/8', 'fd00::/8'];
+  for (const entries of [[' 10.0.0.1 '], ['::ffff:10.0.0.1'], ['10.0.0.0/008'], ['fd00::1']]) {
+    assert.equal(ipEntriesWithin(entries, own), true, entries.join());
+  }
+  assert.equal(ipEntriesWithin(['10.0.0.1'], [' ::ffff:10.0.0.0/8 ']), true);
+  for (const entries of [['11.0.0.1'], ['::ffff:11.0.0.1'], ['not-an-address']]) {
+    assert.equal(ipEntriesWithin(entries, own), false, entries.join());
+  }
+  assert.equal(ipEntriesWithin(['fd00::1'], ['10.0.0.0/8']), false);
+});
+
 test('a chat entry must be a phone number, a group or a contact id, as the gateway requires', () => {
   assert.equal(
     invalidChatEntry([

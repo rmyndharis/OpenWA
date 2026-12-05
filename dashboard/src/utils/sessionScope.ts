@@ -125,27 +125,46 @@ export function invalidIpEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isIpOrCidr(entry)) ?? null;
 }
 
-/** An IPv4 entry as its address and prefix length; null for any other. */
+/**
+ * An IPv4 entry as its address and prefix length, read as the gateway reads a stored one (parseIpTarget): trimmed, an
+ * IPv4-mapped address in its IPv4 form, a prefix of up to three digits. Null when it is none.
+ */
 function ipv4Network(entry: string): { value: number; bits: number } | null {
-  if (!isIpOrCidr(entry)) return null;
-  const [ip, bits] = entry.split('/');
-  return { value: ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0), bits: Number(bits ?? 32) };
+  const [written, bits = '32', extra] = entry.trim().split('/');
+  const ip = written.replace(/^::ffff:(?=\d)/i, '');
+  if (extra !== undefined || !IPV4.test(ip) || !/^\d{1,3}$/.test(bits) || Number(bits) > 32) return null;
+  return { value: ip.split('.').reduce((n, octet) => n * 256 + Number(octet), 0), bits: Number(bits) };
 }
 
+const prefixOf = (value: number, bits: number): number => Math.floor(value / 2 ** (32 - bits));
+const isIpv6Entry = (entry: string): boolean => entry.includes(':') && !ipv4Network(entry);
+
 /**
- * Whether each entry is named in `targets` or lies inside one of their networks, as the gateway judges a list against
- * a restricted admin key's own (ipEntriesWithin). A key's list holds IPv4 entries only (see invalidIpEntry).
+ * Whether an entry is named in `targets` or lies inside one of their networks, as the gateway judges a list against a
+ * restricted admin key's own (ipEntriesWithin). IPv6 is not read here: an IPv6 entry beside an IPv6 target counts as
+ * within, and the gateway decides.
  */
-export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
-  const networks = targets.map(ipv4Network).filter(net => net !== null);
-  const prefix = (value: number, bits: number) => Math.floor(value / 2 ** (32 - bits));
-  return entries.every(entry => {
-    if (targets.includes(entry)) return true;
+export function ipFence(targets: readonly string[]): (entry: string) => boolean {
+  const named = new Set(targets);
+  const networks = new Map<number, Set<number>>();
+  for (const net of targets.map(ipv4Network)) {
+    if (!net) continue;
+    const prefixes = networks.get(net.bits) ?? new Set<number>();
+    networks.set(net.bits, prefixes.add(prefixOf(net.value, net.bits)));
+  }
+  const byPrefixLength = [...networks];
+  const ipv6 = targets.some(isIpv6Entry);
+  return entry => {
+    if (named.has(entry)) return true;
     const net = ipv4Network(entry);
-    return (
-      !!net && networks.some(own => own.bits <= net.bits && prefix(net.value, own.bits) === prefix(own.value, own.bits))
-    );
-  });
+    if (!net) return ipv6 && isIpv6Entry(entry);
+    return byPrefixLength.some(([bits, prefixes]) => bits <= net.bits && prefixes.has(prefixOf(net.value, bits)));
+  };
+}
+
+/** Whether every entry lies within `targets` (see ipFence). */
+export function ipEntriesWithin(entries: readonly string[], targets: readonly string[]): boolean {
+  return entries.every(ipFence(targets));
 }
 
 export function invalidChatEntry(entries: readonly string[]): string | null {

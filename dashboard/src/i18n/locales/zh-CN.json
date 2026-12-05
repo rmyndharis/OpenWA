@@ -898,6 +898,7 @@
       "ownCreateHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。留空则沿用该列表。",
       "ownCreateNamedHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。该列表超出新密钥可沿用的长度，因此此栏不能留空。",
       "ownEditHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。此密钥的列表不能留空。",
+      "outsideOwn": "不在当前 API 密钥的列表之内：{{value}}",
       "tooMany": "IP 地址和范围过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
     },
     "chats": {

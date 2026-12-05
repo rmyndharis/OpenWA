@@ -174,8 +174,9 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * unless a restored wildcard row keeps it. applyScopeBinding runs after the commit, so its sibling
    * checks read the restored rows.
    *
-   * Resolves to the installed plugins that are not loaded and hold a binding the restore dropped: their registry entry
-   * is out of reach, so each would load again bound as the dropped instance left it.
+   * Resolves to the installed plugins that are not loaded whose enabled bindings the restore changed: it dropped or
+   * changed one their registry entry records, which would load again as the pre-import instance left it, or added one
+   * a load in this process would not bind.
    */
   async resyncAfterImport(
     previous: ReadonlyArray<{
@@ -193,11 +194,36 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     const rebind = plugins.reduceRight<() => Promise<void>>(
       (inner, pluginId) => () => this.changes.run(pluginId, inner),
       async () => {
-        const bound = new Set(
-          (await this.instances.listAll())
-            .filter(row => row.enabled)
-            .map(row => `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`),
-        );
+        type Row = { pluginId: string; sessionScope: string | null; enabled: boolean; config?: unknown };
+        const scopeOf = (row: Pick<Row, 'pluginId' | 'sessionScope'>): string =>
+          `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`;
+        // The configs the enabled rows bind on each scope.
+        const configsByScope = (rows: readonly Row[]): Map<string, unknown[]> => {
+          const bindings = new Map<string, unknown[]>();
+          for (const row of rows) {
+            if (!row.enabled) continue;
+            const configs = bindings.get(scopeOf(row));
+            if (configs) configs.push(row.config ?? {});
+            else bindings.set(scopeOf(row), [row.config ?? {}]);
+          }
+          return bindings;
+        };
+        const restored = await this.instances.listAll();
+        const bound = configsByScope(restored);
+        const was = configsByScope(previous);
+        const bindsAs = (bindings: Map<string, unknown[]>, row: Row): boolean =>
+          bindings.get(scopeOf(row))?.some(config => isDeepStrictEqual(config, row.config ?? {})) ?? false;
+        // The rebind reaches loaded plugins only. One installed but not loaded keeps in its registry entry what the
+        // pre-import rows bound, so it is named when the restore drops or changes such a binding, or adds one.
+        const unloaded = (pluginId: string) =>
+          this.loader.getPlugin(pluginId) ? undefined : this.loader.getRegistryEntry(pluginId);
+        for (const row of previous) {
+          if (row.enabled && !bindsAs(bound, row) && recordsBinding(unloaded(row.pluginId)))
+            unreached.add(row.pluginId);
+        }
+        for (const row of restored) {
+          if (row.enabled && !bindsAs(was, row) && unloaded(row.pluginId)) unreached.add(row.pluginId);
+        }
         const previousWildcardConfigs = new Map<string, Record<string, unknown>>();
         const wildcardRows = previous
           .filter(row => row.enabled && sessionScopeKey(row.sessionScope) === '*' && row.config)
@@ -217,14 +243,10 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         }
         const retired = new Map<string, { pluginId: string; sessionScope: string | null }>();
         for (const row of previous) {
-          const key = `${row.pluginId}\u0000${sessionScopeKey(row.sessionScope)}`;
-          if (row.enabled && !bound.has(key)) retired.set(key, row);
+          if (row.enabled && !bound.has(scopeOf(row))) retired.set(scopeOf(row), row);
         }
         for (const { pluginId, sessionScope } of retired.values()) {
-          if (!this.loader.getPlugin(pluginId)) {
-            if (recordsBinding(this.loader.getRegistryEntry(pluginId))) unreached.add(pluginId);
-            continue;
-          }
+          if (!this.loader.getPlugin(pluginId)) continue;
           const isWildcard = sessionScopeKey(sessionScope) === '*';
           await this.applyScopeBinding(pluginId, sessionScope, {}, false, {
             additive: true,

@@ -680,6 +680,38 @@ test('a half-filled expiry under a restricted signed-in key that expires names t
   assert.deepEqual(updateBodies, []);
 });
 
+test('a restricted signed-in key with an IP list holds Create and Save on a list outside it', async () => {
+  const { screen, fireEvent } = rtl;
+  const ips = () => screen.getByLabelText('Allowed IP addresses (optional)');
+  keyList = [billingBot, signedInRow(ownLimits)];
+  const create = await openCreate(['messages:read']);
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+  fireEvent.change(ips(), { target: { value: '10.0.0.7\n11.0.0.1' } });
+  assert.equal(create.disabled, true);
+  screen.getByText('Not within the list of your current API key: 11.0.0.1');
+  fireEvent.change(ips(), { target: { value: '10.0.0.7' } });
+  assert.equal(create.disabled, false);
+  rtl.cleanup();
+
+  const fenced = {
+    ...billingBot,
+    deniedPermissions: ['messages:read'],
+    allowedIps: ['10.0.0.5'],
+    expiresAt: '2027-01-02T03:04:00.000Z',
+  };
+  keyList = [fenced, signedInRow(ownLimits)];
+  renderApiKeys(['messages:read']);
+  const row = (await screen.findByText('billing-bot')).closest('tr');
+  assert.ok(row);
+  fireEvent.click(rtl.within(row).getByTitle('Edit access'));
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
+  fireEvent.change(ips(), { target: { value: '192.0.2.1' } });
+  assert.equal(save.disabled, true);
+  screen.getByText('Not within the list of your current API key: 192.0.2.1');
+  fireEvent.change(ips(), { target: { value: '10.0.0.9' } });
+  assert.equal(save.disabled, false);
+});
+
 // Under such a key the gateway refuses, and audits, an update that empties a key's IP list or removes its expiry, and a
 // key created or changed to expire after the signed-in key does.
 test('a restricted signed-in key with an IP list and an expiry holds back the changes the gateway refuses', async () => {

@@ -904,6 +904,7 @@
       "ownCreateHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. Laissez vide pour reprendre cette liste.",
       "ownCreateNamedHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. Cette liste est plus longue que ce qu'une nouvelle clé peut reprendre, ce champ ne peut donc pas rester vide.",
       "ownEditHint": "Une adresse IP ou une plage CIDR par ligne, comprise dans la liste de votre clé API actuelle. La liste de cette clé ne peut pas rester vide.",
+      "outsideOwn": "Hors de la liste de votre clé API actuelle : {{value}}",
       "tooMany": "Trop d'adresses IP et de plages ({{count}}) : une clé peut en lister au plus {{max}}."
     },
     "chats": {

@@ -665,6 +665,7 @@
 
 .api-keys-page .key-expiry-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: center;
   margin-bottom: 0.25rem;
@@ -672,6 +673,7 @@
 
 .api-keys-page .key-expiry-row input {
   flex: 1 1 auto;
+  width: auto;
 }
 
 .api-keys-page .key-expiry-row button {

@@ -898,6 +898,7 @@
       "ownCreateHint": "每行一個 IP 位址或 CIDR 範圍，須在目前 API 金鑰的清單之內。留空則沿用該清單。",
       "ownCreateNamedHint": "每行一個 IP 位址或 CIDR 範圍，須在目前 API 金鑰的清單之內。該清單超出新金鑰可沿用的長度，因此此欄不能留空。",
       "ownEditHint": "每行一個 IP 位址或 CIDR 範圍，須在目前 API 金鑰的清單之內。此金鑰的清單不能留空。",
+      "outsideOwn": "不在目前 API 金鑰的清單之內：{{value}}",
       "tooMany": "IP 位址和範圍過多（{{count}}）：一個金鑰最多可列出 {{max}} 個。"
     },
     "chats": {

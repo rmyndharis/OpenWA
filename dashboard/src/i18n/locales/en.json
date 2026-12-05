@@ -898,6 +898,7 @@
       "ownCreateHint": "One IP address or CIDR range per line, within the list of your current API key. Leave empty to use that list.",
       "ownCreateNamedHint": "One IP address or CIDR range per line, within the list of your current API key. That list is longer than a new key can take, so this field cannot be left empty.",
       "ownEditHint": "One IP address or CIDR range per line, within the list of your current API key. This key's list cannot be left empty.",
+      "outsideOwn": "Not within the list of your current API key: {{value}}",
       "tooMany": "Too many IP addresses and ranges ({{count}}): a key may list at most {{max}}."
     },
     "chats": {

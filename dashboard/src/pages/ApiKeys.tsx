@@ -48,7 +48,7 @@ import {
   ALLOWED_CHATS_MAX,
   ALLOWED_IPS_MAX,
   invalidIpEntry,
-  ipEntriesWithin,
+  ipFence,
   isExpired,
   normalizeChatScope,
   parseScopeList,
@@ -92,6 +92,8 @@ const MASTER_KEY_PREFIX = '(master key)';
 // apiKeyPatch), so an entry saved before the gateway checked it does not block an unrelated change.
 interface LimitErrors {
   ip: string | null;
+  /** The first IP line outside the signed-in key's own list, which the gateway holds a restricted admin's keys to. */
+  ipOutside: string | null;
   chat: string | null;
   /** How many chats were listed, when that is more than the gateway takes. */
   chatCount: number | null;
@@ -102,6 +104,7 @@ function limitErrors(
   role: string,
   ips: string,
   chats: string,
+  withinOwnList?: (entry: string) => boolean,
   stored?: Pick<ApiKey, 'allowedIps' | 'allowedChats'>,
 ): LimitErrors {
   const ipList = parseScopeList(ips);
@@ -110,8 +113,11 @@ function limitErrors(
     !!stored && sameSessionScope(list, storedList ?? []);
   const checksChats = canScopeSessions(role) && !unchanged(chatList, stored?.allowedChats);
   const checksIps = !unchanged(ipList, stored?.allowedIps);
+  const invalidIp = checksIps ? invalidIpEntry(ipList) : null;
   return {
-    ip: checksIps ? invalidIpEntry(ipList) : null,
+    ip: invalidIp,
+    ipOutside:
+      checksIps && invalidIp === null && withinOwnList ? (ipList.find(entry => !withinOwnList(entry)) ?? null) : null,
     chat: checksChats ? invalidChatEntry(chatList) : null,
     chatCount: checksChats && chatList.length > ALLOWED_CHATS_MAX ? chatList.length : null,
     ipCount: checksIps && ipList.length > ALLOWED_IPS_MAX ? ipList.length : null,
@@ -308,6 +314,11 @@ function KeyLimitFields({
           {t('apiKeys.ips.tooMany', { count: errors.ipCount, max: ALLOWED_IPS_MAX })}
         </span>
       )}
+      {errors.ipOutside !== null && (
+        <span className="key-field-hint error" role="alert">
+          {t('apiKeys.ips.outsideOwn', { value: errors.ipOutside })}
+        </span>
+      )}
       <span className="key-field-hint">{ipsHint ?? t('apiKeys.ips.hint')}</span>
       {canScopeSessions(role) && (
         <>
@@ -430,6 +441,11 @@ export function ApiKeys() {
   // empty takes them, and an update that clears or widens them is refused. They are read from its own row in the list.
   const ownLimits = inheritedDeniedPermissions.length > 0 ? apiKeys.find(isSignedInKey) : undefined;
   const withinOwnIps = Boolean(ownLimits?.allowedIps?.length);
+  // Built once for the list, as every row and both forms are judged against it.
+  const ownIpFence = useMemo(
+    () => (ownLimits?.allowedIps?.length ? ipFence(ownLimits.allowedIps) : undefined),
+    [ownLimits],
+  );
   // A list stored before the limit can be longer than a key may hold; a key it creates cannot take it and must name one.
   const ownIpsTooLong = (ownLimits?.allowedIps?.length ?? 0) > ALLOWED_IPS_MAX;
   const withinOwnExpiry = Boolean(ownLimits?.expiresAt);
@@ -529,9 +545,11 @@ export function ApiKeys() {
     }
   };
 
-  const newErrors = limitErrors(newKey.role, newKey.ips, newKey.chats);
+  const newErrors = limitErrors(newKey.role, newKey.ips, newKey.chats, ownIpFence);
   const editErrors =
-    editDraft && editingKey ? limitErrors(editDraft.role, editDraft.ips, editDraft.chats, editingKey) : null;
+    editDraft && editingKey
+      ? limitErrors(editDraft.role, editDraft.ips, editDraft.chats, ownIpFence, editingKey)
+      : null;
   // The gateway takes a name of 3 to 100 characters, counted the way its validators count them (an
   // emoji is one); Create is held outside that range.
   const nameTooShort = captionLength(newKey.name.trim()) < 3;
@@ -542,6 +560,7 @@ export function ApiKeys() {
     !nameTooShort &&
     !nameTooLong &&
     newErrors.ip === null &&
+    newErrors.ipOutside === null &&
     newErrors.chat === null &&
     newErrors.chatCount === null &&
     newErrors.ipCount === null &&
@@ -549,6 +568,7 @@ export function ApiKeys() {
   const canSave =
     !updateMutation.isPending &&
     editErrors?.ip === null &&
+    editErrors.ipOutside === null &&
     editErrors.chat === null &&
     editErrors.chatCount === null &&
     editErrors.ipCount === null &&
@@ -700,11 +720,10 @@ export function ApiKeys() {
             const apiKey = info.row.original;
             // A restricted key may change or remove only keys that block everything it blocks and stay within its own
             // IP list and expiry, and remove itself; the API refuses the rest.
-            const ownIps = ownLimits?.allowedIps ?? [];
             const ips = apiKey.allowedIps ?? [];
             const manageable =
               inheritedDeniedPermissions.every(capability => apiKey.deniedPermissions?.includes(capability)) &&
-              (ownIps.length === 0 || (ips.length > 0 && ipEntriesWithin(ips, ownIps))) &&
+              (!ownIpFence || (ips.length > 0 && ips.every(ownIpFence))) &&
               (!ownLimits?.expiresAt ||
                 (!!apiKey.expiresAt && new Date(apiKey.expiresAt) <= new Date(ownLimits.expiresAt)));
             const mayRemove = manageable || apiKey.id === signedInApiKeyId;
@@ -740,7 +759,7 @@ export function ApiKeys() {
           },
         }),
       ]),
-    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits],
+    [t, sessions, openEdit, inheritedDeniedPermissions, signedInApiKeyId, ownLimits, ownIpFence],
   );
 
   const table = useTable({
@@ -964,7 +983,7 @@ export function ApiKeys() {
             deniedPermissions={editDraft.deniedPermissions}
             unknownPermissions={editingKey.deniedPermissions?.filter(name => !API_KEY_CAPABILITIES.includes(name))}
             expires={editDraft.expires}
-            errors={editErrors ?? { ip: null, chat: null, chatCount: null, ipCount: null }}
+            errors={editErrors ?? { ip: null, ipOutside: null, chat: null, chatCount: null, ipCount: null }}
             onChange={patch =>
               setEditDraft(prev => {
                 if (!prev) return prev;
