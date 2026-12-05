@@ -229,7 +229,12 @@ export class AuthController {
     description: 'API key created',
     type: ApiKeyCreatedResponseDto,
   })
-  @ApiResponse({ status: 400, description: 'Validation failed, or the body carries a field the DTO does not declare.' })
+  @ApiResponse({
+    status: 400,
+    description:
+      'Validation failed, the body carries a field the DTO does not declare, or it names no allowedIps while the ' +
+      'calling key, which blocks capabilities, holds an IP list longer than a key may hold.',
+  })
   async create(
     @Body() dto: CreateApiKeyDto,
     @Req() req: Request,

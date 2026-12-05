@@ -110,7 +110,9 @@ chat-scoped keys are refused. A capability-restricted ADMIN may manage keys unle
 `apikeys:manage`, within three limits of its own: the capabilities it blocks, its `allowedIps` and its
 `expiresAt`. A key it creates inherits all of its blocked capabilities, its IP list when it has one,
 unless the request names one each of whose entries lies within an entry of its own, and its expiry
-when it expires, unless the request names the same or an earlier one. An admin without an IP list or an
+when it expires, unless the request names the same or an earlier one. An IP list longer than the 2000
+entries a key may hold, stored before that bound, is not inherited: the request must name one, or it
+is refused with `400`. An admin without an IP list or an
 expiry does not limit that field. It may update, revoke or delete only a key that already carries
 those limits (it blocks everything the admin blocks, each entry of its IP list lies within an entry
 of the admin's, it expires no later), and an update must leave the key within them. Any
