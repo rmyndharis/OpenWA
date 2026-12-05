@@ -23,6 +23,14 @@ import { DataSource } from 'typeorm';
  * So the connection is pinned end to end: bind as UTC, parse as UTC, and hold the session on UTC.
  */
 
+/**
+ * PostgreSQL naive-UTC current timestamp expression, the database's own clock, matching the `timestamp without time zone`
+ * columns this pin keeps in UTC. Uses `clock_timestamp()` instead of `NOW()` so checks inside an open transaction still
+ * observe time elapsed after `BEGIN`, and truncates to milliseconds so a stored value round-trips cleanly through a
+ * JavaScript `Date` (the session lease columns, whose claims an exact `WHERE "claimedAt" = ...` fences).
+ */
+export const PG_NOW_UTC = "date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')";
+
 /** `timestamp without time zone`. */
 const TIMESTAMP_OID = 1114;
 /** `timestamp with time zone`, borrowed for its parser and never overridden. */

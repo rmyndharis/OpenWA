@@ -27,6 +27,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { SqlitePermissionsBoot } from '../../database/sqlite-file-permissions';
 
 const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'sqlite' : def) };
@@ -47,6 +48,7 @@ const ENTITIES = [
   IntegrationDeliveryFailure,
   StatusUpdate,
   AutomationRule,
+  PacingChatSpelling,
   SendIdempotencyKey,
 ];
 type JournalMode = 'WAL' | 'DELETE' | 'memory';

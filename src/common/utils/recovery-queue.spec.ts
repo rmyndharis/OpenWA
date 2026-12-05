@@ -23,7 +23,7 @@ describe('RecoveryQueue', () => {
   let log: string[];
   const options = (over: Partial<RecoveryQueueOptions> = {}): RecoveryQueueOptions => ({
     maxBytes: 1000,
-    maxRecords: { session: 10, send: 10, receive: 10, history: 10, change: 3, purge: 10, dispatch: 10 },
+    maxRecords: { session: 10, send: 10, receive: 10, history: 10, change: 3, purge: 10, dispatch: 10, spelling: 10 },
     maxAgeMs: {
       session: 60_000,
       send: 60_000,
@@ -32,6 +32,7 @@ describe('RecoveryQueue', () => {
       change: 60_000,
       purge: 60_000,
       dispatch: 60_000,
+      spelling: 60_000,
     },
     baseDelayMs: 1000,
     capDelayMs: 8000,
@@ -551,7 +552,7 @@ describe('RecoveryQueue with a journal', () => {
   let now: number;
   const options = (over: Partial<RecoveryQueueOptions> = {}): RecoveryQueueOptions => ({
     maxBytes: 1000,
-    maxRecords: { session: 10, send: 10, receive: 10, history: 10, change: 3, purge: 10, dispatch: 10 },
+    maxRecords: { session: 10, send: 10, receive: 10, history: 10, change: 3, purge: 10, dispatch: 10, spelling: 10 },
     maxAgeMs: {
       session: 60_000,
       send: 60_000,
@@ -560,6 +561,7 @@ describe('RecoveryQueue with a journal', () => {
       change: 60_000,
       purge: 60_000,
       dispatch: 60_000,
+      spelling: 60_000,
     },
     baseDelayMs: 1000,
     capDelayMs: 8000,
@@ -668,7 +670,18 @@ describe('RecoveryQueue with a journal', () => {
     restart();
 
     const queue = new RecoveryQueue(
-      options({ maxRecords: { session: 10, send: 10, receive: 10, history: 10, change: 1, purge: 10, dispatch: 10 } }),
+      options({
+        maxRecords: {
+          session: 10,
+          send: 10,
+          receive: 10,
+          history: 10,
+          change: 1,
+          purge: 10,
+          dispatch: 10,
+          spelling: 10,
+        },
+      }),
     );
     queue.register('dispatch', codec('dispatch'));
     await queue.flush();

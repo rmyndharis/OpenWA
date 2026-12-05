@@ -6,6 +6,7 @@ import { type IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.in
 import { HookManager, type HookContext } from '../../core/hooks';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { MessageSendService } from './message-send.service';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
 import { computeSendPacingConfig } from './send-pacing.config';
@@ -60,7 +61,7 @@ describe('MessageSendService preparation pacing', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Session, Message],
+      entities: [Session, Message, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();

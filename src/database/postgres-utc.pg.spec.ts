@@ -23,6 +23,7 @@ import { WebhookOutboxService } from '../modules/webhook/webhook-outbox.service'
 import { IntegrationDeliveryFailure } from '../modules/integration/entities/integration-delivery-failure.entity';
 import { StatusUpdate } from '../modules/status-store/entities/status-update.entity';
 import { AutomationRule } from '../modules/automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../modules/message/entities/pacing-chat-spelling.entity';
 import { StatsService } from '../modules/stats/stats.service';
 
 /**
@@ -66,6 +67,7 @@ const ENTITIES = [
   IntegrationDeliveryFailure,
   StatusUpdate,
   AutomationRule,
+  PacingChatSpelling,
 ];
 
 /**

@@ -5,6 +5,7 @@ import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource, type Logger, type Repository } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
@@ -158,7 +159,7 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         'hrtime',
       ],
     });
-    const entities = [Message, Session, LidMapping];
+    const entities = [Message, Session, LidMapping, PacingChatSpelling];
     if (pg) {
       schema = `pacing_lid_${randomUUID().replace(/-/g, '')}`;
       await onServer(`CREATE SCHEMA "${schema}"`);
@@ -441,20 +442,22 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
     });
 
     describe('statements', () => {
-      it('reads replies to contacts with older history under the other form in three statements while the ids fit one chunk', async () => {
+      it('reads replies to contacts with older history under the other form in five statements while the ids fit one chunk', async () => {
         await seedRepliedContacts(12, YESTERDAY, MessageDirection.INCOMING);
         const service = await build();
 
-        // The chats of the day, their lids, and which of those lids have history from before today.
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 3 });
+        // The chats of the day, their lids, the pairings of the chats and of their forms, and which of those lids have
+        // history from before today.
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 });
       });
 
       it('splits the reads into chunks past 500 chats and still counts nothing for those replies', async () => {
         await seedRepliedContacts(501, YESTERDAY, MessageDirection.INCOMING);
         const service = await build();
 
-        // Two chunks of lids of the phones and two chunks of the history read, around the list of the chats.
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 });
+        // Two chunks of lids of the phones and two chunks of the history read, around the list of the chats, with two
+        // chunks of pairings of the chats and three of their forms.
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 10 });
       });
 
       it('spends one more statement on each contact that first appears today under the other form', async () => {
@@ -462,7 +465,7 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         const service = await build();
 
         // One read of which other forms received anything today, then the check of each chat that has such a form.
-        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 3 + 1 + 4 });
+        await expect(countToday(service)).resolves.toEqual({ count: 0, statements: 5 + 1 + 4 });
       });
 
       it('checks a contact reached under both forms once', async () => {
@@ -470,9 +473,10 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
         await add(`${LID}@lid`, NINE);
         const service = await build();
 
-        // The chats, the lids of the phone and the phone of the lid, the history read, and the read of which other
-        // forms received anything today: none did, so neither chat is checked on its own.
-        await expect(countToday(service)).resolves.toEqual({ count: 1, statements: 5 });
+        // The chats, the lids of the phone and the phone of the lid, the pairings of the chats and of their forms, the
+        // history read, and the read of which other forms received anything today: none did, so neither chat is checked
+        // on its own.
+        await expect(countToday(service)).resolves.toEqual({ count: 1, statements: 7 });
       });
     });
 

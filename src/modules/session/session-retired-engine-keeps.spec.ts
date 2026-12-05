@@ -7,6 +7,7 @@ import { MessageProjector } from './message-projector.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { Session, SessionStatus } from './entities/session.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
@@ -61,6 +62,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
       entities: [
         Session,
         AutomationRule,
+        PacingChatSpelling,
         Message,
         MessageBatch,
         SendIdempotencyKey,

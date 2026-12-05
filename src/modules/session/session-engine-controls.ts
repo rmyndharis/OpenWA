@@ -22,6 +22,8 @@ import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { BaileysStoredMessage } from '../../engine';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
+import { awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -379,6 +381,32 @@ export class SessionEngineControls {
    */
   isDeleting(id: string): boolean {
     return this.deleting.has(id);
+  }
+
+  /**
+   * Refuse (503) a delete of `id` while a restore of a PostgreSQL database holds or awaits its lock (see
+   * postgres-restore-lock), sharing it until the transaction of `manager` ends, or for the one statement without one.
+   * Undefined on any other database (SQLite's restore holds the shared connection).
+   */
+  refuseDeleteDuringRestore(id: string, manager?: EntityManager): Promise<void> | undefined {
+    const dataSource = this.host.dataSource();
+    if (dataSource.options.type !== 'postgres') return undefined;
+    const runner = manager ?? dataSource;
+    return shareRestoreLock((sql, parameters) => runner.query(sql, parameters), dataSource.options).then(shared => {
+      if (shared) return;
+      throw new ServiceUnavailableException(
+        `Session ${id} was not deleted: a restore of the database is running. Retry the delete.`,
+      );
+    });
+  }
+
+  /** Resolves once no restore of a PostgreSQL database holds its lock. Undefined on any other database. */
+  restoreEnded(): Promise<void> | undefined {
+    const dataSource = this.host.dataSource();
+    if (dataSource.options.type !== 'postgres') return undefined;
+    return dataSource.transaction(async manager => {
+      await awaitRestoreShare((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+    });
   }
 
   /** Count a delete of the session as running until the returned call; see isDeleting. */
@@ -1184,7 +1212,7 @@ export class SessionEngineControls {
       // parent in one transaction. For
       // messages/message_batches this is load-bearing: they carry a plain sessionId with no FK, so
       // nothing else would ever remove them. webhooks/templates/baileys_stored_messages (and
-      // automation_rules) DO declare an ON DELETE CASCADE FK that fires on BOTH engines —
+      // automation_rules and pacing_chat_spellings) DO declare an ON DELETE CASCADE FK that fires on BOTH engines —
       // better-sqlite3 defaults `foreign_keys` ON and TypeORM's driver re-asserts it at connection
       // creation — so their explicit deletes are belt-and-braces rather than required; they stay
       // because depending on a pragma neither this file nor a test pins is a thinner guarantee than
@@ -1210,6 +1238,7 @@ export class SessionEngineControls {
         await manager.delete(Webhook, { sessionId: id });
         await manager.delete(Template, { sessionId: id });
         await manager.delete(AutomationRule, { sessionId: id });
+        await manager.delete(PacingChatSpelling, { sessionId: id });
         await manager.delete(BaileysStoredMessage, { sessionId: id });
         await manager.delete(WebhookOutboxEvent, { sessionId: id });
         await manager.delete(WebhookDeliveryFailure, { sessionId: id });
@@ -1399,6 +1428,10 @@ export class SessionEngineControls {
       );
     }
     await dataSource.transaction(async manager => {
+      // Waits while a restore of a PostgreSQL database holds the lock, which it gives up on finding this delete.
+      if (dataSource.options.type === 'postgres') {
+        await awaitRestoreShare((sql, parameters) => manager.query(sql, parameters), dataSource.options);
+      }
       if (this.host.nodeId !== undefined) {
         const { affected } = await manager
           .createQueryBuilder()

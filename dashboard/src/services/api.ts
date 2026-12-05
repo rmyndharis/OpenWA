@@ -1551,8 +1551,9 @@ export const infraApi = {
   // stopped+failed ids). 409 has several causes and the error's `code` distinguishes them:
   // IMPORT_WOULD_ORPHAN_ENGINES (live engines exist for sessions the backup would remove; the
   // message lists them) is the only one the caller retries with stopOrphans=true to stop those
-  // engines inside the request. IMPORT_ALREADY_RUNNING (another restore is in flight) and
-  // IMPORT_NESTED_TRANSACTION (another transaction holds the connection) leave nothing to retry.
+  // engines inside the request. IMPORT_ALREADY_RUNNING (another restore is in flight),
+  // IMPORT_NESTED_TRANSACTION (another transaction holds the connection) and IMPORT_SESSION_DELETE_RUNNING (a session
+  // is being deleted on PostgreSQL) leave nothing to retry with stopOrphans.
   // 503 IMPORT_STOPPED: the gateway stopped during a SQLite restore and rolled it back.
   // force is deliberately NOT exposed: it leaves the engines writing into the restored tables until
   // a restart — the window stopOrphans exists to close.

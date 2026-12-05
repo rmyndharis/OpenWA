@@ -29,6 +29,7 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 
 // The restore body is the whole database. The DTO never validates inside `tables`, so the rows reach the route as
 // the body parser produced them, with no copy in between: a copy of every row held the event loop for seconds.
@@ -61,6 +62,7 @@ describe('POST /api/infra/import-data through the production parsers and pipes',
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       synchronize: true,

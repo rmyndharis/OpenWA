@@ -20,16 +20,8 @@ import { Session } from './entities/session.entity';
 import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { awaitNoOpenTransaction, SHARED_CONNECTION_DIALECTS } from '../../common/utils/shared-connection';
+import { PG_NOW_UTC } from '../../database/postgres-utc';
 
-/**
- * PostgreSQL naive-UTC current timestamp expression matching the `timestamp without time zone`
- * lease columns (every PG data connection is pinned to UTC by `postgres-utc.ts`).
- * Uses `clock_timestamp()` instead of `NOW()` so checks inside an open transaction still observe
- * lease expiry elapsed after `BEGIN`, and truncates to milliseconds so `claimedAt` and
- * `leaseExpiresAt` round-trip cleanly through JavaScript `Date` for exact `WHERE "claimedAt" = ...`
- * ownership fences.
- */
-const PG_NOW_UTC = "date_trunc('milliseconds', clock_timestamp() AT TIME ZONE 'UTC')";
 const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
 const pgExpirySql = (ttlMs: number): string =>
   `${PG_NOW_UTC} + (${Math.max(0, Math.trunc(ttlMs))} * interval '1 millisecond')`;

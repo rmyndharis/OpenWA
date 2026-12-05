@@ -463,6 +463,10 @@ export const EXPORT_TABLES: AnyExportTable[] = [
   // rule with it — exporting and re-inserting it is not optional, or a restore silently destroys
   // every autoreply rule.
   defineExportTable({ key: 'automationRules', table: 'automation_rules', optional: true, sessionFk: true }),
+
+  // pacing_chat_spellings FKs sessions ON DELETE CASCADE the same way; without it a restore would judge contacts known
+  // under another spelling as new again.
+  defineExportTable({ key: 'pacingChatSpellings', table: 'pacing_chat_spellings', optional: true, sessionFk: true }),
 ];
 
 /**

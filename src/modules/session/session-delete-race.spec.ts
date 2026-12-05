@@ -19,6 +19,7 @@ import { WebhookDeliveryFailure } from '../webhook/entities/webhook-delivery-fai
 import { IntegrationDeliveryFailure } from '../integration/entities/integration-delivery-failure.entity';
 import { Template } from '../template/entities/template.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
@@ -44,6 +45,7 @@ const entities = [
   IntegrationDeliveryFailure,
   Template,
   AutomationRule,
+  PacingChatSpelling,
   BaileysStoredMessage,
   ChatState,
   StatusUpdate,

@@ -1,5 +1,8 @@
 import 'reflect-metadata';
 import { randomUUID } from 'crypto';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
@@ -8,8 +11,12 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { Session } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
-import { SendPacingService } from './send-pacing.service';
+import { SendPacingService, SPELLING_WRITE_WAIT_MS } from './send-pacing.service';
+import { MessageProjector } from '../session/message-projector.service';
+import { RECOVERY_MAX_RECORD_FAILURES, RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import { RecoveryJournal } from '../../common/utils/recovery-journal';
 
 /**
  * WhatsApp holds some numbers under other digits than people write (a Brazilian mobile with or without its ninth
@@ -90,7 +97,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
     ds = await new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session, LidMapping],
+      entities: [Message, Session, LidMapping, PacingChatSpelling],
       synchronize: true,
       logging: ['query'],
       logger: recorder,
@@ -105,17 +112,31 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       ['findLidsForPhone', 'findPhoneForLid', 'lidsForPhonesPersisted', 'phonesForLidsPersisted'] as const
     ).map(method => jest.spyOn(store, method));
     pacing = { ...computeSendPacingConfig({}), enabled: true, warmupSchedule: [10_000], coldSchedule: [1] };
+    service = await start();
+  });
+
+  /**
+   * A pacing service over the same database, as a restarted gateway or another node builds it, keeping what the
+   * database refuses in `recovery`, as in a running gateway.
+   */
+  const start = async (recovery?: RecoveryQueue): Promise<SendPacingService> => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         SendPacingService,
+        ...(recovery ? [{ provide: MessageProjector, useValue: { recoveryQueue: () => recovery } }] : []),
         { provide: getRepositoryToken(Message, 'data'), useValue: messages },
         { provide: getRepositoryToken(Session, 'data'), useValue: sessions },
         { provide: ConfigService, useValue: { get: (key: string) => (key === 'sendPacing' ? pacing : undefined) } },
         { provide: LidMappingStoreService, useValue: store },
       ],
     }).compile();
-    service = moduleRef.get(SendPacingService);
-  });
+    return moduleRef.get(SendPacingService);
+  };
+  const pairings = (): Promise<Array<[string, string, string]>> =>
+    ds
+      .getRepository(PacingChatSpelling)
+      .find()
+      .then(rows => rows.map(row => [row.sessionId, row.written, row.filed] as [string, string, string]).sort());
 
   afterEach(async () => {
     jest.useRealTimers();
@@ -227,7 +248,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await add(RESOLVED, YESTERDAY);
       await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
 
-      service.rememberResolvedNumber(sessionId, '6281234567890:7@s.whatsapp.net', RESOLVED);
+      await service.rememberResolvedNumber(sessionId, '6281234567890:7@s.whatsapp.net', RESOLVED);
 
       await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
       await expect(service.assertSendAllowed(sessionId, '6281234567890@s.whatsapp.net')).resolves.toBeDefined();
@@ -237,7 +258,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await add(`${LID}@lid`, YESTERDAY);
       await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
 
-      service.rememberResolvedNumber(sessionId, WROTE, `${LID}@lid`);
+      await service.rememberResolvedNumber(sessionId, WROTE, `${LID}@lid`);
 
       await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
     });
@@ -246,7 +267,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       const other = (await sessions.save({ name: 'other', createdAt: new Date(NOW.getTime() - 30 * DAY_MS) })).id;
       await add(RESOLVED, YESTERDAY);
 
-      service.rememberResolvedNumber(other, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(other, WROTE, RESOLVED);
 
       await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
     });
@@ -255,7 +276,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await add(WROTE, YESTERDAY);
       await expect(service.assertSendAllowed(sessionId, RESOLVED)).rejects.toMatchObject(refused);
 
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
       await expect(service.assertSendAllowed(sessionId, RESOLVED)).resolves.toBeDefined();
     });
@@ -266,7 +287,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await add(RESOLVED, NINE);
       expect(await countToday()).toBe(2);
 
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
       expect(await countToday()).toBe(1);
     });
@@ -276,7 +297,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await messages.update({ chatId: WROTE }, { status: MessageStatus.FAILED });
       await add(RESOLVED, NINE);
 
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
       // The stranger and this contact.
       expect(await countToday()).toBe(2);
@@ -285,7 +306,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
     it('charges a group add that names the written and the resolved id once', async () => {
       // One of the two slots is spent on the stranger: charged as two, the add would be refused.
       pacing.coldSchedule = [2];
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
       await expect(service.assertReachoutAllowed(sessionId, [WROTE, RESOLVED])).resolves.toBeDefined();
       await expect(service.assertReachoutAllowed(sessionId, [OTHER_STRANGER])).rejects.toMatchObject(refused);
@@ -298,86 +319,262 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await add(RESOLVED, YESTERDAY);
       const on = pacing;
       pacing = { ...on, ...off };
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
       pacing = on;
 
       await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
     });
 
-    it('notes no number the spelling rule already folds, so such sends push no note out', async () => {
+    it('stores no number the spelling rule already folds', async () => {
+      await service.rememberResolvedNumber(sessionId, `${WRITTEN}@c.us`, `${HELD}@c.us`);
+
+      expect(await pairings()).toEqual([]);
+    });
+
+    it('keeps a resolved number across a restart', async () => {
       await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      for (let other = 0; other < 1000; other++) {
-        const line = String(other).padStart(8, '0');
-        service.rememberResolvedNumber(sessionId, `55119${line}@c.us`, `5511${line}@c.us`);
-      }
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+      service = await start();
 
       await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
     });
 
-    it('remembers them for the 1000 sessions that learned one last', async () => {
-      await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      for (let other = 0; other < 1000; other++) service.rememberResolvedNumber(`session-${other}`, WROTE, RESOLVED);
+    it('keeps the id an earlier version filed sends under across a restart', async () => {
+      const filed = `${HELD}:12@s.whatsapp.net`;
+      await add(filed, YESTERDAY);
+      await service.assertSendAllowed(sessionId, `${HELD}@c.us`, { hold: false, writtenAs: filed });
 
-      await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
+      service = await start();
+
+      // Written without the suffix, as the caller may from then on.
+      await expect(service.assertSendAllowed(sessionId, `${HELD}@c.us`)).resolves.toBeDefined();
+      expect(await pairings()).toEqual([[sessionId, filed, `${HELD}@c.us`]]);
     });
 
-    it('keeps the notes of a session that noted again while 1000 others noted one', async () => {
-      await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      for (let other = 0; other < 999; other++) service.rememberResolvedNumber(`session-${other}`, WROTE, RESOLVED);
-      service.rememberResolvedNumber(sessionId, '6281234567891@c.us', '628123456781@c.us');
-      service.rememberResolvedNumber('session-999', WROTE, RESOLVED);
+    it.each([
+      ['no row sits under it', `${HELD}:12@c.us`, undefined],
+      ['it has the `.0` agent suffix', `${HELD}.0@c.us`, `${HELD}.0@c.us`],
+    ])('stores no id as written while %s', async (_case, writtenAs, row) => {
+      pacing.coldSchedule = [10];
+      if (row) await add(row, YESTERDAY);
 
-      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+      await service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs });
+
+      expect(await pairings()).toEqual([]);
     });
 
-    it('remembers the 1000 written ids it learned last', async () => {
-      await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      for (let other = 0; other < 1000; other++) {
-        service.rememberResolvedNumber(
-          sessionId,
-          `62850000${String(other).padStart(4, '0')}@c.us`,
-          `6285${other}@c.us`,
+    it('drops the pairings of a session with the session', async () => {
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+      await sessions.delete(sessionId);
+
+      expect(await pairings()).toEqual([]);
+    });
+
+    // Every send to such a number shows it again, and a write waits on a restore of the database.
+    it('writes a pairing it holds no second time, and a changed one once', async () => {
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      const upsert = jest.spyOn(ds.getRepository(PacingChatSpelling), 'upsert');
+
+      await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      await service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+
+      expect(upsert).toHaveBeenCalledTimes(1);
+      expect((await pairings()).map(([, , filed]) => filed)).toEqual(['628999999999@c.us']);
+    });
+
+    it('fails no send over a pairing it cannot store', async () => {
+      const filed = `${HELD}:12@c.us`;
+      await add(filed, YESTERDAY);
+      jest.spyOn(ds.getRepository(PacingChatSpelling), 'upsert').mockRejectedValue(new Error('disk full'));
+
+      await expect(service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: filed })).resolves.toBeDefined();
+      await expect(service.rememberResolvedNumber(sessionId, WROTE, RESOLVED)).resolves.toBeUndefined();
+    });
+
+    describe('when the database refuses its write', () => {
+      const refusal = (code: string): Error => Object.assign(new Error(code), { driverError: { code } });
+      const upsert = () => jest.spyOn(ds.getRepository(PacingChatSpelling), 'upsert');
+      let recovery: RecoveryQueue;
+      let dir: string | undefined;
+
+      beforeEach(async () => {
+        recovery = new RecoveryQueue(recoveryQueueOptions(false, 60_000));
+        service = await start(recovery);
+        await add(RESOLVED, YESTERDAY);
+      });
+
+      // Ends the queue's own passes before the database goes.
+      afterEach(async () => {
+        jest.useRealTimers();
+        upsert().mockRejectedValue(refusal('SQLITE_IOERR'));
+        await recovery.drain(0);
+        if (dir) rmSync(dir, { recursive: true, force: true });
+        dir = undefined;
+      });
+
+      it('reads the pairing meanwhile, keeps it, and stores it once the database answers', async () => {
+        upsert().mockRejectedValueOnce(refusal('SQLITE_IOERR'));
+
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+        expect(await pairings()).toEqual([]);
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+        expect(recovery.size).toBe(0);
+      });
+
+      it('waits for a restore that holds the table rather than giving the pairing up', async () => {
+        const held = upsert().mockRejectedValue(refusal('57014'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
+        expect(recovery.size).toBe(1);
+        held.mockRestore();
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+      });
+
+      it('replaces a kept pairing with a newer one of the same written id', async () => {
+        upsert().mockRejectedValueOnce(refusal('SQLITE_IOERR'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        await service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, '628999999999@c.us']]);
+        expect(recovery.size).toBe(0);
+      });
+
+      it('keeps nothing of a session that is forgotten', async () => {
+        upsert().mockRejectedValueOnce(refusal('SQLITE_IOERR'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        recovery.forget(sessionId);
+
+        await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
+      });
+
+      it('keeps the pairing across a restart in the recovery journal', async () => {
+        dir = mkdtempSync(join(tmpdir(), 'openwa-spelling-'));
+        const journaled = (): RecoveryQueue =>
+          new RecoveryQueue({
+            ...recoveryQueueOptions(false, 60_000),
+            journal: new RecoveryJournal(join(dir!, 'journal.jsonl')),
+          });
+        const first = journaled();
+        service = await start(first);
+        const held = upsert().mockRejectedValue(refusal('SQLITE_IOERR'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await first.drain(0);
+        held.mockRestore();
+
+        recovery = journaled();
+        service = await start(recovery);
+        await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+        recovery.ready();
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+      });
+
+      // Each write in flight keeps a database connection, so past two the queue takes the rest, one at a time.
+      it('keeps two writes in flight at most, and journals those past the wait bound', async () => {
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        const held = upsert().mockReturnValue(new Promise(() => undefined));
+
+        const sends = ['6281111111111', '6282222222222', '6283333333333'].map(written =>
+          service.rememberResolvedNumber(sessionId, `${written}@c.us`, `${written}9@c.us`),
         );
-      }
-      await expect(service.assertSendAllowed(sessionId, WROTE)).rejects.toMatchObject(refused);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(held).toHaveBeenCalledTimes(2);
+        expect(recovery.size).toBe(1);
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS);
+        await Promise.all(sends);
 
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
-    });
+        expect(recovery.size).toBe(3);
+      });
 
-    it('keeps a written id noted again while 1000 others were noted', async () => {
-      await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      const noteAnother = (other: number): void =>
-        service.rememberResolvedNumber(
-          sessionId,
-          `62850000${String(other).padStart(4, '0')}@c.us`,
-          `6285${other}@c.us`,
+      it('queues no pairing it holds already while two others are being written', async () => {
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        upsert().mockReturnValue(new Promise(() => undefined));
+        const held = ['6281111111111', '6282222222222'].map(written =>
+          service.rememberResolvedNumber(sessionId, `${written}@c.us`, `${written}9@c.us`),
         );
-      for (let other = 0; other < 999; other++) noteAnother(other);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      noteAnother(999);
+        await new Promise(resolve => setImmediate(resolve));
 
-      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        expect(recovery.size).toBe(0);
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS);
+        await Promise.all(held);
+      });
+
+      it('keeps only the newer pairing in the queue while an older write of its id is held', async () => {
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        upsert().mockReturnValue(new Promise(() => undefined));
+        const held = [
+          service.rememberResolvedNumber(sessionId, '6281111111111@c.us', '628111111111@c.us'),
+          service.rememberResolvedNumber(sessionId, WROTE, RESOLVED),
+        ];
+        await new Promise(resolve => setImmediate(resolve));
+        held.push(service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us'));
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS);
+        await Promise.all(held);
+
+        const kept = [...recovery.records('spelling')].map(
+          record => (record as unknown as { spelling: { filed: string } }).spelling.filed,
+        );
+        expect(kept.sort()).toEqual(['628111111111@c.us', '628999999999@c.us']);
+      });
+
+      it('ends a pass at the first write a lock holds, trying no further spelling in it', async () => {
+        const held = upsert().mockRejectedValue(refusal('55P03'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await service.rememberResolvedNumber(sessionId, '6281111111111@c.us', '628111111111@c.us');
+        held.mockClear();
+
+        await recovery.flush();
+
+        expect(held).toHaveBeenCalledTimes(1);
+        expect(recovery.size).toBe(2);
+      });
+
+      it('writes the pairings of one id one after another, so the newer one stays', async () => {
+        const repository = ds.getRepository(PacingChatSpelling);
+        const store = repository.upsert.bind(repository);
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => (release = resolve));
+        upsert().mockImplementationOnce(async (...args: Parameters<typeof store>) => {
+          await gate;
+          return store(...args);
+        });
+
+        const older = service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        const newer = service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+        await new Promise(resolve => setTimeout(resolve, 100));
+        release();
+        await Promise.all([older, newer]);
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, '628999999999@c.us']]);
+      });
+
+      it('holds a send back no longer than the wait bound while the database holds the write', async () => {
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        upsert().mockReturnValue(new Promise(() => undefined));
+
+        const sent = service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS);
+
+        await expect(sent).resolves.toBeUndefined();
+        await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+      });
     });
-
-    it('keeps it through 1000 sends to chats an earlier version filed under the id as written', async () => {
-      await add(RESOLVED, YESTERDAY);
-      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
-      const known = Array.from({ length: 1000 }, (_, other) => `62850000${String(other).padStart(4, '0')}`);
-      for (let at = 0; at < known.length; at += 250) {
-        await Promise.all(known.slice(at, at + 250).map(number => add(`${number}@c.us`, YESTERDAY)));
-      }
-      for (const number of known) {
-        await service.assertSendAllowed(sessionId, `${number}@c.us`, { hold: false, writtenAs: `${number}@C.US` });
-      }
-
-      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
-    }, 60_000);
 
     it.each([
       ['the written id, with the history under the resolved one', '6281234567890:3@s.whatsapp.net', RESOLVED],
@@ -386,7 +583,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       'finds the history of %s, asked in the other dialect with a device suffix, in the one probe',
       async (_case, asked, stored) => {
         await add(stored, YESTERDAY);
-        service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
         recorded = [];
         await expect(service.assertSendAllowed(sessionId, asked)).resolves.toBeDefined();
@@ -443,7 +640,8 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
 
       const few = await started(3);
       expect(await started(200)).toBe(few);
-      expect(few).toBeLessThanOrEqual(5);
+      // The two pairing reads included (see storedForms).
+      expect(few).toBeLessThanOrEqual(7);
     });
 
     it('still leaves out a chat that another form of its contact wrote to first today', async () => {

@@ -9,6 +9,7 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { Session, SessionStatus } from './entities/session.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { AutomationRulesService } from '../automation/automation-rules.service';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
@@ -124,6 +125,7 @@ describe('what a session whose row is gone leaves in memory', () => {
       entities: [
         Session,
         AutomationRule,
+        PacingChatSpelling,
         Message,
         MessageBatch,
         SendIdempotencyKey,

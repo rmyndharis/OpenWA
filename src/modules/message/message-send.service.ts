@@ -1372,7 +1372,7 @@ export class MessageSendService {
         ? { id: data.quotedMessageId, body: await this.resolveQuotedBody(sessionId, data.quotedMessageId) }
         : undefined;
       const chatId = data.resolvedChatId ?? data.chatId;
-      if (data.resolvedChatId) this.pacing.rememberResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
+      if (data.resolvedChatId) await this.pacing.rememberResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
       const engineRef = data.waMessageId ? addressedRef(chatId, data.engineChatId) : undefined;
       const message = this.messageRepository.create({
         sessionId,
@@ -1509,7 +1509,7 @@ export class MessageSendService {
     const resolved = result.resolvedChatId ? { chatId: result.resolvedChatId, to: result.resolvedChatId } : {};
     // The id the caller wrote holds no row from here on: pacing has to know it is a contact the account knows.
     if (result.resolvedChatId) {
-      this.pacing.rememberResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
+      await this.pacing.rememberResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
     }
     Object.assign(message, resolved);
     changed = { ...changed, ...resolved };

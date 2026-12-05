@@ -7,10 +7,10 @@ import type { RecoveryJournal } from './recovery-journal';
  * takeover read, and nothing else waits on them), then a send's own row, then a received message's row and an engine
  * message whose stored target could not be read, then the rows of history messages (each must exist or be read
  * before changes are judged against it), then message changes, then the purges of cleared chats, then webhook
- * dispatches.
+ * dispatches, and last the chat spellings of send pacing, which no other record waits for.
  */
-export type RecoveryLane = 'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch';
-const LANES: RecoveryLane[] = ['session', 'send', 'receive', 'history', 'change', 'purge', 'dispatch'];
+export type RecoveryLane = 'session' | 'send' | 'receive' | 'history' | 'change' | 'purge' | 'dispatch' | 'spelling';
+const LANES: RecoveryLane[] = ['session', 'send', 'receive', 'history', 'change', 'purge', 'dispatch', 'spelling'];
 
 /** The key a send's SENT write is kept under in the `send` lane, by the message id it writes. */
 export const sendRerunKey = (sessionId: string, waMessageId: string): string => `${sessionId}:${waMessageId}`;
@@ -97,6 +97,8 @@ export const RECOVERY_MAX_RECORDS: Readonly<Record<RecoveryLane, number>> = {
   // One per cleared chat, the later replacing the earlier.
   purge: 1000,
   dispatch: 10_000,
+  // One per written chat id, the later pairing replacing the earlier.
+  spelling: 1000,
 };
 
 /** How long a record with content is kept (a revoke alone is kept until its lane is full). */
@@ -122,6 +124,7 @@ export function recoveryQueueOptions(postgres: boolean, graceMs: number): Recove
       change: RECOVERY_MAX_AGE_MS,
       purge: RECOVERY_MAX_AGE_MS,
       dispatch: RECOVERY_MAX_AGE_MS,
+      spelling: RECOVERY_MAX_AGE_MS,
     },
     baseDelayMs: Math.min(1000, cap),
     capDelayMs: cap,
@@ -141,9 +144,15 @@ const SQLITE_UNAVAILABLE = /^SQLITE_(IOERR|FULL|CANTOPEN|READONLY)/;
  */
 const POSTGRES_UNAVAILABLE = /^(25006|53100|53200|58030|08000|08001|08003|08004|08006)$/;
 
+/**
+ * A write a lock holds past the short wait its record gives it, as a restore of the database holds the chat spellings:
+ * it says nothing of the record, and the pass ends there as it would for a database that cannot answer.
+ */
+export class HeldWriteError extends Error {}
+
 /** Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. */
 export function isDatabaseUnavailable(error: unknown): boolean {
-  if (isTransientDbError(error)) return true;
+  if (error instanceof HeldWriteError || isTransientDbError(error)) return true;
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;
   const code = e?.driverError?.code ?? e?.code;
   return typeof code === 'string' && (SQLITE_UNAVAILABLE.test(code) || POSTGRES_UNAVAILABLE.test(code));
@@ -169,6 +178,7 @@ export class RecoveryQueue {
     change: new Map(),
     purge: new Map(),
     dispatch: new Map(),
+    spelling: new Map(),
   };
   // The records the byte budget may give up, with their keys, across lanes in the order they became so (kept, or held
   // content again): the first is the one it gives up. One the age cap does not apply to (a revoke) is never among them.

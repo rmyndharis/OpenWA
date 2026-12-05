@@ -1,6 +1,7 @@
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { computeSendPacingConfig } from './send-pacing.config';
 import { SEND_PACING_LIMITED, SendPacingService, type SettleAdmission } from './send-pacing.service';
@@ -25,7 +26,7 @@ describe('send pacing UTC rollover', () => {
     db = await new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     }).initialize();
     await db.getRepository(Session).save({ id: 's1', name: 'sender', createdAt: BEFORE_MIDNIGHT });

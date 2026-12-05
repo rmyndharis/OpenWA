@@ -994,7 +994,7 @@ export class MessageProjector {
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
     // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain.
-    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change']);
+    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'spelling']);
   }
 
   /** The queue this process keeps what the database refused in, shared with the send path's SENT writes. */

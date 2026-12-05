@@ -25,7 +25,9 @@ import { IntegrationDeliveryFailure } from '../integration/entities/integration-
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
+import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
+import { holdRestoreLock, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { ScopeBindingService } from '../integration/scope-binding.service';
 import { PluginInstanceService } from '../integration/plugin-instance.service';
@@ -80,6 +82,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         IntegrationDeliveryFailure,
         StatusUpdate,
         AutomationRule,
+        PacingChatSpelling,
         SendIdempotencyKey,
       ],
       synchronize: true,
@@ -457,6 +460,106 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       await writer.destroy();
     }
   });
+
+  // Deployments may share one database, each in a schema of its own: a restore must hold off its own deletes only.
+  it('holds off the session deletes of its own schema, not of another', async () => {
+    await ds.transaction(async restoring => {
+      await holdRestoreLock((sql, parameters) => restoring.query(sql, parameters), ds.options);
+      await ds.transaction(async deleting => {
+        const query = (sql: string, parameters: unknown[]): Promise<unknown> => deleting.query(sql, parameters);
+        await expect(shareRestoreLock(query, ds.options)).resolves.toBe(false);
+        await expect(shareRestoreLock(query, { ...ds.options, schema: 'another' } as typeof ds.options)).resolves.toBe(
+          true,
+        );
+      });
+    });
+  });
+
+  // A delete transaction that keeps its share past the restore's lock wait makes the restore give way, not fail.
+  it('answers 409 when a session delete holds the database past the lock wait', async () => {
+    await ds.getRepository(Session).save({ name: `held-${Date.now()}`, config: {} });
+    const cfg = {
+      get: (key: string, def?: unknown) =>
+        key === 'dataDatabase.type' ? 'postgres' : key === 'dataDatabase.statementTimeoutMs' ? 300 : def,
+    };
+    const restore = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+
+    await ds.transaction(async deleting => {
+      const query = (sql: string, parameters: unknown[]): Promise<unknown> => deleting.query(sql, parameters);
+      await expect(shareRestoreLock(query, ds.options)).resolves.toBe(true);
+      await expect(restore.importData({ tables: dump.tables })).rejects.toMatchObject({
+        response: { code: 'IMPORT_SESSION_DELETE_RUNNING' },
+      });
+    });
+  });
+
+  // A send running during the restore stores a pairing. It must wait for the restore without the restore coming to wait
+  // for it: through its row, once the restore has cleared a pairing it changes, or through its foreign key check, once
+  // the restore has deleted the sessions and still has the archive's pairings to write.
+  it.each([
+    ['a pairing the archive holds, once the sessions are deleted', 'DELETE FROM sessions', undefined],
+    ['a changed pairing, once the pairings are cleared', 'DELETE FROM pacing_chat_spellings', '15550000003@c.us'],
+  ])(
+    'restores while a send stores %s',
+    async (_case, after, changed) => {
+      const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+      const service = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+      const id = randomUUID();
+      await ds
+        .getRepository(Session)
+        .save({ id, name: `spelling-${id.slice(0, 8)}`, status: SessionStatus.DISCONNECTED, config: {} });
+      const pairing = { sessionId: id, written: '15550000001@c.us', filed: '15550000002@c.us' };
+      const spellings = ds.getRepository(PacingChatSpelling);
+      await spellings.insert(pairing);
+      const dump = await new InfraDataController(service).exportData().then(readExport);
+      // Without a change the live database does not hold the pairing yet.
+      if (!changed) await spellings.delete({ sessionId: id });
+      const sent = changed ? { ...pairing, filed: changed } : pairing;
+
+      const sender = await new DataSource({ ...ds.options, synchronize: false }).initialize();
+      const createQueryRunner = ds.createQueryRunner.bind(ds);
+      let write: Promise<unknown> | undefined;
+      const spy = jest.spyOn(ds, 'createQueryRunner').mockImplementation(mode => {
+        const runner = createQueryRunner(mode);
+        const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+        runner.query = (async (sql: string, ...rest: unknown[]) => {
+          const result = await query(sql, ...rest);
+          if (!write && sql === after) {
+            write = sender.getRepository(PacingChatSpelling).upsert(sent, ['sessionId', 'written']);
+            let ended = false;
+            const end = (): void => void (ended = true);
+            write.then(end, end);
+            // Until the write waits on a lock the import holds, then past the deadlock timeout, as a larger restore is.
+            for (;;) {
+              if (ended) break;
+              const [{ waiting }] = await admin.query<Array<{ waiting: number }>>(
+                `SELECT count(*)::int AS waiting FROM pg_stat_activity
+               WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO%pacing_chat_spellings%'`,
+              );
+              if (waiting > 0) break;
+            }
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          }
+          return result;
+        }) as typeof runner.query;
+        return runner;
+      });
+
+      try {
+        const result = await new InfraDataController(service).importData(dump);
+
+        expect(result).toMatchObject({ imported: true });
+        await write;
+        expect(await spellings.findBy({ sessionId: id })).toMatchObject([sent]);
+      } finally {
+        spy.mockRestore();
+        await write?.catch(() => undefined);
+        await sender.destroy();
+      }
+    },
+    30000,
+  );
 
   // The import holds the instance changes this gateway serves until it has ended. Another gateway on the same database
   // has holds of its own, so each change it serves has to wait for the restore at the instance table, and read the rows

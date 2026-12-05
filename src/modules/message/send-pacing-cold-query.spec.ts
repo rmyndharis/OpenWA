@@ -2,6 +2,7 @@ import { DataSource } from 'typeorm';
 import { HttpException } from '@nestjs/common';
 import { SEND_PACING_LIMITED, SendPacingService } from './send-pacing.service';
 import { Message, MessageDirection } from './entities/message.entity';
+import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { Session } from '../session/entities/session.entity';
 import { computeSendPacingConfig } from './send-pacing.config';
 import type { ConfigService } from '@nestjs/config';
@@ -51,7 +52,7 @@ describe('cold-reachout counting against a real database', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();
@@ -213,7 +214,7 @@ describe('group reachouts against a real database', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();
@@ -500,7 +501,7 @@ describe('concurrent sends against a real database', () => {
     ds = new DataSource({
       type: 'better-sqlite3',
       database: ':memory:',
-      entities: [Message, Session],
+      entities: [Message, Session, PacingChatSpelling],
       synchronize: true,
     });
     await ds.initialize();
