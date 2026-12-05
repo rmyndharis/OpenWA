@@ -478,4 +478,31 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       expect(await countToday()).toBe(1);
     });
   });
+
+  // An earlier version filed a send under the chat id as its caller wrote it, where a send now files it under the
+  // id WhatsApp writes and hands pacing the one written as `writtenAs`.
+  describe('a send whose chat an earlier version filed under the id as written', () => {
+    it('leaves the cold reachout of the day for a stranger', async () => {
+      await add(`${HELD}:12@s.whatsapp.net`, YESTERDAY);
+      const settle = await service.assertSendAllowed(sessionId, `${HELD}@s.whatsapp.net`, {
+        whilePreparing: true,
+        writtenAs: `${HELD}:12@s.whatsapp.net`,
+      });
+      await add(`${HELD}@s.whatsapp.net`, NINE);
+      settle?.(true);
+
+      expect(await countToday()).toBe(0);
+      await expect(service.assertSendAllowed(sessionId, STRANGER)).resolves.toBeDefined();
+    });
+
+    // whatsapp-web.js read `<n>.0@c.us` as the number `<n>0`, so such a row is no history of `<n>`.
+    it('reads no history under an id with the `.0` agent suffix', async () => {
+      await add(STRANGER, NINE);
+      await add(`${HELD}.0@c.us`, YESTERDAY);
+
+      await expect(
+        service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: `${HELD}.0@c.us` }),
+      ).rejects.toMatchObject(refused);
+    });
+  });
 });

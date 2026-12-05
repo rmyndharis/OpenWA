@@ -198,6 +198,7 @@ export class IntegrationInstanceController {
           await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
             previousConfig,
             additive: isScopedKey(apiKey),
+            bound: previousEnabled,
           });
           throw new NotFoundException('instance not found');
         }
@@ -212,6 +213,7 @@ export class IntegrationInstanceController {
         await this.scopeBinding.applyScopeBinding(pluginId, previousScope, {}, false, {
           previousConfig: isAllSessionsScope(updated.sessionScope) ? undefined : previousConfig,
           additive: isScopedKey(apiKey),
+          bound: previousEnabled,
         });
       }
       // An update that leaves the session and state alone, such as a config edit, makes no decision about where the
@@ -220,6 +222,8 @@ export class IntegrationInstanceController {
       await this.scopeBinding.applyScopeBinding(pluginId, updated.sessionScope, updated.config ?? {}, updated.enabled, {
         previousConfig,
         additive: isScopedKey(apiKey) || unmoved,
+        // A disabled instance binds the scope it ends up on only if it bound it, enabled, before the change.
+        bound: previousEnabled && previousScope === updated.sessionScope,
       });
       // Audit the successful update with the CHANGED FIELD NAMES only — never the values: a config patch
       // can carry credentials, and audit metadata is not a credential store.
@@ -262,6 +266,7 @@ export class IntegrationInstanceController {
         previousConfig: contributedConfig(inst),
         additive: isScopedKey(apiKey),
         action: AuditAction.INTEGRATION_INSTANCE_DELETED,
+        bound: inst.enabled,
       });
       if (!removed) throw new NotFoundException('instance not found');
       void this.audit.logInfo(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: { pluginId, instanceId } });

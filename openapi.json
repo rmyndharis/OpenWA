@@ -188,7 +188,7 @@
             }
           },
           "400": {
-            "description": "Validation failed, or the body carries a field the DTO does not declare.",
+            "description": "Validation failed, the body carries a field the DTO does not declare, or it names no allowedIps while the calling key, which blocks capabilities, holds an IP list longer than a key may hold.",
             "content": {
               "application/json": {
                 "schema": {

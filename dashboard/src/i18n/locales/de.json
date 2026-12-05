@@ -896,6 +896,7 @@
       "hint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile. Leer lassen, um jede Adresse zuzulassen.",
       "invalid": "Keine IPv4-Adresse und kein CIDR-Bereich: {{value}}",
       "ownCreateHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Leer lassen, um diese Liste zu übernehmen.",
+      "ownCreateNamedHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Diese Liste ist länger, als ein neuer Schlüssel übernehmen kann, daher darf dieses Feld nicht leer bleiben.",
       "ownEditHint": "Eine IP-Adresse oder ein CIDR-Bereich pro Zeile, innerhalb der Liste deines aktuellen API-Schlüssels. Die Liste dieses Schlüssels darf nicht leer bleiben.",
       "tooMany": "Zu viele IP-Adressen und -Bereiche ({{count}}): Ein Schlüssel darf höchstens {{max}} auflisten."
     },

@@ -401,6 +401,23 @@ describe('AuthController — API-key lifecycle audit logging', () => {
       );
     });
 
+    // The refusal of a request past the key's own limits is audited; the length of its list does not hide one.
+    it('refuses a later expiry with 403 whatever the length of the IP list it would take', async () => {
+      for (const length of [ALLOWED_IPS_MAX, ALLOWED_IPS_MAX + 1]) {
+        const own = Array.from({ length }, (_, i) => `10.0.${i >> 8}.${i & 255}`);
+        const holder = { ...confined, allowedIps: own } as ApiKey;
+
+        await expect(
+          controller.create({ name: 'new-key', expiresAt: '2031-01-01T00:00:00.000Z' }, makeReq(), holder),
+        ).rejects.toThrow('expire no later than it does');
+        expect(auditService.logWarn).toHaveBeenLastCalledWith(
+          AuditAction.API_KEY_AUTH_FAILED,
+          expect.objectContaining({ apiKey: holder }),
+        );
+      }
+      expect(authService.createApiKey).not.toHaveBeenCalled();
+    });
+
     it('creates a key limited to part of its IP list and an earlier expiry as asked', async () => {
       await controller.create(
         { name: 'new-key', allowedIps: ['203.0.113.128/25'], expiresAt: '2029-01-01T00:00:00.000Z' },

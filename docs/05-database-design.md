@@ -732,7 +732,7 @@ CREATE TABLE message_batches (
     batch_id VARCHAR NOT NULL,
     session_id VARCHAR NOT NULL,
     status VARCHAR NOT NULL DEFAULT 'pending',   -- pending | processing | completed | cancelled | failed
-    messages JSONB NOT NULL,                     -- [{ chatId, type, content, variables? }]
+    messages JSONB NOT NULL,                     -- [{ chatId, writtenAs?, type, content, variables? }]
     options JSONB,                               -- { delayBetweenMessages, randomizeDelay, stopOnError }
     progress JSONB,                              -- { total, sent, failed, pending, cancelled }
     results JSONB,                               -- [{ chatId, status, messageId?, error?, sentAt? }]
@@ -750,6 +750,8 @@ CREATE INDEX "IDX_message_batches_session_id_status" ON message_batches(session_
 
 > [!NOTE]
 > Batch-id uniqueness is **scoped to the session**, not global — one session cannot deny a batch id to another, so the same `batch_id` may exist under different sessions.
+
+Each `messages` entry holds its `chatId` in the form a send first files it under, and `writtenAs`, the id as the request wrote it, when the two differ. Both stay in the row and in a data export.
 
 **Batch Status Values:**
 

@@ -852,6 +852,7 @@
       "hint": "Una dirección IP o un rango CIDR por línea. Déjalo vacío para aceptar cualquier dirección.",
       "invalid": "No es una dirección IPv4 ni un rango CIDR: {{value}}",
       "ownCreateHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. Déjalo vacío para usar esa lista.",
+      "ownCreateNamedHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. Esa lista es más larga de lo que una clave nueva puede tomar, así que este campo no puede quedar vacío.",
       "ownEditHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. La lista de esta clave no puede quedar vacía.",
       "tooMany": "Demasiadas direcciones IP y rangos ({{count}}): una clave puede listar como máximo {{max}}."
     },

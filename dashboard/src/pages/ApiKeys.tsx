@@ -117,12 +117,13 @@ function limitErrors(
   };
 }
 
-// The latest expiry the gateway takes: a UTC year past 9999 serializes with a six-digit year that it
-// refuses. West of UTC that is earlier than 9999-12-31T23:59 local. East of it the UTC cap falls in the
-// local year 10000, which new Date() cannot parse, so the local cap (still in 9999 UTC) is kept.
-function expiryMax(): string {
-  const utcCap = toDateTimeLocal('9999-12-31T23:59:00.000Z');
-  return utcCap.startsWith('9999-') ? utcCap : '9999-12-31T23:59';
+// The latest expiry the gateway takes: `limit`, the signed-in key's own expiry when it holds a key to it, else
+// one in the year 9999, as a UTC year past it serializes with a six-digit year that it refuses. West of UTC that
+// is earlier than 9999-12-31T23:59 local. East of it the UTC cap falls in the local year 10000, which new Date()
+// cannot parse, so the local cap (still in 9999 UTC) is kept.
+function expiryMax(limit?: string | null): string {
+  const cap = toDateTimeLocal(limit || '9999-12-31T23:59:00.000Z');
+  return /^\d{4}-/.test(cap) ? cap : '9999-12-31T23:59';
 }
 
 // IP, chat and expiry limits shared by the create and edit modals. Chats are offered only where
@@ -144,6 +145,7 @@ function KeyLimitFields({
   ipsHint,
   expiryHint,
   keepsExpiry = false,
+  expiryLimit,
 }: {
   idPrefix: string;
   role: string;
@@ -164,6 +166,8 @@ function KeyLimitFields({
   expiryHint?: string;
   /** The key's expiry may be changed but not removed: the gateway refuses an update that clears it. */
   keepsExpiry?: boolean;
+  /** The signed-in key's own expiry, which a key it creates or changes may not pass. */
+  expiryLimit?: string | null;
 }) {
   const { t } = useTranslation();
   // A datetime-local with a blank segment reports value '', like an empty field, so only badInput says
@@ -340,7 +344,7 @@ function KeyLimitFields({
           id={`${idPrefix}-expires`}
           ref={expiresRef}
           type="datetime-local"
-          max={expiryMax()}
+          max={expiryMax(expiryLimit)}
           value={expires}
           disabled={disabled}
           onChange={e => {
@@ -425,6 +429,8 @@ export function ApiKeys() {
   // empty takes them, and an update that clears or widens them is refused. They are read from its own row in the list.
   const ownLimits = inheritedDeniedPermissions.length > 0 ? apiKeys.find(isSignedInKey) : undefined;
   const withinOwnIps = Boolean(ownLimits?.allowedIps?.length);
+  // A list stored before the limit can be longer than a key may hold; a key it creates cannot take it and must name one.
+  const ownIpsTooLong = (ownLimits?.allowedIps?.length ?? 0) > ALLOWED_IPS_MAX;
   const withinOwnExpiry = Boolean(ownLimits?.expiresAt);
   const invalidExpiry = withinOwnExpiry ? t('apiKeys.expiry.ownInvalid') : t('apiKeys.expiry.invalid');
 
@@ -501,7 +507,9 @@ export function ApiKeys() {
     // A stored expiry left as it is is not sent (see apiKeyPatch), so one past this browser's max (set
     // from another time zone or through the API) does not block an unrelated change.
     const expiryUntouched = editDraft.expires !== '' && editDraft.expires === toDateTimeLocal(editingKey.expiresAt);
-    if (!expiryUntouched && editExpiresRef.current && !editExpiresRef.current.validity.valid) {
+    // Under a signed-in key that expires, the gateway refuses an update that removes the key's expiry too.
+    const expiryRemoved = withinOwnExpiry && editDraft.expires === '';
+    if (expiryRemoved || (!expiryUntouched && editExpiresRef.current && !editExpiresRef.current.validity.valid)) {
       toast.error(t('apiKeys.edit.title'), invalidExpiry);
       return;
     }
@@ -535,13 +543,16 @@ export function ApiKeys() {
     newErrors.ip === null &&
     newErrors.chat === null &&
     newErrors.chatCount === null &&
-    newErrors.ipCount === null;
+    newErrors.ipCount === null &&
+    (!ownIpsTooLong || parseScopeList(newKey.ips).length > 0);
   const canSave =
     !updateMutation.isPending &&
     editErrors?.ip === null &&
     editErrors.chat === null &&
     editErrors.chatCount === null &&
-    editErrors.ipCount === null;
+    editErrors.ipCount === null &&
+    // Under a signed-in key with an IP list, the gateway refuses an update that empties the key's list.
+    (!withinOwnIps || parseScopeList(editDraft?.ips ?? '').length > 0);
 
   const handleRevoke = async (id: string) => {
     try {
@@ -880,8 +891,13 @@ export function ApiKeys() {
                 disabled={createMutation.isPending}
                 lockedPermissions={inheritedDeniedPermissions}
                 expiresRef={newExpiresRef}
-                ipsHint={withinOwnIps ? t('apiKeys.ips.ownCreateHint') : undefined}
+                ipsHint={
+                  withinOwnIps
+                    ? t(ownIpsTooLong ? 'apiKeys.ips.ownCreateNamedHint' : 'apiKeys.ips.ownCreateHint')
+                    : undefined
+                }
                 expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownCreateHint') : undefined}
+                expiryLimit={ownLimits?.expiresAt}
               />
             </>
           )}
@@ -959,6 +975,7 @@ export function ApiKeys() {
             ipsHint={withinOwnIps ? t('apiKeys.ips.ownEditHint') : undefined}
             expiryHint={withinOwnExpiry ? t('apiKeys.expiry.ownEditHint') : undefined}
             keepsExpiry={withinOwnExpiry}
+            expiryLimit={ownLimits?.expiresAt}
           />
         </Modal>
       )}

@@ -1529,16 +1529,15 @@ describe('BulkMessageService.processBatch', () => {
     expect(release.mock.calls).toEqual([[true]]);
   });
 
-  // An earlier version stored an entry under the chat id as its caller wrote it, and a batch it left unfinished runs on
-  // after the upgrade; this one stores the id as written beside the one the send files. Either way the item goes out,
-  // is filed and is reported under the chat as WhatsApp writes it, and pacing also finds the history the earlier
-  // version filed under the written id.
-  it.each([
-    ['an earlier version stored', { chatId: '628111:12@S.WHATSAPP.NET' }],
-    ['this version stores', { chatId: '628111@s.whatsapp.net', writtenAs: '628111:12@S.WHATSAPP.NET' }],
-  ])('sends an entry %s under its chat as WhatsApp writes it', async (_label, stored) => {
+  // An entry stores the id as written beside the one the send files. The item goes out, is filed and is reported under
+  // the chat as WhatsApp writes it, and pacing also finds the history an earlier version filed under the written id.
+  it('sends an entry under its chat as WhatsApp writes it', async () => {
     const batch = makeBatch(1);
-    batch.messages[0] = { ...batch.messages[0], ...stored };
+    batch.messages[0] = {
+      ...batch.messages[0],
+      chatId: '628111@s.whatsapp.net',
+      writtenAs: '628111:12@S.WHATSAPP.NET',
+    };
     repo.findOne.mockResolvedValue(batch);
 
     await runProcessBatch();
