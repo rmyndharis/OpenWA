@@ -57,6 +57,7 @@ function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: 
       else marks.deleteStamped(markedId, stamp);
     }),
     holdDelete: jest.fn(() => () => undefined),
+    refuseDeleteDuringRestore: jest.fn(() => undefined),
     announceStatus: jest.fn(),
   };
   const ownership = {

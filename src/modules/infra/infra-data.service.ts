@@ -39,6 +39,7 @@ import { ReKeyChatStatesBySessionId1786500000000 } from '../../database/migratio
 import { ScrubRevokedMessageContent1786900000000 } from '../../database/migrations/1786900000000-ScrubRevokedMessageContent';
 import { ScrubNonPhoneLidMappings1786950000000 } from '../../database/migrations/1786950000000-ScrubNonPhoneLidMappings';
 import { BackfillLegacyMessageTypes1791300000000 } from '../../database/migrations/1791300000000-BackfillLegacyMessageTypes';
+import { holdRestoreLock, sessionsBeingDeleted } from '../../database/postgres-restore-lock';
 import { Session as SessionEntity, SessionStatus } from '../session/entities/session.entity';
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
@@ -1005,6 +1006,29 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }).initialize();
   }
 
+  /**
+   * Refuse a restore of a PostgreSQL database while a session is being deleted (see postgres-restore-lock), naming the
+   * orphan engines already `stopped` for it.
+   */
+  private async refuseWhileDeleting(
+    query: (sql: string, parameters: unknown[]) => Promise<unknown>,
+    stopped: { stoppedOrphanEngines?: string[]; failedOrphanEngines?: string[] } = {},
+  ): Promise<void> {
+    const deleting = await sessionsBeingDeleted(query);
+    if (deleting.length === 0) return;
+    const halted = stopped.stoppedOrphanEngines ?? [];
+    throw new ConflictException({
+      statusCode: 409,
+      error: 'Conflict',
+      message:
+        `The restore was not run: ${deleting.length} session(s) are being deleted (${deleting.join(', ')}). ` +
+        'Retry it once the delete has ended.' +
+        (halted.length ? ` The engines stopped for it stay stopped: ${halted.join(', ')}.` : ''),
+      code: 'IMPORT_SESSION_DELETE_RUNNING',
+      ...stopped,
+    });
+  }
+
   private async checkpointRestore(): Promise<void> {
     await checkpointOffThread(String(this.dataDataSource.options.database)).catch((error: unknown) =>
       this.logger.warn('Could not checkpoint the restored data off the main thread', { error: String(error) }),
@@ -1074,6 +1098,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         stoppedOrphanEngines: [],
         failedOrphanEngines: [],
       };
+    }
+
+    // Refused before any engine is stopped; asked again under the restore lock below.
+    if (this.dataDataSource.options.type === 'postgres') {
+      await this.refuseWhileDeleting((sql, parameters) => this.dataDataSource.query(sql, parameters));
     }
 
     const importedSessionIds = new Set((data.tables.sessions ?? []).map(s => s.id));
@@ -1320,6 +1349,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             );
             await queryRunner.query('SET LOCAL statement_timeout = 0');
             await queryRunner.query(`SET LOCAL lock_timeout = ${lockWaitMs}`);
+            // Held alone to the commit, so a session delete begun from here on is refused; one already claimed and
+            // recorded makes the restore refuse instead, before it removes anything (see postgres-restore-lock).
+            const query = (sql: string, parameters: unknown[]): Promise<unknown> => queryRunner.query(sql, parameters);
+            await holdRestoreLock(query, this.dataDataSource.options);
+            await this.refuseWhileDeleting(query, { stoppedOrphanEngines, failedOrphanEngines });
             // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
             // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
             if (await queryRunner.hasTable('pacing_chat_spellings')) {

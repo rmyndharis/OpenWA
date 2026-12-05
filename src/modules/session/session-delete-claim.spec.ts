@@ -43,7 +43,14 @@ import { WebhookService } from '../webhook/webhook.service';
 import { HookManager } from '../../core/hooks';
 import { StatusStoreService } from '../status-store/status-store.service';
 import { SessionTakeoverService } from '../takeover/session-takeover.service';
+import { InfraDataService } from '../infra/infra-data.service';
+import { LidMapping } from '../../engine/identity/lid-mapping.entity';
+import { PluginInstance } from '../integration/entities/plugin-instance.entity';
+import { ConversationMapping } from '../integration/entities/conversation-mapping.entity';
+import { IngressEvent } from '../integration/entities/ingress-event.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
+import { holdRestoreLock } from '../../database/postgres-restore-lock';
+import { readExport } from '../../../test/helpers/read-export';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
 // The waits in this file are deadlines of thirty seconds, which is more than a test may take by default.
@@ -63,6 +70,10 @@ const entities = [
   BaileysStoredMessage,
   ChatState,
   StatusUpdate,
+  LidMapping,
+  PluginInstance,
+  ConversationMapping,
+  IngressEvent,
   PacingChatSpelling,
 ];
 
@@ -3731,6 +3742,237 @@ describe('A session deleted on one node while a peer shares the database', () =>
       expect((await sessions.findOneByOrFail({ id })).nodeId).toBe('node-b');
     },
   );
+
+  // PostgreSQL only: SQLite holds the shared connection for a restore. A delete holds the session row it claimed while
+  // it reaches for the rows the restore has cleared, and the restore comes to wait for that session in turn.
+  (pg ? it : it.skip)('waits for a restore of the database to end rather than deadlocking it', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    await a.db.getRepository(Webhook).insert({ sessionId: id, url: 'http://127.0.0.1:1/hook', events: [] });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    // The restore writes raw SQL, so its connection finds the tables through the search path.
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const restore = new InfraDataService(cfg as never, restorer, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+    const createQueryRunner = restorer.createQueryRunner.bind(restorer);
+    let settled = false;
+    jest.spyOn(restorer, 'createQueryRunner').mockImplementation(mode => {
+      const runner = createQueryRunner(mode);
+      const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+      runner.query = (async (sql: string, ...rest: unknown[]) => {
+        const result = await query(sql, ...rest);
+        if (!deletion && sql === 'DELETE FROM webhooks') {
+          deletion = a.service.delete(id);
+          const end = (): void => void (settled = true);
+          deletion.then(end, end);
+          // Until the delete waits on a lock, or ends, then past the deadlock timeout, as a larger restore is.
+          while (!settled) {
+            const [{ waiting }] = await a.db.query<Array<{ waiting: number }>>(
+              `SELECT count(*)::int AS waiting FROM pg_stat_activity
+               WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+            );
+            if (waiting > 0) break;
+          }
+          await new Promise(resolve => setTimeout(resolve, 1500));
+        }
+        return result;
+      }) as typeof runner.query;
+      return runner;
+    });
+
+    try {
+      await expect(restore.importData({ tables: dump.tables })).resolves.toMatchObject({ imported: true });
+      await expect(deletion).rejects.toBeInstanceOf(ServiceUnavailableException);
+      // Refused before anything was torn down: no plugin was told the session went.
+      expect(a.hooks.execute).not.toHaveBeenCalledWith('session:deleted', expect.anything(), expect.anything());
+      // The restore put the session back, and the delete repeated once it has ended removes it.
+      await a.service.delete(id);
+      expect(await a.db.getRepository(Session).countBy({ id })).toBe(0);
+    } finally {
+      await deletion?.catch(() => undefined);
+      await restorer.destroy();
+    }
+  });
+
+  // A restore must not stop a delete part-way: one whose claim and record are stored makes the restore refuse itself.
+  (pg ? it : it.skip)('refuses a restore of the database while it runs, and then finishes', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const restore = new InfraDataService(cfg as never, restorer, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+    try {
+      await startHeldDelete(id);
+
+      await expect(restore.importData({ tables: dump.tables })).rejects.toMatchObject({
+        response: { code: 'IMPORT_SESSION_DELETE_RUNNING' },
+      });
+      finish!();
+      await expect(deletion).resolves.toBeUndefined();
+      await expect(restore.importData({ tables: dump.tables })).resolves.toMatchObject({ imported: true });
+    } finally {
+      finish?.();
+      await deletion?.catch(() => undefined);
+      await restorer.destroy();
+    }
+  });
+
+  (pg ? it : it.skip)('refuses a restore at its lock when it began after the restore first looked', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const restore = new InfraDataService(cfg as never, restorer, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+    const createQueryRunner = restorer.createQueryRunner.bind(restorer);
+    let begun = false;
+    jest.spyOn(restorer, 'createQueryRunner').mockImplementation(mode => {
+      const runner = createQueryRunner(mode);
+      const query = runner.query.bind(runner) as (sql: string, ...rest: unknown[]) => Promise<unknown>;
+      runner.query = (async (sql: string, ...rest: unknown[]) => {
+        const result = await query(sql, ...rest);
+        if (!begun && sql.startsWith('SET LOCAL lock_timeout')) {
+          begun = true;
+          await startHeldDelete(id);
+        }
+        return result;
+      }) as typeof runner.query;
+      return runner;
+    });
+    try {
+      await expect(restore.importData({ tables: dump.tables })).rejects.toBeInstanceOf(ConflictException);
+      finish!();
+      await expect(deletion).resolves.toBeUndefined();
+    } finally {
+      finish?.();
+      await deletion?.catch(() => undefined);
+      await restorer.destroy();
+    }
+  });
+
+  // The claim a delete runs under is judged by the database clock, which renews it, whatever the restoring clock says.
+  (pg ? it : it.skip)('refuses a restore from a gateway whose clock runs ahead of the database', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const restore = new InfraDataService(cfg as never, restorer, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+    try {
+      await startHeldDelete(id);
+      jest.useFakeTimers({
+        now: Date.now() + 600_000,
+        doNotFake: [
+          'nextTick',
+          'setImmediate',
+          'clearImmediate',
+          'setTimeout',
+          'clearTimeout',
+          'setInterval',
+          'clearInterval',
+          'queueMicrotask',
+          'performance',
+          'hrtime',
+        ],
+      });
+
+      await expect(restore.importData({ tables: dump.tables })).rejects.toMatchObject({
+        response: { code: 'IMPORT_SESSION_DELETE_RUNNING' },
+      });
+      jest.useRealTimers();
+      finish!();
+      await expect(deletion).resolves.toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+      finish?.();
+      await deletion?.catch(() => undefined);
+      await restorer.destroy();
+    }
+  });
+
+  (pg ? it : it.skip)('names the orphan engines a restore stopped before a delete made it give way', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    const cfg = { get: (key: string, def?: unknown) => (key === 'dataDatabase.type' ? 'postgres' : def) };
+    const schema = (options as { schema: string }).schema;
+    const restorer = await new DataSource({
+      ...(options as Extract<DataSourceOptions, { type: 'postgres' }>),
+      extra: { ...postgresUtcExtra(), options: `-c search_path=${schema},public` },
+    }).initialize();
+    const dump = await readExport(
+      new InfraDataService(cfg as never, restorer, undefined, undefined, undefined).exportData(),
+    );
+    // The delete begins while the restore stops an engine the archive does not hold.
+    const sessionService = {
+      getActiveSessionIds: () => ['orphan'],
+      stopOrphanEngines: async (ids: string[]) => {
+        await startHeldDelete(id);
+        return { stopped: ids, notRunning: [], failed: [] };
+      },
+    };
+    const restore = new InfraDataService(cfg as never, restorer, undefined, sessionService as never, undefined);
+    try {
+      await expect(restore.importData({ tables: dump.tables, stopOrphans: true })).rejects.toMatchObject({
+        response: { code: 'IMPORT_SESSION_DELETE_RUNNING', stoppedOrphanEngines: ['orphan'] },
+      });
+      finish!();
+      await expect(deletion).resolves.toBeUndefined();
+    } finally {
+      finish?.();
+      await deletion?.catch(() => undefined);
+      await restorer.destroy();
+    }
+  });
+
+  // A restore holds the lock while it looks for deletes under way, and refuses itself when it finds one.
+  (pg ? it : it.skip)('waits at a removal while a restore holds the lock, rather than failing part-way', async () => {
+    const id = await seed({ status: SessionStatus.DISCONNECTED });
+    let release!: () => void;
+    const released = new Promise<void>(resolve => (release = resolve));
+    let holding!: () => void;
+    const held = new Promise<void>(resolve => (holding = resolve));
+    await startHeldDelete(id);
+    const holder = b.db.transaction(async manager => {
+      await holdRestoreLock((sql, parameters) => manager.query(sql, parameters), b.db.options);
+      holding();
+      await released;
+    });
+    try {
+      await held;
+      let ended = false;
+      const end = (): void => void (ended = true);
+      deletion!.then(end, end);
+      finish!();
+      const deadline = Date.now() + 20_000;
+      while (!ended && Date.now() < deadline) {
+        const [{ waiting }] = await b.db.query<Array<{ waiting: number }>>(
+          `SELECT count(*)::int AS waiting FROM pg_stat_activity
+           WHERE datname = current_database() AND wait_event = 'advisory'`,
+        );
+        if (waiting > 0) break;
+      }
+
+      expect(ended).toBe(false);
+      release();
+      await holder;
+      await expect(deletion).resolves.toBeUndefined();
+    } finally {
+      release();
+      await holder.catch(() => undefined);
+    }
+  });
 });
 
 /** Wait for a condition with a wall-clock deadline: a loaded machine slows the loop, it never changes the answer. */

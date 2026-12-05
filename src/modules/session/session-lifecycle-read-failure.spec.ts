@@ -95,6 +95,7 @@ function stack(
     return q;
   };
   const manager = {
+    query: jest.fn().mockResolvedValue([{ shared: true }]),
     delete: jest.fn().mockResolvedValue({ affected: 0 }),
     remove: jest.fn(() =>
       later(() => {
@@ -114,6 +115,7 @@ function stack(
   };
   const dataSource = {
     options: { type: 'postgres' },
+    query: jest.fn().mockResolvedValue([{ shared: true }]),
     getRepository: jest.fn(() => ({
       find: jest.fn().mockResolvedValue([]),
       createQueryBuilder: jest.fn(query),
@@ -440,6 +442,7 @@ describe('the reads behind the 404 and the 409 of a stop or delete record', () =
       settleStopping: () => undefined,
       isEngineActive: () => false,
       holdDelete: () => () => undefined,
+      refuseDeleteDuringRestore: () => undefined,
       stop: async (id: string, hooks: { afterRead?: () => Promise<void> }) => {
         const found = await sessions.findOneByOrFail({ id });
         await hooks.afterRead?.();

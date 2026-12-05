@@ -662,16 +662,18 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
       let aborted = false;
       runner.query = ((...callArgs: Parameters<typeof realQuery>) => {
         const sql = callArgs[0];
-        // PostgreSQL accepts the transaction-local settings the import opens with, and its table locks; SQLite has
-        // neither SET nor LOCK.
+        // PostgreSQL accepts the transaction-local settings the import opens with, its advisory lock and its table
+        // locks; SQLite has neither SET nor LOCK.
         if (/^SET LOCAL /.test(sql)) {
           sessionSettings.push(sql);
           return Promise.resolve([]);
         }
-        if (/^LOCK TABLE /.test(sql)) {
+        if (/^LOCK TABLE |^SELECT pg_advisory_xact_lock/.test(sql)) {
           locks.push(sql);
           return Promise.resolve([]);
         }
+        // No session is being deleted.
+        if (sql.startsWith('SELECT id FROM sessions WHERE "desiredState"')) return Promise.resolve([]);
         if (aborted && sql !== 'ROLLBACK') {
           return Promise.reject(
             new Error('current transaction is aborted, commands ignored until end of transaction block'),
@@ -703,9 +705,10 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     // The clears scale with the live tables, so the runtime statement timeout is lifted for this
     // transaction (a lock wait keeps its bound).
     expect(sessionSettings).toEqual(['SET LOCAL statement_timeout = 0', 'SET LOCAL lock_timeout = 30000']);
-    // An instance written between the import's read of the rows and its delete would be dropped unread, and a chat
-    // spelling a send stores meanwhile could deadlock the restore.
+    // An instance written between the import's read of the rows and its delete would be dropped unread, and a session
+    // delete or a chat spelling a send stores meanwhile could deadlock the restore.
     expect(locks).toEqual([
+      'SELECT pg_advisory_xact_lock($1, hashtext($2))',
       'LOCK TABLE pacing_chat_spellings IN SHARE ROW EXCLUSIVE MODE',
       'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE',
     ]);

@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Send pacing: the number WhatsApp resolved a written one to is kept across restarts, in the data database and its backup, where after a restart the next send to the written number could count as a new conversation; so is an id an earlier version filed sends under as written. One the database refuses is kept and stored once it answers.
+- PostgreSQL: a database restore and a session delete no longer run at once, where they could deadlock and fail either one: a restore asked for while a session is being deleted answers `409` (`IMPORT_SESSION_DELETE_RUNNING`), and a delete asked for while a restore replaces the database answers `503`; retry either.
 - whatsapp-web.js: the `400` for a refused group, privacy or channel id, or a chat id written without its server, no longer explains the format of a phone id, which only a phone id needs.
 - Channels: both channel reads answer `404` again for an id that is not a channel id, without asking the engine (whatsapp-web.js answered `400` for a bare id), and every channel route takes `@newsletter` in any case.
 - whatsapp-web.js: the phone lookup answers a privacy id written in upper case or with a device suffix with its account's phone, where one in upper case or with a suffix WhatsApp Web refuses answered `null`.

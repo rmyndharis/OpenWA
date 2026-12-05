@@ -27,6 +27,7 @@ import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.ent
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
+import { holdRestoreLock, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { ScopeBindingService } from '../integration/scope-binding.service';
 import { PluginInstanceService } from '../integration/plugin-instance.service';
@@ -458,6 +459,20 @@ describePostgres('InfraDataController.importData (postgres)', () => {
       spy.mockRestore();
       await writer.destroy();
     }
+  });
+
+  // Deployments may share one database, each in a schema of its own: a restore must hold off its own deletes only.
+  it('holds off the session deletes of its own schema, not of another', async () => {
+    await ds.transaction(async restoring => {
+      await holdRestoreLock((sql, parameters) => restoring.query(sql, parameters), ds.options);
+      await ds.transaction(async deleting => {
+        const query = (sql: string, parameters: unknown[]): Promise<unknown> => deleting.query(sql, parameters);
+        await expect(shareRestoreLock(query, ds.options)).resolves.toBe(false);
+        await expect(shareRestoreLock(query, { ...ds.options, schema: 'another' } as typeof ds.options)).resolves.toBe(
+          true,
+        );
+      });
+    });
   });
 
   // A send running during the restore stores a pairing. It must wait for the restore without the restore coming to wait

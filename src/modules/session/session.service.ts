@@ -805,6 +805,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     let ownsClaim: (() => boolean) | undefined;
     try {
       try {
+        // On PostgreSQL a restore of the database refuses the delete: here before it claims anything, and again in the
+        // transaction that records it, before anything is torn down (see postgres-restore-lock).
+        const beforeClaim = this.askRestore(id, request);
+        if (beforeClaim) await beforeClaim;
         if (this.ownership) {
           await this.assertNotHeldElsewhere(id, request);
           await this.claimForDelete(id, this.ownership, request, captured => {
@@ -858,6 +862,18 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     }
     await this.leaveDelete(id, request, ownsClaim);
     this.engineLifecycle.settleStopping(id, request.mark);
+  }
+
+  /**
+   * Refuse a delete while a restore of a PostgreSQL database runs (see refuseDeleteDuringRestore), dropping its stop
+   * mark and request as a failed claim does. Undefined on any other database.
+   */
+  private askRestore(id: string, request: StopRequest): Promise<void> | undefined {
+    return this.engineLifecycle.refuseDeleteDuringRestore(id)?.catch((error: unknown) => {
+      this.dropStopMark(id, request);
+      this.withdrawStop(request);
+      throw this.unavailableIfDatabaseDown(error, 'delete', id);
+    });
   }
 
   /**
@@ -970,6 +986,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       );
     }
     await this.dataSource.transaction(async manager => {
+      // Shared until the record commits, so a restore of a PostgreSQL database refuses the delete here or finds it.
+      const sharing = this.engineLifecycle.refuseDeleteDuringRestore(id, manager);
+      if (sharing) await sharing;
       const { affected } = await manager
         .createQueryBuilder()
         .update(Session)

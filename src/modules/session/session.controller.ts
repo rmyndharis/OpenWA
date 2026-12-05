@@ -340,7 +340,8 @@ export class SessionController {
       'The session could not be read, checked, claimed or recorded for the delete because the database did not ' +
       'answer (nothing is deleted; a delete whose record the database did not confirm may have been recorded, and ' +
       'repeating it is safe), or, on SQLite, another database transaction stayed open for 10 s before a delete ' +
-      'transaction (no further rows are removed). Retry the delete.',
+      'transaction (no further rows are removed), or, on PostgreSQL, a restore is replacing the database (nothing is ' +
+      'torn down or removed). Retry the delete.',
   })
   async delete(@Param('sessionId', SessionIdPipe) id: string): Promise<void> {
     const session = await this.sessionService.findOneForDelete(id);

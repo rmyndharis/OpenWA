@@ -228,6 +228,8 @@ describe('SessionService', () => {
 
     dataSource = {
       options: { type: 'better-sqlite3' } as DataSource['options'],
+      // PostgreSQL's share of the advisory lock a database restore holds, which no restore holds here.
+      query: jest.fn().mockResolvedValue([{ shared: true }]),
       // Session delete removes the messages, the outbox records and the delivery failures in batches through the
       // data source's own repositories.
       getRepository: jest
@@ -243,6 +245,7 @@ describe('SessionService', () => {
         ),
       transaction: jest.fn().mockImplementation(async (cb: (manager: unknown) => Promise<unknown>) => {
         const manager = {
+          query: jest.fn().mockResolvedValue([{ shared: true }]),
           getRepository: dataSource.getRepository,
           createQueryBuilder: jest.fn().mockImplementation(chainableQuery),
           save: jest.fn().mockImplementation((entity: unknown) => Promise.resolve(entity)),
