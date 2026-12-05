@@ -388,6 +388,13 @@ const RESTORE_TURNS_PER_CHUNK = 32;
 
 const EMPTY_ARCHIVE_WARNING = 'Backup contained no rows to restore; refused to replace existing data. Check the file.';
 
+/** What an operator checks on a plugin whose bindings a restore could not bring in line with its restored instances. */
+const PLUGIN_BINDING_CHECK =
+  `check each plugin's active sessions ` +
+  `and per-session config against its restored instances (GET /api/plugins/:id; PUT /api/plugins/:id/sessions, ` +
+  `and PUT /api/plugins/:id/config/:sessionId with {"config": {}} to clear a session's config), ` +
+  `and its base config for a secret a dropped session-wide instance left behind (PUT /api/plugins/:id/config).`;
+
 /** Result of POST /infra/import-data; InfraImportDataResponseDto is the published contract. */
 export interface InfraImportDataResult {
   imported: boolean;
@@ -1723,15 +1730,21 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
         // restart. Best-effort: the import is already committed.
         if (this.moduleRef) {
           try {
-            await this.moduleRef.get(ScopeBindingService, { strict: false }).resyncAfterImport(previousPluginBindings);
+            const unreached = await this.moduleRef
+              .get(ScopeBindingService, { strict: false })
+              .resyncAfterImport(previousPluginBindings);
+            if (unreached.length > 0) {
+              restartRequired = true;
+              notices.push(
+                `Plugin instance bindings could not be re-applied after the restore for plugins that are installed ` +
+                  `but not loaded (${unreached.join(', ')}): once each is loaded, ${PLUGIN_BINDING_CHECK}`,
+              );
+            }
           } catch (error) {
             restartRequired = true;
             notices.push(
               `Plugin instance bindings could not be re-applied after the restore ` +
-                `(${error instanceof Error ? error.message : String(error)}): check each plugin's active sessions ` +
-                `and per-session config against its restored instances (GET /api/plugins/:id; PUT /api/plugins/:id/sessions, ` +
-                `and PUT /api/plugins/:id/config/:sessionId with {"config": {}} to clear a session's config), ` +
-                `and its base config for a secret a dropped session-wide instance left behind (PUT /api/plugins/:id/config).`,
+                `(${error instanceof Error ? error.message : String(error)}): ${PLUGIN_BINDING_CHECK}`,
             );
           }
         }

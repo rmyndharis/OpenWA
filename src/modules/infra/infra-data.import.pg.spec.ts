@@ -399,7 +399,7 @@ describePostgres('InfraDataController.importData (postgres)', () => {
         token === ScopeBindingService
           ? {
               holdChanges: () => Promise.resolve(() => undefined),
-              resyncAfterImport: (previous: typeof handed) => Promise.resolve(void (handed = previous)),
+              resyncAfterImport: (previous: typeof handed) => Promise.resolve(((handed = previous), [])),
             }
           : undefined,
     };
