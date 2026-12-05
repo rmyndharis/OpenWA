@@ -365,6 +365,20 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
     });
 
+    it('keeps it through 1000 sends to chats an earlier version filed under the id as written', async () => {
+      await add(RESOLVED, YESTERDAY);
+      service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+      const known = Array.from({ length: 1000 }, (_, other) => `62850000${String(other).padStart(4, '0')}`);
+      for (let at = 0; at < known.length; at += 250) {
+        await Promise.all(known.slice(at, at + 250).map(number => add(`${number}@c.us`, YESTERDAY)));
+      }
+      for (const number of known) {
+        await service.assertSendAllowed(sessionId, `${number}@c.us`, { hold: false, writtenAs: `${number}@C.US` });
+      }
+
+      await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+    }, 60_000);
+
     it.each([
       ['the written id, with the history under the resolved one', '6281234567890:3@s.whatsapp.net', RESOLVED],
       ['the resolved id, with the history under the written one', '628123456789:3@s.whatsapp.net', WROTE],
