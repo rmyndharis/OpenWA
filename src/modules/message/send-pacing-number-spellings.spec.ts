@@ -525,5 +525,20 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         await expect(service.assertReachoutAllowed(sessionId, [`${HELD}@c.us`])).rejects.toMatchObject(refused);
       },
     );
+
+    // A row an earlier version filed under such an id today, as on the day of an upgrade, need not be the number's.
+    it('counts a chat started today under an id with the `.0` agent suffix on its own', async () => {
+      await add(`${HELD}.0@c.us`, NINE);
+      await add(`${HELD}@c.us`, NINE);
+
+      expect(await countToday()).toBe(2);
+    });
+
+    it('counts it though the number has older history', async () => {
+      await add(`${HELD}@c.us`, YESTERDAY);
+      await add(`${HELD}.0@c.us`, NINE);
+
+      expect(await countToday()).toBe(1);
+    });
   });
 });

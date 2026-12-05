@@ -878,7 +878,9 @@ export class SendPacingService {
     const twinsOf = new Map<string, string[]>();
     for (const chatId of chats) {
       const own = dialectVariants(chatId);
-      const twins = forms.get(chatId)!.filter(id => !own.includes(id));
+      // A row under an id with the `.0` agent suffix need not be the number's (see readColdReachouts), so its chat
+      // has no other form.
+      const twins = hasAgentSuffix(chatId) ? [] : forms.get(chatId)!.filter(id => !own.includes(id));
       twinsOf.set(chatId, twins);
     }
     const older = await this.chatsWithRowsBefore(sessionId, dayStart, [...new Set([...twinsOf.values()].flat())]);
@@ -896,7 +898,7 @@ export class SendPacingService {
       // reachout, and so are two lids of one phone, the two spellings of one number, and a written id
       // and the number a send showed it resolves to.
       const phone = forms.get(chatId)!.find(id => id.endsWith('@c.us')) ?? chatId;
-      const contact = numberKey(this.resolvedNumberOf(sessionId, phone));
+      const contact = hasAgentSuffix(chatId) ? chatId : numberKey(this.resolvedNumberOf(sessionId, phone));
       if (contacts.has(contact)) continue;
       if (twins.some(id => wrote.has(id)) && (await this.answeredUnderOtherForm(sessionId, dayStart, chatId, twins)))
         continue;
