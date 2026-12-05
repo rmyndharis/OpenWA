@@ -17,6 +17,19 @@ test('a long key name wraps inside its card on a phone', () => {
   assert.equal(decl(card[0].body, 'overflow-wrap'), 'anywhere');
 });
 
+// The expiry field and Remove expiry sat in a row that never wrapped, so in a phone-width key dialog, and in Indonesian
+// even on a desktop, the button ran past the dialog's edge and its label was cut off.
+test('the expiry row wraps rather than pushing Remove expiry out of the key dialog', () => {
+  const row = rules.filter(r => r.media === '' && r.selectors.includes('.api-keys-page .key-expiry-row'));
+  assert.equal(row.length, 1, 'expected one rule for the expiry row');
+  assert.equal(decl(row[0].body, 'flex-wrap'), 'wrap');
+  // The dialog gives every input width: 100%, which as the flex basis would put Remove expiry on a line of its own
+  // even where both fit.
+  const input = rules.filter(r => r.media === '' && r.selectors.includes('.api-keys-page .key-expiry-row input'));
+  assert.equal(input.length, 1, 'expected one rule for the expiry field');
+  assert.equal(decl(input[0].body, 'width'), 'auto');
+});
+
 // Every cell keeps its text on one line, so the table needs from about 1180px of window beside the 260px sidebar (two
 // plain keys, in Arabic) to about 1450px (a key with IP, chat and expiry limits, in German), and the cards start only
 // at 768px. Over that range the row actions (edit, revoke, delete) were the cell that ran out of the scroll container,
