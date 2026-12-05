@@ -3175,6 +3175,33 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
     expect(res.orphanedEngines).toEqual(['ghost']);
   });
 
+  it('names the orphan engines it stopped when the restore is then refused for an open transaction', async () => {
+    await seedSession('s1');
+    const outer = ds.createQueryRunner();
+    // Another transaction holds the connection by the time the engines are stopped.
+    const stopOrphanEngines = jest.fn(async (ids: string[]) => {
+      await outer.connect();
+      await outer.startTransaction();
+      return { stopped: ids, notRunning: [], failed: [] };
+    });
+    const controller = build({ sessionService: { getActiveSessionIds: () => ['ghost'], stopOrphanEngines } });
+    const dump = await controller.exportData().then(readExport);
+
+    try {
+      await expect(controller.importData({ tables: dump.tables, stopOrphans: true })).rejects.toMatchObject({
+        response: {
+          code: 'IMPORT_NESTED_TRANSACTION',
+          message: expect.stringContaining('stay stopped: ghost') as string,
+          stoppedOrphanEngines: ['ghost'],
+          failedOrphanEngines: [],
+        },
+      });
+    } finally {
+      await outer.rollbackTransaction();
+      await outer.release();
+    }
+  });
+
   it('refuses an archive with no rows before stopOrphans tears down any engine', async () => {
     // With no sessions in the archive every running engine looks orphaned, and the teardown cannot be
     // undone, yet a backup without rows is always refused. Nothing may be stopped for it.

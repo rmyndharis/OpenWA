@@ -475,6 +475,25 @@ describePostgres('InfraDataController.importData (postgres)', () => {
     });
   });
 
+  // A delete transaction that keeps its share past the restore's lock wait makes the restore give way, not fail.
+  it('answers 409 when a session delete holds the database past the lock wait', async () => {
+    await ds.getRepository(Session).save({ name: `held-${Date.now()}`, config: {} });
+    const cfg = {
+      get: (key: string, def?: unknown) =>
+        key === 'dataDatabase.type' ? 'postgres' : key === 'dataDatabase.statementTimeoutMs' ? 300 : def,
+    };
+    const restore = new InfraDataService(cfg as never, ds, undefined, undefined, undefined);
+    const dump = await readExport(restore.exportData());
+
+    await ds.transaction(async deleting => {
+      const query = (sql: string, parameters: unknown[]): Promise<unknown> => deleting.query(sql, parameters);
+      await expect(shareRestoreLock(query, ds.options)).resolves.toBe(true);
+      await expect(restore.importData({ tables: dump.tables })).rejects.toMatchObject({
+        response: { code: 'IMPORT_SESSION_DELETE_RUNNING' },
+      });
+    });
+  });
+
   // A send running during the restore stores a pairing. It must wait for the restore without the restore coming to wait
   // for it: through its row, once the restore has cleared a pairing it changes, or through its foreign key check, once
   // the restore has deleted the sessions and still has the archive's pairings to write.

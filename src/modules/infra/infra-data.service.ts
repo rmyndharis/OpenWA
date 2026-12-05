@@ -389,6 +389,23 @@ const RESTORE_TURNS_PER_CHUNK = 32;
 
 const EMPTY_ARCHIVE_WARNING = 'Backup contained no rows to restore; refused to replace existing data. Check the file.';
 
+/** Closes the message of a restore refused after it stopped orphan engines, with what that leaves behind. */
+const engineNote = ({ stoppedOrphanEngines = [], failedOrphanEngines = [] }: Partial<InfraImportDataResult>): string =>
+  (stoppedOrphanEngines.length ? ` The engines stopped for it stay stopped: ${stoppedOrphanEngines.join(', ')}.` : '') +
+  (failedOrphanEngines.length
+    ? ` Teardown failed for ${failedOrphanEngines.join(', ')}: restart the gateway to end those engines.`
+    : '');
+
+/** The 409 of a PostgreSQL restore that gave way to session deletes, with the engines it had stopped by then. */
+const gaveWayToDeletes = (reason: string, after: Partial<InfraImportDataResult> = {}): ConflictException =>
+  new ConflictException({
+    statusCode: 409,
+    error: 'Conflict',
+    message: `The restore was not run: ${reason}. Retry it once that has ended.${engineNote(after)}`,
+    code: 'IMPORT_SESSION_DELETE_RUNNING',
+    ...after,
+  });
+
 /** What an operator checks on a plugin whose bindings a restore could not bring in line with its restored instances. */
 const PLUGIN_BINDING_CHECK =
   `check each plugin's active sessions ` +
@@ -1006,27 +1023,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }).initialize();
   }
 
-  /**
-   * Refuse a restore of a PostgreSQL database while a session is being deleted (see postgres-restore-lock), naming the
-   * orphan engines already `stopped` for it.
-   */
+  /** Refuse a restore of a PostgreSQL database while a session is being deleted (see postgres-restore-lock). */
   private async refuseWhileDeleting(
     query: (sql: string, parameters: unknown[]) => Promise<unknown>,
-    stopped: { stoppedOrphanEngines?: string[]; failedOrphanEngines?: string[] } = {},
+    after?: Partial<InfraImportDataResult>,
   ): Promise<void> {
     const deleting = await sessionsBeingDeleted(query);
     if (deleting.length === 0) return;
-    const halted = stopped.stoppedOrphanEngines ?? [];
-    throw new ConflictException({
-      statusCode: 409,
-      error: 'Conflict',
-      message:
-        `The restore was not run: ${deleting.length} session(s) are being deleted (${deleting.join(', ')}). ` +
-        'Retry it once the delete has ended.' +
-        (halted.length ? ` The engines stopped for it stay stopped: ${halted.join(', ')}.` : ''),
-      code: 'IMPORT_SESSION_DELETE_RUNNING',
-      ...stopped,
-    });
+    throw gaveWayToDeletes(`${deleting.length} session(s) are being deleted (${deleting.join(', ')})`, after);
   }
 
   private async checkpointRestore(): Promise<void> {
@@ -1284,8 +1288,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           error: 'Conflict',
           message:
             'Another database transaction is in progress on this connection, so a restore could not be ' +
-            'made durable. Retry with no other data operation in flight.',
+            `made durable. Retry with no other data operation in flight.${engineNote(engineStateAfterRollback)}`,
           code: 'IMPORT_NESTED_TRANSACTION',
+          ...engineStateAfterRollback,
         });
       const refuseNestedTransaction = (): void => {
         if (sharedRunner.isTransactionActive) throw nestedTransaction();
@@ -1352,8 +1357,15 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             // Held alone to the commit, so a session delete begun from here on is refused; one already claimed and
             // recorded makes the restore refuse instead, before it removes anything (see postgres-restore-lock).
             const query = (sql: string, parameters: unknown[]): Promise<unknown> => queryRunner.query(sql, parameters);
-            await holdRestoreLock(query, this.dataDataSource.options);
-            await this.refuseWhileDeleting(query, { stoppedOrphanEngines, failedOrphanEngines });
+            await holdRestoreLock(query, this.dataDataSource.options).catch((error: unknown) => {
+              // 55P03: the lock wait ran out while a delete, or another restore, still held it.
+              if ((error as { driverError?: { code?: string } }).driverError?.code !== '55P03') throw error;
+              throw gaveWayToDeletes(
+                'a session delete or another restore held the database past the lock wait',
+                engineStateAfterRollback,
+              );
+            });
+            await this.refuseWhileDeleting(query, engineStateAfterRollback);
             // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
             // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
             if (await queryRunner.hasTable('pacing_chat_spellings')) {

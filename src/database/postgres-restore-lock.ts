@@ -7,10 +7,10 @@ import { PG_NOW_UTC } from './postgres-utc';
  * come to wait for the other, and a restore must not stop a delete part-way.
  *
  * A restore holds this advisory lock alone in its transaction, then refuses itself while a session is being deleted
- * (sessionsBeingDeleted). A delete asks for a share before it claims anything (shareRestoreLock), and takes one again in
- * the transaction that records it, before anything is torn down: either that refuses it, or the restore finds its record.
- * Each of its transactions after that waits for a share (awaitRestoreShare), which a restore refusing itself gives up at
- * once.
+ * (sessionsBeingDeleted), as it does when it cannot take the lock within its lock wait. A delete asks for a share before
+ * it claims anything (shareRestoreLock), and takes one again in the transaction that records it, before anything is torn
+ * down: either that refuses it, or the restore finds its record. Each of its transactions after that waits for a share
+ * (awaitRestoreShare), which a restore refusing itself gives up at once.
  *
  * The lock is keyed to the schema, so deployments sharing one database do not wait on each other. Each function takes a
  * transaction's or the data source's query.
