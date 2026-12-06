@@ -1,4 +1,5 @@
 import type { DataSource } from 'typeorm';
+import { MessageDirection, type MessageEngineRef } from '../message/entities/message.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from './entities/webhook.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
@@ -168,7 +169,7 @@ describe('a webhook delivery row is read on a reader thread before the main thre
   // keeps that many failed copies.
   it('looks up the engine reports of more failed copies than one condition can name', async () => {
     const keys = Array.from({ length: 1200 }, (_, index) => ({ webhookId: webhook.id, idempotencyKey: `k${index}` }));
-    const engineRef = { chatId: '628111@c.us', direction: 'incoming' } as const;
+    const engineRef: MessageEngineRef = { chatId: '628111@c.us', direction: MessageDirection.INCOMING };
     for (const index of [0, 1150]) {
       await ds.getRepository(WebhookOutboxEvent).insert({
         webhookId: webhook.id,
