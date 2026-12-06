@@ -1,6 +1,10 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StatsService, timeSeriesTimestampSql, hourBucketSql, maxCreatedAtSql } from './stats.service';
+import * as offThreadReads from '../../database/off-thread-reads';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 
@@ -639,5 +643,73 @@ describe('StatsService aggregate memo (in-process TTL)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+// The messages table stores inline media ahead of the columns these aggregates read, so on a slow disk one of them held
+// the gateway for minutes: the 30 day top chats of a 5 GB history read cold, for four.
+describe('the thread StatsService reads its aggregates on', () => {
+  let directory: string;
+  let ds: DataSource;
+
+  beforeEach(async () => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-stats-'));
+    ds = new DataSource({
+      type: 'better-sqlite3',
+      database: path.join(directory, 'stats.sqlite'),
+      prepareDatabase: (db: { pragma: (source: string) => unknown }) => {
+        db.pragma('journal_mode = WAL');
+      },
+      entities: [Session, Message],
+      synchronize: true,
+    });
+    await ds.initialize();
+    await ds.getRepository(Session).insert({ id: 's1', name: 'one', config: {} });
+    await ds.getRepository(Message).insert(
+      ['628111@c.us', '628111@c.us', '120363-1@g.us'].map((chatId, i) => ({
+        sessionId: 's1',
+        chatId,
+        from: chatId,
+        to: 'b',
+        chatName: 'Name',
+        body: `m${i}`,
+        type: 'text',
+        direction: i === 1 ? MessageDirection.OUTGOING : MessageDirection.INCOMING,
+        status: MessageStatus.SENT,
+      })),
+    );
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await offThreadReads.closeOffThreadReads(ds);
+    await ds.destroy();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('is not the main one, and answers as the main one would', async () => {
+    const service = new StatsService(ds.getRepository(Session), ds.getRepository(Message), { get: () => 0 } as never);
+    const read = async () => [
+      await service.getOverview(),
+      await service.getMessageStats('30d'),
+      await service.getSessionStats('s1'),
+    ];
+    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
+    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
+    const prepare = proto.prepare;
+    const prepared: string[] = [];
+    const watch = jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+      prepared.push(sql);
+      return prepare.call(this, sql);
+    });
+
+    const there = await read();
+    watch.mockRestore();
+    jest.spyOn(offThreadReads, 'offThreadFile').mockReturnValue(undefined);
+    const here = await read();
+
+    expect(prepared.filter(sql => /GROUP BY/i.test(sql))).toEqual([]);
+    expect(there).toEqual(here);
+    expect(there[1]).toMatchObject({ topChats: [{ chatId: '628111@c.us', chatName: 'Name', messageCount: 2 }, {}] });
   });
 });
