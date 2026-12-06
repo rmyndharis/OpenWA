@@ -113,4 +113,21 @@ describe('API key DTO contract', () => {
       ]);
     }
   });
+
+  it.each([CreateApiKeyDto, UpdateApiKeyDto])('takes a long allowedSessions list of %p', async dto => {
+    const count = 2000;
+    let reads = 0;
+    const sessions = new Proxy(
+      Array.from({ length: count }, (_, index) => `s${index}`),
+      {
+        get: (target, key, receiver) => {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      },
+    );
+
+    expect(await validate(Object.assign(new dto(), { name: 'probe', allowedSessions: sessions }))).toEqual([]);
+    expect(reads).toBeLessThan(count * 10);
+  });
 });
