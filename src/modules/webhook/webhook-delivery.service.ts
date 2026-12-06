@@ -53,6 +53,7 @@ import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { warmQuery } from '../../database/off-thread-reads';
+import { isRestoreRunning } from '../../database/postgres-restore-lock';
 import { ParkedDispatch, type ParkedDispatchSteps } from './parked-dispatch';
 import { jobHoldKey } from './utils/job-hold';
 
@@ -397,13 +398,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     this.degradedSessionConcurrency =
       this.configService.get<number | undefined>('webhook.degradedSessionConcurrency') ??
       Math.max(1, Math.floor(dispatchConcurrency / 4));
+    const data = webhookRepository.manager?.connection;
+    const postgres = data?.options?.type === 'postgres';
     this.recovery = new RecoveryQueue({
       ...recoveryQueueOptions(
-        webhookRepository.manager?.connection?.options?.type === 'postgres',
+        postgres,
         // The sweep's grace (WebhookReconcilerService), which the waits on PostgreSQL stay under.
         resolveNonNegativeIntEnv(process.env.WEBHOOK_RECONCILE_GRACE_MS, 60_000),
       ),
       journal,
+      // The rows every kept write lands in are in the data database, where a restore takes its lock.
+      restoreRunning: postgres ? () => isRestoreRunning(data) : undefined,
     });
     // A worker of another node reads what this node knows of a job it queued with no outbox row from the job itself.
     if (this.queueEnabled && this.webhookQueue) {

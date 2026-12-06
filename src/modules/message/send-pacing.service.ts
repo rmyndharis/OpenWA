@@ -205,8 +205,8 @@ const MAX_SPELLING_WRITES = 2;
 const SPELLING_RETRY_LOCK_WAIT_MS = 1000;
 /**
  * PostgreSQL codes of a write a lock held past its bound, as a restore of the database holds the spellings. Not a
- * statement canceled on its time limit (57014): a retry waits a second at most for a lock, so one that reaches the time
- * limit ran that long on its own, which the queue gives up once it has gone on for longer than it keeps a record.
+ * statement canceled on its time limit (57014), which the queue holds while a restore runs, as it does when the time
+ * limit is shorter than this lock wait, and otherwise gives up once it has gone on for longer than it keeps a record.
  */
 const HELD_WRITE_CODES = new Set(['55P03']);
 

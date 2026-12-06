@@ -426,7 +426,7 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 
 **Steps:**
 
-1. Restore the database; nothing else is needed. Kept work is retried on its own, every 1 s at first and up to every 30 s on SQLite (5 s on PostgreSQL) while the database keeps failing. A try PostgreSQL cancels takes `DATABASE_STATEMENT_TIMEOUT_MS` first and holds the records behind it, as a refusal does; a record kept with no age limit whose tries it keeps canceling for 60 minutes, as for an import that runs longer or a statement too slow on its own, is then given up within three more tries.
+1. Restore the database; nothing else is needed. Kept work is retried on its own, every 1 s at first and up to every 30 s on SQLite (5 s on PostgreSQL) while the database keeps failing. A try PostgreSQL cancels takes `DATABASE_STATEMENT_TIMEOUT_MS` first and holds the records behind it, as a refusal does, those with an age limit being given up at that age meanwhile, as through an outage. While a data import runs, such a try counts against nothing, however long the import lasts; a record kept with no age limit whose tries PostgreSQL keeps canceling for 60 minutes with no import running, as a statement too slow on its own, is then given up within three more tries.
 2. Keep the data volume: the journal is on it. When `recovery_journal_write_failed` is logged (the volume is full or read-only, often the same fault as the database), what is kept is in memory only: do not restart the gateway until the database answers and the kept work is written.
 3. Read the log actions:
 

@@ -474,11 +474,37 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
       });
 
-      // A retry waits at most a second for a lock (55P03, above): a write PostgreSQL still cancels on its time limit runs
-      // that long on its own, and is given up once it has been canceled for longer than the queue keeps a record.
+      // Under a statement timeout shorter than a retry's lock wait, the time limit cancels a write the restore holds first.
+      it('waits for a restore whose lock the time limit ends first, however long it lasts', async () => {
+        let clock = Date.now();
+        recovery = new RecoveryQueue({
+          ...recoveryQueueOptions(false, 60_000),
+          now: () => clock,
+          restoreRunning: () => Promise.resolve(true),
+        });
+        service = await start(recovery);
+        const held = upsert().mockRejectedValue(refusal('57014'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        await recovery.flush();
+        clock += RECOVERY_MAX_AGE_MS + 1;
+        for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
+        expect(recovery.size).toBe(1);
+        held.mockRestore();
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+      });
+
+      // A write PostgreSQL cancels on its time limit while no restore runs is too slow on its own: it is given up once it
+      // has been canceled for longer than the queue keeps a record.
       it('gives up a pairing whose write PostgreSQL keeps canceling for longer than the queue keeps one', async () => {
         let clock = Date.now();
-        recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 60_000), now: () => clock });
+        recovery = new RecoveryQueue({
+          ...recoveryQueueOptions(false, 60_000),
+          now: () => clock,
+          restoreRunning: () => Promise.resolve(false),
+        });
         service = await start(recovery);
         upsert().mockRejectedValue(refusal('57014'));
         await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);

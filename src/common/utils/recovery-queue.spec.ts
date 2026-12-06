@@ -389,6 +389,59 @@ describe('RecoveryQueue', () => {
     expect(queue.size).toBe(1);
   });
 
+  // A data import holds what it restores for as long as it runs: a try it cancels says nothing of its record.
+  it('holds a record PostgreSQL cancels while a restore runs, however long the restore lasts', async () => {
+    let restoring = false;
+    const queue = new RecoveryQueue(options({ restoreRunning: () => Promise.resolve(restoring) }));
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+    queue.park('next', record('next', 'receive', { ageCapped: false }));
+
+    await queue.flush();
+    restoring = true;
+    now += 3 * 60_000;
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+
+    // Once the restore is over, the cancels are timed from the next one.
+    restoring = false;
+    await queue.flush();
+    now += 60_000;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    now += 1;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(log).toEqual(['lost held failures']);
+  });
+
+  it('holds a canceled record when it cannot tell whether a restore runs', async () => {
+    const queue = new RecoveryQueue(options({ restoreRunning: () => Promise.reject(down()) }));
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 3 * 60_000;
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // What has an age limit is given up at that age whatever holds it, as through an outage, while what has none is held.
+  it('gives up a record with an age limit kept behind one PostgreSQL cancels at that age', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+    queue.park('content', record('content', 'receive'));
+
+    await queue.flush();
+    now += 60_001;
+    await queue.flush();
+
+    expect(log).toEqual(['lost content age']);
+    expect(held.lostAs).toBeUndefined();
+  });
+
   it('keeps a record whose retry is not finished for the next pass', async () => {
     const queue = new RecoveryQueue(options());
     let finished = false;
