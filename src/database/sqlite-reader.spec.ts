@@ -70,6 +70,31 @@ describe('a background reader thread', () => {
     }
   });
 
+  // A shutdown waits for the reader to close before it checkpoints the file: the statement in flight is waited for, as
+  // nothing can cut it short, but the reads still queued behind it are not run.
+  it('ends after the statement in flight when closed, without running the reads queued behind it', async () => {
+    const { dataSource, close } = await openWalDataSource([]);
+    try {
+      const run = alone(
+        `${open}
+        const count = n => 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < ' + n + ') ' +
+          'SELECT count(*) AS n FROM c';
+        (async () => {
+          const reader = await openSqliteReader(process.argv[1], { transaction: false, background: true });
+          const reads = [1e7, 1e13].map(n => reader.request('query', { sql: count(n), params: [] }));
+          for (const read of reads) read.catch(() => undefined);
+          await reader.close();
+          console.log('closed');
+        })();`,
+        String(dataSource.options.database),
+      );
+
+      expect({ output: run.stdout.trim(), status: run.status }).toEqual({ output: 'closed', status: 0 });
+    } finally {
+      await close();
+    }
+  });
+
   // A request the thread cannot be sent waits for no answer, so it must not keep the thread, and the process, up.
   it('lets the process exit after a request that could not be sent', async () => {
     const { dataSource, close } = await openWalDataSource([]);

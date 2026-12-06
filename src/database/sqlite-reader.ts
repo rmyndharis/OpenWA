@@ -33,12 +33,6 @@ const operations = {
     return { rows: batch };
   },
   end: ({ scan }) => (scans.get(scan)?.return(), scans.delete(scan), {}),
-  close: () => {
-    // The connection refuses to close while a statement is being stepped through.
-    for (const iterator of scans.values()) iterator.return();
-    db.close();
-    return {};
-  },
 };
 parentPort.on('message', ({ id, op, ...args }) => {
   try {
@@ -46,7 +40,6 @@ parentPort.on('message', ({ id, op, ...args }) => {
   } catch (error) {
     parentPort.postMessage({ id, error: sent(error) });
   }
-  if (op === 'close') parentPort.close();
 });
 try {
   db = new Database(workerData.file, { readonly: true, fileMustExist: true });
@@ -75,7 +68,10 @@ export interface ReaderReply {
 
 export interface SqliteReader {
   request(op: 'query' | 'drain' | 'scan' | 'next' | 'end', args: Record<string, unknown>): Promise<ReaderReply>;
-  /** Fails the reads in flight, and resolves once the connection is closed and its thread has ended. */
+  /**
+   * Fails the reads asked of it, makes none of those still queued, and resolves once the thread has ended, its
+   * connection closed: a query in flight runs to its end, and a walk of rows stops after the row it is on.
+   */
   close(): Promise<void>;
   /** Resolves once the thread has ended, closed or on its own. */
   readonly ended: Promise<void>;
@@ -154,10 +150,11 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
     close() {
       if (!closing) {
         failAll(new ReaderUnavailableError(closedMessage));
-        // The thread ends on its own time, after the statement it is on: referenced until then, so that whoever waits
-        // for it is not left behind by a process with nothing else to do.
+        // The thread ends once the driver hands back the query or the row it is on, which nothing cuts short, and
+        // starts none of those queued behind it; the driver closes the connection as the thread ends. Referenced until
+        // then, so that whoever waits for it is not left behind by a process with nothing else to do.
         if (options.background) worker.ref();
-        worker.postMessage({ id: ++id, op: 'close' });
+        void worker.terminate();
         closing = exited;
       }
       return closing;

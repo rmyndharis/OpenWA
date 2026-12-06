@@ -283,15 +283,35 @@ describe('reads made off the main thread', () => {
     expect(messages).toEqual([]);
   });
 
+  /** From now on, in order: each reader thread that ends, and each statement the shared connections of `sources` run. */
+  const endsAndStatements = (...sources: DataSource[]): string[] => {
+    const order: string[] = [];
+    const proto = Worker.prototype as unknown as { terminate: () => Promise<number> };
+    const terminate = proto.terminate;
+    jest.spyOn(proto, 'terminate').mockImplementation(function (this: Worker) {
+      this.once('exit', () => order.push('ended'));
+      return terminate.call(this);
+    });
+    for (const ds of sources) {
+      const query = ds.query.bind(ds);
+      jest.spyOn(ds, 'query').mockImplementation((...args: Parameters<DataSource['query']>) => {
+        order.push(args[0]);
+        return query(...args);
+      });
+    }
+    return order;
+  };
+  const CHECKPOINT = 'PRAGMA wal_checkpoint(TRUNCATE)';
+
   it('is ended before the shutdown checkpoint of the write-ahead log', async () => {
     const ds = await open('WAL');
-    const messages = asked();
     await queryOffThread(ds, 'SELECT 1');
+    const order = endsAndStatements(ds);
     const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
 
     await new SqlitePermissionsBoot(config as never, undefined, ds).beforeApplicationShutdown();
 
-    expect(messages.map(message => message.op)).toEqual(['query', 'close']);
+    expect(order).toEqual(['ended', CHECKPOINT]);
   });
 
   // Whichever database a prune or a request read from, its thread is gone before the checkpoint, and the sidecars with it.
@@ -300,12 +320,12 @@ describe('reads made off the main thread', () => {
     const data = await open('WAL');
     await queryOffThread(main, 'SELECT 1');
     await queryOffThread(data, 'SELECT 1');
-    const messages = asked();
+    const order = endsAndStatements(main, data);
     const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
 
     await new SqlitePermissionsBoot(config as never, main, data).beforeApplicationShutdown();
 
-    expect(messages.map(message => message.op).filter(op => op === 'close')).toHaveLength(2);
+    expect(order).toEqual(['ended', 'ended', CHECKPOINT, CHECKPOINT]);
   });
 
   it('gives up a turn of the event loop after every read', async () => {
