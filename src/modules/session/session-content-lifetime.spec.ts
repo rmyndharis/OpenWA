@@ -506,6 +506,70 @@ describe('Session content lifetime', () => {
     }
   }, 60000);
 
+  // A delete reads every page of the rows it frees: with the media kept inline, a statement of the first batch's size
+  // is tens of megabytes held on the event loop. (PostgreSQL does its reading off it.)
+  (process.env.DATABASE_TYPE === 'postgres' ? it.skip : it)(
+    'removes messages with large payloads in statements of a bounded size',
+    async () => {
+      const doomed = await createSession();
+      const messages = db.getRepository(Message);
+      holdBatchSize();
+      const media = { media: { mimetype: 'video/mp4', data: 'x'.repeat(1.5 * 1024 * 1024) } };
+      for (let i = 0; i < 5; i++) {
+        await messages.insert({
+          sessionId: doomed.id,
+          chatId: '10000000001@c.us',
+          from: 'me',
+          to: '10000000001@c.us',
+          body: `m${i}`,
+          timestamp: 1700000000 + i,
+          metadata: media,
+        });
+      }
+      const deletes = jest.spyOn(Repository.prototype, 'delete');
+
+      await controls.delete(doomed.id);
+
+      const sizes = deletes.mock.calls
+        .filter((_, index) => (deletes.mock.contexts[index] as Repository<Message>).target === Message)
+        .map(([criteria]) => (criteria as unknown as { id: { value: string[] } }).id.value.length);
+      expect(sizes).toEqual([2, 2, 1]);
+      expect(await messages.countBy({ sessionId: doomed.id })).toBe(0);
+    },
+  );
+
+  // Finished batches keep their media inline too. The unfinished ones are left to the closing transaction, so a delete
+  // that fails after the batched passes still finds them to fail.
+  (process.env.DATABASE_TYPE === 'postgres' ? it.skip : it)(
+    'removes finished message batches with large payloads ahead of the transaction, in statements of a bounded size',
+    async () => {
+      const doomed = await createSession();
+      const batches = db.getRepository(MessageBatch);
+      const seed = (batchId: string, status: BatchStatus) =>
+        batches.save({
+          batchId,
+          sessionId: doomed.id,
+          status,
+          messages: [{ chatId: '10000000001@c.us', type: 'video', content: { video: 'x'.repeat(1.5 * 1024 * 1024) } }],
+          options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+          progress: { total: 1, sent: 1, failed: 0, pending: 0, cancelled: 0 },
+          results: [],
+        });
+      for (const batchId of ['done-1', 'done-2', 'done-3']) await seed(batchId, BatchStatus.COMPLETED);
+      const running = await seed('running', BatchStatus.PROCESSING);
+      const deletes = jest.spyOn(Repository.prototype, 'delete');
+
+      await controls.delete(doomed.id);
+
+      const ids = deletes.mock.calls
+        .filter((_, index) => (deletes.mock.contexts[index] as Repository<MessageBatch>).target === MessageBatch)
+        .map(([criteria]) => (criteria as unknown as { id: { value: string[] } }).id.value);
+      expect(ids.map(run => run.length)).toEqual([2, 1]);
+      expect(ids.flat()).not.toContain(running.id);
+      expect(await batches.countBy({ sessionId: doomed.id })).toBe(0);
+    },
+  );
+
   // Each page of messages starts after the last row of the one before, in (timestamp, id) order with the rows
   // that have no timestamp last. A select that restarted from the head of the session's range would hand out the
   // first page again when its rows are still there, and walk every deleted entry of the index when they are not.
@@ -670,12 +734,14 @@ describe('Session content lifetime', () => {
       await seedBatch(session.id, BatchStatus.PROCESSING, 'b-processing');
       await seedBatch(session.id, BatchStatus.COMPLETED, 'b-done');
       await seedBatch(other.id, BatchStatus.PROCESSING, 'b-other');
-      jest.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+      jest
+        .spyOn(EntityManager.prototype, 'remove')
+        .mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
 
       await expect(controls.delete(session.id)).rejects.toThrow('statement timeout');
 
+      // The finished batch went with the batched passes, as messages do.
       expect(await statuses()).toEqual([
-        ['b-done', BatchStatus.COMPLETED],
         ['b-other', BatchStatus.PROCESSING],
         ['b-pending', BatchStatus.FAILED],
         ['b-processing', BatchStatus.FAILED],
@@ -719,10 +785,14 @@ describe('Session content lifetime', () => {
     it('still reports the delete error when the batches cannot be failed either', async () => {
       const session = await createSession();
       await seedBatch(session.id, BatchStatus.PROCESSING, 'b-processing');
-      jest.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+      let closingFailed = false;
+      jest.spyOn(db, 'transaction').mockImplementationOnce(() => {
+        closingFailed = true;
+        return Promise.reject(new Error('canceling statement due to statement timeout'));
+      });
       const find = Reflect.get(Repository.prototype, 'find') as Repository<MessageBatch>['find'];
       jest.spyOn(Repository.prototype, 'find').mockImplementation(function (this: Repository<MessageBatch>, options) {
-        if (this.target === MessageBatch) return Promise.reject(new Error('connection lost'));
+        if (closingFailed && this.target === MessageBatch) return Promise.reject(new Error('connection lost'));
         return find.call(this, options);
       });
 

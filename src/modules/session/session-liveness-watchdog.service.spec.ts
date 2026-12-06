@@ -188,6 +188,78 @@ describe('SessionLivenessWatchdog', () => {
     });
   });
 
+  // A synchronous database read, a long collection or a suspended host holds the whole process: a probe taken then
+  // times out whatever the page does, and two of them once disconnected a healthy session.
+  describe('a probe the gateway itself was held up during', () => {
+    /** Run `body` with fake timers and the warnings it left, by their action. */
+    const withWarnings = async (body: () => Promise<void>): Promise<string[]> => {
+      jest.useFakeTimers();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      try {
+        await body();
+        return warn.mock.calls.map(([, meta]) => String((meta as { action?: string } | undefined)?.action));
+      } finally {
+        watchdog.stop();
+        warn.mockRestore();
+        jest.useRealTimers();
+      }
+    };
+
+    /** An engine one failure short of dead, answering `false` after holding the process for `ms`. */
+    const heldFailure = (ms: number): FakeEngine => {
+      const engine = engineOf(
+        EngineStatus.READY,
+        jest.fn(() => {
+          // The clock moves on and no timer runs, as when the event loop is held.
+          jest.setSystemTime(Date.now() + ms);
+          return Promise.resolve(false);
+        }),
+      );
+      engines.set('s1', engine as unknown as IWhatsAppEngine);
+      watchdog.start(onDead);
+      failuresOf(watchdog).set('s1', SESSION_WATCHDOG_MAX_FAILURES - 1);
+      return engine;
+    };
+
+    it('does not count a failed probe', async () => {
+      const actions = await withWarnings(async () => {
+        const engine = heldFailure(5_000 + 500);
+        await watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        expect(failuresOf(watchdog).get('s1')).toBe(SESSION_WATCHDOG_MAX_FAILURES - 1);
+      });
+
+      expect(onDead).not.toHaveBeenCalled();
+      expect(actions).toEqual(['watchdog_probe_inconclusive']);
+    });
+
+    it('counts a failed probe the process was only briefly held during', async () => {
+      await withWarnings(async () => {
+        const engine = heldFailure(4_000);
+        await watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+      });
+
+      expect(onDead).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not count a hung probe whose deadline passed while the process was held', async () => {
+      const actions = await withWarnings(async () => {
+        const engine = engineOf(EngineStatus.READY, jest.fn().mockReturnValue(new Promise<boolean>(() => {})));
+        engines.set('s1', engine as unknown as IWhatsAppEngine);
+        watchdog.start(onDead);
+        failuresOf(watchdog).set('s1', SESSION_WATCHDOG_MAX_FAILURES - 1);
+
+        const pending = watchdog.probe('s1', engine as unknown as IWhatsAppEngine);
+        jest.setSystemTime(Date.now() + 30_000);
+        await jest.advanceTimersByTimeAsync(SESSION_WATCHDOG_PROBE_TIMEOUT_MS);
+        await pending;
+        expect(jest.getTimerCount()).toBe(1);
+      });
+
+      expect(onDead).not.toHaveBeenCalled();
+      expect(actions).toEqual(['watchdog_probe_inconclusive']);
+    });
+  });
+
   describe('ACTION_REQUIRED is observe-only', () => {
     it('probes the engine but never acts on a failure (the status is operator-owned)', async () => {
       const probe = jest.fn().mockResolvedValue(false);

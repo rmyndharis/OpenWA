@@ -993,7 +993,9 @@ above, not as a default worth pre-emptively setting.
 
 A probe that answers alive but takes 5 s or more is logged (`action: watchdog_probe_slow`, with
 `durationMs`), one line per slow probe. The time is measured in the gateway, so a busy page and a
-busy gateway process both show in it.
+busy gateway process both show in it. A probe that fails while the gateway itself was held up for
+5 s or more in total (a long synchronous database read, a suspended host) is not counted against the
+session; it is logged as `action: watchdog_probe_inconclusive`, with `heldMs`.
 
 The probe cannot see a session that answers but receives its inbound messages late. That shows when the
 messages arrive: the first that reaches the gateway more than 60 s after it was sent is logged at once

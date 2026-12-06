@@ -1026,7 +1026,7 @@ describe('ChatStateStoreService rows read raw while an unlinked account is hidde
     states.hideUpTo('s', unlinkedAt);
     const raw = await db.query<Array<Record<string, unknown>>>('SELECT * FROM "chat_states" ORDER BY "chatId"');
     const hydrate = jest.spyOn(db.driver, 'prepareHydratedValue');
-    const hides = states.rawRowHider();
+    const hides = states.watchRawRowHider()();
 
     expect(raw.map(row => [row.chatId, hides(row)])).toEqual([
       ['new@c.us', false],

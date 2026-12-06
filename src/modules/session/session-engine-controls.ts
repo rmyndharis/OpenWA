@@ -10,7 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { EntityTarget, EntityManager, In, IsNull, Raw, Repository, DataSource } from 'typeorm';
 import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
-import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatch, TERMINAL_BATCH_STATUSES } from '../message/entities/message-batch.entity';
 import { failUnfinishedSessionBatches } from '../message/batch-media.util';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
@@ -24,6 +24,7 @@ import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
+import { payloadRuns } from '../../common/utils/batched-prune';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -118,7 +119,7 @@ export async function refuseLostDeleteClaim(manager: EntityManager, id: string, 
 }
 
 /** One table's pass of the batched delete: the repository to delete from and the reader of the next page of ids. */
-type TrafficPass = { rows: Repository<{ id: string }>; next: (take: number) => Promise<string[]> };
+type TrafficPass = { rows: Repository<{ id: string }>; next: (take: number) => Promise<string[]>; payload?: string };
 
 /** A start refused because an operator stopped the session. Same 409 on the wire as any conflict. */
 export class SessionStoppedException extends ConflictException {}
@@ -1198,9 +1199,9 @@ export class SessionEngineControls {
       );
 
       // DB removal is NOT best-effort: a genuine failure must surface (500) rather than be swallowed.
-      // Delete every child row explicitly, children before the parent: the three tables that grow with traffic
-      // go first, in batches (a failure part-way keeps the session with fewer rows), then the rest and the
-      // parent in one transaction. For
+      // Delete every child row explicitly, children before the parent: the rows that grow with traffic (messages,
+      // finished message batches, webhook outbox events and delivery failures) go first, in batches (a failure
+      // part-way keeps the session with fewer rows), then the rest and the parent in one transaction. For
       // messages/message_batches this is load-bearing: they carry a plain sessionId with no FK, so
       // nothing else would ever remove them. webhooks/templates/baileys_stored_messages (and
       // automation_rules and pacing_chat_spellings) DO declare an ON DELETE CASCADE FK that fires on BOTH engines —
@@ -1382,25 +1383,48 @@ export class SessionEngineControls {
       };
     };
     const messages = dataSource.getRepository(Message);
+    const batches = dataSource.getRepository(MessageBatch);
+    // Finished batches keep their media inline too. The unfinished ones go with the closing transaction, so a delete
+    // that fails after these passes still finds them to fail.
+    const finishedBatches: TrafficPass = {
+      rows: batches,
+      payload: 'messages',
+      next: async take =>
+        (
+          await batches.find({
+            select: { id: true },
+            where: { sessionId, status: In(TERMINAL_BATCH_STATUSES) },
+            take,
+          })
+        ).map(row => row.id),
+    };
     const passes: TrafficPass[] = [
-      { rows: messages, next: this.stampedMessageIds(sessionId) },
-      { rows: messages, next: this.unstampedMessageIds(sessionId) },
+      { rows: messages, next: this.stampedMessageIds(sessionId), payload: 'metadata' },
+      { rows: messages, next: this.unstampedMessageIds(sessionId), payload: 'metadata' },
+      finishedBatches,
       head(WebhookOutboxEvent),
       head(WebhookDeliveryFailure),
     ];
-    for (const { rows, next } of passes) {
+    const pause = () =>
+      new Promise<void>(resolve =>
+        postgres ? setImmediate(resolve) : setTimeout(resolve, SESSION_DELETE_PAUSE_MS_SQLITE),
+      );
+    for (const { rows, next, payload } of passes) {
       for (;;) {
         const started = performance.now();
         const ids = await next(size);
         if (ids.length === 0) break;
-        await this.withDeleteClaim(session, ownsClaim, async manager => {
-          await manager.getRepository(rows.target).delete({ id: In(ids) });
-        });
+        // A batch whose rows keep their media inline goes in statements bounded by their bytes.
+        const runs = payload ? await payloadRuns(rows, payload, ids) : [ids];
+        for (const [index, run] of runs.entries()) {
+          if (index > 0) await pause();
+          await this.withDeleteClaim(session, ownsClaim, async manager => {
+            await manager.getRepository(rows.target).delete({ id: In(run) });
+          });
+        }
         if (ids.length < size) break;
         if (!postgres) size = nextSqliteDeleteBatchSize(ids.length, performance.now() - started);
-        await new Promise<void>(resolve =>
-          postgres ? setImmediate(resolve) : setTimeout(resolve, SESSION_DELETE_PAUSE_MS_SQLITE),
-        );
+        await pause();
       }
     }
   }

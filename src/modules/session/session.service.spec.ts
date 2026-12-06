@@ -9729,6 +9729,50 @@ describe('SessionService', () => {
       (hookManager.execute as jest.Mock).mockClear();
     });
 
+    // better-sqlite3 resolves each await as a microtask: a purge that never waits holds the process from its first
+    // batch to its last.
+    it('gives up the event loop between the batches of a large chat', async () => {
+      (messageRepository.find as jest.Mock)
+        .mockResolvedValueOnce(rows(500))
+        .mockResolvedValueOnce(rows(500, 500))
+        .mockResolvedValueOnce(rows(1, 1000));
+      const turnedSince: boolean[] = [];
+      let turned = false;
+      messageRepository.delete = jest.fn(() => {
+        turnedSince.push(turned);
+        turned = false;
+        setImmediate(() => (turned = true));
+        return Promise.resolve({ affected: 500, raw: [] });
+      });
+
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+
+      expect(turnedSince.slice(1)).toEqual([true, true]);
+      await emitted();
+    });
+
+    it('removes rows with large payloads in several statements, and emits message:deleted for every one', async () => {
+      (messageRepository.find as jest.Mock).mockResolvedValueOnce(rows(3));
+      const sizes = chainableQuery();
+      sizes.whereInIds = jest.fn().mockReturnValue(sizes);
+      sizes.getRawMany.mockResolvedValueOnce([
+        { id: 'row-0', bytes: 3 * 1024 * 1024 },
+        { id: 'row-1', bytes: 3 * 1024 * 1024 },
+        { id: 'row-2', bytes: 1 },
+      ]);
+      (messageRepository.createQueryBuilder as jest.Mock).mockReturnValue(sizes);
+      Object.assign(messageRepository, { manager: { connection: { options: { type: 'better-sqlite3' } } } });
+
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+      await emitted();
+
+      expect((messageRepository.delete as jest.Mock).mock.calls).toEqual([
+        [{ id: In(['row-0']) }],
+        [{ id: In(['row-1', 'row-2']) }],
+      ]);
+      expect(deletedIds()).toEqual(['row-0', 'row-1', 'row-2']);
+    });
+
     it.each([
       ['clearChatMessages', (id: string, chat: string) => service.clearChatMessages(id, chat)],
       ['deleteChat', (id: string, chat: string) => service.deleteChat(id, chat)],
