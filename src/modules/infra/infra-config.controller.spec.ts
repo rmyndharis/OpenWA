@@ -2741,6 +2741,17 @@ describe('InfraConfigController.requestRestart constrains teardown to managed pr
     expect(torn).not.toContain('evil');
   });
 
+  it('acts once on a profile the request names twice', async () => {
+    const stopManagedService = jest.fn().mockResolvedValue(true);
+    const orchestrateProfiles = jest.fn().mockResolvedValue({ containersStarted: ['redis'], errors: [] });
+    const controller = buildController({ isDockerAvailable: () => true, stopManagedService, orchestrateProfiles });
+
+    await controller.requestRestart({ profiles: ['redis', 'redis'], profilesToRemove: ['minio', 'minio'] });
+
+    expect(orchestrateProfiles.mock.calls).toEqual([[['redis']]]);
+    expect(stopManagedService.mock.calls).toEqual([['minio']]);
+  });
+
   it('reports teardown as stopped-not-removed, with honest per-profile errors', async () => {
     const stopManagedService = jest
       .fn()

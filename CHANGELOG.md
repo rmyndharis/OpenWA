@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Infrastructure: `POST /api/infra/import-data` names in a notice, with `restartRequired: true`, a plugin that is installed but not loaded when the restore drops, changes or adds the scope or config of one of its enabled instances, which cannot be applied to it, where it said nothing.
 - Integrations: an instance update with `"config": null` answers `409` while its plugin is not loaded, as any config write does, where it cleared the instance's config once the plugin was uninstalled.
 - Integrations: on PostgreSQL, an instance update, secret regeneration or delete, and a host key move's secret strip, take the instance table as a data import's restore does, so one that overlaps a restore acts on the rows the restore left.
+- Infrastructure: `POST /api/infra/restart` starts or stops a profile it names twice once, where it did so for each mention.
 - Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
 - Dashboard: two backticks, or two triple backticks, with nothing between them stay as text in a chat bubble, where they rendered as an empty code span or block and disappeared.
 - Storage: an archive import whose store refuses an entry before reading it, such as one whose path leaves the storage root, counts the entry as failed, where it could end the gateway process.
