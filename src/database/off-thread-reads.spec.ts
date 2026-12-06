@@ -146,6 +146,23 @@ describe('reads made off the main thread', () => {
     await expect(slow).resolves.toEqual([{ n: 10_000_000 }]);
   }, 60_000);
 
+  // A shutdown ends the readers, and what one was still reading fails: run again on the shared connection, a read of
+  // minutes would hold the main thread, and the timer that forces the process out, until it ended.
+  it('fails a read still in flight when the readers are ended, instead of running it on the main thread', async () => {
+    const ds = await open('WAL');
+    const long =
+      'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT count(*) AS n FROM c';
+    await queryOffThread(ds, 'SELECT 1', [], 'stats');
+    const slow = queryOffThread(ds, long, [], 'stats').then(
+      () => 'answered',
+      (error: unknown) => (error as Error).message,
+    );
+
+    await closeOffThreadReads(ds);
+
+    await expect(slow).resolves.toMatch(/reader was closed/);
+  }, 60_000);
+
   // The class decides how a failure is answered: a database that refuses is a retryable 503, any other error a 500.
   it('fails a statement the way the shared connection does', async () => {
     const ds = await open('WAL');

@@ -105,6 +105,8 @@ export async function queryOffThread<T = unknown>(
   try {
     reader = await readerOf(dataSource, file, lane);
   } catch (error) {
+    // Ended for good while it opened: the process is stopping, and a read run here would hold it for as long as it takes.
+    if (ended.has(dataSource)) throw error;
     readersUnavailable(dataSource, error);
     return dataSource.query(sql, params);
   }
@@ -117,6 +119,9 @@ export async function queryOffThread<T = unknown>(
     // The statement failed, as on the shared connection, where TypeORM wraps what the driver throws: what a caller
     // matches on, and the class that tells a database that refuses (answered 503) from any other failure, is that.
     if (!(error instanceof ReaderUnavailableError)) throw new QueryFailedError(sql, params, error as Error);
+    // Ended for good while it read, by a shutdown: the read is not run again on the shared connection, where one of
+    // minutes would hold the main thread, and the timer that forces the process out, until it ended.
+    if (ended.has(dataSource)) throw error;
     readersUnavailable(dataSource, error);
     return dataSource.query(sql, params);
   }

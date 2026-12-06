@@ -102,7 +102,9 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
   // A background reader holds the process only while a read waits for its answer: awaited by a hook that runs while
   // nothing else does, as a boot hook can, an unreferenced thread would let the process exit without a word.
   const idle = (): void => {
-    if (options.background && waiting.size === 0) worker.unref();
+    // Not once closing: the answer to the close comes before the thread ends, and whoever waits for that end would be
+    // left behind by a process with nothing else to do.
+    if (options.background && waiting.size === 0 && !closing) worker.unref();
   };
   const failAll = (error: unknown): void => {
     for (const { reject } of waiting.values()) reject(error);
@@ -129,6 +131,9 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
   try {
     await opened;
   } catch (error) {
+    // Until the thread has ended, as long as a caller waits for the reason: unreferenced by the failure, it would let
+    // a process with nothing else to do exit first.
+    worker.ref();
     await exited;
     throw error;
   }
@@ -138,14 +143,20 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
     ended: exited,
     request(op, args) {
       if (closing) return Promise.reject(new ReaderUnavailableError(closedMessage));
-      const reply = answer(++id);
+      const next = id + 1;
+      // Sent first: a request the thread refuses (a parameter that cannot be cloned) throws here, waiting for nothing.
+      worker.postMessage({ id: next, op, ...args });
+      id = next;
+      const reply = answer(next);
       if (options.background) worker.ref();
-      worker.postMessage({ id, op, ...args });
       return reply;
     },
     close() {
       if (!closing) {
         failAll(new ReaderUnavailableError(closedMessage));
+        // The thread ends on its own time, after the statement it is on: referenced until then, so that whoever waits
+        // for it is not left behind by a process with nothing else to do.
+        if (options.background) worker.ref();
         worker.postMessage({ id: ++id, op: 'close' });
         closing = exited;
       }

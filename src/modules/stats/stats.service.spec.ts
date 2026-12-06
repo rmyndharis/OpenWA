@@ -1,7 +1,8 @@
+import { Worker } from 'worker_threads';
 import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StatsService, timeSeriesTimestampSql, hourBucketSql, maxCreatedAtSql } from './stats.service';
-import { closeOffThreadReads } from '../../database/off-thread-reads';
+import { closeOffThreadReads, queryOffThread } from '../../database/off-thread-reads';
 import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
@@ -671,6 +672,29 @@ describe('the thread StatsService reads its aggregates on', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await close();
+  });
+
+  // The statistics read for minutes on a large history, and a search or a page of messages must not wait behind them.
+  it('reads the statistics on a thread that no other read uses', async () => {
+    const asked: Array<{ sql: string; thread: unknown }> = [];
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      asked.push({ sql: (args[0] as { sql?: string }).sql ?? '', thread: this });
+      post.apply(this, args);
+    });
+    const stats = new StatsService(ds.getRepository(Session), ds.getRepository(Message), { get: () => 0 } as never);
+
+    await stats.getOverview();
+    await stats.getMessageStats('30d');
+    await stats.getSessionStats('s1');
+    await queryOffThread(ds, 'SELECT 1');
+
+    const other = asked.find(request => request.sql === 'SELECT 1')!.thread;
+    const statistics = asked.filter(request => /FROM "?messages"?/.test(request.sql));
+    expect(statistics.length).toBeGreaterThan(5);
+    expect(new Set(statistics.map(request => request.thread)).size).toBe(1);
+    expect(statistics[0].thread).not.toBe(other);
   });
 
   it('is not the main one, and answers as the main one would', async () => {
