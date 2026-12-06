@@ -204,9 +204,9 @@ export class RecoveryQueue {
   private readonly sizes = new Map<RecoveryRecord, number>();
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
-  // Since when each record's tries have been canceled by PostgreSQL with no restore running: a try that ends another
-  // way, or is canceled while a restore runs, starts the clock again, though not an outbox step that went through, which
-  // a full pass runs before any retry is canceled.
+  // Since when each record's tries have been canceled by PostgreSQL with no restore running: a try that fails another
+  // way, writes part of what the record holds, or is canceled while a restore runs starts the clock again, though not
+  // an outbox step that went through, which a full pass runs before any retry is canceled.
   private readonly canceledSince = new Map<RecoveryRecord, number>();
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
@@ -310,7 +310,13 @@ export class RecoveryQueue {
     }
     const lane = this.lanes[record.lane];
     const was = lane.get(key);
-    if (was && was !== record) this.forgetSize(was);
+    if (was && was !== record) {
+      // One kept again under its key, as each refused write of a session's column is, goes on with the cancels of the
+      // one it replaces.
+      const since = this.canceledSince.get(was);
+      this.forgetSize(was);
+      if (since !== undefined) this.canceledSince.set(record, since);
+    }
     lane.set(key, record);
     this.measure(key, record);
     this.journal(key, record);
@@ -463,18 +469,19 @@ export class RecoveryQueue {
         await record.prepare?.();
         return false;
       }
-      const settled = await record.retry();
-      this.canceledSince.delete(record);
-      if (!settled) {
-        // A try that wrote part of what the record holds leaves it smaller.
-        if (this.kept(key, record)) {
-          this.measure(key, record);
-          this.journal(key, record);
-        }
-        return false;
+      if (await record.retry()) {
+        this.release(key, record);
+        return true;
       }
-      this.release(key, record);
-      return true;
+      if (this.kept(key, record)) {
+        // A try that wrote part of what the record holds leaves it smaller, and times its cancels anew; one that wrote
+        // nothing, as one put off while a live write of the same column is under way, does not.
+        const was = this.sizes.get(record) ?? 0;
+        this.measure(key, record);
+        this.journal(key, record);
+        if ((this.sizes.get(record) ?? 0) < was) this.canceledSince.delete(record);
+      }
+      return false;
     } catch (error) {
       if (isCanceledStatement(error)) {
         // A wait for a lock a restore of the database holds ends with the restore: the pass ends, as for a refusal, so

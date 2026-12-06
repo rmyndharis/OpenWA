@@ -326,18 +326,18 @@ describe('RecoveryQueue', () => {
     expect(queue.size).toBe(0);
   });
 
-  it.each([
+  it.each<[string, (held: RecoveryRecord) => Promise<boolean>]>([
     ['failed another way', () => Promise.reject(down())],
-    ['returned', () => Promise.resolve(false)],
+    ['wrote part of what it holds', held => ((held.bytes = () => 1), Promise.resolve(false))],
   ])('times the cancels of a record anew after a try that %s', async (_, between) => {
     const queue = new RecoveryQueue(options());
     let next: () => Promise<boolean> = () => Promise.reject(cancel());
-    const held = record('held', 'session', { ageCapped: false, retry: () => next() });
+    const held = record('held', 'session', { ageCapped: false, bytes: 2, retry: () => next() });
     queue.park('held', held);
 
     await queue.flush();
     now += 2 * 60_000;
-    next = between;
+    next = () => between(held);
     await queue.flush();
     next = () => Promise.reject(cancel());
     for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
@@ -361,6 +361,38 @@ describe('RecoveryQueue', () => {
 
     expect(held.lostAs).toBe('failures');
     expect(log).toEqual(['retry ahead 0', 'retry ahead 1', 'retry ahead 2', 'lost held failures']);
+  });
+
+  // A kept session row write is not tried while a live write of its column is under way: that try wrote nothing.
+  it('goes on timing the cancels of a record over a try that wrote nothing', async () => {
+    const queue = new RecoveryQueue(options());
+    let next: () => Promise<boolean> = () => Promise.reject(cancel());
+    const held = record('held', 'session', { ageCapped: false, retry: () => next() });
+    queue.park('held', held);
+
+    await queue.flush();
+    next = () => Promise.resolve(false);
+    await queue.flush();
+    next = () => Promise.reject(cancel());
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBe('failures');
+  });
+
+  // A session row write the database refuses is kept again under its key, over the one kept before.
+  it('goes on timing the cancels of a write kept again under its key', async () => {
+    const queue = new RecoveryQueue(options());
+    const canceled = { ageCapped: false, retry: () => Promise.reject(cancel()) };
+    queue.park('status', record('first', 'session', canceled));
+    await queue.flush();
+    now += 30_000;
+    const later = record('later', 'session', canceled);
+    queue.park('status', later);
+    now += 30_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(later.lostAs).toBe('failures');
   });
 
   // A try under way when its record left the queue (its session removed, or it settled or was kept again under its key)
