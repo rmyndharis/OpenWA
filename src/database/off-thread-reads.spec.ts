@@ -132,8 +132,9 @@ describe('reads made off the main thread', () => {
   // The statistics of a large history read for minutes; a search or a page of messages must not wait behind them.
   it('answers a quick read while a long one of the statistics lane is still being read', async () => {
     const ds = await open('WAL');
+    // Seconds on a loaded host and a few hundred milliseconds on an idle one: far longer than the quick read, either way.
     const long =
-      'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c';
+      'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT count(*) AS n FROM c';
     await queryOffThread(ds, 'SELECT 1');
     await queryOffThread(ds, 'SELECT 1', [], 'stats');
     let longDone = false;
@@ -142,8 +143,8 @@ describe('reads made off the main thread', () => {
     await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(2);
 
     expect(longDone).toBe(false);
-    await expect(slow).resolves.toEqual([{ n: 30_000_000 }]);
-  });
+    await expect(slow).resolves.toEqual([{ n: 10_000_000 }]);
+  }, 60_000);
 
   // The class decides how a failure is answered: a database that refuses is a retryable 503, any other error a 500.
   it('fails a statement the way the shared connection does', async () => {
@@ -155,6 +156,16 @@ describe('reads made off the main thread', () => {
     expect(there).toBeInstanceOf(QueryFailedError);
     expect(isDatabaseError(there)).toBe(true);
     expect(there).toMatchObject({ message: here.message, driverError: { code: 'SQLITE_ERROR', name: 'SqliteError' } });
+  });
+
+  // A read ahead is a favor to the statement that follows it: one that cannot even be built leaves that statement to
+  // report what is wrong, and does not fail the receipt, the delete or the download it was meant to speed up.
+  it('does not fail the statement it precedes when it cannot be built', async () => {
+    const ds = await open('WAL');
+    const repository = ds.getRepository(Row);
+
+    await expect(warmFind(repository, { where: { nope: 1 } as never })).resolves.toBeUndefined();
+    await expect(repository.find({ where: { nope: 1 } as never })).rejects.toThrow();
   });
 
   // A restore holds the shared connection so that a read waits for it, and sees the data it leaves.

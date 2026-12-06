@@ -169,11 +169,20 @@ export async function countOffThread(
   return Number(row.count);
 }
 
-/** Have a reader thread read what `query` selects, before the main thread reads it (see {@link warmOffThread}). */
+/**
+ * Have a reader thread read what `query` selects, before the main thread reads it (see {@link warmOffThread}). A favor to
+ * the statement that follows, never a cause of its failure: a query that cannot be built is left to that statement,
+ * which reports what is wrong with it.
+ */
 export async function warmQuery(query: SelectQueryBuilder<ObjectLiteral>): Promise<void> {
   if (!offThreadFile(query.connection)) return;
-  const [sql, params] = query.getQueryAndParameters();
-  await warmOffThread(query.connection, sql, params);
+  let built: [string, unknown[]];
+  try {
+    built = query.getQueryAndParameters();
+  } catch {
+    return;
+  }
+  await warmOffThread(query.connection, ...built);
 }
 
 /**
@@ -185,13 +194,19 @@ export async function warmFind<T extends ObjectLiteral>(
   options: FindManyOptions<T>,
 ): Promise<void> {
   if (!offThreadFile(repository.manager?.connection)) return;
-  const query = repository.createQueryBuilder('warm').setFindOptions(options);
-  // Whole rows include the columns every default read leaves out (a payload kept off the lists, which can be the last
-  // column of its row, so that nothing else reads past the data before it).
-  if (!options.select) {
-    for (const column of repository.metadata.columns) {
-      if (!column.isSelect) query.addSelect(`warm.${column.propertyName}`);
+  let query: SelectQueryBuilder<T>;
+  try {
+    query = repository.createQueryBuilder('warm').setFindOptions(options);
+    // Whole rows include the columns every default read leaves out (a payload kept off the lists, which can be the last
+    // column of its row, so that nothing else reads past the data before it).
+    if (!options.select) {
+      for (const column of repository.metadata.columns) {
+        if (!column.isSelect) query.addSelect(`warm.${column.propertyName}`);
+      }
     }
+  } catch {
+    // As in warmQuery: the statement this precedes reports it.
+    return;
   }
   await warmQuery(query);
 }
