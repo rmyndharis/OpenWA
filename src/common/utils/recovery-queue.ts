@@ -177,7 +177,9 @@ export function isDatabaseUnavailable(error: unknown): boolean {
  * records in order until one settles, which resets the wait and lets the pass drain the rest, and the first refusal
  * still ends it. A record that does not settle (one that waits for another) does not end it, so a record waiting first
  * cannot hold back the one it waits for. Any other error counts against its record alone, which is given up on after
- * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others.
+ * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others. A
+ * statement PostgreSQL canceled on its time limit ends the pass too, and counts as well once the record's tries have
+ * been canceled for longer than its lane keeps a record, so one canceled on every try holds the others no longer.
  */
 export class RecoveryQueue {
   // Per lane, in the order the records were first kept: one kept again under its key keeps its place, so the first is
@@ -199,6 +201,9 @@ export class RecoveryQueue {
   private readonly sizes = new Map<RecoveryRecord, number>();
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
+  // Since when each record's tries have been canceled by PostgreSQL: a try that ends another way starts the clock
+  // again, though not an outbox step that went through, which a full pass runs before any retry is canceled.
+  private readonly canceledSince = new Map<RecoveryRecord, number>();
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
@@ -444,7 +449,10 @@ export class RecoveryQueue {
     }
   }
 
-  /** Run one step of a record; true when it settled. Rethrows a database failure, counts any other. */
+  /**
+   * Run one step of a record; true when it settled. Rethrows a database failure, counting one PostgreSQL has canceled
+   * for too long, and counts any other.
+   */
   private async step([key, record]: [string, RecoveryRecord], retry: boolean): Promise<boolean> {
     try {
       if (!retry) {
@@ -452,6 +460,7 @@ export class RecoveryQueue {
         return false;
       }
       const settled = await record.retry();
+      this.canceledSince.delete(record);
       if (!settled) {
         // A try that wrote part of what the record holds leaves it smaller.
         if (this.kept(key, record)) {
@@ -463,14 +472,29 @@ export class RecoveryQueue {
       this.release(key, record);
       return true;
     } catch (error) {
-      if (isDatabaseUnavailable(error)) throw error;
-      const failures = (this.failures.get(record) ?? 0) + 1;
-      this.failures.set(record, failures);
-      if (failures >= RECOVERY_MAX_RECORD_FAILURES && this.kept(key, record)) {
-        this.drop(key, record);
-        record.lost('failures');
+      if (isCanceledStatement(error)) {
+        // A wait for a lock, as another gateway's data import holds, ends with the import: the pass ends, as for a
+        // refusal, so nothing kept behind the record lands first. Canceled for longer than its lane keeps a record, as
+        // a statement too slow on its own is on every try, it would hold the rest for good, so each try counts as well.
+        const since = this.canceledSince.get(record) ?? this.now();
+        this.canceledSince.set(record, since);
+        if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record);
+        throw error;
       }
+      this.canceledSince.delete(record);
+      if (isDatabaseUnavailable(error)) throw error;
+      this.fail(key, record);
       return false;
+    }
+  }
+
+  /** Count a failed try against its record, given up on after {@link RECOVERY_MAX_RECORD_FAILURES}. */
+  private fail(key: string, record: RecoveryRecord): void {
+    const failures = (this.failures.get(record) ?? 0) + 1;
+    this.failures.set(record, failures);
+    if (failures >= RECOVERY_MAX_RECORD_FAILURES && this.kept(key, record)) {
+      this.drop(key, record);
+      record.lost('failures');
     }
   }
 
@@ -494,6 +518,7 @@ export class RecoveryQueue {
     this.sizes.delete(record);
     this.evictable.delete(record);
     this.failures.delete(record);
+    this.canceledSince.delete(record);
   }
 
   /** Keep what a record holds now in the journal; true once the journal holds it. */

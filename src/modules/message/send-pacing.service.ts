@@ -203,8 +203,12 @@ export const SPELLING_WRITE_WAIT_MS = 2000;
 const MAX_SPELLING_WRITES = 2;
 /** How long a retried spelling write waits for a lock on PostgreSQL before its record waits again. */
 const SPELLING_RETRY_LOCK_WAIT_MS = 1000;
-/** PostgreSQL codes of a write a lock held past its bound, as a restore of the database holds the spellings. */
-const HELD_WRITE_CODES = new Set(['55P03', '57014']);
+/**
+ * PostgreSQL codes of a write a lock held past its bound, as a restore of the database holds the spellings. Not a
+ * statement canceled on its time limit (57014): a retry waits a second at most for a lock, so one that reaches the time
+ * limit ran that long on its own, which the queue gives up once it has gone on for longer than it keeps a record.
+ */
+const HELD_WRITE_CODES = new Set(['55P03']);
 
 /** A chat spelling on its way to the database (see SendPacingService.saveSpelling). */
 interface Spelling {

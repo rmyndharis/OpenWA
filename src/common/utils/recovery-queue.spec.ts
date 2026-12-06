@@ -18,6 +18,7 @@ import {
 } from './recovery-queue';
 
 const down = (): Error => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+const cancel = (): Error => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
 
 describe('RecoveryQueue', () => {
   let now: number;
@@ -270,6 +271,96 @@ describe('RecoveryQueue', () => {
     await queue.flush();
     expect(log).toEqual(['retry held']);
     expect(queue.size).toBe(0);
+  });
+
+  // A change waits for the row it changes, and a session's events go out in order: neither may land before a record
+  // kept ahead of it whose write PostgreSQL cancels.
+  it('holds the records kept behind one PostgreSQL cancels, so none lands before it', async () => {
+    const queue = new RecoveryQueue(options());
+    let canceled = true;
+    const row = record('row', 'receive', {
+      retry: () => (canceled ? Promise.reject(cancel()) : (log.push('retry row'), Promise.resolve(true))),
+    });
+    queue.park('row', row);
+    queue.park(
+      'revoke',
+      record('revoke', 'change', { prepare: () => (log.push('prepare revoke'), Promise.resolve()) }),
+    );
+    queue.park('event', record('event', 'dispatch'));
+
+    await queue.flush();
+    await queue.flush();
+    expect(log).toEqual(['prepare revoke']);
+    expect(queue.size).toBe(3);
+
+    canceled = false;
+    log.length = 0;
+    await queue.flush();
+    expect(log).toEqual(['retry row', 'prepare revoke', 'retry revoke', 'retry event']);
+    expect(queue.size).toBe(0);
+  });
+
+  // A statement slow on its own is canceled however long the records behind it wait. The clock runs from the first
+  // canceled try, not from when the record was kept: one kept through a long outage is not given up at its first cancel.
+  it('gives up on a record PostgreSQL keeps canceling for longer than its lane keeps one, holding the rest meanwhile', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    now += 10 * 60_000;
+    queue.park('held', held);
+    queue.park('next', record('next', 'receive', { ageCapped: false }));
+
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    now += 60_000;
+    await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+
+    now += 1;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    await queue.flush();
+    expect(held.lostAs).toBe('failures');
+    expect(log).toEqual(['lost held failures']);
+
+    await queue.flush();
+    expect(log).toEqual(['lost held failures', 'retry next']);
+    expect(queue.size).toBe(0);
+  });
+
+  it.each([
+    ['failed another way', () => Promise.reject(down())],
+    ['returned', () => Promise.resolve(false)],
+  ])('times the cancels of a record anew after a try that %s', async (_, between) => {
+    const queue = new RecoveryQueue(options());
+    let next: () => Promise<boolean> = () => Promise.reject(cancel());
+    const held = record('held', 'session', { ageCapped: false, retry: () => next() });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 2 * 60_000;
+    next = between;
+    await queue.flush();
+    next = () => Promise.reject(cancel());
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  it('gives up on a record whose outbox step PostgreSQL keeps canceling for longer than its lane keeps one', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'change', { ageCapped: false, prepare: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 60_001;
+    // While failing, a pass tries the retries until one lands, then runs every outbox step: a session record lands first.
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+      queue.park(`ahead ${pass}`, record(`ahead ${pass}`, 'session'));
+      await queue.flush();
+    }
+
+    expect(held.lostAs).toBe('failures');
+    expect(log).toEqual(['retry ahead 0', 'retry ahead 1', 'retry ahead 2', 'lost held failures']);
   });
 
   it('keeps a record whose retry is not finished for the next pass', async () => {

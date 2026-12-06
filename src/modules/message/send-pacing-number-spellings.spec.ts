@@ -15,7 +15,12 @@ import { PacingChatSpelling } from './entities/pacing-chat-spelling.entity';
 import { computeSendPacingConfig, type SendPacingConfig } from './send-pacing.config';
 import { SendPacingService, SPELLING_WRITE_WAIT_MS } from './send-pacing.service';
 import { MessageProjector } from '../session/message-projector.service';
-import { RECOVERY_MAX_RECORD_FAILURES, RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import {
+  RECOVERY_MAX_AGE_MS,
+  RECOVERY_MAX_RECORD_FAILURES,
+  RecoveryQueue,
+  recoveryQueueOptions,
+} from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 
 /**
@@ -451,16 +456,40 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         expect(recovery.size).toBe(0);
       });
 
-      it('waits for a restore that holds the table rather than giving the pairing up', async () => {
-        const held = upsert().mockRejectedValue(refusal('57014'));
+      it('waits for a restore that holds the table rather than giving the pairing up, however long it lasts', async () => {
+        let clock = Date.now();
+        recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 60_000), now: () => clock });
+        service = await start(recovery);
+        // A send's write waits for the lock until PostgreSQL cancels it; a retry waits a second at most.
+        const held = upsert().mockRejectedValue(refusal('55P03')).mockRejectedValueOnce(refusal('57014'));
         await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
 
+        await recovery.flush();
+        clock += RECOVERY_MAX_AGE_MS + 1;
         for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
         expect(recovery.size).toBe(1);
         held.mockRestore();
         await recovery.flush();
 
         expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+      });
+
+      // A retry waits at most a second for a lock (55P03, above): a write PostgreSQL still cancels on its time limit runs
+      // that long on its own, and is given up once it has been canceled for longer than the queue keeps a record.
+      it('gives up a pairing whose write PostgreSQL keeps canceling for longer than the queue keeps one', async () => {
+        let clock = Date.now();
+        recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 60_000), now: () => clock });
+        service = await start(recovery);
+        upsert().mockRejectedValue(refusal('57014'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+
+        for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
+        expect(recovery.size).toBe(1);
+        clock += RECOVERY_MAX_AGE_MS + 1;
+        for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
+
+        expect(recovery.size).toBe(0);
+        expect(await pairings()).toEqual([]);
       });
 
       it('replaces a kept pairing with a newer one of the same written id', async () => {
