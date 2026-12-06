@@ -41,6 +41,8 @@ import { waitUntil } from '../../../test/helpers/wait-until';
 // Thousands of real SQLite rows pass the socket in some tests, so their time grows with a slower or busier runner.
 jest.setTimeout(30_000);
 
+const openSnapshot = exportSnapshot.openExportSnapshot;
+
 // The export used to be built whole and serialized once, so its memory grew with the message history
 // and a large one failed outright. These tests drive the route over a real socket against real SQLite,
 // a file in WAL mode as the gateway opens it.
@@ -152,15 +154,25 @@ describe('GET /infra/export-data over HTTP', () => {
     }
   };
 
-  /** Has a statement the export prepares fail, on whichever connection it reads through. */
+  /** Has a statement the export reads fail, whichever thread reads it. */
   const failStatement = (failure: (sql: string) => Error | undefined): void => {
-    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
-    const prepare = proto.prepare;
-    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+    const check = (sql: string): void => {
       const error = failure(sql);
       if (error) throw error;
-      return prepare.call(this, sql);
+    };
+    jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+      const snapshot = await openSnapshot(...args);
+      return {
+        ...snapshot,
+        query: async <T = unknown[]>(sql: string, params?: unknown[]) => {
+          check(sql);
+          return snapshot.query<T>(sql, params);
+        },
+        scan: async (sql: string, rows: number) => {
+          check(sql);
+          return snapshot.scan(sql, rows);
+        },
+      };
     });
   };
 

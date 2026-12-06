@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Data export: on SQLite the database is read on a worker thread, so an export of a large history no longer holds the gateway for seconds at a time.
 - Sessions: a liveness probe that failed while the gateway itself was held up (a long synchronous database read, a suspended host) no longer counts against the session, where two of them disconnected a healthy one.
 - Send pacing: the number WhatsApp resolved a written one to is kept across restarts, in the data database and its backup, where after a restart the next send to the written number could count as a new conversation; so is an id an earlier version filed sends under as written. One the database refuses is kept and stored once it answers.
 - Sessions: a stop whose record PostgreSQL cancels on the statement timeout, as while a data import holds the session row, answers `503` where it answered `500`.

@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { text } from 'stream/consumers';
 import { setTimeout as pause } from 'timers/promises';
+import { Worker } from 'worker_threads';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { getDataSourceToken } from '@nestjs/typeorm';
@@ -174,7 +175,27 @@ const deleteSession = (ds: DataSource, id: string) =>
     await manager.delete(Session, { id });
   });
 
-/** Every statement sent from now on, in order: through the DataSource, or prepared on any connection of its driver. */
+const openSnapshot = exportSnapshot.openExportSnapshot;
+
+/** Runs `before` with every statement an export reads from now on, whichever thread reads it; it may throw. */
+const beforeExportReads = (before: (sql: string) => void): void => {
+  jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+    const snapshot = await openSnapshot(...args);
+    return {
+      ...snapshot,
+      query: async <T = unknown[]>(sql: string, params?: unknown[]) => {
+        before(sql);
+        return snapshot.query<T>(sql, params);
+      },
+      scan: async (sql: string, rows: number) => {
+        before(sql);
+        return snapshot.scan(sql, rows);
+      },
+    };
+  });
+};
+
+/** Every statement sent from now on, in order: through the DataSource, or read by an export. */
 const watchStatements = (ds: DataSource): (() => string[]) => {
   const log: string[] = [];
   const query = ds.query.bind(ds);
@@ -182,13 +203,7 @@ const watchStatements = (ds: DataSource): (() => string[]) => {
     log.push(args[0]);
     return query(...args);
   });
-  const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-  const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
-  const prepare = proto.prepare;
-  jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
-    log.push(sql);
-    return prepare.call(this, sql);
-  });
+  beforeExportReads(sql => log.push(sql));
   return () => log;
 };
 const sawKeyRead = (log: string[]) => log.some(sql => sql.startsWith('SELECT id, "timestamp", OCTET_LENGTH'));
@@ -435,12 +450,8 @@ describe('the copy a data export reads when the database is not in WAL mode', ()
     await abandoned.return();
     expect(copiesIn(directory)).toEqual([]);
 
-    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
-    const prepare = proto.prepare;
-    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+    beforeExportReads(sql => {
       if (sql.startsWith('SELECT * FROM messages WHERE id IN')) throw new Error('SQLITE_IOERR: disk I/O error');
-      return prepare.call(this, sql);
     });
     await expect(text(service.exportData())).rejects.toThrow(/disk I\/O error/);
     expect(copiesIn(directory)).toEqual([]);
@@ -655,26 +666,6 @@ describe('the copy a data export reads when the database is not in WAL mode', ()
   });
 });
 
-describe('the connection a data export reads a WAL database through', () => {
-  it('is closed again when its snapshot cannot be taken', async () => {
-    const ds = await openDatabase('WAL');
-    await seedSession(ds, 's1');
-    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-    const proto = Object.getPrototypeOf(connection) as { exec: (sql: string) => unknown; close: () => unknown };
-    const exec = proto.exec;
-    jest.spyOn(proto, 'exec').mockImplementation(function (this: unknown, sql: string) {
-      if (sql === 'BEGIN' && this !== connection) throw new Error('SQLITE_BUSY: database is locked');
-      return exec.call(this, sql);
-    });
-    const close = jest.spyOn(proto, 'close');
-
-    await expect(text(new InfraDataService(cfg as never, ds).exportData())).rejects.toThrow(/database is locked/);
-
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(close.mock.contexts[0]).not.toBe(connection);
-  });
-});
-
 describe('how a data export reads its tables', () => {
   /** Wraps the snapshot an export opens and notes how many rows each of its reads returned. */
   const watchReads = (): Array<{ sql: string; rows: number }> => {
@@ -762,6 +753,69 @@ describe('how a data export reads its tables', () => {
     expect(afterQueries).toBeGreaterThanOrEqual(20);
     expect(batches).toBe(9);
     expect(turns - afterQueries).toBeGreaterThanOrEqual(8);
+  });
+});
+
+// better-sqlite3 reads from disk synchronously, and on a slow disk one row that keeps its media inline takes
+// seconds: read on the main thread, an export holds every request and session for as long.
+describe('the thread a data export reads on', () => {
+  /** The statements prepared on this thread from now on. */
+  const preparedHere = (ds: DataSource): string[] => {
+    const prepared: string[] = [];
+    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
+    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
+    const prepare = proto.prepare;
+    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+      prepared.push(sql);
+      return prepare.call(this, sql);
+    });
+    return prepared;
+  };
+
+  it.each(['WAL', 'DELETE', 'memory'] as const)('is not the main one (%s)', async mode => {
+    const ds = await openDatabase(mode);
+    await seedSession(ds, 's1');
+    await insertMessages(ds, [message(ds, 's1', 0, 'a photo', photo(1_000))]);
+    const prepared = preparedHere(ds);
+
+    const dump = await exportOf(ds);
+
+    expect(dump.counts).toMatchObject({ sessions: 1, messages: 1 });
+    expect(dump.tables.messages[0].metadata).toContain('"data":"BwcH');
+    expect(prepared.filter(sql => /^SELECT .* FROM (sessions|messages)\b/.test(sql))).toEqual([]);
+  });
+
+  // SQLite stores what it is given whatever the column declares, and the export writes it as the driver returns it.
+  it('writes a binary value as the Buffer the driver returns', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    await insertMessages(ds, [message(ds, 's1', 0, 'text')]);
+    await ds.query(`UPDATE messages SET body = X'00ff' WHERE id = 'm-s1-00000'`);
+
+    const dump = await exportOf(ds);
+
+    expect(dump.tables.messages[0].body).toEqual({ type: 'Buffer', data: [0, 255] });
+  });
+
+  it('ends its thread when the snapshot cannot be taken', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    const file = ds.options.database as string;
+    const threads: Worker[] = [];
+    const proto = Worker.prototype as unknown as { once: (...args: unknown[]) => unknown };
+    const once = proto.once;
+    jest.spyOn(proto, 'once').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      threads.push(this as Worker);
+      return once.apply(this, args);
+    });
+    fs.renameSync(file, `${file}.away`);
+
+    const failure = await text(new InfraDataService(cfg as never, ds).exportData()).catch((error: unknown) => error);
+    fs.renameSync(`${file}.away`, file);
+
+    expect(failure).toMatchObject({ code: 'SQLITE_CANTOPEN' });
+    expect(threads.length).toBeGreaterThan(0);
+    expect(threads.map(thread => thread.threadId)).toEqual(threads.map(() => -1));
   });
 });
 

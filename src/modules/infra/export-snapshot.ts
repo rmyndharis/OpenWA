@@ -2,7 +2,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setImmediate as yieldToEventLoop, setTimeout as pause } from 'node:timers/promises';
+import { setTimeout as pause } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { HttpException, HttpStatus } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 import type { LoggerService } from '../../common/services/logger.service';
@@ -29,17 +30,13 @@ export interface ExportSnapshot {
   close(completed: boolean): Promise<void>;
 }
 
-/** The part of a better-sqlite3 connection this file uses. */
+/** The part of the shared better-sqlite3 connection this file uses. */
 interface SqliteHandle {
   readonly name: string;
   readonly memory: boolean;
   pragma(source: string, options: { simple: true }): unknown;
-  exec(sql: string): unknown;
-  prepare(sql: string): { all(...params: unknown[]): unknown[]; iterate(...params: unknown[]): Iterator<unknown> };
   backup(file: string, options: { progress: () => number }): Promise<unknown>;
-  close(): void;
 }
-type SqliteHandleClass = new (file: string, options: { readonly: true; fileMustExist: true }) => SqliteHandle;
 
 const COPY_PREFIX = 'openwa-export-snapshot-';
 const COPY_FILE = /^openwa-export-snapshot-[0-9a-f-]{36}\.sqlite(-journal)?$/;
@@ -91,56 +88,166 @@ function removeCopy(file: string): void {
 
 const CLOSED_MESSAGE = 'The export snapshot was closed while it was being read';
 
-function sqliteSnapshot(handle: SqliteHandle, at: Date, release: () => void): ExportSnapshot {
-  // close() refuses while a statement is still being stepped through.
-  const scans = new Set<Iterator<unknown>>();
-  // A statement returned by close() reads as finished, which would end its table early.
-  let closed = false;
+/**
+ * The export's reads of a SQLite file, on a thread of their own. better-sqlite3 reads from disk synchronously, and on
+ * a slow disk one row that keeps its media inline takes seconds, during which the main thread would serve no request
+ * and hear no session. Requests are answered one at a time, in order.
+ */
+const READER_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const Database = require(workerData.driver);
+const scans = new Map();
+let db;
+const sent = error => ({ name: error.name, message: error.message, code: error.code, stack: error.stack });
+const operations = {
+  query: ({ sql, params }) => ({ rows: db.prepare(sql).all(...params) }),
+  scan: ({ scan, sql }) => (scans.set(scan, db.prepare(sql).iterate()), {}),
+  next: ({ scan, rows }) => {
+    const iterator = scans.get(scan);
+    const batch = [];
+    while (batch.length < rows) {
+      const step = iterator.next();
+      if (step.done) {
+        scans.delete(scan);
+        return { rows: batch, done: true };
+      }
+      batch.push(step.value);
+    }
+    return { rows: batch };
+  },
+  end: ({ scan }) => (scans.get(scan)?.return(), scans.delete(scan), {}),
+  close: () => {
+    // The connection refuses to close while a statement is being stepped through.
+    for (const iterator of scans.values()) iterator.return();
+    db.close();
+    return {};
+  },
+};
+parentPort.on('message', ({ id, op, ...args }) => {
+  try {
+    parentPort.postMessage({ id, ...operations[op](args) });
+  } catch (error) {
+    parentPort.postMessage({ id, error: sent(error) });
+  }
+  if (op === 'close') parentPort.close();
+});
+try {
+  db = new Database(workerData.file, { readonly: true, fileMustExist: true });
+  // BEGIN alone takes no snapshot, the first read does.
+  if (workerData.transaction) {
+    db.exec('BEGIN');
+    db.prepare('SELECT COUNT(*) FROM sqlite_master').all();
+  }
+  parentPort.postMessage({ id: 0 });
+} catch (error) {
+  db?.close();
+  parentPort.postMessage({ id: 0, error: sent(error) });
+  parentPort.close();
+}
+`;
+
+interface ReaderReply {
+  id: number;
+  rows?: unknown[];
+  done?: boolean;
+  error?: { name: string; message: string; code?: string; stack?: string };
+}
+
+interface SqliteReader {
+  request(op: 'query' | 'scan' | 'next' | 'end', args: Record<string, unknown>): Promise<ReaderReply>;
+  /** Fails the reads in flight, and resolves once the connection is closed and its thread has ended. */
+  close(): Promise<void>;
+}
+
+/** Opens a read-only connection on `file` on a thread of its own, holding one read transaction when asked to. */
+async function openReader(file: string, transaction: boolean): Promise<SqliteReader> {
+  const worker = new Worker(READER_WORKER, {
+    eval: true,
+    workerData: { driver: require.resolve('better-sqlite3'), file, transaction },
+  });
+  const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();
+  const answer = (id: number) => new Promise<ReaderReply>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  const failAll = (error: unknown): void => {
+    for (const { reject } of waiting.values()) reject(error);
+    waiting.clear();
+  };
+  const opened = answer(0);
+  const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
+  worker.on('message', (reply: ReaderReply) => {
+    const request = waiting.get(reply.id);
+    waiting.delete(reply.id);
+    if (!reply.error) return request?.resolve(reply);
+    // Rebuilt with the name and code it was thrown with: that is how a missing table and a full disk are told apart.
+    request?.reject(Object.assign(new Error(reply.error.message), reply.error));
+  });
+  worker.once('error', failAll);
+  void exited.then(() => failAll(new Error(CLOSED_MESSAGE)));
+  try {
+    await opened;
+  } catch (error) {
+    await exited;
+    throw error;
+  }
+  let id = 0;
+  let closing: Promise<void> | undefined;
+  return {
+    request(op, args) {
+      if (closing) return Promise.reject(new Error(CLOSED_MESSAGE));
+      const reply = answer(++id);
+      worker.postMessage({ id, op, ...args });
+      return reply;
+    },
+    close() {
+      if (!closing) {
+        failAll(new Error(CLOSED_MESSAGE));
+        worker.postMessage({ id: ++id, op: 'close' });
+        closing = exited;
+      }
+      return closing;
+    },
+  };
+}
+
+/** A BLOB arrives from the reader as a plain Uint8Array; the export writes the Buffer better-sqlite3 returns. */
+function withBuffers(rows: unknown[]): unknown[] {
+  for (const row of rows as Array<Record<string, unknown>>) {
+    for (const [column, value] of Object.entries(row)) {
+      if (value instanceof Uint8Array) row[column] = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    }
+  }
+  return rows;
+}
+
+function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): ExportSnapshot {
+  let scans = 0;
   return {
     at,
     failedStatementAborts: false,
     placeholder: () => '?',
-    // better-sqlite3 runs a statement synchronously and its await resolves as a microtask, so reads
-    // that follow each other would hold the event loop from the first to the last. Each one gives
-    // up a turn instead.
     async query<T = unknown[]>(sql: string, params: unknown[] = []): Promise<T> {
-      if (closed) throw new Error(CLOSED_MESSAGE);
-      const rows = handle.prepare(sql).all(...params);
-      await yieldToEventLoop();
-      return rows as T;
+      const { rows } = await reader.request('query', { sql, params });
+      return withBuffers(rows!) as T;
     },
-    scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
-      // Wrapped so a statement that cannot be prepared (a missing table) is a rejection.
-      return Promise.resolve().then(() => {
-        const iterator = handle.prepare(sql).iterate();
-        scans.add(iterator);
-        return (async function* () {
-          try {
-            for (;;) {
-              const batch: unknown[] = [];
-              while (batch.length < rows) {
-                const step = iterator.next();
-                if (step.done) break;
-                batch.push(step.value);
-              }
-              if (closed) throw new Error(CLOSED_MESSAGE);
-              if (batch.length > 0) yield batch;
-              if (batch.length < rows) return;
-              await yieldToEventLoop();
-            }
-          } finally {
-            scans.delete(iterator);
-            iterator.return?.();
+    async scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
+      const scan = ++scans;
+      await reader.request('scan', { scan, sql });
+      return (async function* () {
+        let done = false;
+        try {
+          while (!done) {
+            const reply = await reader.request('next', { scan, rows });
+            done = reply.done === true;
+            if (reply.rows!.length > 0) yield withBuffers(reply.rows!);
           }
-        })();
-      });
+        } finally {
+          // A scan left early; a reader that is closing ends it itself.
+          if (!done) await reader.request('end', { scan }).catch(() => undefined);
+        }
+      })();
     },
-    close(): Promise<void> {
-      closed = true;
-      for (const iterator of scans) iterator.return?.();
-      scans.clear();
+    async close(): Promise<void> {
+      await reader.close();
       release();
-      return Promise.resolve();
     },
   };
 }
@@ -150,18 +257,10 @@ function sqliteSnapshot(handle: SqliteHandle, at: Date, release: () => void): Ex
  * it was while the shared connection goes on writing, and it never sees a transaction that has not
  * committed. The cost is that the WAL cannot be checkpointed past the snapshot until it is closed.
  */
-function openWalReader(shared: SqliteHandle): ExportSnapshot {
-  const handle = new (shared.constructor as SqliteHandleClass)(shared.name, { readonly: true, fileMustExist: true });
-  try {
-    // BEGIN alone takes no snapshot, the first read does. Both run before this turn ends, so no
-    // write of this process can fall between them and the stamp.
-    handle.exec('BEGIN');
-    handle.prepare('SELECT COUNT(*) FROM sqlite_master').all();
-  } catch (error) {
-    handle.close();
-    throw error;
-  }
-  return sqliteSnapshot(handle, new Date(), () => handle.close());
+async function openWalReader(shared: SqliteHandle): Promise<ExportSnapshot> {
+  const reader = await openReader(shared.name, true);
+  // Stamped after the snapshot was taken, so nothing committed after the stamp is in it.
+  return sqliteSnapshot(reader, new Date(), () => undefined);
 }
 
 /**
@@ -180,7 +279,6 @@ async function openCopy(shared: SqliteHandle, signal?: AbortSignal): Promise<Exp
     throw new ExportSnapshotNoRoomException(directory, neededBytes, room.bavail * room.bsize);
   }
   const file = path.join(directory, `${COPY_PREFIX}${randomUUID()}.sqlite`);
-  let handle: SqliteHandle;
   try {
     // Created first, owner-only: the copy holds everything the database does.
     fs.closeSync(fs.openSync(file, 'wx', 0o600));
@@ -209,16 +307,11 @@ async function openCopy(shared: SqliteHandle, signal?: AbortSignal): Promise<Exp
   }
   // Still the turn in which the last step ran: nothing was written after the copy ended.
   const at = new Date();
-  try {
-    handle = new (shared.constructor as SqliteHandleClass)(file, { readonly: true, fileMustExist: true });
-  } catch (error) {
+  const reader = await openReader(file, false).catch((error: unknown) => {
     removeCopy(file);
     throw error;
-  }
-  return sqliteSnapshot(handle, at, () => {
-    handle.close();
-    removeCopy(file);
   });
+  return sqliteSnapshot(reader, at, () => removeCopy(file));
 }
 
 async function openPostgresSnapshot(dataSource: DataSource): Promise<ExportSnapshot> {
