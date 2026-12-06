@@ -4,6 +4,7 @@ import { validate } from 'class-validator';
 import type { Repository } from 'typeorm';
 import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ApiKeyResponseDto, CreateApiKeyDto, UpdateApiKeyDto } from './api-key.dto';
 import { AuthService } from '../auth.service';
+import { API_KEY_CAPABILITIES } from '../api-key-permissions';
 import type { ApiKey } from '../entities/api-key.entity';
 import type { ApiKeyUsageTracker } from '../api-key-usage-tracker.service';
 
@@ -81,8 +82,10 @@ describe('API key DTO contract', () => {
   it.each([CreateApiKeyDto, UpdateApiKeyDto])('refuses a restriction list of %p given as an object', async dto => {
     for (const field of ['allowedChats', 'allowedSessions', 'allowedIps']) {
       for (const value of [{}, { '628111@c.us': true }]) {
-        const errors = (await validate(plainToInstance(dto, { name: 'probe', [field]: value }))).map(e => e.property);
-        expect(errors).toEqual([field]);
+        const errors = await validate(plainToInstance(dto, { name: 'probe', [field]: value }));
+        expect(errors.map(e => e.property)).toEqual([field]);
+        // An object is no list of unique entries either, as class-validator's own check answered.
+        if (field !== 'allowedIps') expect(Object.keys(errors[0].constraints ?? {})).toContain('arrayUnique');
       }
     }
   });
@@ -95,4 +98,19 @@ describe('API key DTO contract', () => {
       expect(plainToInstance(dto, body).allowedSessions).toEqual([]);
     },
   );
+
+  it.each([CreateApiKeyDto, UpdateApiKeyDto])('refuses a list of %p that names an entry twice', async dto => {
+    const lists = {
+      allowedSessions: ['s1', 's2'],
+      allowedChats: ['628111@c.us', '628112@c.us'],
+      deniedPermissions: API_KEY_CAPABILITIES.slice(0, 2),
+    };
+    for (const [field, distinct] of Object.entries(lists)) {
+      expect(await validate(plainToInstance(dto, { name: 'probe', [field]: distinct }))).toEqual([]);
+      const errors = await validate(plainToInstance(dto, { name: 'probe', [field]: [...distinct, distinct[0]] }));
+      expect(errors.map(error => [error.property, error.constraints])).toEqual([
+        [field, { arrayUnique: `All ${field}'s elements must be unique` }],
+      ]);
+    }
+  });
 });

@@ -4,7 +4,6 @@ import {
   IsEnum,
   IsArray,
   ArrayMaxSize,
-  ArrayUnique,
   IsDateString,
   MinLength,
   Validate,
@@ -17,6 +16,7 @@ import { API_KEY_CAPABILITIES, ApiKeyCapability } from '../api-key-permissions';
 import { IsIpOrCidrConstraint } from './is-ip-or-cidr.validator';
 import { IsSessionIdConstraint } from './is-session-id.validator';
 import { IsChatIdConstraint } from './is-chat-id.validator';
+import { ArrayUnique } from './array-unique.validator';
 
 /**
  * The most chats one key may be restricted to. A chat-restricted WebSocket holds a room per allowed id, two
