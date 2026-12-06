@@ -3,7 +3,8 @@ import * as os from 'os';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
 import { Column, DataSource, Entity, PrimaryColumn } from 'typeorm';
-import { closeOffThreadReads, offThreadFile, queryOffThread, warmOffThread } from './off-thread-reads';
+import { holdSharedConnection } from '../common/utils/shared-connection';
+import { closeOffThreadReads, offThreadFile, queryOffThread, warmFind, warmOffThread } from './off-thread-reads';
 import { SqlitePermissionsBoot } from './sqlite-file-permissions';
 
 @Entity('rows')
@@ -16,6 +17,10 @@ class Row {
 
   @Column({ type: 'integer' })
   flag!: number;
+
+  /** Left out of every default read, as the payloads kept off the lists are. */
+  @Column({ type: 'text', nullable: true, select: false })
+  hidden!: string | null;
 }
 
 describe('reads made off the main thread', () => {
@@ -108,6 +113,62 @@ describe('reads made off the main thread', () => {
 
     expect(messages).toEqual([{ op: 'drain', sql: 'SELECT * FROM rows WHERE id = ?' }]);
     expect(prepared.filter(sql => sql.includes('FROM rows'))).toEqual([]);
+  });
+
+  // A column kept off the default reads can be the last one of a row, and nothing else reads past the data before it.
+  it('reads a whole row, the columns left out of default reads too, unless the caller selects its own', async () => {
+    const ds = await open('WAL');
+    const messages = asked();
+
+    await warmFind(ds.getRepository(Row), { where: { id: 'a' } });
+    await warmFind(ds.getRepository(Row), { where: { id: 'a' }, select: { id: true } });
+
+    const [whole, selected] = messages.map(message => message.sql);
+    expect(whole).toContain('"hidden"');
+    expect(selected).not.toContain('"hidden"');
+  });
+
+  // A restore holds the shared connection so that a read waits for it, and sees the data it leaves.
+  it('reads on the shared connection while a restore holds it, which makes the read wait', async () => {
+    const ds = await open('WAL');
+    const messages = asked();
+    const hold = await holdSharedConnection(ds);
+    expect(hold).toBeDefined();
+
+    const read = queryOffThread(ds, 'SELECT id FROM rows ORDER BY id');
+    let answered = false;
+    void read.then(() => (answered = true));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(answered).toBe(false);
+    hold!.release();
+
+    await expect(read).resolves.toHaveLength(2);
+    expect(messages).toEqual([]);
+  });
+
+  // A thread that ends mid-read, or that cannot open the file, is the reader's fault, not the read's.
+  it('reads on the shared connection when the reader ends before it answers', async () => {
+    const ds = await open('WAL');
+    await queryOffThread(ds, 'SELECT 1');
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    jest.spyOn(proto, 'postMessage').mockImplementationOnce(function (this: Worker) {
+      void this.terminate();
+    });
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+  });
+
+  it('reads on the shared connection, and not again for a while, when no reader can open the file', async () => {
+    const ds = await open('WAL');
+    const file = offThreadFile(ds)!;
+    fs.rmSync(file);
+    const messages = asked();
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(2);
+
+    expect(messages).toEqual([]);
+    expect(offThreadFile(ds)).toBeUndefined();
   });
 
   // A read inside the caller's transaction would not see its writes, and a wait there lets other writes join it.

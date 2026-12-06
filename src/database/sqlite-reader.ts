@@ -63,6 +63,9 @@ try {
 }
 `;
 
+/** The reader thread ended, or died, before it answered: the read it was asked is still to be made. */
+export class ReaderUnavailableError extends Error {}
+
 export interface ReaderReply {
   id: number;
   rows?: unknown[];
@@ -110,11 +113,11 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
     // Rebuilt with the name and code it was thrown with: that is how a missing table and a full disk are told apart.
     request?.reject(Object.assign(new Error(reply.error.message), reply.error));
   });
-  worker.once('error', failAll);
+  worker.once('error', error => failAll(new ReaderUnavailableError(error?.message ?? closedMessage, { cause: error })));
   void exited.then(() => {
     // A thread that died takes no more requests: one sent to it would never be answered.
     closing ??= exited;
-    failAll(new Error(closedMessage));
+    failAll(new ReaderUnavailableError(closedMessage));
   });
   try {
     await opened;
@@ -127,14 +130,14 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
   return {
     ended: exited,
     request(op, args) {
-      if (closing) return Promise.reject(new Error(closedMessage));
+      if (closing) return Promise.reject(new ReaderUnavailableError(closedMessage));
       const reply = answer(++id);
       worker.postMessage({ id, op, ...args });
       return reply;
     },
     close() {
       if (!closing) {
-        failAll(new Error(closedMessage));
+        failAll(new ReaderUnavailableError(closedMessage));
         worker.postMessage({ id: ++id, op: 'close' });
         closing = exited;
       }

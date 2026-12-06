@@ -1,6 +1,8 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { DataSource, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
-import { openSqliteReader, withBuffers, type SqliteReader } from './sqlite-reader';
+import { createLogger } from '../common/services/logger.service';
+import { sharedConnectionIsHeld } from '../common/utils/shared-connection';
+import { openSqliteReader, ReaderUnavailableError, withBuffers, type SqliteReader } from './sqlite-reader';
 
 /*
  * Reads of the data database made on threads of their own, for the reads whose rows may keep media inline. better-sqlite3
@@ -15,9 +17,15 @@ type Lane = 'query' | 'warm';
 /** From this size of inline payload on, a row is read ahead on a reader thread before the main thread reads it whole. */
 export const LARGE_ROW_BYTES = 256 * 1024;
 
+/** How long reads stay on the main thread once a reader failed to open, or ended before it answered. */
+const PAUSE_MS = 60_000;
+
+const logger = createLogger('OffThreadReads');
 const lanes = new WeakMap<DataSource, Partial<Record<Lane, Promise<SqliteReader>>>>();
 /** The data sources whose readers were ended for good (see closeOffThreadReads). */
 const ended = new WeakSet<DataSource>();
+/** When each data source gets its readers back after one failed (see readersUnavailable). */
+const pausedUntil = new WeakMap<DataSource, number>();
 
 interface SharedHandle {
   readonly name: string;
@@ -38,6 +46,7 @@ const sharedHandle = (dataSource: DataSource | undefined): SharedHandle | undefi
 export function offThreadFile(dataSource: DataSource | undefined): string | undefined {
   const shared = sharedHandle(dataSource);
   if (!shared || shared.memory || shared.inTransaction || ended.has(dataSource!)) return undefined;
+  if (Date.now() < (pausedUntil.get(dataSource!) ?? 0)) return undefined;
   return shared.pragma('journal_mode', { simple: true }) === 'wal' ? shared.name : undefined;
 }
 
@@ -60,19 +69,47 @@ function readerOf(dataSource: DataSource, file: string, lane: Lane): Promise<Sql
 const bound = (params: unknown[]): unknown[] =>
   params.map(value => (typeof value === 'boolean' ? Number(value) : value));
 
-/** The rows of a read, made on a thread of its own where the database allows it, on the shared connection otherwise. */
+/**
+ * The reader could not do its job: it did not open, or ended before it answered. Reads go to the main thread for a
+ * while, so that a reader that fails every time does not cost a thread each time.
+ */
+function readersUnavailable(dataSource: DataSource, error: unknown): void {
+  pausedUntil.set(dataSource, Date.now() + PAUSE_MS);
+  if (ended.has(dataSource)) return;
+  logger.warn('Reads on worker threads are paused for a minute; they run on the main thread meanwhile', {
+    error: error instanceof Error ? error.message : String(error),
+  });
+}
+
+/**
+ * The rows of a read, made on a thread of its own where the database allows it, on the shared connection otherwise: also
+ * while a restore holds the shared connection (it waits there like any read, and sees the data the restore leaves), and
+ * when the reader fails to open or ends before it answers, which is not the read's fault.
+ */
 export async function queryOffThread<T = unknown>(
   dataSource: DataSource,
   sql: string,
   params: unknown[] = [],
 ): Promise<T[]> {
   const file = offThreadFile(dataSource);
-  if (!file) return dataSource.query(sql, params);
-  const reader = await readerOf(dataSource, file, 'query');
-  const { rows } = await reader.request('query', { sql, params: bound(params) });
-  // Node takes replies already waiting in one turn of the event loop, so each read gives one up itself.
-  await yieldToEventLoop();
-  return withBuffers(rows!) as T[];
+  if (!file || sharedConnectionIsHeld(dataSource)) return dataSource.query(sql, params);
+  let reader: SqliteReader;
+  try {
+    reader = await readerOf(dataSource, file, 'query');
+  } catch (error) {
+    readersUnavailable(dataSource, error);
+    return dataSource.query(sql, params);
+  }
+  try {
+    const { rows } = await reader.request('query', { sql, params: bound(params) });
+    // Node takes replies already waiting in one turn of the event loop, so each read gives one up itself.
+    await yieldToEventLoop();
+    return withBuffers(rows!) as T[];
+  } catch (error) {
+    if (!(error instanceof ReaderUnavailableError)) throw error;
+    readersUnavailable(dataSource, error);
+    return dataSource.query(sql, params);
+  }
 }
 
 /**
@@ -84,9 +121,12 @@ export async function warmOffThread(dataSource: DataSource, sql: string, params:
   if (!file) return;
   try {
     const reader = await readerOf(dataSource, file, 'warm');
-    await reader.request('drain', { sql, params: bound(params) });
-  } catch {
-    // The statement it ran ahead of reads the same rows and reports what is wrong with them.
+    await reader.request('drain', { sql, params: bound(params) }).catch((error: unknown) => {
+      if (error instanceof ReaderUnavailableError) readersUnavailable(dataSource, error);
+      // Any other failure is the statement's: the one it ran ahead of reads the same rows and reports it.
+    });
+  } catch (error) {
+    readersUnavailable(dataSource, error);
   }
   await yieldToEventLoop();
 }
@@ -129,7 +169,15 @@ export async function warmFind<T extends ObjectLiteral>(
   options: FindManyOptions<T>,
 ): Promise<void> {
   if (!offThreadFile(repository.manager?.connection)) return;
-  await warmQuery(repository.createQueryBuilder('warm').setFindOptions(options));
+  const query = repository.createQueryBuilder('warm').setFindOptions(options);
+  // Whole rows include the columns every default read leaves out (a payload kept off the lists, which can be the last
+  // column of its row, so that nothing else reads past the data before it).
+  if (!options.select) {
+    for (const column of repository.metadata.columns) {
+      if (!column.isSelect) query.addSelect(`warm.${column.propertyName}`);
+    }
+  }
+  await warmQuery(query);
 }
 
 /** End the reader threads of a data source for good, before it is closed: later reads of it run on the main thread. */
