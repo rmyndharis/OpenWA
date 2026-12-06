@@ -23,7 +23,7 @@ import { WebhookService } from '../webhook/webhook.service';
 import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service';
 import { MessageProjector, PARKED_CHANGE_MAX_AGE_MS, PARKED_VARIANTS_MAX } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { RECOVERY_MAX_BYTES } from '../../common/utils/recovery-queue';
+import { RECOVERY_MAX_BYTES, RECOVERY_MAX_RECORD_FAILURES } from '../../common/utils/recovery-queue';
 import { SessionOwnershipService } from './session-ownership.service';
 import * as sharedConnection from '../../common/utils/shared-connection';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -858,6 +858,29 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       await projector.settleParkedChanges(1000);
 
       expect(await rowOf('S-3')).toMatchObject({ body: 'first text' });
+    });
+
+    // Tried on through the teardown, it would count the database closing under it against itself, and so be given up
+    // and taken out of the journal that keeps it for the next start.
+    it('ends the tries of a kept chat removal with its pass at shutdown', async () => {
+      const queue = projector.recoveryQueue();
+      const retry = jest.fn().mockRejectedValue(new Error('Driver not Connected'));
+      const given = jest.fn();
+      queue.park(`${sessionId}:purge:${CHAT}`, {
+        lane: 'purge',
+        sessionId,
+        since: Date.now(),
+        bytes: () => 1,
+        ageCapped: () => false,
+        retry,
+        lost: given,
+      });
+
+      await projector.settleParkedChanges(1000);
+      for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(given).toHaveBeenCalledWith('shutdown');
     });
 
     it('makes one pass at shutdown, and logs as lost what the database still refuses', async () => {

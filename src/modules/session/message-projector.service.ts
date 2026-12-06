@@ -990,12 +990,14 @@ export class MessageProjector {
   }
 
   /**
-   * At shutdown, once the engines are gone: one bounded pass over the session rows and changes the database refused,
-   * then the loss of what is left is logged (`message_change_lost`), as nothing outlives the process.
+   * At shutdown, once the engines are gone: one bounded pass over the session rows, changes and chat removals the
+   * database refused. What is left stays in the journal for the next start, and the loss of what it does not hold is
+   * logged (`message_change_lost` for a change).
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
-    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain.
-    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'spelling']);
+    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain. A chat removal tried
+    // past this pass would count the database closing under it against itself.
+    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
   }
 
   /** The queue this process keeps what the database refused in, shared with the send path's SENT writes. */

@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recovery: a kept write that left the queue while a try of it was failing, as when its session was deleted meanwhile, no longer stays in memory until the gateway stops.
 - Recovery: a newer refused write of the same row or chat that replaces a kept one goes on with its failed and canceled tries, where each replacement counted afresh and a write that kept failing for a reason of its own was never given up.
 - Chats: when two clears or deletes of the same chat overlap, the removal kept to run later goes up to the later of their cutoffs, where the one ending last could leave in the API the messages the other removed.
+- Chats: a kept removal of a cleared chat's messages gets its try in the shutdown pass and none after it, where on PostgreSQL the database closing under it counted against it and could give it up, leaving those messages in the API after the restart.
 - Data import: a `409` raised after `stopOrphans` had stopped engines now names them, any whose teardown failed, and the starts and relaunches it cancelled.
 - whatsapp-web.js: the `400` for a refused group, privacy or channel id, or a chat id written without its server, no longer explains the format of a phone id, which only a phone id needs.
 - Channels: both channel reads answer `404` again for an id that is not a channel id, without asking the engine (whatsapp-web.js answered `400` for a bare id), and every channel route takes `@newsletter` in any case.
