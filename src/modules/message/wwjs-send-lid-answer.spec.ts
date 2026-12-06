@@ -125,7 +125,7 @@ describe('a whatsapp-web.js send whose number lookup answers the lid of the cont
       assertSendAllowed: () => Promise.resolve(() => undefined),
       recordSendSuccess: () => undefined,
       recordSendFailure: () => undefined,
-      rememberResolvedNumber: jest.fn(),
+      noteResolvedNumber: jest.fn(),
     };
     sender = new MessageSendService(
       messages,

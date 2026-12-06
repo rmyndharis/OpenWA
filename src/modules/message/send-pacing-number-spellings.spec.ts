@@ -137,6 +137,13 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       .getRepository(PacingChatSpelling)
       .find()
       .then(rows => rows.map(row => [row.sessionId, row.written, row.filed] as [string, string, string]).sort());
+  /** The pairings once one is stored: a send's admission leaves its write to land on its own. */
+  const storedPairings = async (): Promise<Array<[string, string, string]>> => {
+    for (let turn = 0; turn < 100 && (await pairings()).length === 0; turn++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    return pairings();
+  };
 
   afterEach(async () => {
     jest.useRealTimers();
@@ -344,6 +351,7 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
       const filed = `${HELD}:12@s.whatsapp.net`;
       await add(filed, YESTERDAY);
       await service.assertSendAllowed(sessionId, `${HELD}@c.us`, { hold: false, writtenAs: filed });
+      expect(await storedPairings()).toEqual([[sessionId, filed, `${HELD}@c.us`]]);
 
       service = await start();
 
@@ -358,9 +366,12 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
     ])('stores no id as written while %s', async (_case, writtenAs, row) => {
       pacing.coldSchedule = [10];
       if (row) await add(row, YESTERDAY);
+      // A pairing is noted before the admission answers, and its write lands later: none may be noted at all.
+      const noted = jest.spyOn(service as unknown as { saveSpelling: () => Promise<void> }, 'saveSpelling');
 
       await service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs });
 
+      expect(noted).not.toHaveBeenCalled();
       expect(await pairings()).toEqual([]);
     });
 
@@ -391,6 +402,20 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
 
       await expect(service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: filed })).resolves.toBeDefined();
       await expect(service.rememberResolvedNumber(sessionId, WROTE, RESOLVED)).resolves.toBeUndefined();
+    });
+
+    it('logs a pairing a send noted that could not be kept, and leaves the send alone', async () => {
+      jest.spyOn(service, 'rememberResolvedNumber').mockRejectedValue(new Error('boom'));
+      const { logger } = service as unknown as { logger: { warn: (...args: unknown[]) => void } };
+      const warn = jest.spyOn(logger, 'warn').mockImplementation(() => undefined);
+
+      expect(service.noteResolvedNumber(sessionId, WROTE, RESOLVED)).toBeUndefined();
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ sessionId, error: 'boom', action: 'chat_spelling_note_failed' }),
+      );
     });
 
     describe('when the database refuses its write', () => {
@@ -573,6 +598,16 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
 
         await expect(sent).resolves.toBeUndefined();
         await expect(service.assertSendAllowed(sessionId, WROTE)).resolves.toBeDefined();
+      });
+
+      it('admits a send to a chat an earlier version filed as written while the database holds that pairing', async () => {
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        upsert().mockReturnValue(new Promise(() => undefined));
+        const filed = `${HELD}:12@s.whatsapp.net`;
+        await add(filed, YESTERDAY);
+
+        // No timer runs, so a send that waited on the write would never be admitted.
+        await expect(service.assertSendAllowed(sessionId, `${HELD}@c.us`, { writtenAs: filed })).resolves.toBeDefined();
       });
     });
 

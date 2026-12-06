@@ -98,7 +98,7 @@ describe('a whatsapp-web.js send to a phone id written with the .0 agent suffix'
       assertSendAllowed: () => Promise.resolve(() => undefined),
       recordSendSuccess: () => undefined,
       recordSendFailure: () => undefined,
-      rememberResolvedNumber: jest.fn(),
+      noteResolvedNumber: jest.fn(),
     };
     sender = new MessageSendService(
       messages,

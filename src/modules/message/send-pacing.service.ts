@@ -197,7 +197,7 @@ interface Spellings {
   writtenFor(filed: string): string[];
 }
 
-/** How long a send waits for the write of a chat spelling before it goes on; the write lands on its own. */
+/** How long the write of a chat spelling may go unanswered before the recovery queue, and its journal, keep it. */
 export const SPELLING_WRITE_WAIT_MS = 2000;
 /** Spelling writes sends run at once; the recovery queue takes the rest. */
 const MAX_SPELLING_WRITES = 2;
@@ -816,7 +816,7 @@ export class SendPacingService {
       !notes.writtenFor(phoneId(chatId)).includes(writtenAs) &&
       (await this.hasRows(sessionId, dialectVariants(writtenAs)))
     ) {
-      await this.saveSpelling(sessionId, writtenAs, phoneId(chatId));
+      this.storeAside(sessionId, this.saveSpelling(sessionId, writtenAs, phoneId(chatId)));
       return null;
     }
 
@@ -1118,6 +1118,22 @@ export class SendPacingService {
     await this.saveSpelling(sessionId, phoneId(writtenChatId), phoneId(resolvedChatId));
   }
 
+  /** rememberResolvedNumber for a send that went out: it goes on at once, as saveSpelling promises it. */
+  noteResolvedNumber(sessionId: string, writtenChatId: string, resolvedChatId: string): void {
+    this.storeAside(sessionId, this.rememberResolvedNumber(sessionId, writtenChatId, resolvedChatId));
+  }
+
+  /** Let the write of a pairing a send showed land on its own; the pairing is noted already, and a failure is logged. */
+  private storeAside(sessionId: string, write: Promise<void>): void {
+    write.catch((error: unknown) =>
+      this.logger.warn('Could not note the chat a send was filed under for send pacing', {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+        action: 'chat_spelling_note_failed',
+      }),
+    );
+  }
+
   // Reached through the message repository, so it is always the same data connection.
   private get pairings(): Repository<PacingChatSpelling> {
     return this.messageRepository.manager.getRepository(PacingChatSpelling);
@@ -1152,8 +1168,8 @@ export class SendPacingService {
   /**
    * Store that `written` stands for `filed` (see PacingChatSpelling), unless it is stored already: every send to such a
    * number shows it, and a write waits while the database is being restored. Until it is stored the cold rule reads it
-   * from memory, and a write the database refuses is kept in the recovery queue until it takes it. No send fails over
-   * it, and none waits for it longer than SPELLING_WRITE_WAIT_MS.
+   * from memory, and a write the database refuses, or leaves unanswered for SPELLING_WRITE_WAIT_MS, is kept in the
+   * recovery queue until it takes it. A send neither fails over it nor waits for it.
    */
   private async saveSpelling(sessionId: string, written: string, filed: string): Promise<void> {
     const held = this.unstored.get(sessionId)?.get(written);
