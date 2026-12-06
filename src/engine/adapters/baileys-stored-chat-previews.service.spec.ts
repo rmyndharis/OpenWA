@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import { DataSource, type Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../../modules/message/entities/message.entity';
+import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
 import {
   ownAccountIds,
   StoredChatPreviewService,
@@ -237,5 +238,42 @@ describe('StoredChatPreviewService', () => {
 describe('ownAccountIds', () => {
   it('names an account by its JID in both dialects and by its bare digits, never by the placeholder of an unnumbered send', () => {
     expect(ownAccountIds('628999')).toEqual(['628999@c.us', '628999@s.whatsapp.net', '628999']);
+  });
+});
+
+// The columns of a preview come after the inline media of its message, so on SQLite reading them walks all of it.
+describe('the thread StoredChatPreviewService reads on', () => {
+  let dataSource: DataSource;
+  let close: () => Promise<void>;
+
+  beforeEach(async () => {
+    ({ dataSource, close } = await openWalDataSource([Message]));
+    await dataSource.getRepository(Message).insert({
+      sessionId: 's1',
+      waMessageId: 'w1',
+      chatId: '628111@c.us',
+      from: '628111@c.us',
+      to: '628999@c.us',
+      body: 'hi',
+      chatName: 'Name',
+      type: 'text',
+      direction: MessageDirection.INCOMING,
+      status: MessageStatus.SENT,
+      timestamp: 1_762_000_000,
+    });
+  });
+
+  afterEach(() => close());
+
+  it('is not the main one', async () => {
+    const service = new StoredChatPreviewService(dataSource.getRepository(Message));
+
+    const { result, statements } = await mainThreadStatements(dataSource, () =>
+      service.latestPerChat('s1', ownAccountIds('628999'), 0),
+    );
+
+    const preview = { chatId: '628111@c.us', id: 'w1', fromMe: false, timestamp: 1_762_000_000, body: 'hi' };
+    expect(result).toEqual([{ ...preview, type: 'text', name: 'Name' }]);
+    expect(statements.filter(sql => /"messages"/.test(sql))).toEqual([]);
   });
 });
