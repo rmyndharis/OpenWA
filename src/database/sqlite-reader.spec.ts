@@ -1,4 +1,5 @@
 import { spawnSync } from 'child_process';
+import { rmSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { openWalDataSource } from '../../test/helpers/main-thread-statements';
@@ -72,26 +73,42 @@ describe('a background reader thread', () => {
 
   // A shutdown waits for the reader to close before it checkpoints the file: the statement in flight is waited for, as
   // nothing can cut it short, but the reads still queued behind it are not run.
-  it('ends after the statement in flight when closed, without running the reads queued behind it', async () => {
-    const { dataSource, close } = await openWalDataSource([]);
+  it('ends after the statement in flight when closed, without running the reads queued behind it', () => {
+    const file = path.join(os.tmpdir(), `owa-reader-close-${process.pid}-${Date.now()}.sqlite`);
     try {
       const run = alone(
-        `${open}
+        `const Database = require('better-sqlite3');
+        ${open}
+        const file = process.argv[1];
+        // Out of WAL mode a read holds the file until its statement ends, and no commit can take it meanwhile.
+        const probe = new Database(file, { timeout: 0 });
+        probe.exec('CREATE TABLE t (x)');
+        const reading = () => {
+          try {
+            probe.exec('BEGIN IMMEDIATE; INSERT INTO t VALUES (1); COMMIT');
+            return false;
+          } catch (error) {
+            if (probe.inTransaction) probe.exec('ROLLBACK');
+            if (error.code !== 'SQLITE_BUSY') throw error;
+            return true;
+          }
+        };
         const count = n => 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < ' + n + ') ' +
-          'SELECT count(*) AS n FROM c';
+          'SELECT count(*) + (SELECT count(*) FROM t) AS n FROM c';
         (async () => {
-          const reader = await openSqliteReader(process.argv[1], { transaction: false, background: true });
+          const reader = await openSqliteReader(file, { transaction: false, background: true });
           const reads = [1e7, 1e13].map(n => reader.request('query', { sql: count(n), params: [] }));
           for (const read of reads) read.catch(() => undefined);
+          while (!reading()) await new Promise(resolve => setTimeout(resolve, 5));
           await reader.close();
-          console.log('closed');
+          console.log(reading() ? 'closed while reading' : 'closed');
         })();`,
-        String(dataSource.options.database),
+        file,
       );
 
       expect({ output: run.stdout.trim(), status: run.status }).toEqual({ output: 'closed', status: 0 });
     } finally {
-      await close();
+      for (const leftover of [file, `${file}-journal`]) rmSync(leftover, { force: true });
     }
   });
 
