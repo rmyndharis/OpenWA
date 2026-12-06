@@ -25,7 +25,7 @@ describe('first-boot seeding and the active key index', () => {
     });
 
     const rows: ApiKey[] = [];
-    let finds = 0;
+    let indexReads = 0;
     const repository = {
       count: jest.fn(() => Promise.resolve(rows.length)),
       create: jest.fn(
@@ -35,9 +35,11 @@ describe('first-boot seeding and the active key index', () => {
         rows.push(entity);
         return Promise.resolve(entity);
       }),
-      find: jest.fn(() => {
-        finds++;
-        if (finds === 1) return Promise.reject(new Error('transient index read failure'));
+      // Only the index reads key hashes; other startup reads of the table must not take the injected failure.
+      find: jest.fn((options?: { select?: { keyHash?: boolean } }) => {
+        if (options?.select?.keyHash && ++indexReads === 1) {
+          return Promise.reject(new Error('transient index read failure'));
+        }
         return Promise.resolve(rows.filter(row => row.isActive));
       }),
       findOne: jest.fn(() => Promise.resolve(null)),
@@ -57,6 +59,8 @@ describe('first-boot seeding and the active key index', () => {
       await module.init();
       expect(written).toMatch(/^owa_k1_[a-f0-9]{64}$/);
       expect(module.get(ActiveKeyIndex).recognise({ 'x-api-key': written }, '192.0.2.1')).toBe(rows[0].keyHash);
+      // The failure was injected: an index read failed, and a later one recovered.
+      expect(indexReads).toBeGreaterThanOrEqual(2);
     } finally {
       await module.close();
       chmodSpy.mockRestore();

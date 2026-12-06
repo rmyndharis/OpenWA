@@ -877,7 +877,9 @@
       "restricted": "{{count}} dipilih",
       "save": "Simpan",
       "choose": "Pilih sesi",
-      "leaveAll": "Biarkan untuk semua sesi"
+      "leaveAll": "Biarkan untuk semua sesi",
+      "tooMany": "Terlalu banyak sesi ({{count}}): satu kunci paling banyak memuat {{max}}.",
+      "invalid": "Bukan ID sesi yang dapat dimuat kunci: {{value}}. Hapus centangnya."
     },
     "edit": {
       "title": "Edit akses kunci",

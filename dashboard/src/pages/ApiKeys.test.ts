@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX } from '../utils/sessionScope.ts';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX } from '../utils/sessionScope.ts';
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -26,6 +26,7 @@ const billingBot = {
   createdAt: '2026-01-01T00:00:00.000Z',
 };
 let keyList: Record<string, unknown>[] = [billingBot];
+let sessionList: Record<string, unknown>[] = [];
 let createBody: Record<string, unknown> | undefined;
 // When set, POST /auth/api-keys answers only once this settles.
 let createGate: Promise<void> | undefined;
@@ -41,7 +42,7 @@ function installFetchStub(): void {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     requested.push(path);
-    if (path === '/api/sessions') return Promise.resolve(jsonResponse([]));
+    if (path === '/api/sessions') return Promise.resolve(jsonResponse(sessionList));
     if (init?.method === 'POST' && path === '/api/auth/api-keys') {
       createBody = JSON.parse(String(init.body));
       const created = jsonResponse({ ...billingBot, id: 'key-new', apiKey: 'owa_k1_new' }, 201);
@@ -90,6 +91,7 @@ afterEach(() => {
   queryClient = undefined;
   listStatus = 200;
   keyList = [billingBot];
+  sessionList = [];
   createBody = undefined;
   createGate = undefined;
   updateBodies = [];
@@ -988,6 +990,113 @@ test('a stored IP list past the limit does not block an unrelated edit, and a ne
     target: { value: ipList(ALLOWED_IPS_MAX + 1, 100_000) },
   });
   assert.equal(edited.disabled, true);
+});
+
+test('the form holds the session limit the gateway publishes', () => {
+  const contract = JSON.parse(
+    readFileSync(fileURLToPath(new URL('../../../openapi.json', import.meta.url)), 'utf8'),
+  ) as {
+    components: { schemas: Record<string, { properties: { allowedSessions: { maxItems: number } } }> };
+  };
+  for (const dto of ['CreateApiKeyDto', 'UpdateApiKeyDto']) {
+    assert.equal(contract.components.schemas[dto].properties.allowedSessions.maxItems, ALLOWED_SESSIONS_MAX);
+  }
+});
+
+test('a stored session list past the limit does not block an unrelated edit, and unticking one of it does', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const stored = Array.from({ length: ALLOWED_SESSIONS_MAX + 2 }, (_, index) => `sess-${index}`);
+  const save = await openEdit({ ...billingBot, allowedSessions: stored, expiresAt: '2027-03-04T05:06:59.000Z' });
+  // Left as stored it is not sent, so its length is not checked.
+  assert.equal(save.disabled, false);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove expiry' }));
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { expiresAt: null });
+
+  rtl.cleanup();
+  const edited = await openEdit({ ...billingBot, allowedSessions: stored });
+  fireEvent.click(screen.getByLabelText('sess-0'));
+  assert.equal(edited.disabled, true);
+  screen.getByText('Too many sessions (2001): a key may list at most 2000.');
+
+  fireEvent.click(screen.getByLabelText('sess-1'));
+  assert.equal(edited.disabled, false);
+});
+
+// A promotion to admin clears the session list, so its length no longer holds the form.
+test('a session list past the limit stops holding Save once the key is made an admin', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const stored = Array.from({ length: ALLOWED_SESSIONS_MAX + 2 }, (_, index) => `sess-${index}`);
+  const save = await openEdit({ ...billingBot, allowedSessions: stored });
+  fireEvent.click(screen.getByLabelText('sess-0'));
+  assert.equal(save.disabled, true);
+
+  fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'admin' } });
+  assert.equal(save.disabled, false);
+  assert.equal(screen.queryByText('Too many sessions (2001): a key may list at most 2000.'), null);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.equal(updateBodies[0].role, 'admin');
+  assert.deepEqual(updateBodies[0].allowedSessions, []);
+});
+
+// A key written before the gateway checked its session list can hold a repeat or a padded id, which an update refuses.
+test('a stored session list with a repeat is saved without it once a session is unticked', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, allowedSessions: ['sess-a', 'sess-a', 'sess-b'] });
+  fireEvent.click(screen.getByLabelText('sess-b'));
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { allowedSessions: ['sess-a'] });
+});
+
+test('a stored session id the gateway would refuse holds Save, named, until it is unticked', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, allowedSessions: [' sess-a', 'sess-b', 'sess-c'] });
+  assert.equal(save.disabled, false);
+  fireEvent.click(screen.getByLabelText('sess-b'));
+  assert.equal(save.disabled, true);
+  screen.getByText('Not a session ID a key can hold: " sess-a". Untick it.');
+
+  fireEvent.click(screen.getByLabelText('" sess-a"'));
+  assert.equal(save.disabled, false);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { allowedSessions: ['sess-c'] });
+});
+
+// A list stored with a trailing comma reads back with a blank id; one padded with a tab is shown escaped, in its row and
+// in the message alike, so the row the message names can be found.
+test('a stored blank or tab-padded session id is named as its row shows it', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const save = await openEdit({ ...billingBot, allowedSessions: ['sess-a', '', 'sess-b\t', 'sess-c'] });
+  fireEvent.click(screen.getByLabelText('sess-c'));
+  assert.equal(save.disabled, true);
+  screen.getByText('Not a session ID a key can hold: "". Untick it.');
+
+  fireEvent.click(screen.getByLabelText('""'));
+  assert.equal(save.disabled, true);
+  screen.getByText('Not a session ID a key can hold: "sess-b\\t". Untick it.');
+
+  fireEvent.click(screen.getByLabelText('"sess-b\\t"'));
+  assert.equal(save.disabled, false);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { allowedSessions: ['sess-a'] });
+});
+
+// No live session should carry such an id; the create form checks the sessions it sends all the same, and shows the id
+// quoted rather than the session's name, as the message names it.
+test('the create form names a session id the gateway would refuse and holds Create', async () => {
+  const { screen, fireEvent } = rtl;
+  sessionList = [{ id: 'sess-x ', name: 'trailing-space', status: 'ready' }];
+  const create = await openCreate();
+  fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'crm-bot' } });
+  assert.equal(create.disabled, false);
+  fireEvent.click(await screen.findByLabelText('"sess-x "'));
+  assert.equal(create.disabled, true);
+  screen.getByText('Not a session ID a key can hold: "sess-x ". Untick it.');
 });
 
 test('a refused update keeps the editor open and shows the reason', async () => {

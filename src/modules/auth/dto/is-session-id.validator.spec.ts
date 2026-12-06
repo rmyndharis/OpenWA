@@ -1,6 +1,6 @@
 import { validate } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
-import { isSessionId } from './is-session-id.validator';
+import { isSessionId } from './session-id';
 import { CreateApiKeyDto, UpdateApiKeyDto } from './api-key.dto';
 
 /**

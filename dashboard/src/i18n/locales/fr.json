@@ -883,7 +883,9 @@
       "restricted": "{{count}} sélectionnées",
       "save": "Enregistrer",
       "choose": "Choisir des sessions",
-      "leaveAll": "Laisser pour toutes les sessions"
+      "leaveAll": "Laisser pour toutes les sessions",
+      "tooMany": "Trop de sessions ({{count}}) : une clé peut en lister au plus {{max}}.",
+      "invalid": "Pas un ID de session qu'une clé peut contenir : {{value}}. Décochez-le."
     },
     "edit": {
       "title": "Modifier l'accès de la clé",

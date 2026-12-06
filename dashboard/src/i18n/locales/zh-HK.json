@@ -877,7 +877,9 @@
       "restricted": "已選 {{count}} 個",
       "save": "儲存",
       "choose": "選擇工作階段",
-      "leaveAll": "保留為全部工作階段"
+      "leaveAll": "保留為全部工作階段",
+      "tooMany": "工作階段過多（{{count}}）：一個金鑰最多可列出 {{max}} 個。",
+      "invalid": "不是金鑰可以包含的工作階段 ID：{{value}}。請取消勾選。"
     },
     "edit": {
       "title": "編輯金鑰存取權限",
