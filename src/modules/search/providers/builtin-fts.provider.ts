@@ -14,6 +14,7 @@ import { createLogger } from '../../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../../common/services/shutdown-budget';
 import { awaitNoOpenTransaction } from '../../../common/utils/shared-connection';
 import { repairSqliteMessageFts } from '../../../database/sqlite-message-fts';
+import { queryOffThread } from '../../../database/off-thread-reads';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import type { MessageType } from '../../../engine/interfaces/whatsapp-engine.interface';
@@ -853,7 +854,8 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const fts5QueryError = /(fts5:\s*syntax\s*error|unterminated\s+string|unknown\s+special\s+query)/i;
     let rows: FtsResultRow[];
     try {
-      rows = await this.dataSource.query<FtsResultRow[]>(sql, params);
+      // On SQLite, read on a reader thread: what a hit reads past an inline media payload costs the whole payload.
+      rows = await queryOffThread<FtsResultRow>(this.dataSource, sql, params);
     } catch (e) {
       if (!isPostgres && fts5QueryError.test(String(e))) {
         throw new BadRequestException('Malformed search query for SQLite full-text search.');
@@ -900,7 +902,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     const { sql, params } = isPostgres
       ? this.buildPostgresCandidates(query, terms)
       : this.buildSqliteCandidates(query, terms);
-    const rows = await this.dataSource.query<FtsResultRow[]>(sql, params);
+    const rows = await queryOffThread<FtsResultRow>(this.dataSource, sql, params);
 
     const ranked = rows
       .map(row => ({ row, score: containsScore(row.body ?? '', terms) }))
@@ -1179,7 +1181,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     params.push(BuiltInFtsProvider.toFts5Query(q.q));
     this.applyFilters(where, params, q, 'm.', ph);
     const sql = `SELECT count(*) AS n FROM messages_fts JOIN messages m ON m."rowid" = messages_fts."rowid" WHERE ${where.join(' AND ')}`;
-    const rows = await this.dataSource.query<CountRow[]>(sql, params);
+    const rows = await queryOffThread<CountRow>(this.dataSource, sql, params);
     return Number(rows[0]?.n ?? 0);
   }
 }

@@ -1,4 +1,7 @@
 import 'reflect-metadata';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { NotImplementedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { HttpAdapterHost } from '@nestjs/core';
@@ -9,6 +12,79 @@ import { Session } from '../../../modules/session/entities/session.entity';
 import { BuiltInFtsProvider } from './builtin-fts.provider';
 import type { SearchQuery } from '../search.types';
 import { AddMessagesFts1782400000000 } from '../../../database/migrations/1782400000000-AddMessagesFts';
+import { closeOffThreadReads } from '../../../database/off-thread-reads';
+
+// A search reads rows whose later columns cost the whole inline payload stored before them, for seconds on a slow disk.
+describe('the thread the SQLite search reads on', () => {
+  let directory: string;
+  let ds: DataSource;
+  let provider: BuiltInFtsProvider;
+
+  beforeEach(async () => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-search-'));
+    ds = new DataSource({
+      type: 'better-sqlite3',
+      database: path.join(directory, 'search.sqlite'),
+      prepareDatabase: (db: { pragma: (source: string) => unknown }) => {
+        db.pragma('journal_mode = WAL');
+      },
+      entities: [Session, Message],
+      synchronize: true,
+    });
+    await ds.initialize();
+    await new AddMessagesFts1782400000000().up(ds.createQueryRunner());
+    provider = new BuiltInFtsProvider(ds, new ConfigService({ search: { containsEnabled: true } }));
+    await provider.buildContainsIndex();
+    await ds.getRepository(Message).insert(
+      [1, 2].map(timestamp => ({
+        sessionId: 's1',
+        chatId: 'c1',
+        from: 'a@c.us',
+        to: 'dest@c.us',
+        body: `hello ${timestamp}`,
+        type: 'text',
+        direction: MessageDirection.INCOMING,
+        timestamp,
+      })),
+    );
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await closeOffThreadReads(ds);
+    await ds.destroy();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it.each(['word', 'contains'] as const)('is not the main one (%s)', async match => {
+    // The first search builds what the index lacks, which is not what is checked here. Its filter keeps the statements
+    // apart from the checked ones: TypeORM prepares a statement it has already run only once.
+    await provider.search({ q: 'hello', match, sessionIds: ['s1'] });
+    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
+    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
+    const prepare = proto.prepare;
+    const prepared: string[] = [];
+    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+      prepared.push(sql);
+      return prepare.call(this, sql);
+    });
+
+    // A page past the first also counts every match.
+    const found = await provider.search({ q: 'hello', match, limit: 1, offset: 1 });
+
+    expect(found.hits).toHaveLength(1);
+    expect(found.total).toBe(2);
+    expect(prepared.filter(sql => /JOIN messages m\b/.test(sql))).toEqual([]);
+  });
+
+  it('still refuses a query FTS5 cannot read', async () => {
+    await expect(provider.search({ q: 'hello', match: 'word' })).resolves.toMatchObject({ total: 2 });
+    const statics = BuiltInFtsProvider as unknown as { toFts5Query: (raw: string) => string };
+    jest.spyOn(statics, 'toFts5Query').mockReturnValue('(');
+
+    await expect(provider.search({ q: 'x', match: 'word' })).rejects.toThrow('Malformed search query');
+  });
+});
 
 describe('BuiltInFtsProvider (sqlite)', () => {
   let ds: DataSource;
