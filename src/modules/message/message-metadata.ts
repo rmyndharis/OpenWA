@@ -1,6 +1,7 @@
 import { IsNull, Not, Raw, type FindOptionsWhere, type Repository } from 'typeorm';
 import { Message } from './entities/message.entity';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
+import { warmFind } from '../../database/off-thread-reads';
 
 /** Apply a metadata change to the current row without restoring a concurrent archive or revoke. */
 export async function updateMessageMetadata(
@@ -10,6 +11,7 @@ export async function updateMessageMetadata(
 ): Promise<Record<string, unknown> | null> {
   const target = { ...where, type: Not('revoked') };
   for (let attempt = 0; attempt < 3; attempt++) {
+    await warmFind(repository, { where: target });
     const row = await repository.findOne({ where: target });
     if (!row) return null;
     const snapshot = row.metadata;

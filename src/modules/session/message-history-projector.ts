@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
-import { Repository, In, IsNull, Not, Raw } from 'typeorm';
+import { type FindManyOptions, Repository, In, IsNull, Not, Raw } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { buildMessageMetadata, REVOKED_ROW_PATCH } from './message-row.mapper';
@@ -52,7 +53,7 @@ export async function persistHistoryMessages(
   let inserted = 0;
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunkIds = ids.slice(i, i + CHUNK);
-    const existing = await messageRepository.find({
+    const stored: FindManyOptions<Message> = {
       where: { sessionId: id, waMessageId: In(chunkIds) },
       select: {
         waMessageId: true,
@@ -64,7 +65,10 @@ export async function persistHistoryMessages(
         from: true,
         to: true,
       },
-    });
+    };
+    // A history sync after a link meets rows stored long ago, whose columns here follow their inline media.
+    await warmFind(messageRepository, stored);
+    const existing = await messageRepository.find(stored);
     // A delete() can retire the engine while a large batch works through its chunks; its transaction
     // has then already cleared this session's messages, and a row inserted after it (no FK) would
     // never be reaped. Same re-check the live inbound path makes after its awaits.

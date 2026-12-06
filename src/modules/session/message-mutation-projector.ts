@@ -1,4 +1,5 @@
-import { type FindOptionsWhere, In, IsNull, Like, Not, Or, Raw, Repository } from 'typeorm';
+import { type FindOneOptions, type FindOptionsWhere, In, IsNull, Like, Not, Or, Raw, Repository } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection } from '../message/entities/message.entity';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { LoggerService } from '../../common/services/logger.service';
@@ -219,10 +220,12 @@ export class MessageMutationProjector {
   async storedRowVerdict(sessionId: string, waMessageId: string, source: MutationSource): Promise<StoredRowVerdict> {
     if (!waMessageId) return { exists: false, reason: null };
     try {
-      const row = await this.messageRepository.findOne({
+      const options: FindOneOptions<Message> = {
         where: { sessionId, waMessageId },
         select: { id: true, chatId: true, direction: true, author: true, engineRef: true, from: true, to: true },
-      });
+      };
+      await warmFind(this.messageRepository, options);
+      const row = await this.messageRepository.findOne(options);
       if (row) {
         return {
           exists: true,
@@ -407,6 +410,7 @@ export class MessageMutationProjector {
         ? (await this.writeTarget(sessionId, waMessageId, slot.judge!, verdict))!
         : { sessionId, waMessageId };
     if (slot.body !== undefined && !slot.textChanged) {
+      await warmFind(this.messageRepository, { where: target });
       const result = await this.messageRepository.update(
         { ...target, type: Not('revoked'), body: Or(Not(slot.body), IsNull()) },
         { body: slot.body },

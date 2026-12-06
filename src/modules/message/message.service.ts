@@ -43,8 +43,8 @@ import {
   LARGE_ROW_BYTES,
   countOffThread,
   rawManyOffThread,
+  warmFind,
   warmQuery,
-  warmRows,
 } from '../../database/off-thread-reads';
 
 // Re-exported for existing importers (bulk send shares the rendered-template cap with the send path).
@@ -681,6 +681,9 @@ export class MessageService implements PluginMessagePort {
     messageId: string,
   ): Promise<{ stream: Readable; size?: number; mimetype: string }> {
     const chatIds = await this.resolveJidCandidates(chatId);
+    const where = { sessionId, chatId: In(chatIds), waMessageId: messageId };
+    // Ahead of both reads of the row below: its inline media precedes the columns they read.
+    await warmFind(this.messageRepository, { where });
     const media = await this.chatMediaArchive?.getMedia(sessionId, chatIds, messageId);
     if (media && this.storageService) {
       try {
@@ -700,8 +703,6 @@ export class MessageService implements PluginMessagePort {
     // Match across dialects like getMessages does: an outbound row stores the caller's literal
     // chatId (REST persist) or the engine-neutral form (own-send echo) depending on which writer
     // won the persist race, so a literal match would 404 on half the rows this fallback exists for.
-    const where = { sessionId, chatId: In(chatIds), waMessageId: messageId };
-    await warmRows(this.messageRepository, where);
     const row = await this.messageRepository.findOne({ where });
     const inline = (row?.metadata as { media?: { data?: unknown; mimetype?: unknown; omitted?: unknown } })?.media;
     if (

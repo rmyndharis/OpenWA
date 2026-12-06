@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import type { DataSource, FindOptionsWhere, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
+import type { DataSource, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import { openSqliteReader, withBuffers, type SqliteReader } from './sqlite-reader';
 
 /*
@@ -26,7 +26,7 @@ interface SharedHandle {
 
 const sharedHandle = (dataSource: DataSource | undefined): SharedHandle | undefined =>
   dataSource?.options?.type === 'better-sqlite3'
-    ? (dataSource.driver as unknown as { databaseConnection?: SharedHandle }).databaseConnection
+    ? (dataSource.driver as unknown as { databaseConnection?: SharedHandle } | undefined)?.databaseConnection
     : undefined;
 
 /**
@@ -118,13 +118,16 @@ export async function warmQuery(query: SelectQueryBuilder<ObjectLiteral>): Promi
   await warmOffThread(query.connection, sql, params);
 }
 
-/** Have a reader thread read the whole rows `where` matches, before the main thread does. */
-export async function warmRows<T extends ObjectLiteral>(
+/**
+ * Have a reader thread read what `repository.find(options)` reads (the whole rows without a `select`), before the main
+ * thread reads them, or rewrites or deletes them: either walks every page of a row that keeps its media inline.
+ */
+export async function warmFind<T extends ObjectLiteral>(
   repository: Repository<T>,
-  where: FindOptionsWhere<T>,
+  options: FindManyOptions<T>,
 ): Promise<void> {
   if (!offThreadFile(repository.manager?.connection)) return;
-  await warmQuery(repository.createQueryBuilder('warm').where(where));
+  await warmQuery(repository.createQueryBuilder('warm').setFindOptions(options));
 }
 
 /** End the reader threads of a data source, before it is closed. */
