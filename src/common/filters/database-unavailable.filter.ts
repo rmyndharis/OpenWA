@@ -3,7 +3,7 @@ import { BaseExceptionFilter } from '@nestjs/core';
 import type { Request } from 'express';
 import { isEngineSendFailure } from '../errors/engine-send-failure';
 import { createLogger } from '../services/logger.service';
-import { isCanceledStatement, isDatabaseError } from '../utils/db-errors';
+import { isDatabaseError } from '../utils/db-errors';
 import { isDatabaseUnavailable } from '../utils/recovery-queue';
 
 /** Nothing tells the boundary whether a write took effect before the database failed, so the answer cannot either. */
@@ -50,7 +50,7 @@ export class DatabaseUnavailableFilter extends BaseExceptionFilter {
   override catch(exception: unknown, host: ArgumentsHost): void {
     if (
       !isDatabaseError(exception) ||
-      !(isDatabaseUnavailable(exception) || isCanceledStatement(exception)) ||
+      !isDatabaseUnavailable(exception) ||
       isRejectedStatement(exception) ||
       isEngineSendFailure(exception) ||
       afterEffect.has(exception as object)

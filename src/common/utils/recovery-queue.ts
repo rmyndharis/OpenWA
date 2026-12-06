@@ -1,5 +1,5 @@
 import { ReaderUnavailableError } from '../../database/sqlite-reader';
-import { isTransientDbError } from './db-errors';
+import { isCanceledStatement, isTransientDbError } from './db-errors';
 import type { RecoveryJournal } from './recovery-journal';
 
 /**
@@ -153,10 +153,16 @@ export class HeldWriteError extends Error {}
 
 /**
  * Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. A read whose
- * SQLite reader thread a shutdown closed is one: the process is stopping.
+ * SQLite reader thread a shutdown closed is one: the process is stopping. So is a statement PostgreSQL canceled on its
+ * time limit, as one that waited for a lock a data import holds, a wait SQLite ends with SQLITE_BUSY.
  */
 export function isDatabaseUnavailable(error: unknown): boolean {
-  if (error instanceof HeldWriteError || error instanceof ReaderUnavailableError || isTransientDbError(error)) {
+  if (
+    error instanceof HeldWriteError ||
+    error instanceof ReaderUnavailableError ||
+    isTransientDbError(error) ||
+    isCanceledStatement(error)
+  ) {
     return true;
   }
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;

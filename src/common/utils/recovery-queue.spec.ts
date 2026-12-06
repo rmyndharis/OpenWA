@@ -249,6 +249,29 @@ describe('RecoveryQueue', () => {
     expect(queue.size).toBe(0);
   });
 
+  // PostgreSQL ends a wait for a lock, as for one a data import holds, at its statement timeout: the record is not at
+  // fault, as it is not when SQLite's busy timeout ends the same wait.
+  it('keeps a record whose retries PostgreSQL cancels on its time limit, and lands it once the database answers', async () => {
+    const queue = new RecoveryQueue(options());
+    let canceled = true;
+    const held = record('held', 'change', {
+      retry: () =>
+        canceled
+          ? Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }))
+          : (log.push('retry held'), Promise.resolve(true)),
+    });
+    queue.park('held', held);
+
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES + 1; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+
+    canceled = false;
+    await queue.flush();
+    expect(log).toEqual(['retry held']);
+    expect(queue.size).toBe(0);
+  });
+
   it('keeps a record whose retry is not finished for the next pass', async () => {
     const queue = new RecoveryQueue(options());
     let finished = false;
@@ -539,6 +562,8 @@ describe('RecoveryQueue', () => {
       true,
     ]),
     ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
+    // As SQLite's busy timeout ends a wait for a lock: one a data import holds, say.
+    ['a PostgreSQL statement canceled on its time limit', { driverError: { code: '57014' } }, true],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
     ['a SQLite reader thread a shutdown closed', new ReaderUnavailableError('closed'), true],
     ['nothing', null, false],
