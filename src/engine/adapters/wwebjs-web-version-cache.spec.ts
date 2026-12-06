@@ -18,7 +18,13 @@ describe('whatsapp-web.js web version cache', () => {
   let savedAllowUnverified: string | undefined;
   let dataDir: string;
 
-  const launchedCacheOption = async (webVersion: string): Promise<unknown> => {
+  interface LaunchedClient {
+    options: { webVersionCache: unknown };
+    pupPage: unknown;
+    initWebVersionCache: () => Promise<void>;
+  }
+
+  const launchedClient = async (webVersion: string): Promise<LaunchedClient> => {
     process.env.WWEBJS_WEB_VERSION = webVersion;
     const adapter = new WhatsAppWebJsAdapter({
       sessionId: 'sess-web-version-cache',
@@ -26,8 +32,11 @@ describe('whatsapp-web.js web version cache', () => {
       puppeteer: {},
     });
     await adapter.initialize({});
-    return (adapter as unknown as { client: { options: { webVersionCache: unknown } } }).client.options.webVersionCache;
+    return (adapter as unknown as { client: LaunchedClient }).client;
   };
+
+  const launchedCacheOption = async (webVersion: string): Promise<unknown> =>
+    (await launchedClient(webVersion)).options.webVersionCache;
 
   beforeEach(() => {
     __resetWebVersionCache();
@@ -92,6 +101,43 @@ describe('whatsapp-web.js web version cache', () => {
     };
     const cache = new LocalWebCache({ path: path.join(path.resolve(dataDir), '.wa-web-cache'), strict: true });
     await expect(cache.resolve('2.3000.1000000000')).resolves.toBe(html);
+  });
+
+  // The library's own listener reads the page body for a cache that keeps nothing, with nothing catching a read
+  // that a closing browser fails: an unhandled rejection on every teardown that lands while the page loads.
+  it('registers no page listener of the library when no build is pinned', async () => {
+    const client = await launchedClient('off');
+    const on = jest.fn();
+    client.pupPage = { on, setRequestInterception: jest.fn() };
+
+    await client.initWebVersionCache();
+
+    expect(on).not.toHaveBeenCalled();
+  });
+
+  it('serves an unverified pinned build and catches a request the page can no longer take', async () => {
+    process.env.WWEBJS_WEB_VERSION_ALLOW_UNVERIFIED = 'true';
+    const html = `<html>${'y'.repeat(2048)}</html>`;
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve(html) } as unknown as Response);
+    const client = await launchedClient('2.3000.1000000001');
+    let intercept: ((request: unknown) => unknown) | undefined;
+    client.pupPage = {
+      on: (_event: string, handler: (request: unknown) => unknown) => (intercept = handler),
+      setRequestInterception: jest.fn().mockResolvedValue(undefined),
+    };
+    await client.initWebVersionCache();
+
+    const gone = Promise.reject(new Error('Protocol error (Fetch.fulfillRequest): Target closed'));
+    const caught = jest.spyOn(gone, 'catch');
+    const respond = jest.fn(() => gone);
+    await intercept?.({ url: () => 'https://web.whatsapp.com/', respond, continue: jest.fn() });
+    const handled = caught.mock.calls.length;
+    gone.catch(() => undefined);
+
+    expect(respond).toHaveBeenCalledWith(expect.objectContaining({ body: html }));
+    expect(handled).toBe(1);
   });
 
   it('runs unpinned when the pinned build cannot be downloaded', async () => {

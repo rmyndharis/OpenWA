@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- whatsapp-web.js: a browser closed while the WhatsApp Web page loads no longer leaves an unhandled promise rejection.
 - whatsapp-web.js: a browser handed over after its session was torn down mid-launch is killed, where it kept running and the next start was refused as already running.
 - Data export: on SQLite the database is read on a worker thread, so an export of a large history no longer holds the gateway for seconds at a time.
 - Sessions: a liveness probe that failed while the gateway itself was held up (a long synchronous database read, a suspended host) no longer counts against the session, where two of them disconnected a healthy one.
