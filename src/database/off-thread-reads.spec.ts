@@ -153,6 +153,18 @@ describe('reads made off the main thread', () => {
     expect(threads.map(thread => thread.threadId)).toEqual(threads.map(() => -1));
   });
 
+  // A reader opened while the process shuts down would hold the checkpoint's truncation back.
+  it('starts no reader once ended', async () => {
+    const ds = await open('WAL');
+    await closeOffThreadReads(ds);
+    const messages = asked();
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows')).resolves.toHaveLength(2);
+    await warmOffThread(ds, 'SELECT * FROM rows', []);
+
+    expect(messages).toEqual([]);
+  });
+
   it('is ended before the shutdown checkpoint of the write-ahead log', async () => {
     const ds = await open('WAL');
     const messages = asked();

@@ -16,6 +16,8 @@ type Lane = 'query' | 'warm';
 export const LARGE_ROW_BYTES = 256 * 1024;
 
 const lanes = new WeakMap<DataSource, Partial<Record<Lane, Promise<SqliteReader>>>>();
+/** The data sources whose readers were ended for good (see closeOffThreadReads). */
+const ended = new WeakSet<DataSource>();
 
 interface SharedHandle {
   readonly name: string;
@@ -35,7 +37,7 @@ const sharedHandle = (dataSource: DataSource | undefined): SharedHandle | undefi
  */
 export function offThreadFile(dataSource: DataSource | undefined): string | undefined {
   const shared = sharedHandle(dataSource);
-  if (!shared || shared.memory || shared.inTransaction) return undefined;
+  if (!shared || shared.memory || shared.inTransaction || ended.has(dataSource!)) return undefined;
   return shared.pragma('journal_mode', { simple: true }) === 'wal' ? shared.name : undefined;
 }
 
@@ -130,8 +132,9 @@ export async function warmFind<T extends ObjectLiteral>(
   await warmQuery(repository.createQueryBuilder('warm').setFindOptions(options));
 }
 
-/** End the reader threads of a data source, before it is closed. */
+/** End the reader threads of a data source for good, before it is closed: later reads of it run on the main thread. */
 export async function closeOffThreadReads(dataSource: DataSource): Promise<void> {
+  ended.add(dataSource);
   const readers = lanes.get(dataSource);
   if (!readers) return;
   lanes.delete(dataSource);
