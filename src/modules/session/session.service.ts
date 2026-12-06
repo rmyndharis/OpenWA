@@ -1070,7 +1070,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * one.
    */
   private unavailableIfDatabaseDown(error: unknown, verb: LifecycleVerb, id: string): unknown {
-    if (error instanceof HttpException || !isTransientDbError(error)) return error;
+    if (error instanceof HttpException || !(isTransientDbError(error) || isCanceledStatement(error))) return error;
     const done = LIFECYCLE_DONE[verb];
     this.logger.warn(`Could not check session ${id} for the ${verb}; nothing was ${done}`, {
       sessionId: id,
