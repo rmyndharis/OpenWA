@@ -116,6 +116,29 @@ describe('reads made off the main thread', () => {
     expect(prepared.filter(sql => sql.includes('FROM rows'))).toEqual([]);
   });
 
+  // The statement that follows is to find the rows cached, so it waits until the thread has read them.
+  it('settles only once the thread has answered that it read the rows', async () => {
+    const ds = await open('WAL');
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    const drainAsked = new Promise<() => void>(resolve => {
+      jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as { op: string }).op === 'drain') resolve(() => post.apply(this, args));
+        else post.apply(this, args);
+      });
+    });
+    let settled = false;
+    const warming = warmOffThread(ds, 'SELECT * FROM rows').then(() => (settled = true));
+
+    const send = await drainAsked;
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(false);
+
+    send();
+    await warming;
+    expect(settled).toBe(true);
+  });
+
   // A column kept off the default reads can be the last one of a row, and nothing else reads past the data before it.
   it('reads a whole row, the columns left out of default reads too, unless the caller selects its own', async () => {
     const ds = await open('WAL');
