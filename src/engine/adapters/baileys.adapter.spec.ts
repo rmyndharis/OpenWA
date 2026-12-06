@@ -1299,6 +1299,8 @@ describe('BaileysAdapter lifecycle & status', () => {
 
     await expect(adapter.requestPairingCode('628999')).resolves.toBe('ABCD-EFGH');
     expect(fakeSock.requestPairingCode).toHaveBeenCalledWith('628999');
+    // The request opens a five-minute window that only a teardown ends before it runs out.
+    await adapter.disconnect();
   });
 
   /** Initialize and fire a QR update, resolving once the lifecycle has published it (rendering is async). */
@@ -13680,7 +13682,7 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
           const delivery = ticket();
           const change = ticket();
           const tickets = [delivery, change];
-          await startWith({
+          const adapter = await startWith({
             admitInbound: jest.fn(() => tickets.shift()),
             onMessage: jest.fn(() => ({ settled: answer().promise })),
             ...sessionCallbacks(),
@@ -13695,6 +13697,8 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
           expect(delivery.drop).not.toHaveBeenCalled();
           open(1);
           await settleAll();
+          // The answer never comes, so the change stays parked for five minutes unless a teardown lets it go.
+          await adapter.disconnect();
         },
       );
 
