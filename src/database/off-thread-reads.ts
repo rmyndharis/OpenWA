@@ -1,0 +1,102 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import type { DataSource } from 'typeorm';
+import { openSqliteReader, withBuffers, type SqliteReader } from './sqlite-reader';
+
+/*
+ * Reads of the data database made on threads of their own, for the reads whose rows may keep media inline. better-sqlite3
+ * reads from disk on the calling thread, and a message that keeps its media inline stores megabytes ahead of its later
+ * columns, so reading even those holds the process for as long as the disk takes. PostgreSQL reads off the main thread
+ * by itself, and a database in memory or outside WAL mode, which a second reader cannot share, is read as before.
+ */
+
+/** Answers for a caller, and rows read ahead of a statement of the main thread: a long answer must not hold up the other. */
+type Lane = 'query' | 'warm';
+
+const lanes = new WeakMap<DataSource, Partial<Record<Lane, Promise<SqliteReader>>>>();
+
+interface SharedHandle {
+  readonly name: string;
+  readonly memory: boolean;
+  readonly inTransaction: boolean;
+  pragma(source: string, options: { simple: true }): unknown;
+}
+
+const sharedHandle = (dataSource: DataSource | undefined): SharedHandle | undefined =>
+  dataSource?.options?.type === 'better-sqlite3'
+    ? (dataSource.driver as unknown as { databaseConnection?: SharedHandle }).databaseConnection
+    : undefined;
+
+/**
+ * The database file a reader thread can read beside the shared connection: SQLite, on disk, in WAL mode, and while no
+ * transaction is open there, whose writes the reader would not see and which a wait for it would let other writes join.
+ */
+export function offThreadFile(dataSource: DataSource | undefined): string | undefined {
+  const shared = sharedHandle(dataSource);
+  if (!shared || shared.memory || shared.inTransaction) return undefined;
+  return shared.pragma('journal_mode', { simple: true }) === 'wal' ? shared.name : undefined;
+}
+
+/** The reader of a lane, opened on first use and again once it has ended. */
+function readerOf(dataSource: DataSource, file: string, lane: Lane): Promise<SqliteReader> {
+  const readers = lanes.get(dataSource) ?? {};
+  lanes.set(dataSource, readers);
+  const open = readers[lane];
+  if (open) return open;
+  const opening = openSqliteReader(file, { transaction: false, background: true });
+  readers[lane] = opening;
+  const forget = (): void => {
+    if (readers[lane] === opening) delete readers[lane];
+  };
+  void opening.then(reader => reader.ended.then(forget), forget);
+  return opening;
+}
+
+/** TypeORM binds a boolean as a number on SQLite; a reader thread is handed the same. */
+const bound = (params: unknown[]): unknown[] =>
+  params.map(value => (typeof value === 'boolean' ? Number(value) : value));
+
+/** The rows of a read, made on a thread of its own where the database allows it, on the shared connection otherwise. */
+export async function queryOffThread<T = unknown>(
+  dataSource: DataSource,
+  sql: string,
+  params: unknown[] = [],
+): Promise<T[]> {
+  const file = offThreadFile(dataSource);
+  if (!file) return dataSource.query(sql, params);
+  const reader = await readerOf(dataSource, file, 'query');
+  const { rows } = await reader.request('query', { sql, params: bound(params) });
+  // Node takes replies already waiting in one turn of the event loop, so each read gives one up itself.
+  await yieldToEventLoop();
+  return withBuffers(rows!) as T[];
+}
+
+/**
+ * Read `sql` on a thread of its own and drop its rows, so that the main thread's read or write of them finds their pages
+ * cached instead of waiting for the disk. Best effort: a read that fails leaves the main thread to meet the failure.
+ */
+export async function warmOffThread(dataSource: DataSource, sql: string, params: unknown[] = []): Promise<void> {
+  const file = offThreadFile(dataSource);
+  if (!file) return;
+  try {
+    const reader = await readerOf(dataSource, file, 'warm');
+    await reader.request('drain', { sql, params: bound(params) });
+  } catch {
+    // The statement it ran ahead of reads the same rows and reports what is wrong with them.
+  }
+  await yieldToEventLoop();
+}
+
+/** End the reader threads of a data source, before it is closed. */
+export async function closeOffThreadReads(dataSource: DataSource): Promise<void> {
+  const readers = lanes.get(dataSource);
+  if (!readers) return;
+  lanes.delete(dataSource);
+  await Promise.all(
+    Object.values(readers).map(opening =>
+      opening.then(
+        reader => reader.close(),
+        () => undefined,
+      ),
+    ),
+  );
+}

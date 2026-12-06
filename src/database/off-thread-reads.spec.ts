@@ -1,0 +1,190 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { Worker } from 'worker_threads';
+import { Column, DataSource, Entity, PrimaryColumn } from 'typeorm';
+import { closeOffThreadReads, offThreadFile, queryOffThread, warmOffThread } from './off-thread-reads';
+import { SqlitePermissionsBoot } from './sqlite-file-permissions';
+
+@Entity('rows')
+class Row {
+  @PrimaryColumn({ type: 'varchar' })
+  id!: string;
+
+  @Column({ type: 'text' })
+  payload!: string;
+
+  @Column({ type: 'integer' })
+  flag!: number;
+}
+
+describe('reads made off the main thread', () => {
+  let directory: string;
+  const databases: DataSource[] = [];
+
+  const open = async (journal: 'WAL' | 'DELETE' | 'memory'): Promise<DataSource> => {
+    const ds = new DataSource({
+      type: 'better-sqlite3',
+      database: journal === 'memory' ? ':memory:' : path.join(directory, `db-${databases.length}.sqlite`),
+      prepareDatabase: (db: { pragma: (source: string) => unknown }) => {
+        if (journal !== 'memory') db.pragma(`journal_mode = ${journal}`);
+      },
+      entities: [Row],
+      synchronize: true,
+    });
+    databases.push(ds);
+    await ds.initialize();
+    await ds.getRepository(Row).insert([
+      { id: 'a', payload: 'x'.repeat(10), flag: 1 },
+      { id: 'b', payload: 'y'.repeat(10), flag: 0 },
+    ]);
+    return ds;
+  };
+
+  /** The statements prepared on this thread from now on. */
+  const preparedHere = (ds: DataSource): string[] => {
+    const prepared: string[] = [];
+    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
+    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
+    const prepare = proto.prepare;
+    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
+      prepared.push(sql);
+      return prepare.call(this, sql);
+    });
+    return prepared;
+  };
+
+  beforeEach(() => {
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-off-thread-'));
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    for (const ds of databases.splice(0)) {
+      await closeOffThreadReads(ds);
+      await ds.destroy();
+    }
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  /** What the reader threads are asked from now on. */
+  const asked = (): Array<{ op: string; sql: string }> => {
+    const messages: Array<{ op: string; sql: string }> = [];
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      const { op, sql } = args[0] as { op: string; sql: string };
+      messages.push({ op, sql });
+      post.apply(this, args);
+    });
+    return messages;
+  };
+
+  it('answers a query of a WAL file from another thread, as the shared connection would', async () => {
+    const ds = await open('WAL');
+    const sql = 'SELECT id, payload, flag FROM rows WHERE flag = ? ORDER BY id';
+    const prepared = preparedHere(ds);
+
+    const there = await queryOffThread(ds, sql, [true]);
+
+    expect(prepared.filter(statement => statement.includes('FROM rows'))).toEqual([]);
+    expect(there).toEqual(await ds.query(sql, [1]));
+  });
+
+  it('sees what the shared connection committed before the read', async () => {
+    const ds = await open('WAL');
+    await queryOffThread(ds, 'SELECT 1');
+    await ds.getRepository(Row).insert({ id: 'c', payload: 'z', flag: 1 });
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(3);
+  });
+
+  it('reads rows ahead of the main thread without reading them on it', async () => {
+    const ds = await open('WAL');
+    const prepared = preparedHere(ds);
+    const messages = asked();
+
+    await warmOffThread(ds, 'SELECT * FROM rows WHERE id = ?', ['a']);
+
+    expect(messages).toEqual([{ op: 'drain', sql: 'SELECT * FROM rows WHERE id = ?' }]);
+    expect(prepared.filter(sql => sql.includes('FROM rows'))).toEqual([]);
+  });
+
+  // A read inside the caller's transaction would not see its writes, and a wait there lets other writes join it.
+  it('does not wait for a thread while a transaction is open on the shared connection', async () => {
+    const ds = await open('WAL');
+    const messages = asked();
+
+    await ds.transaction(async manager => {
+      await manager.query(`INSERT INTO rows (id, payload, flag) VALUES ('c', 'z', 1)`);
+      await warmOffThread(ds, 'SELECT * FROM rows', []);
+      await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(3);
+    });
+
+    expect(messages).toEqual([]);
+  });
+
+  it.each(['DELETE', 'memory'] as const)('reads on the shared connection where no thread can (%s)', async journal => {
+    const ds = await open(journal);
+    const prepared = preparedHere(ds);
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+    await warmOffThread(ds, 'SELECT * FROM rows', []);
+
+    expect(offThreadFile(ds)).toBeUndefined();
+    expect(prepared.filter(sql => sql.includes('FROM rows'))).toHaveLength(1);
+  });
+
+  it('starts another reader once one has died', async () => {
+    const ds = await open('WAL');
+    const threads: Worker[] = [];
+    const proto = Worker.prototype as unknown as { once: (...args: unknown[]) => unknown };
+    const once = proto.once;
+    jest.spyOn(proto, 'once').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      threads.push(this as Worker);
+      return once.apply(this, args);
+    });
+    await queryOffThread(ds, 'SELECT 1');
+
+    await threads.at(-1)!.terminate();
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows')).resolves.toHaveLength(2);
+    await closeOffThreadReads(ds);
+    expect(threads.map(thread => thread.threadId)).toEqual(threads.map(() => -1));
+  });
+
+  it('is ended before the shutdown checkpoint of the write-ahead log', async () => {
+    const ds = await open('WAL');
+    const messages = asked();
+    await queryOffThread(ds, 'SELECT 1');
+    const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
+
+    await new SqlitePermissionsBoot(config as never, undefined, ds).beforeApplicationShutdown();
+
+    expect(messages.map(message => message.op)).toEqual(['query', 'close']);
+  });
+
+  it('gives up a turn of the event loop after every read', async () => {
+    const ds = await open('WAL');
+    await queryOffThread(ds, 'SELECT 1');
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    const nothing = new Int32Array(new SharedArrayBuffer(4));
+    jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      post.apply(this, args);
+      Atomics.wait(nothing, 0, 0, 20);
+    });
+    let turns = 0;
+    let counting = true;
+    const count = (): void => {
+      turns++;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+
+    for (let i = 0; i < 5; i++) await queryOffThread(ds, 'SELECT 1');
+    counting = false;
+
+    expect(turns).toBeGreaterThanOrEqual(5);
+  });
+});

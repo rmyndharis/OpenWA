@@ -1,0 +1,154 @@
+import { Worker } from 'node:worker_threads';
+
+/**
+ * Reads of a SQLite file made on a thread of their own. better-sqlite3 reads from disk synchronously, and on a slow
+ * disk one row that keeps its media inline takes seconds, during which the main thread would serve no request and hear
+ * no session. Requests are answered one at a time, in order.
+ */
+const READER_WORKER = `
+const { parentPort, workerData } = require('node:worker_threads');
+const Database = require(workerData.driver);
+const scans = new Map();
+let db;
+const sent = error => ({ name: error.name, message: error.message, code: error.code, stack: error.stack });
+const operations = {
+  query: ({ sql, params }) => ({ rows: db.prepare(sql).all(...params) }),
+  // Reads the rows and keeps none: what it read is then cached for the connection that reads them next.
+  drain: ({ sql, params }) => {
+    for (const row of db.prepare(sql).iterate(...params)) void row;
+    return {};
+  },
+  scan: ({ scan, sql }) => (scans.set(scan, db.prepare(sql).iterate()), {}),
+  next: ({ scan, rows }) => {
+    const iterator = scans.get(scan);
+    const batch = [];
+    while (batch.length < rows) {
+      const step = iterator.next();
+      if (step.done) {
+        scans.delete(scan);
+        return { rows: batch, done: true };
+      }
+      batch.push(step.value);
+    }
+    return { rows: batch };
+  },
+  end: ({ scan }) => (scans.get(scan)?.return(), scans.delete(scan), {}),
+  close: () => {
+    // The connection refuses to close while a statement is being stepped through.
+    for (const iterator of scans.values()) iterator.return();
+    db.close();
+    return {};
+  },
+};
+parentPort.on('message', ({ id, op, ...args }) => {
+  try {
+    parentPort.postMessage({ id, ...operations[op](args) });
+  } catch (error) {
+    parentPort.postMessage({ id, error: sent(error) });
+  }
+  if (op === 'close') parentPort.close();
+});
+try {
+  db = new Database(workerData.file, { readonly: true, fileMustExist: true });
+  // BEGIN alone takes no snapshot, the first read does.
+  if (workerData.transaction) {
+    db.exec('BEGIN');
+    db.prepare('SELECT COUNT(*) FROM sqlite_master').all();
+  }
+  parentPort.postMessage({ id: 0 });
+} catch (error) {
+  db?.close();
+  parentPort.postMessage({ id: 0, error: sent(error) });
+  parentPort.close();
+}
+`;
+
+export interface ReaderReply {
+  id: number;
+  rows?: unknown[];
+  done?: boolean;
+  error?: { name: string; message: string; code?: string; stack?: string };
+}
+
+export interface SqliteReader {
+  request(op: 'query' | 'drain' | 'scan' | 'next' | 'end', args: Record<string, unknown>): Promise<ReaderReply>;
+  /** Fails the reads in flight, and resolves once the connection is closed and its thread has ended. */
+  close(): Promise<void>;
+  /** Resolves once the thread has ended, closed or on its own. */
+  readonly ended: Promise<void>;
+}
+
+export interface SqliteReaderOptions {
+  /** Hold one read transaction from the start, so every read sees the database as it was then. */
+  transaction: boolean;
+  /** What a read asked of the reader once it is closed, or has ended, fails with. */
+  closedMessage?: string;
+  /** A reader kept for later reads, which must not keep the process running on its own. */
+  background?: boolean;
+}
+
+/** Opens a read-only connection on `file` on a thread of its own. */
+export async function openSqliteReader(file: string, options: SqliteReaderOptions): Promise<SqliteReader> {
+  const closedMessage = options.closedMessage ?? 'The database reader was closed while it was being read';
+  const worker = new Worker(READER_WORKER, {
+    eval: true,
+    workerData: { driver: require.resolve('better-sqlite3'), file, transaction: options.transaction },
+  });
+  const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();
+  const answer = (id: number) => new Promise<ReaderReply>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  const failAll = (error: unknown): void => {
+    for (const { reject } of waiting.values()) reject(error);
+    waiting.clear();
+  };
+  const opened = answer(0);
+  const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
+  let closing: Promise<void> | undefined;
+  worker.on('message', (reply: ReaderReply) => {
+    const request = waiting.get(reply.id);
+    waiting.delete(reply.id);
+    if (!reply.error) return request?.resolve(reply);
+    // Rebuilt with the name and code it was thrown with: that is how a missing table and a full disk are told apart.
+    request?.reject(Object.assign(new Error(reply.error.message), reply.error));
+  });
+  worker.once('error', failAll);
+  void exited.then(() => {
+    // A thread that died takes no more requests: one sent to it would never be answered.
+    closing ??= exited;
+    failAll(new Error(closedMessage));
+  });
+  try {
+    await opened;
+  } catch (error) {
+    await exited;
+    throw error;
+  }
+  if (options.background) worker.unref();
+  let id = 0;
+  return {
+    ended: exited,
+    request(op, args) {
+      if (closing) return Promise.reject(new Error(closedMessage));
+      const reply = answer(++id);
+      worker.postMessage({ id, op, ...args });
+      return reply;
+    },
+    close() {
+      if (!closing) {
+        failAll(new Error(closedMessage));
+        worker.postMessage({ id: ++id, op: 'close' });
+        closing = exited;
+      }
+      return closing;
+    },
+  };
+}
+
+/** A BLOB arrives from the reader as a plain Uint8Array; the caller gets the Buffer better-sqlite3 returns. */
+export function withBuffers(rows: unknown[]): unknown[] {
+  for (const row of rows as Array<Record<string, unknown>>) {
+    for (const [column, value] of Object.entries(row)) {
+      if (value instanceof Uint8Array) row[column] = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+    }
+  }
+  return rows;
+}
