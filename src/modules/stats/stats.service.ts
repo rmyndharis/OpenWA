@@ -131,6 +131,21 @@ export class StatsService {
     return queryOffThread<T>(query.connection, sql, params);
   }
 
+  /** The count of the rows `query` selects, made where {@link aggregate} reads. */
+  private async countOf(query: SelectQueryBuilder<Message>): Promise<number> {
+    if (!offThreadFile(query.connection)) return query.getCount();
+    const [sql, params] = query.select('COUNT(*)', 'count').getQueryAndParameters();
+    const [row] = await queryOffThread<{ count: number }>(query.connection, sql, params);
+    return Number(row.count);
+  }
+
+  private countFailed(where: { sessionId?: string } = {}): Promise<number> {
+    const failed = { ...where, status: MessageStatus.FAILED };
+    return offThreadFile(this.messageRepo.manager?.connection)
+      ? this.countOf(this.messageRepo.createQueryBuilder('m').where(failed))
+      : this.messageRepo.count({ where: failed });
+  }
+
   /** Memo TTL in ms; 0 disables memoization (every request hits the DB). Read per call. */
   private get memoTtlMs(): number {
     return this.configService.get<number>('stats.cacheTtlMs', 30000);
@@ -210,9 +225,7 @@ export class StatsService {
     const todayReceived = parseInt(todayStats.find(m => m.direction === 'incoming')?.count || '0');
 
     // Count failed messages
-    const failed = await this.messageRepo.count({
-      where: { status: MessageStatus.FAILED },
-    });
+    const failed = await this.countFailed();
 
     return {
       sessions: {
@@ -380,19 +393,18 @@ export class StatsService {
         .groupBy('m.direction'),
     );
 
-    const todayCount = await this.messageRepo
-      .createQueryBuilder('m')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .andWhere('m.createdAt >= :todayStart', { todayStart: this.toBoundaryParam(todayStart) })
-      .getCount();
+    const todayCount = await this.countOf(
+      this.messageRepo
+        .createQueryBuilder('m')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .andWhere('m.createdAt >= :todayStart', { todayStart: this.toBoundaryParam(todayStart) }),
+    );
 
     const sent = parseInt(stats.find(s => s.direction === 'outgoing')?.count || '0');
     const received = parseInt(stats.find(s => s.direction === 'incoming')?.count || '0');
 
     // Count failed messages for this session
-    const failed = await this.messageRepo.count({
-      where: { sessionId, status: MessageStatus.FAILED },
-    });
+    const failed = await this.countFailed({ sessionId });
 
     // Top chats for this session
     const topChats = await this.aggregate<{

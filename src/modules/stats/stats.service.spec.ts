@@ -5,6 +5,7 @@ import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StatsService, timeSeriesTimestampSql, hourBucketSql, maxCreatedAtSql } from './stats.service';
 import * as offThreadReads from '../../database/off-thread-reads';
+import { mainThreadStatements } from '../../../test/helpers/main-thread-statements';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 
@@ -694,21 +695,12 @@ describe('the thread StatsService reads its aggregates on', () => {
       await service.getMessageStats('30d'),
       await service.getSessionStats('s1'),
     ];
-    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
-    const prepare = proto.prepare;
-    const prepared: string[] = [];
-    const watch = jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
-      prepared.push(sql);
-      return prepare.call(this, sql);
-    });
 
-    const there = await read();
-    watch.mockRestore();
+    const { result: there, statements } = await mainThreadStatements(ds, read);
     jest.spyOn(offThreadReads, 'offThreadFile').mockReturnValue(undefined);
     const here = await read();
 
-    expect(prepared.filter(sql => /GROUP BY/i.test(sql))).toEqual([]);
+    expect(statements.filter(sql => /FROM "messages"/.test(sql))).toEqual([]);
     expect(there).toEqual(here);
     expect(there[1]).toMatchObject({ topChats: [{ chatId: '628111@c.us', chatName: 'Name', messageCount: 2 }, {}] });
   });
