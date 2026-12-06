@@ -3,7 +3,7 @@ import { DataSource, Repository } from 'typeorm';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { AuthService } from './auth.service';
 import type { ApiKeyUsageTracker } from './api-key-usage-tracker.service';
-import { ALLOWED_SESSIONS_MAX } from './dto';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX } from './dto';
 
 /** The startup check of stored list lengths against a real better-sqlite3 database, where a mocked find shows nothing. */
 describe('AuthService startup check of stored list lengths', () => {
@@ -20,7 +20,7 @@ describe('AuthService startup check of stored list lengths', () => {
     await ds.destroy();
   });
 
-  it('names an active key whose stored session list is longer than an update takes', async () => {
+  it('names an active key for each stored list longer than an update takes', async () => {
     const row = (name: string, isActive: boolean) =>
       repo.create({
         name,
@@ -28,8 +28,9 @@ describe('AuthService startup check of stored list lengths', () => {
         keyHash: name,
         role: ApiKeyRole.OPERATOR,
         isActive,
-        allowedIps: null,
+        allowedIps: Array.from({ length: ALLOWED_IPS_MAX + 1 }, (_, index) => `10.0.${index >> 8}.${index & 255}`),
         allowedSessions: Array.from({ length: ALLOWED_SESSIONS_MAX + 1 }, (_, index) => `s${index}`),
+        allowedChats: Array.from({ length: ALLOWED_CHATS_MAX + 1 }, (_, index) => `62811${index}@c.us`),
         expiresAt: null,
         usageCount: 0,
       });
@@ -41,16 +42,17 @@ describe('AuthService startup check of stored list lengths', () => {
 
     await service.onApplicationBootstrap();
 
-    expect(warn.mock.calls).toEqual([
-      [
+    expect(warn.mock.calls).toEqual(
+      (
+        [
+          ['allowedIps', ALLOWED_IPS_MAX],
+          ['allowedSessions', ALLOWED_SESSIONS_MAX],
+          ['allowedChats', ALLOWED_CHATS_MAX],
+        ] as const
+      ).map(([field, limit]): unknown[] => [
         expect.stringContaining('"crm-bot"'),
-        expect.objectContaining({
-          keyId: kept.id,
-          field: 'allowedSessions',
-          entries: ALLOWED_SESSIONS_MAX + 1,
-          action: 'api_key_list_over_limit',
-        }),
-      ],
-    ]);
+        expect.objectContaining({ keyId: kept.id, field, entries: limit + 1, action: 'api_key_list_over_limit' }),
+      ]),
+    );
   });
 });
