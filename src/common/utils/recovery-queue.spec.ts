@@ -19,6 +19,7 @@ import {
 
 const down = (): Error => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
 const cancel = (): Error => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+const deadlock = (): Error => Object.assign(new Error('deadlock detected'), { code: '40P01' });
 
 describe('RecoveryQueue', () => {
   let now: number;
@@ -405,6 +406,76 @@ describe('RecoveryQueue', () => {
     for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
 
     expect(held.lostAs).toBe('failures');
+  });
+
+  // A change put off for its row runs no try, whose first step was its outbox step: while failing, no full pass runs one,
+  // and a record refused behind it ends the pass.
+  it.each([
+    ['nothing behind it', false],
+    ['a record refused behind it', true],
+  ])('runs at its turn the outbox step of a record put off while failing, with %s', async (_, behind) => {
+    const queue = new RecoveryQueue(options());
+    let refused = true;
+    queue.park('row', record('row', 'receive', { retry: () => Promise.reject(refused ? down() : deadlock()) }));
+    queue.park(
+      'change',
+      record('change', 'change', {
+        prepare: () => (log.push('outbox change'), Promise.resolve()),
+        waiting: () => true,
+      }),
+    );
+    if (behind) {
+      queue.park('chat', record('chat', 'purge', { retry: () => (log.push('retry chat'), Promise.reject(down())) }));
+    }
+    await queue.flush();
+    log.length = 0;
+    refused = false;
+    await queue.flush();
+
+    expect(log).toEqual(behind ? ['outbox change', 'retry chat'] : ['outbox change']);
+  });
+
+  // Aborted so the transaction it ran against could go on, it says nothing of the record nor of the database.
+  it('tries a write the database aborted on a deadlock again, counting nothing and holding nothing behind it', async () => {
+    const queue = new RecoveryQueue(options());
+    let aborted = RECOVERY_MAX_RECORD_FAILURES;
+    const first = record('first', 'change', {
+      retry: () => (aborted-- > 0 ? Promise.reject(deadlock()) : (log.push('retry first'), Promise.resolve(true))),
+    });
+    queue.park('first', first);
+    queue.park('next', record('next'));
+
+    await queue.flush();
+    expect(log).toEqual(['retry next']);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(log).toEqual(['retry next', 'retry first']);
+    expect(queue.size).toBe(0);
+  });
+
+  it('gives up a write with no age limit aborted on every try once its lane keeps a record no longer', async () => {
+    const queue = new RecoveryQueue(options());
+    const aborted = record('aborted', 'purge', { ageCapped: false, retry: () => Promise.reject(deadlock()) });
+    queue.park('chat', aborted);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(aborted.lostAs).toBeUndefined();
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(aborted.lostAs).toBe('failures');
+  });
+
+  // Not an outage: the cancels of the others before it say as much of the database after it as they did.
+  it('goes on timing the cancels of a write through a deadlock of another', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.park('aborted', record('aborted', 'session', { ageCapped: false, retry: () => Promise.reject(deadlock()) }));
+    const canceled = record('canceled', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('canceled', canceled);
+    await queue.flush();
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(canceled.lostAs).toBe('failures');
   });
 
   // A session row write the database refuses is kept again under its key, over the one kept before.
@@ -864,6 +935,7 @@ describe('RecoveryQueue', () => {
     ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
     // As SQLite's busy timeout ends a wait for a lock: one a data import holds, say.
     ['a PostgreSQL statement canceled on its time limit', { driverError: { code: '57014' } }, true],
+    ['a PostgreSQL transaction aborted on a deadlock', { driverError: { code: '40P01' } }, true],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
     ['a SQLite reader thread a shutdown closed', new ReaderUnavailableError('closed'), true],
     ['nothing', null, false],

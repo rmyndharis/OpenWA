@@ -923,6 +923,28 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
 
       expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
     });
+
+    // A row PostgreSQL aborts on a deadlock is tried again at the next pass, which goes on past it: tried meanwhile, the
+    // revoke would count the row it waits for against itself, and be given up before the row lands with its text.
+    it.each([
+      ['with no actor', undefined],
+      ['with an actor', { kind: 'revoke', chatId: CHAT, fromMe: false }],
+    ] as const)('waits for a row whose insert PostgreSQL aborts on deadlocks (%s)', async (_label, source) => {
+      outage = 'on';
+      await projector.handleInboundMessage(sessionId, engine, message('W-1'))?.settled;
+      outage = 'off';
+      await projector.recordRevoke(sessionId, 'W-1', source, true);
+      expect(keptFor('W-1')).toBe(true);
+      const insert = jest.spyOn(ds.getRepository(Message), 'insert');
+      for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+        insert.mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+        await recover();
+      }
+      await recover();
+
+      expect(changesLost()).toEqual([]);
+      expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
+    });
   });
 
   describe('an ack the database refused', () => {

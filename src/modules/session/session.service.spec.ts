@@ -10153,6 +10153,19 @@ describe('SessionService', () => {
         expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
       });
 
+      // Aborted so the transaction it ran against could go on: PostgreSQL's documentation says to try it again.
+      it('keeps the removal of a cleared chat aborted on a deadlock, to run it again', async () => {
+        await messages.clear();
+        Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+        jest
+          .spyOn(messages, 'find')
+          .mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+
+        await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+
+        expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+      });
+
       // Counted afresh at each clear the database refuses, a removal failing for a reason of its own would stay for good.
       it('goes on counting the failed tries of a removal the database refused again', async () => {
         await messages.clear();

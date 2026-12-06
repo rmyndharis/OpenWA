@@ -568,6 +568,7 @@ export class MessageProjector {
   private parkSeq = 0;
   private readonly parkSteps: ParkedChangeSteps = {
     outbox: change => this.parkedOutboxSteps(change),
+    pending: change => this.rowPending(change.sessionId, change.waMessageId),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, () =>
         this.runSlots(change.sessionId, change.waMessageId, change.slots, {
@@ -688,7 +689,10 @@ export class MessageProjector {
     });
   }
 
-  /** Whether the row of a message is kept to be written (a send's SENT write, a received row), so a change waits for it. */
+  /**
+   * Whether the row of a message is kept to be written (a send's SENT write, a received row, a history batch holding it),
+   * so a change waits for it.
+   */
   private rowPending(sessionId: string, waMessageId: string): boolean {
     return (
       this.recovery.get('send', sendRerunKey(sessionId, waMessageId)) !== undefined ||

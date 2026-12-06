@@ -320,8 +320,8 @@ export class SessionProxyInterceptor implements NestInterceptor {
           });
     } catch (error) {
       // This lookup is the first statement of every session request on a routed node. A database that cannot serve it
-      // for the moment (isTransientDbError: a lost, refused or timed-out connection, a failed host lookup, a lock, a
-      // connection limit, a database starting up or shutting down; isCanceledStatement: a statement PostgreSQL canceled
+      // for the moment (isTransientDbError: a lost, refused or timed-out connection, a failed host lookup, a lock or a
+      // deadlock, a connection limit, a database starting up or shutting down; isCanceledStatement: a statement PostgreSQL canceled
       // on its time limit) has done nothing yet, so it answers the retryable 503 that a start, stop or delete answers
       // for its own checks, which a 500 from here would hide. Any other failure is a fault and stays one.
       if (!(isTransientDbError(error) || isCanceledStatement(error))) throw error;

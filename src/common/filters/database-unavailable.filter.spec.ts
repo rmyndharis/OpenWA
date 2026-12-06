@@ -103,6 +103,7 @@ describe('DatabaseUnavailableFilter', () => {
       'a PostgreSQL statement canceled on its time limit, as one waiting for a lock a restore holds',
       failedStatement(pgError('canceling statement due to statement timeout', '57014')),
     ],
+    ['a PostgreSQL transaction aborted on a deadlock', failedStatement(pgError('deadlock detected', '40P01'))],
     [
       'a SQLite read whose reader thread a shutdown closed',
       new ReaderUnavailableError('The database reader was closed while it was being read'),
