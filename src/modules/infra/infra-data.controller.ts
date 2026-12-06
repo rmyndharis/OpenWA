@@ -10,7 +10,6 @@ import {
   Post,
   Query,
   Res,
-  ServiceUnavailableException,
   StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
@@ -80,7 +79,7 @@ export class InfraDataController {
   @ApiResponse({
     status: 503,
     description:
-      'Refused with code EXPORT_TIMED_OUT: the export had not sent its first byte 60 minutes after the request. Back the database up with scripts/backup.sh instead. Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.',
+      'Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.',
   })
   @ApiResponse({
     status: 507,
@@ -105,16 +104,11 @@ export class InfraDataController {
     // its reads, and once the body exists its destruction returns a generator parked at a piece.
     const stop = new AbortController();
     let readerIdle: NodeJS.Timeout | undefined;
+    // The export has sent its first byte long before (a space while it prepares), so this cuts the connection.
     const deadline = setTimeout(
       () =>
         stop.abort(
-          new ServiceUnavailableException({
-            statusCode: 503,
-            error: 'Service Unavailable',
-            message:
-              'The export did not finish within 60 minutes. Back the database up with scripts/backup.sh instead.',
-            code: 'EXPORT_TIMED_OUT',
-          }),
+          new Error('The export did not finish within 60 minutes; back the database up with scripts/backup.sh'),
         ),
       EXPORT_MAX_DURATION_MS,
     ).unref();

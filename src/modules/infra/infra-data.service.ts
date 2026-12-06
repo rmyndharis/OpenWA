@@ -221,6 +221,36 @@ const EXPORT_KEY_WINDOW = 100_000;
  */
 const EXPORT_WRITE_CHUNK_CHARS = 64 * 1024;
 
+/** How long the export may take over its next piece before a space is handed on in its place. */
+const EXPORT_KEEPALIVE_MS = 20_000;
+
+/**
+ * `pieces`, with a space handed on each time the next one takes EXPORT_KEEPALIVE_MS. On a slow disk, spending the
+ * media budget of a large history, or copying it, takes minutes before the first row, and a proxy or a browser
+ * waiting for bytes gives up. Every piece ends between two tokens of the document, where JSON allows whitespace.
+ */
+async function* keptAlive(pieces: AsyncGenerator<string, void, undefined>): AsyncGenerator<string, void, undefined> {
+  let pending: Promise<IteratorResult<string, void>> | undefined;
+  try {
+    for (;;) {
+      pending ??= pieces.next();
+      let timer: NodeJS.Timeout | undefined;
+      const quiet = new Promise<undefined>(resolve => (timer = setTimeout(resolve, EXPORT_KEEPALIVE_MS, undefined)));
+      const step = await Promise.race([pending, quiet]).finally(() => clearTimeout(timer));
+      if (!step) {
+        yield ' ';
+        continue;
+      }
+      pending = undefined;
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    // A return while a read is still under way waits for it, as the read would have been waited for anyway.
+    await pieces.return();
+  }
+}
+
 /** What a key read returns for a row of an inline-media table, beside its recency column. */
 interface InlineMediaKey {
   id: unknown;
@@ -594,10 +624,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
   /**
    * The export as the pieces of one JSON document, in order: the text of an InfraExportDataResult,
    * written without ever holding the document or a table whole. Every row is read from one fixed
-   * state of the database. The first piece comes only after every refusal and the spending of the
-   * inline media budget, so until then a failure is an ordinary rejection. The export counts as
-   * running until the pieces are read to the end or the generator is returned; `signal` ends it
-   * while it is reading, where a return would wait.
+   * state of the database. Every refusal comes before the first piece, and so does a failure of the
+   * reading done before the first row, unless that reading takes EXPORT_KEEPALIVE_MS: then a space
+   * is handed on to keep the response going (see keptAlive), and a later failure cuts it short. The
+   * export counts as running until the pieces are read to the end or the generator is returned;
+   * `signal` ends it while it is reading, where a return would wait.
    */
   async *exportData(options?: {
     includePluginSecrets?: boolean;
@@ -622,7 +653,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }
     this.exportInFlight = true;
     try {
-      yield* this.runExport(options?.includePluginSecrets === true, options?.signal);
+      yield* keptAlive(this.runExport(options?.includePluginSecrets === true, options?.signal));
     } finally {
       this.exportInFlight = false;
     }

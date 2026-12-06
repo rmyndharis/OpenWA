@@ -916,6 +916,52 @@ describe('the thread a data export reads on', () => {
   });
 });
 
+// Planning the media budget of a large history, or copying it, takes minutes on a slow disk before the first row: a
+// proxy waiting for bytes, and a browser waiting for the response, gave up.
+describe('what a data export sends while it prepares', () => {
+  it('hands on a space each time it takes long to go on, and the document still parses', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    await insertMessages(ds, [message(ds, 's1', 0, 'text')]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const open = exportSnapshot.openExportSnapshot;
+    jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+      await gate;
+      return open(...args);
+    });
+    const pieces = new InfraDataService(cfg as never, ds).exportData();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const first: string[] = [];
+    try {
+      for (let space = 0; space < 2; space++) {
+        const next = pieces.next();
+        let step: IteratorResult<string, void> | undefined;
+        void next.then(result => (step = result));
+        await jest.advanceTimersByTimeAsync(20_000);
+        first.push(step?.value ?? 'nothing');
+      }
+    } finally {
+      jest.useRealTimers();
+      release();
+    }
+    let document = first.join('');
+    for await (const piece of pieces) document += piece;
+
+    expect(first).toEqual([' ', ' ']);
+    expect(JSON.parse(document)).toMatchObject({ counts: { sessions: 1, messages: 1 } });
+  });
+
+  it('sends nothing but the document when it does not wait', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+
+    const first = await new InfraDataService(cfg as never, ds).exportData().next();
+
+    expect(String(first.value).startsWith('{')).toBe(true);
+  });
+});
+
 describe('newestFirstWindows', () => {
   type Key = { id: string; payloadBytes: number; timestamp: unknown };
   const windowsOf = async (

@@ -832,34 +832,8 @@ describe('InfraDataController.exportData and a reader that stops', () => {
 
     await waitUntil(() => ended);
     expect(ended).toBe(true);
-    expect((await failure)[0]).toMatchObject({ response: { code: 'EXPORT_TIMED_OUT' } });
-  });
-
-  it('answers 503 when an export has not sent its first byte after sixty minutes, and stops it', async () => {
-    let stopped: unknown;
-    const neverStarts = {
-      async *exportData(options: { signal: AbortSignal }): AsyncGenerator<string, void, undefined> {
-        await new Promise((_, reject) =>
-          options.signal.addEventListener('abort', () => reject(options.signal.reason as Error)),
-        );
-        yield '';
-      },
-    };
-    const answer = new InfraDataController(neverStarts as never)
-      .exportData()
-      .catch((error: unknown) => (stopped = error));
-
-    await jest.advanceTimersByTimeAsync(59 * 60_000);
-    expect(stopped).toBeUndefined();
-    await jest.advanceTimersByTimeAsync(60_000);
-    await answer;
-
-    expect(stopped).toMatchObject({
-      status: 503,
-      response: {
-        code: 'EXPORT_TIMED_OUT',
-        message: expect.stringMatching(/60 minutes.*scripts\/backup\.sh/) as never,
-      },
+    expect((await failure)[0]).toMatchObject({
+      message: expect.stringMatching(/60 minutes.*scripts\/backup\.sh/) as never,
     });
   });
 });
