@@ -330,7 +330,8 @@ describe('RecoveryQueue', () => {
 
   // A chat purge that ran to its end runs again once the rows of its session still kept are stored.
   it.each<[string, () => Promise<boolean>]>([
-    ['failed another way', () => Promise.reject(down())],
+    ['the database refused', () => Promise.reject(down())],
+    ['failed for a reason of its own', () => Promise.reject(new Error('invalid byte sequence'))],
     ['the database answered, with part of the record left for later', () => Promise.resolve(false)],
   ])('times the cancels of a record anew after a try that %s', async (_, between) => {
     const queue = new RecoveryQueue(options());
@@ -499,6 +500,42 @@ describe('RecoveryQueue', () => {
     for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
 
     expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // A pass that ends where the database cannot answer, or where a restore may hold it, tries nothing behind: an outage
+  // or an import between two cancels of a record says nothing of how long PostgreSQL has been canceling its tries.
+  it.each<[string, (state: { cut: boolean }) => Partial<RecoveryQueueOptions>, () => Error]>([
+    ['refuses one ahead of it', () => ({}), down],
+    [
+      'cancels one ahead of it while a restore runs',
+      state => ({ restoreRunning: () => Promise.resolve(state.cut) }),
+      cancel,
+    ],
+    [
+      'cancels one ahead of it with no telling whether a restore runs',
+      state => ({ restoreRunning: () => (state.cut ? Promise.reject(down()) : Promise.resolve(false)) }),
+      cancel,
+    ],
+  ])('times anew the cancels of a record while the database %s', async (_, over, failure) => {
+    const state = { cut: false };
+    const queue = new RecoveryQueue(options(over(state)));
+    const behind = record('behind', 'purge', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('behind', behind);
+    await queue.flush();
+
+    let ahead = (): Promise<boolean> => Promise.reject(failure());
+    queue.park('ahead', record('ahead', 'session', { ageCapped: false, retry: () => ahead() }));
+    state.cut = true;
+    for (let minute = 0; minute < 3; minute++) {
+      now += 60_000;
+      await queue.flush();
+    }
+    state.cut = false;
+    ahead = () => Promise.resolve(true);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(behind.lostAs).toBeUndefined();
     expect(queue.size).toBe(1);
   });
 

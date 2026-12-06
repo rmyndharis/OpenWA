@@ -211,10 +211,11 @@ export class RecoveryQueue {
   private readonly sizes = new Map<RecoveryRecord, number>();
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
-  // Since when each record's tries have been canceled by PostgreSQL with no restore running: a try that fails another
-  // way, that resolves without settling the record, or that PostgreSQL cancels while a restore runs starts the clock
-  // again; a pass that puts the record off (see RecoveryRecord.waiting) does not, nor an outbox step that went through,
-  // which a full pass runs before any retry is canceled.
+  // Since when each record's tries have been canceled by PostgreSQL with no restore running. A try that fails for a
+  // reason of its own, or resolves without settling the record, starts its clock again; a pass that ends where the
+  // database cannot answer, or where a restore runs or may run, starts every clock again, as the records behind were
+  // not tried meanwhile. A pass that puts the record off (see RecoveryRecord.waiting) does not, nor an outbox step that
+  // went through, which a full pass runs before any retry is canceled.
   private readonly canceledSince = new Map<RecoveryRecord, number>();
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
@@ -505,10 +506,11 @@ export class RecoveryQueue {
     } catch (error) {
       if (isCanceledStatement(error)) {
         // A wait for a lock a restore of the database holds ends with the restore: the pass ends, as for a refusal, so
-        // nothing kept behind the record lands first. Canceled with no restore running, as a statement too slow on its
-        // own is on every try, it would hold the rest for good: once its tries have been canceled so for longer than
-        // its lane keeps a record, each counts as well.
-        if (await this.options.restoreRunning?.()) this.canceledSince.delete(record);
+        // nothing kept behind the record lands first, and nothing counts while a restore runs or may (the probe cannot
+        // tell). Canceled with no restore running, as a statement too slow on its own is on every try, it would hold
+        // the rest for good: once its tries have been canceled so for longer than its lane keeps a record, each counts.
+        const restoring = await this.options.restoreRunning?.().catch(() => true);
+        if (restoring) this.canceledSince.clear();
         else if (this.kept(key, record)) {
           const since = this.canceledSince.get(record) ?? this.now();
           this.canceledSince.set(record, since);
@@ -516,8 +518,11 @@ export class RecoveryQueue {
         }
         throw error;
       }
+      if (isDatabaseUnavailable(error)) {
+        this.canceledSince.clear();
+        throw error;
+      }
       this.canceledSince.delete(record);
-      if (isDatabaseUnavailable(error)) throw error;
       this.fail(key, record);
       return false;
     }
