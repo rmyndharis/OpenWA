@@ -195,7 +195,7 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > an export above the limit cannot be moved with it.
 >
 > **On a SQLite target the restore holds the data, not the gateway.** It writes on a connection of
-> its own, 500 rows at a time with turns of the event loop between them, so the gateway goes on
+> its own, 500 rows at a time (fewer where the rows keep media or event payloads inline) with turns of the event loop between them, so the gateway goes on
 > answering `GET /api/health/live`, its websocket clients and its WhatsApp sessions. It still pauses
 > briefly while it parses the posted backup, before the restore starts, and while the restore
 > commits, both for longer on a larger backup. Every other read or write of the data database waits

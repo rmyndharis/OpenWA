@@ -32,7 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Statistics and search: on SQLite they read messages on a worker thread, where statistics over a large history on a slow disk held the whole gateway for minutes.
+- SQLite: statistics, search, message lists, media downloads, batch status and the chat list after a restart read message rows on a worker thread, where the dashboard's statistics over a large history on a slow disk held the whole gateway for minutes.
+- SQLite: receipts, reactions, edits, deletes, history syncs, chat purges, session deletes and data restores read the message and payload rows they change on a worker thread first, and the delivery failure, outbox, dead letter and ingress prunes remove their rows in statements bounded by payload bytes, like the message prunes.
 - Data export: while it prepares for more than 20 s, as with a large history on a slow disk, it sends spaces between the document's tokens, so a proxy or a browser waiting for bytes no longer gives the download up.
 - Data export: a Baileys unlink whose rows are cleared while the export opens no longer leaves the previous account's rows in the archive.
 - Sessions: on SQLite, a session delete, message retention and a chat clear remove rows that keep large media inline in smaller statements, and a chat clear pauses between them, so they no longer hold the gateway for long.
