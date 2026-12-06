@@ -70,8 +70,10 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
    * closes the DataSources, leaving a self-contained database file for offline copies and backups.
    */
   async beforeApplicationShutdown(): Promise<void> {
-    // A reader thread in the middle of a read would hold the truncation back.
-    if (this.dataDataSource) await closeOffThreadReads(this.dataDataSource);
+    // A reader thread in the middle of a read would hold the truncation back, and keeps the sidecars of its file.
+    for (const ds of [this.mainDataSource, this.dataDataSource]) {
+      if (ds) await closeOffThreadReads(ds);
+    }
     if (this.config.get<string>('database.journalMode', 'WAL') !== 'WAL') return;
 
     const connections: Array<[string, DataSource | undefined]> = [

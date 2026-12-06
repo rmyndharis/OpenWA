@@ -253,6 +253,24 @@ describe('pruneInBatches on a SQLite file', () => {
       await close();
     }
   });
+
+  // A table of small rows, such as the audit log, has nothing to walk: no thread is started for it.
+  it('asks no reader thread for rows that keep no payload inline', async () => {
+    const { dataSource, close } = await openWalDataSource([PruneRow]);
+    try {
+      const rows = dataSource.getRepository(PruneRow);
+      await rows.insert([1, 2].map(age => ({ id: `row-${age}`, age, payload: 'x' })));
+
+      const { result, requests } = await mainThreadStatements(dataSource, () =>
+        pruneInBatches({ repository: rows, where: { age: LessThan(10) } }),
+      );
+
+      expect(result).toBe(2);
+      expect(requests).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
 });
 
 describe('pruneInBatches on PostgreSQL', () => {

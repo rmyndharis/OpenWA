@@ -1,4 +1,5 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { QueryFailedError } from 'typeorm';
 import type { DataSource, FindManyOptions, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import { createLogger } from '../common/services/logger.service';
 import { sharedConnectionIsHeld } from '../common/utils/shared-connection';
@@ -106,7 +107,9 @@ export async function queryOffThread<T = unknown>(
     await yieldToEventLoop();
     return withBuffers(rows!) as T[];
   } catch (error) {
-    if (!(error instanceof ReaderUnavailableError)) throw error;
+    // The statement failed, as on the shared connection, where TypeORM wraps what the driver throws: what a caller
+    // matches on, and the class that tells a database that refuses (answered 503) from any other failure, is that.
+    if (!(error instanceof ReaderUnavailableError)) throw new QueryFailedError(sql, params, error as Error);
     readersUnavailable(dataSource, error);
     return dataSource.query(sql, params);
   }

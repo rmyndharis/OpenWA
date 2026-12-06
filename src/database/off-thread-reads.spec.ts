@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Worker } from 'worker_threads';
-import { Column, DataSource, Entity, PrimaryColumn } from 'typeorm';
+import { Column, DataSource, Entity, PrimaryColumn, QueryFailedError } from 'typeorm';
+import { isDatabaseError } from '../common/utils/db-errors';
 import { holdSharedConnection } from '../common/utils/shared-connection';
 import { closeOffThreadReads, offThreadFile, queryOffThread, warmFind, warmOffThread } from './off-thread-reads';
 import { SqlitePermissionsBoot } from './sqlite-file-permissions';
@@ -128,6 +129,18 @@ describe('reads made off the main thread', () => {
     expect(selected).not.toContain('"hidden"');
   });
 
+  // The class decides how a failure is answered: a database that refuses is a retryable 503, any other error a 500.
+  it('fails a statement the way the shared connection does', async () => {
+    const ds = await open('WAL');
+
+    const there: unknown = await queryOffThread(ds, 'SELECT * FROM missing').catch((error: unknown) => error);
+    const here = (await ds.query('SELECT * FROM missing').catch((error: unknown) => error)) as Error;
+
+    expect(there).toBeInstanceOf(QueryFailedError);
+    expect(isDatabaseError(there)).toBe(true);
+    expect(there).toMatchObject({ message: here.message, driverError: { code: 'SQLITE_ERROR', name: 'SqliteError' } });
+  });
+
   // A restore holds the shared connection so that a read waits for it, and sees the data it leaves.
   it('reads on the shared connection while a restore holds it, which makes the read wait', async () => {
     const ds = await open('WAL');
@@ -235,6 +248,20 @@ describe('reads made off the main thread', () => {
     await new SqlitePermissionsBoot(config as never, undefined, ds).beforeApplicationShutdown();
 
     expect(messages.map(message => message.op)).toEqual(['query', 'close']);
+  });
+
+  // Whichever database a prune or a request read from, its thread is gone before the checkpoint, and the sidecars with it.
+  it('ends the readers of the main database too before the shutdown checkpoint', async () => {
+    const main = await open('WAL');
+    const data = await open('WAL');
+    await queryOffThread(main, 'SELECT 1');
+    await queryOffThread(data, 'SELECT 1');
+    const messages = asked();
+    const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
+
+    await new SqlitePermissionsBoot(config as never, main, data).beforeApplicationShutdown();
+
+    expect(messages.map(message => message.op).filter(op => op === 'close')).toHaveLength(2);
   });
 
   it('gives up a turn of the event loop after every read', async () => {
