@@ -100,6 +100,30 @@ describe('ConversationMappingService', () => {
     expect(await service.findHandoverForChat('sess-1', 'other-chat')).toBeNull();
   });
 
+  // A takeover held by a plugin no longer there is served by nobody: it must not keep the others from the chat.
+  it('findHandoverForChat passes over a takeover held by a plugin the caller does not have', async () => {
+    await service.upsert({ sessionId: 'sess-1', chatId: 'chat-1', pluginId: 'relay', instanceId: 'i1' }, 'convA', {
+      handoverState: 'human',
+    });
+    await service.upsert({ sessionId: 'sess-1', chatId: 'chat-1', pluginId: 'gone', instanceId: 'i2' }, 'convB', {
+      handoverState: 'closed',
+    });
+    await ds.query(
+      `UPDATE "conversation_mappings" SET "updatedAt" = datetime('now', '+1 minute') WHERE "pluginId" = ?`,
+      ['gone'],
+    );
+
+    expect(await service.findHandoverForChat('sess-1', 'chat-1')).toEqual({
+      pluginId: 'gone',
+      handoverState: 'closed',
+    });
+    expect(await service.findHandoverForChat('sess-1', 'chat-1', id => id !== 'gone')).toEqual({
+      pluginId: 'relay',
+      handoverState: 'human',
+    });
+    expect(await service.findHandoverForChat('sess-1', 'chat-1', () => false)).toBeNull();
+  });
+
   describe('findHandoverForChat across the lid and phone forms of one chat', () => {
     // lid 111 -> phone 628999. A 1:1 chat's neutral id flips from `111@lid` to `628999@c.us` once the
     // mapping is learned, so a takeover recorded under either form has to govern the other. The store is
