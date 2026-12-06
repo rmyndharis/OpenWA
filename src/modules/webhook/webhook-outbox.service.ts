@@ -1195,13 +1195,14 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
    * receives the last id the page covered and how many ids it covered, so a caller's cursor passes the unreadable
    * rows too, and can tell a page that filled its batch from one that reached the end. A row whose payload cannot be
    * read stays out of the pages for {@link OUTBOX_UNREADABLE_RETRY_MS}, so it costs one read and one log line per wait
-   * and not one per pass.
+   * and not one per pass. `stopped` is read after the page is read ahead: once the caller has stopped, no page is read.
    */
   async findStale(
     olderThan: Date,
     limit: number,
     afterId?: string,
     onScanned?: (lastId: string, covered: number) => void,
+    stopped?: () => boolean,
   ): Promise<ReplayableDelivery[]> {
     const pending = { state: In(['pending', 'queued']), payload: Not(IsNull()), createdAt: LessThan(olderThan) };
     const stale = afterId
@@ -1223,6 +1224,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     const order = { createdAt: 'ASC', id: 'ASC' } as const;
     // Stranded rows are old and keep their payloads: on a reader thread first (see warmFind), for the reads below.
     await warmFind(this.outbox, { where, order, take: limit });
+    if (stopped?.()) return [];
     let rows: WebhookOutboxEvent[];
     try {
       rows = await this.outbox.find({ where, order, take: limit });

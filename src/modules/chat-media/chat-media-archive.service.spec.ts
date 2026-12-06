@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Readable } from 'stream';
-import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { DataSource, IsNull, Not, Repository, SelectQueryBuilder } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 
 import { StorageService } from '../../common/storage/storage.service';
@@ -13,6 +13,7 @@ import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { MessageSendService } from '../message/message-send.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { updateMessageMetadata } from '../message/message-metadata';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 /** A ConfigService stub that returns each call's default unless overridden by `overrides`. */
 function fakeConfigService(overrides: Record<string, unknown> = {}): ConfigService {
@@ -951,6 +952,143 @@ describe('ChatMediaArchiveService', () => {
         }
       } finally {
         if (localDs.isInitialized) await localDs.destroy();
+      }
+    });
+  });
+
+  // As at shutdown: the purge is told to stop and the data source is destroyed while a reader thread reads ahead of
+  // one of its statements. That statement does not run: none may run on a closed data source.
+  describe('purgeExpired when the data source closes during a read ahead', () => {
+    it.each([
+      ['the walk', 'warmQuery', 1, false],
+      ['the read of the archived markers', 'warmQuery', 2, false],
+      ['the lookup of a large row', 'warmQuery', 3, true],
+      ['the drop of a marker', 'warmFind', 1, false],
+      ['the clearing statement', 'warmFind', 4, false],
+    ] as const)('runs no statement after %s', async (_, method, nth, large) => {
+      const localDs = new DataSource({
+        type: 'better-sqlite3',
+        database: ':memory:',
+        entities: [Message],
+        synchronize: true,
+      });
+      await localDs.initialize();
+      const localRepo = localDs.getRepository(Message);
+      const localSvc = new ChatMediaArchiveService(
+        localRepo,
+        storageService,
+        fakeConfigService({ 'chatMedia.archiveEnabled': true, 'chatMedia.ttlDays': 7 }),
+      );
+      try {
+        for (let i = 0; i < 3; i++) {
+          const key = `${CHAT_MEDIA_PREFIX}sess-1/read-ahead-${i}.png`;
+          const row = await localRepo.save(
+            localRepo.create({
+              sessionId: 'sess-1',
+              chatId: '628111@c.us',
+              waMessageId: `read-ahead-${i}`,
+              from: '628111@c.us',
+              to: 'me@c.us',
+              body: '',
+              type: 'image',
+              direction: MessageDirection.INCOMING,
+              status: MessageStatus.SENT,
+              timestamp: 1,
+              mediaPath: key,
+              mediaMimetype: 'image/png',
+              metadata: {
+                media: { mimetype: 'image/png', omitted: true, archived: true },
+                ...(large ? { quotedBody: 'x'.repeat(70 * 1024) } : {}),
+              },
+            }),
+          );
+          await storageService.putFile(key, PNG);
+          await localRepo.query('UPDATE messages SET createdAt = ? WHERE id = ?', [
+            new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+            row.id,
+          ]);
+        }
+        const onClosed: string[] = [];
+        const createQueryRunner = localDs.createQueryRunner.bind(localDs);
+        jest.spyOn(localDs, 'createQueryRunner').mockImplementation(mode => {
+          if (!localDs.isInitialized) onClosed.push('statement');
+          return createQueryRunner(mode);
+        });
+        let calls = 0;
+        let destroyed: Promise<void> | undefined;
+        jest.spyOn(offThreadReads, method).mockImplementation(async () => {
+          if (++calls !== nth) return;
+          destroyed = localSvc.onModuleDestroy();
+          await localDs.destroy();
+        });
+
+        await expect(localSvc.purgeExpired(Date.now())).resolves.toEqual(expect.any(Number));
+        await destroyed;
+        expect(calls).toBe(nth);
+        expect(onClosed).toEqual([]);
+      } finally {
+        jest.restoreAllMocks();
+        if (localDs.isInitialized) await localDs.destroy();
+      }
+    });
+  });
+
+  // A large row's lookup and marker drop each read its whole metadata on the event loop, so a purge told to stop leaves
+  // the large rows it has not reached for the next run. A stop that lands while one is read ahead leaves it too.
+  describe('purgeExpired told to stop during the read ahead of a large row', () => {
+    it.each([
+      ['its lookup', 'warmQuery', 3],
+      ['its marker drop', 'warmFind', 1],
+    ] as const)('leaves the row when the stop lands during %s', async (_, method, nth) => {
+      for (let i = 0; i < 3; i++) {
+        const key = `${CHAT_MEDIA_PREFIX}sess-1/large-${i}.png`;
+        const row = await repository.save(
+          repository.create({
+            sessionId: 'sess-1',
+            chatId: '628111@c.us',
+            waMessageId: `large-${i}`,
+            from: '628111@c.us',
+            to: 'me@c.us',
+            body: '',
+            type: 'image',
+            direction: MessageDirection.INCOMING,
+            status: MessageStatus.SENT,
+            timestamp: 1,
+            mediaPath: key,
+            mediaMimetype: 'image/png',
+            metadata: {
+              media: { mimetype: 'image/png', omitted: true, archived: true },
+              quotedBody: 'x'.repeat(70 * 1024),
+            },
+          }),
+        );
+        await storageService.putFile(key, PNG);
+        await repository.query('UPDATE messages SET createdAt = ? WHERE id = ?', [
+          new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString(),
+          row.id,
+        ]);
+      }
+      const svc = enabled({ 'chatMedia.ttlDays': 7 });
+      let calls = 0;
+      let destroyed: Promise<void> | undefined;
+      jest.spyOn(offThreadReads, method).mockImplementation(() => {
+        if (++calls === nth) destroyed = svc.onModuleDestroy();
+        return Promise.resolve();
+      });
+      const lookups = jest.spyOn(SelectQueryBuilder.prototype, 'getExists');
+      const reads = jest.spyOn(repository, 'findOne');
+      try {
+        await svc.purgeExpired(Date.now());
+        await destroyed;
+
+        expect(calls).toBe(nth);
+        expect(lookups).toHaveBeenCalledTimes(method === 'warmQuery' ? 0 : 1);
+        expect(reads).not.toHaveBeenCalled();
+        const rows = await repository.find();
+        expect(rows.map(row => (row.metadata?.media as Record<string, unknown>)?.archived)).toEqual([true, true, true]);
+        expect(rows.every(row => row.mediaPath !== null)).toBe(true);
+      } finally {
+        jest.restoreAllMocks();
       }
     });
   });

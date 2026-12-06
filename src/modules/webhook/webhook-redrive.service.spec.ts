@@ -7,6 +7,7 @@ import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.enti
 import { WebhookDeliveryService } from './webhook-delivery.service';
 import { MAX_WEBHOOK_REDRIVE_LIMIT, WebhookRedriveService } from './webhook-redrive.service';
 import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
+import * as offThreadReads from '../../database/off-thread-reads';
 import { recordWebhookDeliveryFailure } from './utils/record-delivery-failure';
 import { WebhooksListController } from './webhooks-list.controller';
 import { WebhookService } from './webhook.service';
@@ -549,6 +550,27 @@ describe('WebhookRedriveService', () => {
     expect(await queued).toMatchObject({ delivered: 0, remaining: 2 });
     expect(select).not.toHaveBeenCalled();
     expect(delivery.redeliver).toHaveBeenCalledTimes(4);
+  });
+
+  // As when shutdown begins while a reader thread reads a row's payload ahead of its read: the row is left as one the
+  // batch had not reached yet, neither read nor sent nor counted.
+  it('reads and sends no row once shutdown began during the read ahead of its payload', async () => {
+    await addFailure();
+    await addFailure();
+    let destroyed: Promise<void> | undefined;
+    const warm = jest.spyOn(offThreadReads, 'warmQuery').mockImplementation(() => {
+      destroyed ??= service.onModuleDestroy();
+      return Promise.resolve();
+    });
+    const read = jest.spyOn(SelectQueryBuilder.prototype, 'getOne');
+
+    const result = await service.redrive({});
+    await destroyed;
+
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(delivery.redeliver).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ delivered: 0, enqueued: 0, skipped: 0, failed: 0, remaining: 2 });
   });
 
   // A redrive sends real events, and can then fail on a later database read: its controller audits what went out.

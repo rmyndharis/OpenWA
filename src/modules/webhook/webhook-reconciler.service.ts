@@ -150,7 +150,10 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
         scannedThrough = id;
         covered = count;
       };
-      let rows = await this.outbox.findStale(cutoff, opts.batchSize, this.cursor, onScanned);
+      const stopped = (): boolean => this.stop.signal.aborted;
+      let rows = await this.outbox.findStale(cutoff, opts.batchSize, this.cursor, onScanned, stopped);
+      // A page its stop cut short read nothing: it says neither that the database answers again nor where the rows end.
+      if (stopped()) return stats;
       if (this.failedPass) {
         this.failedPass = false;
         if (opts.graceMs > 0) {
@@ -164,7 +167,7 @@ export class WebhookReconcilerService implements OnModuleInit, OnModuleDestroy {
       }
       if (rows.length === 0 && !scannedThrough && this.cursor) {
         this.cursor = undefined;
-        rows = await this.outbox.findStale(cutoff, opts.batchSize, undefined, onScanned);
+        rows = await this.outbox.findStale(cutoff, opts.batchSize, undefined, onScanned, stopped);
       }
       // Live jobs may occupy a whole page. Advance past them without spending their replay budget. A page that did not
       // fill its batch has reached the end of the stale rows, so the next pass starts at the oldest again: a row left

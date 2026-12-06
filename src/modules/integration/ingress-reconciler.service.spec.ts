@@ -10,6 +10,7 @@ import { RedriveService } from './redrive.service';
 import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { ConfigService } from '@nestjs/config';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 const OPTS: IngressReconcilerOptions = { intervalMs: 60_000, graceMs: 60_000, batchSize: 50, maxAttempts: 5 };
 
@@ -512,6 +513,52 @@ describe('IngressReconcilerService.sweep', () => {
     expect(stats).toMatchObject({ scanned: 1, replayed: 1, failed: 0 });
     expect((await stored(id)).dispatchState).toBe('dispatched');
     expect(await failures.count({ where: { deliveryId: 'd-1', redriven: false } })).toBe(0);
+  });
+
+  // As when shutdown begins while a reader thread reads a row ahead of its read: the row is not read, as one the pass
+  // had not reached yet.
+  describe('when shutdown begins during the read ahead of a row', () => {
+    const shutDownDuringReadAhead = () => {
+      let destroyed: Promise<void> | undefined;
+      const warm = jest.spyOn(offThreadReads, 'warmFind').mockImplementation(() => {
+        destroyed ??= service.onModuleDestroy();
+        return Promise.resolve();
+      });
+      return { warm, destroyed: () => destroyed };
+    };
+
+    it('reads no row of the sweep', async () => {
+      await insertEvent();
+      const read = jest.spyOn(events, 'findOneBy');
+      const { warm, destroyed } = shutDownDuringReadAhead();
+      try {
+        await service.sweep(OPTS);
+        await destroyed();
+        expect(warm).toHaveBeenCalledTimes(1);
+        expect(read).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+        expect((await stored('ev-1')).dispatchState).toBe('pending');
+      } finally {
+        warm.mockRestore();
+        read.mockRestore();
+      }
+    });
+
+    it('reads no row of the hand-off of aged pending events', async () => {
+      await insertEvent();
+      const read = jest.spyOn(events, 'findOneBy');
+      const { warm, destroyed } = shutDownDuringReadAhead();
+      try {
+        expect(await service.deadLetterAgedPending(new Date())).toBe(0);
+        await destroyed();
+        expect(warm).toHaveBeenCalledTimes(1);
+        expect(read).not.toHaveBeenCalled();
+        expect(await failures.count()).toBe(0);
+      } finally {
+        warm.mockRestore();
+        read.mockRestore();
+      }
+    });
   });
 
   describe('when another writer dead-letters the same event concurrently', () => {
