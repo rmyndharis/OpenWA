@@ -28,9 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API keys: `allowedIps` holds at most 2000 entries, as `allowedChats` does; a create or update with more answers `400`, and the dashboard's key form names the limit before sending. A key that already holds more keeps working; `PUT /api/auth/api-keys/:id` with a shorter list trims it. A key with blocked capabilities that holds more must name `allowedIps` for a key it creates, which cannot take its list, and the dashboard's key form asks for one.
 - PostgreSQL: a database restore and a session delete no longer run at once, where they could deadlock and fail either one: a restore asked for while a session is being deleted answers `409` (`IMPORT_SESSION_DELETE_RUNNING`), and a delete asked for while a restore replaces the database answers `503`; retry either.
 - PostgreSQL: a data import and the takeover of a lapsed node's session could deadlock and fail either one. No such session is taken over while an import replaces the database now: a stop or delete of it answers `503`, a start does too unless the import ends while it still waits, and the takeover sweep tries again.
+- Data export: an export that prepares for more than 20 s sends a space first, so a later failure cuts the connection instead of answering with a status. The 60-minute limit cuts it too: `503` `EXPORT_TIMED_OUT` is gone.
 
 ### Fixed
 
+- Data export: while it prepares for more than 20 s, as with a large history on a slow disk, it sends spaces between the document's tokens, so a proxy or a browser waiting for bytes no longer gives the download up.
 - Data export: a Baileys unlink whose rows are cleared while the export opens no longer leaves the previous account's rows in the archive.
 - Sessions: on SQLite, a session delete, message retention and a chat clear remove rows that keep large media inline in smaller statements, and a chat clear pauses between them, so they no longer hold the gateway for long.
 - whatsapp-web.js: a browser closed while the WhatsApp Web page loads no longer leaves an unhandled promise rejection.

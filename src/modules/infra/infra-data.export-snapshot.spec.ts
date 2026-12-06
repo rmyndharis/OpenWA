@@ -916,6 +916,93 @@ describe('the thread a data export reads on', () => {
   });
 });
 
+// Planning the media budget of a large history, or copying it, takes minutes on a slow disk before the first row: a
+// proxy waiting for bytes, and a browser waiting for the response, gave up.
+describe('what a data export sends while it prepares', () => {
+  it('hands on a space each time it takes long to go on, and the document still parses', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    await insertMessages(ds, [message(ds, 's1', 0, 'text')]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => (release = resolve));
+    const open = exportSnapshot.openExportSnapshot;
+    jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+      await gate;
+      return open(...args);
+    });
+    const pieces = new InfraDataService(cfg as never, ds).exportData();
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    const first: string[] = [];
+    try {
+      for (let space = 0; space < 2; space++) {
+        const next = pieces.next();
+        let step: IteratorResult<string, void> | undefined;
+        void next.then(result => (step = result));
+        await jest.advanceTimersByTimeAsync(20_000);
+        first.push(step?.value ?? 'nothing');
+      }
+    } finally {
+      jest.useRealTimers();
+      release();
+    }
+    let document = first.join('');
+    for await (const piece of pieces) document += piece;
+
+    expect(first).toEqual([' ', ' ']);
+    expect(JSON.parse(document)).toMatchObject({ counts: { sessions: 1, messages: 1 } });
+  });
+
+  it('sends nothing but the document when it does not wait', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+
+    const first = await new InfraDataService(cfg as never, ds).exportData().next();
+
+    expect(String(first.value).startsWith('{')).toBe(true);
+  });
+});
+
+// A reply from the reader that is already waiting is taken in the same turn of the event loop as the one before it
+// (Node hands on up to a thousand at once): a reader quicker than the export held every request and timer meanwhile.
+describe('a data export whose reader answers before the loop turns', () => {
+  it('still gives up a turn of the event loop after every read', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    await insertMessages(
+      ds,
+      Array.from({ length: 900 }, (_, i) => message(ds, 's1', i, 'text')),
+    );
+    const snapshot = await exportSnapshot.openExportSnapshot(ds);
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    const nothing = new Int32Array(new SharedArrayBuffer(4));
+    jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      post.apply(this, args);
+      // The reply is in before the loop is back to take it.
+      Atomics.wait(nothing, 0, 0, 20);
+    });
+    let turns = 0;
+    let counting = true;
+    const count = (): void => {
+      turns++;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+
+    let batches = 0;
+    for await (const batch of await snapshot.scan('SELECT id FROM messages', 100)) batches += batch.length / 100;
+    const afterScan = turns;
+    for (let i = 0; i < 5; i++) await snapshot.query('SELECT id FROM messages WHERE id IN (?)', ['m-s1-00001']);
+    counting = false;
+    jest.restoreAllMocks();
+    await snapshot.close(true);
+
+    expect(batches).toBe(9);
+    expect(afterScan).toBeGreaterThanOrEqual(9);
+    expect(turns - afterScan).toBeGreaterThanOrEqual(5);
+  });
+});
+
 describe('newestFirstWindows', () => {
   type Key = { id: string; payloadBytes: number; timestamp: unknown };
   const windowsOf = async (
