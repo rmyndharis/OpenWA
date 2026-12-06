@@ -3,6 +3,8 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { In, IsNull, Not, Repository } from 'typeorm';
+import { payloadRuns } from '../../common/utils/batched-prune';
+import { warmFind, warmQuery } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
 import { Message } from '../message/entities/message.entity';
 import { updateMessageMetadata } from '../message/message-metadata';
@@ -479,10 +481,11 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
         .where('m.mediaPath IS NOT NULL')
         .andWhere('m.createdAt < :cutoff', { cutoff });
       if (after) qb.andWhere('m.id > :after', { after });
-      const expired = await qb
-        .orderBy(isSqlite ? '+m.id' : 'm.id', 'ASC')
-        .limit(PURGE_BATCH_SIZE)
-        .getMany();
+      const walk = qb.orderBy(isSqlite ? '+m.id' : 'm.id', 'ASC').limit(PURGE_BATCH_SIZE);
+      // A row keeps its media inline ahead of its archive pointer, so the pointer is read past all of it: from a reader
+      // thread first, as are the clearing statements below.
+      await warmQuery(walk);
+      const expired = await walk.getMany();
       if (expired.length === 0) break;
       after = expired[expired.length - 1].id;
 
@@ -513,11 +516,16 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
       const markerKept = await this.dropArchivedMarkers(clearableIds);
       const clearedIds = clearableIds.filter(id => !markerKept.has(id));
       if (clearedIds.length > 0 && !this.dbClosed) {
-        await this.repository.update(clearedIds, {
-          mediaPath: null as unknown as undefined,
-          mediaMimetype: null as unknown as undefined,
-        });
-        cleared += clearedIds.length;
+        // In statements bounded by the bytes the rows hold on SQLite, which rewrites every page of each of them.
+        for (const run of await payloadRuns(this.repository, 'metadata', clearedIds)) {
+          if (this.dbClosed) break;
+          await warmFind(this.repository, { where: { id: In(run) } });
+          await this.repository.update(run, {
+            mediaPath: null as unknown as undefined,
+            mediaMimetype: null as unknown as undefined,
+          });
+          cleared += run.length;
+        }
       }
       if (stoppedMidBatch || this.closed) break;
 
@@ -548,7 +556,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
   private async dropArchivedMarkers(ids: string[]): Promise<Set<string>> {
     if (this.dbClosed) return new Set(ids);
     const marker = '%"archived":true%';
-    const candidates = await this.repository
+    const find = this.repository
       .createQueryBuilder('m')
       .select('m.id', 'id')
       .addSelect('OCTET_LENGTH(m.metadata)', 'bytes')
@@ -557,8 +565,9 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
         'CASE WHEN OCTET_LENGTH(m.metadata) <= :maxBytes THEN m.metadata LIKE :marker ' +
           'ELSE OCTET_LENGTH(m.metadata) IS NOT NULL END',
         { maxBytes: ARCHIVED_MARKER_MAX_METADATA_BYTES, marker },
-      )
-      .getRawMany<{ id: string; bytes: number | string }>();
+      );
+    await warmQuery(find);
+    const candidates = await find.getRawMany<{ id: string; bytes: number | string }>();
     const kept = new Set<string>();
     for (const [index, { id, bytes }] of candidates.entries()) {
       if (this.dbClosed) {
@@ -583,12 +592,12 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
       }
       try {
         if (large) {
-          const marked = await this.repository
+          const lookup = this.repository
             .createQueryBuilder('m')
             .where('m.id = :id', { id })
-            .andWhere('m.metadata LIKE :marker', { marker })
-            .getExists();
-          if (!marked) continue;
+            .andWhere('m.metadata LIKE :marker', { marker });
+          await warmQuery(lookup);
+          if (!(await lookup.getExists())) continue;
         }
         await updateMessageMetadata(this.repository, { id }, metadata => {
           const media = metadata.media as Record<string, unknown> | undefined;
