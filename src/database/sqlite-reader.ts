@@ -99,9 +99,15 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
   });
   const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();
   const answer = (id: number) => new Promise<ReaderReply>((resolve, reject) => waiting.set(id, { resolve, reject }));
+  // A background reader holds the process only while a read waits for its answer: awaited by a hook that runs while
+  // nothing else does, as a boot hook can, an unreferenced thread would let the process exit without a word.
+  const idle = (): void => {
+    if (options.background && waiting.size === 0) worker.unref();
+  };
   const failAll = (error: unknown): void => {
     for (const { reject } of waiting.values()) reject(error);
     waiting.clear();
+    idle();
   };
   const opened = answer(0);
   const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
@@ -109,9 +115,10 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
   worker.on('message', (reply: ReaderReply) => {
     const request = waiting.get(reply.id);
     waiting.delete(reply.id);
-    if (!reply.error) return request?.resolve(reply);
+    if (!reply.error) request?.resolve(reply);
     // Rebuilt with the name and code it was thrown with: that is how a missing table and a full disk are told apart.
-    request?.reject(Object.assign(new Error(reply.error.message), reply.error));
+    else request?.reject(Object.assign(new Error(reply.error.message), reply.error));
+    idle();
   });
   worker.once('error', error => failAll(new ReaderUnavailableError(error?.message ?? closedMessage, { cause: error })));
   void exited.then(() => {
@@ -125,13 +132,14 @@ export async function openSqliteReader(file: string, options: SqliteReaderOption
     await exited;
     throw error;
   }
-  if (options.background) worker.unref();
+  idle();
   let id = 0;
   return {
     ended: exited,
     request(op, args) {
       if (closing) return Promise.reject(new ReaderUnavailableError(closedMessage));
       const reply = answer(++id);
+      if (options.background) worker.ref();
       worker.postMessage({ id, op, ...args });
       return reply;
     },
