@@ -131,5 +131,16 @@ describe('a message row is read on a reader thread before the main thread change
     });
 
     expect(timeline.find(event => /"messages"/.test(event.sql))).toMatchObject({ op: 'drain' });
+    // A statement that rewrites the row reads every page of it, so what a reader read before it is the whole row, not
+    // the few columns an earlier lookup selected: a column stored after the media that holds nothing costs no page.
+    const rewrites = timeline.flatMap((event, at) => (!event.op && /^UPDATE "messages"/.test(event.sql) ? [at] : []));
+    expect(rewrites.length).toBeGreaterThan(0);
+    for (const at of rewrites) {
+      const read = timeline
+        .slice(0, at)
+        .reverse()
+        .find(event => event.op);
+      expect(read?.sql).toContain('"warm_metadata"');
+    }
   });
 });

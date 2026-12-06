@@ -137,6 +137,13 @@ export async function persistHistoryMessages(
     // the tombstone is matched on the chat it names, not on the string. A row a hook filed under another chat or
     // side is matched on the engine's, and written under its own.
     const storedChats = new Map(existing.map(r => [r.waMessageId, r]));
+    // The tombstones below rewrite the rows they clear, and a statement that rewrites a row reads every page of it. The
+    // read of the chunk above did not: a column stored after the media costs no page while it holds nothing, as the
+    // author and the engine ref of a 1:1 message do.
+    const tombstoned = chunkIds.filter(
+      messageId => byId.get(messageId)?.type === 'revoked' && storedChats.has(messageId),
+    );
+    if (tombstoned.length) await warmFind(messageRepository, { where: { sessionId: id, waMessageId: In(tombstoned) } });
     for (const messageId of chunkIds) {
       const m = byId.get(messageId)!;
       if (m.type !== 'revoked') continue;
