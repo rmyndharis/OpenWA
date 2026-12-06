@@ -177,6 +177,7 @@ async function openReader(file: string, transaction: boolean): Promise<SqliteRea
   };
   const opened = answer(0);
   const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
+  let closing: Promise<void> | undefined;
   worker.on('message', (reply: ReaderReply) => {
     const request = waiting.get(reply.id);
     waiting.delete(reply.id);
@@ -185,7 +186,11 @@ async function openReader(file: string, transaction: boolean): Promise<SqliteRea
     request?.reject(Object.assign(new Error(reply.error.message), reply.error));
   });
   worker.once('error', failAll);
-  void exited.then(() => failAll(new Error(CLOSED_MESSAGE)));
+  void exited.then(() => {
+    // A thread that died takes no more requests: one sent to it would never be answered.
+    closing ??= exited;
+    failAll(new Error(CLOSED_MESSAGE));
+  });
   try {
     await opened;
   } catch (error) {
@@ -193,7 +198,6 @@ async function openReader(file: string, transaction: boolean): Promise<SqliteRea
     throw error;
   }
   let id = 0;
-  let closing: Promise<void> | undefined;
   return {
     request(op, args) {
       if (closing) return Promise.reject(new Error(CLOSED_MESSAGE));

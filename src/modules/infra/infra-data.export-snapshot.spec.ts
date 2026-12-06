@@ -834,10 +834,8 @@ describe('the thread a data export reads on', () => {
     expect(dump.tables.messages[0].body).toEqual({ type: 'Buffer', data: [0, 255] });
   });
 
-  it('ends its thread when the snapshot cannot be taken', async () => {
-    const ds = await openDatabase('WAL');
-    await seedSession(ds, 's1');
-    const file = ds.options.database as string;
+  /** The reader threads listened to from now on. */
+  const watchThreads = (): Worker[] => {
     const threads: Worker[] = [];
     const proto = Worker.prototype as unknown as { once: (...args: unknown[]) => unknown };
     const once = proto.once;
@@ -845,6 +843,68 @@ describe('the thread a data export reads on', () => {
       threads.push(this as Worker);
       return once.apply(this, args);
     });
+    return threads;
+  };
+
+  // A thread can die mid-export (out of memory in a small container). A request sent to it afterwards was never
+  // answered, so the export hung, and every later export and import was refused as running.
+  it.each(['WAL', 'DELETE'] as const)('fails the export whose reader dies, and runs the next one (%s)', async mode => {
+    const budget = process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+    process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = '0';
+    try {
+      const ds = await openDatabase(mode);
+      await seedSession(ds, 's1');
+      // More than one batch of keys, so the key scan is still open while the first rows are read.
+      await insertMessages(
+        ds,
+        Array.from({ length: 1_100 }, (_, i) => message(ds, 's1', i, 'a photo', photo(10))),
+      );
+      const threads = watchThreads();
+      let writing = false;
+      beforeExportReads(sql => {
+        writing ||= sql.startsWith('SELECT id, OCTET_LENGTH');
+        if (writing && sql.startsWith('SELECT * FROM messages WHERE id IN')) void threads.at(-1)!.terminate();
+      });
+      const service = new InfraDataService(cfg as never, ds);
+
+      const outcome = await Promise.race([
+        text(service.exportData()).then(
+          () => 'completed',
+          () => 'failed',
+        ),
+        pause(3_000).then(() => 'still waiting'),
+      ]);
+
+      expect(outcome).toBe('failed');
+      expect(copiesIn(directory)).toEqual([]);
+      jest.restoreAllMocks();
+      await expect(text(service.exportData())).resolves.toContain('"counts"');
+    } finally {
+      if (budget === undefined) delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+      else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = budget;
+    }
+  });
+
+  it('closes its connection and ends its thread when the first read of the database fails', async () => {
+    const file = path.join(directory, 'not-a-database.sqlite');
+    fs.writeFileSync(file, 'not a database'.repeat(100));
+    const threads = watchThreads();
+    const shared = { name: file, memory: false, pragma: () => 'wal' };
+
+    const failure = await exportSnapshot
+      .openExportSnapshot({ options: { type: 'better-sqlite3' }, driver: { databaseConnection: shared } } as never)
+      .catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ code: 'SQLITE_NOTADB' });
+    expect(threads.length).toBeGreaterThan(0);
+    expect(threads.map(thread => thread.threadId)).toEqual(threads.map(() => -1));
+  });
+
+  it('ends its thread when the snapshot cannot be taken', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    const file = ds.options.database as string;
+    const threads = watchThreads();
     fs.renameSync(file, `${file}.away`);
 
     const failure = await text(new InfraDataService(cfg as never, ds).exportData()).catch((error: unknown) => error);
