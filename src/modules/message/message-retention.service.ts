@@ -125,6 +125,7 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
         repository: this.messages,
         where: { createdAt: LessThan(cutoff) },
         order: { createdAt: 'ASC' },
+        payload: 'metadata',
         maxRows: MAX_ROWS_PER_RUN,
         stopped: () => this.stopped,
       });
@@ -132,6 +133,7 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
       const batches = await pruneInBatches({
         repository: this.batches,
         where: { status: In(TERMINAL_BATCH_STATUSES), createdAt: LessThan(cutoff) },
+        payload: 'messages',
         maxRows: MAX_ROWS_PER_RUN,
         stopped: () => this.stopped,
       });

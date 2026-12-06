@@ -9729,6 +9729,28 @@ describe('SessionService', () => {
       (hookManager.execute as jest.Mock).mockClear();
     });
 
+    // better-sqlite3 resolves each await as a microtask: a purge that never waits holds the process from its first
+    // batch to its last.
+    it('gives up the event loop between the batches of a large chat', async () => {
+      (messageRepository.find as jest.Mock)
+        .mockResolvedValueOnce(rows(500))
+        .mockResolvedValueOnce(rows(500, 500))
+        .mockResolvedValueOnce(rows(1, 1000));
+      const turnedSince: boolean[] = [];
+      let turned = false;
+      messageRepository.delete = jest.fn(() => {
+        turnedSince.push(turned);
+        turned = false;
+        setImmediate(() => (turned = true));
+        return Promise.resolve({ affected: 500, raw: [] });
+      });
+
+      await service.clearChatMessages('sess-uuid-1', '123@c.us');
+
+      expect(turnedSince.slice(1)).toEqual([true, true]);
+      await emitted();
+    });
+
     it.each([
       ['clearChatMessages', (id: string, chat: string) => service.clearChatMessages(id, chat)],
       ['deleteChat', (id: string, chat: string) => service.deleteChat(id, chat)],

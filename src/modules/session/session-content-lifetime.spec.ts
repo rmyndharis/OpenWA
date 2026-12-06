@@ -506,6 +506,38 @@ describe('Session content lifetime', () => {
     }
   }, 60000);
 
+  // A delete reads every page of the rows it frees: with the media kept inline, a statement of the first batch's size
+  // is tens of megabytes held on the event loop. (PostgreSQL does its reading off it.)
+  (process.env.DATABASE_TYPE === 'postgres' ? it.skip : it)(
+    'removes messages with large payloads in statements of a bounded size',
+    async () => {
+      const doomed = await createSession();
+      const messages = db.getRepository(Message);
+      holdBatchSize();
+      const media = { media: { mimetype: 'video/mp4', data: 'x'.repeat(1.5 * 1024 * 1024) } };
+      for (let i = 0; i < 5; i++) {
+        await messages.insert({
+          sessionId: doomed.id,
+          chatId: '10000000001@c.us',
+          from: 'me',
+          to: '10000000001@c.us',
+          body: `m${i}`,
+          timestamp: 1700000000 + i,
+          metadata: media,
+        });
+      }
+      const deletes = jest.spyOn(Repository.prototype, 'delete');
+
+      await controls.delete(doomed.id);
+
+      const sizes = deletes.mock.calls
+        .filter((_, index) => (deletes.mock.contexts[index] as Repository<Message>).target === Message)
+        .map(([criteria]) => (criteria as unknown as { id: { value: string[] } }).id.value.length);
+      expect(sizes).toEqual([2, 2, 1]);
+      expect(await messages.countBy({ sessionId: doomed.id })).toBe(0);
+    },
+  );
+
   // Each page of messages starts after the last row of the one before, in (timestamp, id) order with the rows
   // that have no timestamp last. A select that restarted from the head of the session's range would hand out the
   // first page again when its rows are still there, and walk every deleted entry of the index when they are not.

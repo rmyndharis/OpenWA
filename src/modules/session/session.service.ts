@@ -12,6 +12,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PRUNE_PAUSE_MS_SQLITE, payloadRuns } from '../../common/utils/batched-prune';
 import { RecoveryQueue, isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -2186,14 +2187,20 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         take: BATCH,
       });
       if (rows.length === 0) return;
-      await this.messageRepository.delete({ id: In(rows.map(row => row.id)) });
-      const removed = rows.map(row => ({
-        id: row.id,
-        waMessageId: row.waMessageId,
-        chatId: row.chatId,
-        sessionId: row.sessionId,
-      }));
-      this.emitPurged(sessionId, removed, burstId, this.keepDeletions(sessionId, removed));
+      const ids = rows.map(row => row.id);
+      let from = 0;
+      for (const run of await payloadRuns(this.messageRepository, 'metadata', ids)) {
+        await this.messageRepository.delete({ id: In(run) });
+        const removed = rows.slice(from, (from += run.length)).map(row => ({
+          id: row.id,
+          waMessageId: row.waMessageId,
+          chatId: row.chatId,
+          sessionId: row.sessionId,
+        }));
+        this.emitPurged(sessionId, removed, burstId, this.keepDeletions(sessionId, removed));
+        // better-sqlite3 resolves each await as a microtask: without a pause the purge holds the process to its end.
+        if (from < rows.length || rows.length === BATCH) await setTimeout(PRUNE_PAUSE_MS_SQLITE);
+      }
       if (rows.length < BATCH) return;
     }
   }

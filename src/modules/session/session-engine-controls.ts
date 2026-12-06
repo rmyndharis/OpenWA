@@ -24,6 +24,7 @@ import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
+import { payloadRuns } from '../../common/utils/batched-prune';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -118,7 +119,7 @@ export async function refuseLostDeleteClaim(manager: EntityManager, id: string, 
 }
 
 /** One table's pass of the batched delete: the repository to delete from and the reader of the next page of ids. */
-type TrafficPass = { rows: Repository<{ id: string }>; next: (take: number) => Promise<string[]> };
+type TrafficPass = { rows: Repository<{ id: string }>; next: (take: number) => Promise<string[]>; payload?: string };
 
 /** A start refused because an operator stopped the session. Same 409 on the wire as any conflict. */
 export class SessionStoppedException extends ConflictException {}
@@ -1383,24 +1384,31 @@ export class SessionEngineControls {
     };
     const messages = dataSource.getRepository(Message);
     const passes: TrafficPass[] = [
-      { rows: messages, next: this.stampedMessageIds(sessionId) },
-      { rows: messages, next: this.unstampedMessageIds(sessionId) },
+      { rows: messages, next: this.stampedMessageIds(sessionId), payload: 'metadata' },
+      { rows: messages, next: this.unstampedMessageIds(sessionId), payload: 'metadata' },
       head(WebhookOutboxEvent),
       head(WebhookDeliveryFailure),
     ];
-    for (const { rows, next } of passes) {
+    const pause = () =>
+      new Promise<void>(resolve =>
+        postgres ? setImmediate(resolve) : setTimeout(resolve, SESSION_DELETE_PAUSE_MS_SQLITE),
+      );
+    for (const { rows, next, payload } of passes) {
       for (;;) {
         const started = performance.now();
         const ids = await next(size);
         if (ids.length === 0) break;
-        await this.withDeleteClaim(session, ownsClaim, async manager => {
-          await manager.getRepository(rows.target).delete({ id: In(ids) });
-        });
+        // A batch whose rows keep their media inline goes in statements bounded by their bytes.
+        const runs = payload ? await payloadRuns(rows, payload, ids) : [ids];
+        for (const [index, run] of runs.entries()) {
+          if (index > 0) await pause();
+          await this.withDeleteClaim(session, ownsClaim, async manager => {
+            await manager.getRepository(rows.target).delete({ id: In(run) });
+          });
+        }
         if (ids.length < size) break;
         if (!postgres) size = nextSqliteDeleteBatchSize(ids.length, performance.now() - started);
-        await new Promise<void>(resolve =>
-          postgres ? setImmediate(resolve) : setTimeout(resolve, SESSION_DELETE_PAUSE_MS_SQLITE),
-        );
+        await pause();
       }
     }
   }

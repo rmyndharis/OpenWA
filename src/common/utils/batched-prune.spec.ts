@@ -91,6 +91,22 @@ describe('pruneInBatches on SQLite', () => {
     expect(await rows.count({ where: { age: LessThan(FRESH) } })).toBe(0);
   });
 
+  // A statement reads every page of the rows it frees: 500 rows that keep their media inline are tens of megabytes,
+  // seconds of a slow disk held on the event loop.
+  it('bounds the payload bytes one statement removes, and lets a larger row go alone', async () => {
+    await seed(5);
+    const MiB = 1024 * 1024;
+    const grow = (id: string, bytes: number) =>
+      ds.query('UPDATE prune_rows SET payload = hex(zeroblob(?)) WHERE id = ?', [bytes / 2, id]);
+    await grow('row-1', 5 * MiB);
+    await grow('row-2', 2 * MiB);
+    await grow('row-3', 2 * MiB);
+
+    await expect(prune({ payload: 'payload' })).resolves.toBe(5);
+
+    expect(log).toEqual([1, 2, 2]);
+  });
+
   it('gives up the event loop between statements, so a timer fires between any two', async () => {
     await seed(4 * PRUNE_BATCH_SIZE);
     const timer = setInterval(() => log.push('tick'), 1);
