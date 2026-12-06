@@ -19424,6 +19424,7 @@
               "0a941dac-a965-45e7-b318-74ae8be134f0",
               "8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a"
             ],
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"
@@ -19789,6 +19790,7 @@
             }
           },
           "allowedSessions": {
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"
