@@ -393,7 +393,8 @@ export class SessionController {
     status: 503,
     description:
       'The gateway is shutting down, the session could not be checked (the database could not serve the read) or ' +
-      "claimed for this node (nothing was launched), or the engine's browser or socket connection died during " +
+      'claimed for this node, or, on PostgreSQL, a restore is running where the start would take over the session ' +
+      "from a lapsed node (nothing was launched), or the engine's browser or socket connection died during " +
       'launch and the one automatic retry failed too (no engine is left running); the start can be retried.',
   })
   @ApiResponse({
