@@ -311,11 +311,13 @@ export class RecoveryQueue {
     const lane = this.lanes[record.lane];
     const was = lane.get(key);
     if (was && was !== record) {
-      // One kept again under its key, as each refused write of a session's column is, goes on with the cancels of the
-      // one it replaces.
+      // One kept again under its key, as each refused write of a session's column is, goes on with the tries of the one
+      // it replaces: since when they have been canceled, and what they counted against it.
       const since = this.canceledSince.get(was);
+      const failures = this.failures.get(was);
       this.forgetSize(was);
       if (since !== undefined) this.canceledSince.set(record, since);
+      if (failures !== undefined) this.failures.set(record, failures);
     }
     lane.set(key, record);
     this.measure(key, record);

@@ -395,6 +395,23 @@ describe('RecoveryQueue', () => {
     expect(later.lostAs).toBe('failures');
   });
 
+  // Counted afresh, a write the database refuses more often than it is tried would never be given up.
+  it.each<[string, () => Error, number]>([
+    ['canceled for longer than its lane keeps one', cancel, 1],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), 0],
+  ])('goes on counting the tries of a write kept again under its key, %s', async (_, error, before) => {
+    const queue = new RecoveryQueue(options());
+    const failing = { ageCapped: false, retry: () => Promise.reject(error()) };
+    queue.park('status', record('first', 'session', failing));
+    for (let pass = 0; pass < before; pass++) await queue.flush();
+    now += 60_001;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    queue.park('status', record('later', 'session', failing));
+    await queue.flush();
+
+    expect(log).toEqual(['lost later failures']);
+  });
+
   // A try under way when its record left the queue (its session removed, or it settled or was kept again under its key)
   // leaves nothing of it behind, so the record, kept again later, starts afresh.
   it.each([
