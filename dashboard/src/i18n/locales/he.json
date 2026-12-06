@@ -890,7 +890,8 @@
       "restricted": "{{count}} נבחרו",
       "save": "שמירה",
       "choose": "בחירת Sessions",
-      "leaveAll": "להשאיר לכל ה-Sessions"
+      "leaveAll": "להשאיר לכל ה-Sessions",
+      "tooMany": "יותר מדי Sessions ({{count}}): מפתח יכול לכלול לכל היותר {{max}}."
     },
     "edit": {
       "title": "עריכת הגישה של המפתח",

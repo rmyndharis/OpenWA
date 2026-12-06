@@ -877,7 +877,8 @@
       "restricted": "{{count}} selected",
       "save": "Save",
       "choose": "Choose sessions",
-      "leaveAll": "Leave for all sessions"
+      "leaveAll": "Leave for all sessions",
+      "tooMany": "Too many sessions ({{count}}): a key may list at most {{max}}."
     },
     "edit": {
       "title": "Edit key access",

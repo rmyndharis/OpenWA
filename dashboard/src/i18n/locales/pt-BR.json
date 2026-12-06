@@ -833,7 +833,8 @@
       "restricted": "{{count}} selecionadas",
       "save": "Salvar",
       "choose": "Escolher sessões",
-      "leaveAll": "Deixar para todas as sessões"
+      "leaveAll": "Deixar para todas as sessões",
+      "tooMany": "Sessões demais ({{count}}): uma chave pode listar no máximo {{max}}."
     },
     "edit": {
       "title": "Editar acesso da chave",

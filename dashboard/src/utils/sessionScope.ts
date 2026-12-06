@@ -84,6 +84,9 @@ export const ALLOWED_CHATS_MAX = 2000;
 /** The most IP addresses and ranges a key may list: the gateway answers a longer list with 400 (ALLOWED_IPS_MAX). */
 export const ALLOWED_IPS_MAX = 2000;
 
+/** The most sessions a key may list: the gateway answers a longer list with 400 (ALLOWED_SESSIONS_MAX). */
+export const ALLOWED_SESSIONS_MAX = 2000;
+
 /** A stored instant as a `datetime-local` value in this browser's time zone, or '' for none. */
 export function toDateTimeLocal(iso: string | null | undefined): string {
   if (!iso) return '';

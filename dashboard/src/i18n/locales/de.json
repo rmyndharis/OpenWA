@@ -877,7 +877,8 @@
       "restricted": "{{count}} ausgewählt",
       "save": "Speichern",
       "choose": "Sitzungen wählen",
-      "leaveAll": "Für alle Sitzungen belassen"
+      "leaveAll": "Für alle Sitzungen belassen",
+      "tooMany": "Zu viele Sitzungen ({{count}}): Ein Schlüssel darf höchstens {{max}} auflisten."
     },
     "edit": {
       "title": "Schlüsselzugriff bearbeiten",

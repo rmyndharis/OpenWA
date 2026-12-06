@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX } from '../utils/sessionScope.ts';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX } from '../utils/sessionScope.ts';
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
@@ -988,6 +988,31 @@ test('a stored IP list past the limit does not block an unrelated edit, and a ne
     target: { value: ipList(ALLOWED_IPS_MAX + 1, 100_000) },
   });
   assert.equal(edited.disabled, true);
+});
+
+test('the form holds the session limit the gateway publishes', () => {
+  const contract = JSON.parse(
+    readFileSync(fileURLToPath(new URL('../../../openapi.json', import.meta.url)), 'utf8'),
+  ) as {
+    components: { schemas: Record<string, { properties: { allowedSessions: { maxItems: number } } }> };
+  };
+  for (const dto of ['CreateApiKeyDto', 'UpdateApiKeyDto']) {
+    assert.equal(contract.components.schemas[dto].properties.allowedSessions.maxItems, ALLOWED_SESSIONS_MAX);
+  }
+});
+
+test('a stored session list past the limit does not block an unrelated edit, and unticking one of it does', async () => {
+  const { screen, fireEvent } = rtl;
+  const stored = Array.from({ length: ALLOWED_SESSIONS_MAX + 2 }, (_, index) => `sess-${index}`);
+  const save = await openEdit({ ...billingBot, allowedSessions: stored });
+  assert.equal(save.disabled, false);
+
+  fireEvent.click(screen.getByLabelText('sess-0'));
+  assert.equal(save.disabled, true);
+  screen.getByText('Too many sessions (2001): a key may list at most 2000.');
+
+  fireEvent.click(screen.getByLabelText('sess-1'));
+  assert.equal(save.disabled, false);
 });
 
 test('a refused update keeps the editor open and shows the reason', async () => {

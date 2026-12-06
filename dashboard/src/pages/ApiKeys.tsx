@@ -47,6 +47,7 @@ import {
   invalidChatEntry,
   ALLOWED_CHATS_MAX,
   ALLOWED_IPS_MAX,
+  ALLOWED_SESSIONS_MAX,
   invalidIpEntry,
   ipFence,
   isExpired,
@@ -98,20 +99,23 @@ interface LimitErrors {
   /** How many chats were listed, when that is more than the gateway takes. */
   chatCount: number | null;
   ipCount: number | null;
+  sessionCount: number | null;
 }
 
 function limitErrors(
   role: string,
   ips: string,
   chats: string,
+  sessions: string[],
   withinOwnList?: (entry: string) => boolean,
-  stored?: Pick<ApiKey, 'allowedIps' | 'allowedChats'>,
+  stored?: Pick<ApiKey, 'allowedIps' | 'allowedChats' | 'allowedSessions'>,
 ): LimitErrors {
   const ipList = parseScopeList(ips);
   const chatList = normalizeChatScope(chats);
   const unchanged = (list: string[], storedList: string[] | undefined) =>
     !!stored && sameSessionScope(list, storedList ?? []);
   const checksChats = canScopeSessions(role) && !unchanged(chatList, stored?.allowedChats);
+  const checksSessions = canScopeSessions(role) && !unchanged(sessions, stored?.allowedSessions);
   const checksIps = !unchanged(ipList, stored?.allowedIps);
   const invalidIp = checksIps ? invalidIpEntry(ipList) : null;
   return {
@@ -121,8 +125,12 @@ function limitErrors(
     chat: checksChats ? invalidChatEntry(chatList) : null,
     chatCount: checksChats && chatList.length > ALLOWED_CHATS_MAX ? chatList.length : null,
     ipCount: checksIps && ipList.length > ALLOWED_IPS_MAX ? ipList.length : null,
+    sessionCount: checksSessions && sessions.length > ALLOWED_SESSIONS_MAX ? sessions.length : null,
   };
 }
+
+/** Each check passed, so the gateway takes the form as it stands. */
+const withinLimits = (errors: LimitErrors) => Object.values(errors).every(error => error === null);
 
 // The latest expiry the gateway takes: `limit`, the signed-in key's own expiry when it holds a key to it, else
 // one in the year 9999, as a UTC year past it serializes with a six-digit year that it refuses. West of UTC that
@@ -218,6 +226,12 @@ function KeyLimitFields({
   const lidHintId = normalizeChatScope(chats).some(entry => /@lid$/i.test(entry)) ? `${idPrefix}-chats-lid` : undefined;
   return (
     <>
+      {/* Both forms place the session picker right above these fields. */}
+      {errors.sessionCount !== null && (
+        <span className="key-field-hint error" role="alert">
+          {t('apiKeys.sessions.tooMany', { count: errors.sessionCount, max: ALLOWED_SESSIONS_MAX })}
+        </span>
+      )}
       <div className="access-scope-field key-permissions-field">
         <span className="access-scope-label">
           {t('apiKeys.capabilities.accessLabel')} ({t('common.optional')})
@@ -545,10 +559,10 @@ export function ApiKeys() {
     }
   };
 
-  const newErrors = limitErrors(newKey.role, newKey.ips, newKey.chats, ownIpFence);
+  const newErrors = limitErrors(newKey.role, newKey.ips, newKey.chats, newKey.allowedSessions, ownIpFence);
   const editErrors =
     editDraft && editingKey
-      ? limitErrors(editDraft.role, editDraft.ips, editDraft.chats, ownIpFence, editingKey)
+      ? limitErrors(editDraft.role, editDraft.ips, editDraft.chats, editDraft.sessions, ownIpFence, editingKey)
       : null;
   // The gateway takes a name of 3 to 100 characters, counted the way its validators count them (an
   // emoji is one); Create is held outside that range.
@@ -559,19 +573,12 @@ export function ApiKeys() {
     !createMutation.isPending &&
     !nameTooShort &&
     !nameTooLong &&
-    newErrors.ip === null &&
-    newErrors.ipOutside === null &&
-    newErrors.chat === null &&
-    newErrors.chatCount === null &&
-    newErrors.ipCount === null &&
+    withinLimits(newErrors) &&
     (!ownIpsTooLong || parseScopeList(newKey.ips).length > 0);
   const canSave =
     !updateMutation.isPending &&
-    editErrors?.ip === null &&
-    editErrors.ipOutside === null &&
-    editErrors.chat === null &&
-    editErrors.chatCount === null &&
-    editErrors.ipCount === null &&
+    !!editErrors &&
+    withinLimits(editErrors) &&
     // Under a signed-in key with an IP list, the gateway refuses an update that empties the key's list.
     (!withinOwnIps || parseScopeList(editDraft?.ips ?? '').length > 0);
 
@@ -983,7 +990,16 @@ export function ApiKeys() {
             deniedPermissions={editDraft.deniedPermissions}
             unknownPermissions={editingKey.deniedPermissions?.filter(name => !API_KEY_CAPABILITIES.includes(name))}
             expires={editDraft.expires}
-            errors={editErrors ?? { ip: null, ipOutside: null, chat: null, chatCount: null, ipCount: null }}
+            errors={
+              editErrors ?? {
+                ip: null,
+                ipOutside: null,
+                chat: null,
+                chatCount: null,
+                ipCount: null,
+                sessionCount: null,
+              }
+            }
             onChange={patch =>
               setEditDraft(prev => {
                 if (!prev) return prev;

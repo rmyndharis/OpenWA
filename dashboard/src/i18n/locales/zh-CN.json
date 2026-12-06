@@ -877,7 +877,8 @@
       "restricted": "已选 {{count}} 个",
       "save": "保存",
       "choose": "选择会话",
-      "leaveAll": "保留为全部会话"
+      "leaveAll": "保留为全部会话",
+      "tooMany": "会话过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
     },
     "edit": {
       "title": "编辑密钥访问权限",
