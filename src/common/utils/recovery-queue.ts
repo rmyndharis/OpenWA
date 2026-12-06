@@ -46,6 +46,13 @@ export interface RecoveryRecord {
    */
   insertsMessages?(): boolean;
   /**
+   * Whether a try now would ask the database nothing, as one waiting for a live write of the same column: a pass goes
+   * on past it untried, and its cancels are timed on, where a try that resolves false times them anew. A record kept
+   * with no age limit that puts a try off on PostgreSQL says so here: put off between its cancels otherwise, it would
+   * never be given up.
+   */
+  waiting?(): boolean;
+  /**
    * One more try: resolves true once nothing is left of the record, and throws when the database fails, never resolving
    * false for a statement it refused (a pass while failing goes on past a record that does not settle).
    */
@@ -205,8 +212,9 @@ export class RecoveryQueue {
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
   // Since when each record's tries have been canceled by PostgreSQL with no restore running: a try that fails another
-  // way, writes part of what the record holds, or is canceled while a restore runs starts the clock again, though not
-  // an outbox step that went through, which a full pass runs before any retry is canceled.
+  // way, that resolves without settling the record, or that PostgreSQL cancels while a restore runs starts the clock
+  // again; a pass that puts the record off (see RecoveryRecord.waiting) does not, nor an outbox step that went through,
+  // which a full pass runs before any retry is canceled.
   private readonly canceledSince = new Map<RecoveryRecord, number>();
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
@@ -471,17 +479,17 @@ export class RecoveryQueue {
         await record.prepare?.();
         return false;
       }
+      if (record.waiting?.()) return false;
       if (await record.retry()) {
         this.release(key, record);
         return true;
       }
       if (this.kept(key, record)) {
-        // A try that wrote part of what the record holds leaves it smaller, and times its cancels anew; one that wrote
-        // nothing, as one put off while a live write of the same column is under way, does not.
-        const was = this.sizes.get(record) ?? 0;
+        // What is left waits for another record, as a chat purge that ran waits for the rows of its session still kept,
+        // or for a later pass, as a kept inbound message for its session's engine: its cancels are timed anew.
+        this.canceledSince.delete(record);
         this.measure(key, record);
         this.journal(key, record);
-        if ((this.sizes.get(record) ?? 0) < was) this.canceledSince.delete(record);
       }
       return false;
     } catch (error) {

@@ -243,6 +243,7 @@ class SpellingRecord implements RecoveryRecord {
   constructor(
     readonly spelling: Spelling,
     private readonly owner: {
+      spellingWaiting(record: SpellingRecord): boolean;
       retrySpelling(record: SpellingRecord): Promise<boolean>;
       spellingGone(record: SpellingRecord, loss?: RecoveryLoss): void;
     },
@@ -265,6 +266,10 @@ class SpellingRecord implements RecoveryRecord {
   // Small, and what it says stays true: kept until it is stored, or its lane is full.
   ageCapped(): boolean {
     return false;
+  }
+
+  waiting(): boolean {
+    return this.owner.spellingWaiting(this);
   }
 
   retry(): Promise<boolean> {
@@ -1272,14 +1277,17 @@ export class SendPacingService {
     else this.spellingGone(record);
   }
 
+  /** Whether a write of the record's id is still unanswered: a try now would wait for it, asking the database nothing. */
+  spellingWaiting(record: SpellingRecord): boolean {
+    return this.lastWrites.has(spellingKey(record.spelling));
+  }
+
   /**
    * One more try of a kept write, waiting little for a lock: a held one ends the queue's pass, as every spelling waits on
    * the same lock while a restore holds them.
    */
   async retrySpelling(record: SpellingRecord): Promise<boolean> {
     if (!this.isHeld(record)) return true;
-    // A write of this id is still unanswered: the record waits for it.
-    if (this.lastWrites.has(spellingKey(record.spelling))) return false;
     try {
       await this.writeSpelling(record, SPELLING_RETRY_LOCK_WAIT_MS);
       return true;

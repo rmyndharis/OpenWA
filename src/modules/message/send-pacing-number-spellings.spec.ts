@@ -578,6 +578,26 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         expect(recovery.size).toBe(3);
       });
 
+      // Tried again meanwhile, it would wait behind that write: the queue passes it by, its tries timed on.
+      it('waits, untried, while the write a pairing kept past the wait bound is still unanswered', async () => {
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        let answer!: () => void;
+        const held = upsert().mockReturnValueOnce(new Promise(resolve => (answer = () => resolve({} as never))));
+        const send = service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS);
+        await send;
+        const [record] = [...recovery.records('spelling')];
+
+        expect(record.waiting?.()).toBe(true);
+        await recovery.flush();
+        expect(held).toHaveBeenCalledTimes(1);
+
+        answer();
+        await new Promise(resolve => setImmediate(resolve));
+        expect(record.waiting?.()).toBe(false);
+        expect(recovery.size).toBe(0);
+      });
+
       it('queues no pairing it holds already while two others are being written', async () => {
         await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
         jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
