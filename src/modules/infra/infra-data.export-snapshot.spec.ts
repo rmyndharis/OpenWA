@@ -621,6 +621,43 @@ describe('the copy a data export reads when the database is not in WAL mode', ()
     });
   });
 
+  // The copy is written on the main thread, a step at a time: on a cold, slow disk 8 MiB is seconds.
+  it('copies fewer pages a step while the steps take long, and more again while they are quick', async () => {
+    const ds = await openDatabase('DELETE');
+    await seedSession(ds, 's1');
+    await insertMessages(
+      ds,
+      Array.from({ length: 450 }, (_, i) => message(ds, 's1', i, 'x'.repeat(300))),
+    );
+    const asked: number[] = [];
+    let clock = 0;
+    let slow = true;
+    jest.spyOn(performance, 'now').mockImplementation(() => clock);
+    const connection = (
+      ds.driver as unknown as {
+        databaseConnection: { backup: (file: string, options: { progress: Progress }) => Promise<unknown> };
+      }
+    ).databaseConnection;
+    const backup = connection.backup.bind(connection);
+    jest.spyOn(connection, 'backup').mockImplementation((file, options) =>
+      backup(file, {
+        progress: info => {
+          asked.push(options.progress(info));
+          // The step just asked for takes a second, or no time at all.
+          clock += slow ? 1_000 : 1;
+          if (asked.length === 6) slow = false;
+          // One page a step, so a small database takes enough of them.
+          return 1;
+        },
+      }),
+    );
+
+    const snapshot = await exportSnapshot.openExportSnapshot(ds);
+    await snapshot.close(true);
+
+    expect(asked.slice(0, 10)).toEqual([256, 128, 64, 32, 16, 16, 16, 32, 64, 128]);
+  });
+
   it('removes at boot the copies an export left when its process died, and nothing else', async () => {
     const ds = await openDatabase('DELETE');
     const left = path.join(directory, 'openwa-export-snapshot-0b0e7c1e-5a55-4b7c-9d8e-1f2a3b4c5d6e.sqlite');

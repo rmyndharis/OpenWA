@@ -41,8 +41,12 @@ interface SqliteHandle {
 const COPY_PREFIX = 'openwa-export-snapshot-';
 const COPY_FILE = /^openwa-export-snapshot-[0-9a-f-]{36}\.sqlite(-journal)?$/;
 
-/** Pages copied per turn of the event loop: 8 MiB at the default page size, a few milliseconds. */
+/** The most pages copied per turn of the event loop: 8 MiB at the default page size. */
 const COPY_PAGES_PER_STEP = 2048;
+/** The first step, the fewest pages a step copies, and how long a step may take before the next one is halved. */
+const COPY_PAGES_FIRST_STEP = 256;
+const COPY_PAGES_PER_STEP_MIN = 16;
+const COPY_STEP_TARGET_MS = 100;
 /** The whole database in one step. */
 const COPY_ALL_PAGES = 0x7fffffff;
 /** How long a copy refused at its first step waits before it is tried again. */
@@ -285,12 +289,25 @@ async function openCopy(shared: SqliteHandle, signal?: AbortSignal): Promise<Exp
     // A first step refused (the connection inside a write transaction, or the file locked by another
     // process) reports no pages, which better-sqlite3 takes for a finished copy: it is tried again.
     for (;;) {
+      let pages = COPY_PAGES_FIRST_STEP;
+      let asked: number | undefined;
       // A write to a database in memory starts its copy over, so that one is copied in a single step.
       const copied = (await shared.backup(file, {
         progress: () => {
           // Throwing ends the copy before its next step; what it wrote is removed below.
           signal?.throwIfAborted();
-          return shared.memory ? COPY_ALL_PAGES : COPY_PAGES_PER_STEP;
+          if (shared.memory) return COPY_ALL_PAGES;
+          // A step reads the disk on this thread: sized by how long the last one took, a cold or slow disk copies a
+          // few pages at a time instead of holding the process for seconds.
+          const now = performance.now();
+          if (asked !== undefined) {
+            pages =
+              now - asked > COPY_STEP_TARGET_MS
+                ? Math.max(COPY_PAGES_PER_STEP_MIN, pages >> 1)
+                : Math.min(COPY_PAGES_PER_STEP, pages * 2);
+          }
+          asked = now;
+          return pages;
         },
       })) as { totalPages: number };
       if (copied.totalPages > 0 || neededBytes === 0) break;
