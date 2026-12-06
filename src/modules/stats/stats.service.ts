@@ -1,8 +1,8 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { Repository, SelectQueryBuilder } from 'typeorm';
-import { offThreadFile, queryOffThread } from '../../database/off-thread-reads';
+import { Repository } from 'typeorm';
+import { countOffThread, offThreadFile, queryOffThread, rawManyOffThread } from '../../database/off-thread-reads';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 
@@ -122,27 +122,13 @@ export class StatsService {
   }
 
   /**
-   * The raw rows of an aggregate over messages, read on a reader thread where SQLite allows (see off-thread-reads): the
-   * table stores inline media ahead of the columns an aggregate reads, which it then walks row by row.
+   * The failed messages `where` matches. Like the other reads of messages here, made on a reader thread where SQLite
+   * allows (see off-thread-reads): the table stores inline media ahead of columns they walk row by row.
    */
-  private aggregate<T>(query: SelectQueryBuilder<Message>): Promise<T[]> {
-    if (!offThreadFile(query.connection)) return query.getRawMany<T>();
-    const [sql, params] = query.getQueryAndParameters();
-    return queryOffThread<T>(query.connection, sql, params);
-  }
-
-  /** The count of the rows `query` selects, made where {@link aggregate} reads. */
-  private async countOf(query: SelectQueryBuilder<Message>): Promise<number> {
-    if (!offThreadFile(query.connection)) return query.getCount();
-    const [sql, params] = query.select('COUNT(*)', 'count').getQueryAndParameters();
-    const [row] = await queryOffThread<{ count: number }>(query.connection, sql, params);
-    return Number(row.count);
-  }
-
   private countFailed(where: { sessionId?: string } = {}): Promise<number> {
     const failed = { ...where, status: MessageStatus.FAILED };
     return offThreadFile(this.messageRepo.manager?.connection)
-      ? this.countOf(this.messageRepo.createQueryBuilder('m').where(failed))
+      ? countOffThread(this.messageRepo.createQueryBuilder('m').where(failed))
       : this.messageRepo.count({ where: failed });
   }
 
@@ -202,7 +188,7 @@ export class StatsService {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
-    const messageStats = await this.aggregate<{ direction: string; count: string }>(
+    const messageStats = await rawManyOffThread<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -210,7 +196,7 @@ export class StatsService {
         .groupBy('m.direction'),
     );
 
-    const todayStats = await this.aggregate<{ direction: string; count: string }>(
+    const todayStats = await rawManyOffThread<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -257,7 +243,7 @@ export class StatsService {
     // privacy-user events the engine maps to `unknown`) — counting them would put a misleading
     // "unknown" slice in the by-type chart, so they're excluded from the aggregation.
     const sinceParam = this.toBoundaryParam(since);
-    const byTypeRaw = await this.aggregate<{ type: string; count: string }>(
+    const byTypeRaw = await rawManyOffThread<{ type: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.type', 'type')
@@ -274,7 +260,7 @@ export class StatsService {
     }
 
     // By session
-    const bySessionRaw = await this.aggregate<{ sessionId: string; direction: string; count: string }>(
+    const bySessionRaw = await rawManyOffThread<{ sessionId: string; direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.sessionId', 'sessionId')
@@ -384,7 +370,7 @@ export class StatsService {
     todayStart.setHours(0, 0, 0, 0);
 
     // Message counts
-    const stats = await this.aggregate<{ direction: string; count: string }>(
+    const stats = await rawManyOffThread<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -393,7 +379,7 @@ export class StatsService {
         .groupBy('m.direction'),
     );
 
-    const todayCount = await this.countOf(
+    const todayCount = await countOffThread(
       this.messageRepo
         .createQueryBuilder('m')
         .where('m.sessionId = :sessionId', { sessionId })
@@ -407,7 +393,7 @@ export class StatsService {
     const failed = await this.countFailed({ sessionId });
 
     // Top chats for this session
-    const topChats = await this.aggregate<{
+    const topChats = await rawManyOffThread<{
       chatId: string;
       count: string;
       lastActive: string;
@@ -469,7 +455,7 @@ export class StatsService {
     // PostgreSQL, so `GROUP BY timestamp` is not read as the output alias and the query 500s
     // ("column m.createdAt must appear in the GROUP BY"). SQLite tolerates it, hence the dialect-only
     // bug. The API field stays `timestamp` (mapped below).
-    const raw = await this.aggregate<{ bucket: string; sent: string; received: string }>(
+    const raw = await rawManyOffThread<{ bucket: string; sent: string; received: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select(timeSeriesTimestampSql(this.dataDbType, interval), 'bucket')
@@ -490,7 +476,7 @@ export class StatsService {
   private async getHourlyActivity(sessionId: string): Promise<Array<{ hour: number; sent: number; received: number }>> {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const raw = await this.aggregate<{ hour: string; sent: string; received: string }>(
+    const raw = await rawManyOffThread<{ hour: string; sent: string; received: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select(hourBucketSql(this.dataDbType), 'hour')

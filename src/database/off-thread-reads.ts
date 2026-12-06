@@ -1,5 +1,5 @@
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
-import type { DataSource } from 'typeorm';
+import type { DataSource, FindOptionsWhere, ObjectLiteral, Repository, SelectQueryBuilder } from 'typeorm';
 import { openSqliteReader, withBuffers, type SqliteReader } from './sqlite-reader';
 
 /*
@@ -11,6 +11,9 @@ import { openSqliteReader, withBuffers, type SqliteReader } from './sqlite-reade
 
 /** Answers for a caller, and rows read ahead of a statement of the main thread: a long answer must not hold up the other. */
 type Lane = 'query' | 'warm';
+
+/** From this size of inline payload on, a row is read ahead on a reader thread before the main thread reads it whole. */
+export const LARGE_ROW_BYTES = 256 * 1024;
 
 const lanes = new WeakMap<DataSource, Partial<Record<Lane, Promise<SqliteReader>>>>();
 
@@ -84,6 +87,44 @@ export async function warmOffThread(dataSource: DataSource, sql: string, params:
     // The statement it ran ahead of reads the same rows and reports what is wrong with them.
   }
   await yieldToEventLoop();
+}
+
+/** The raw rows of `query`, read off the main thread where {@link offThreadFile} allows. */
+export function rawManyOffThread<T = unknown>(query: SelectQueryBuilder<ObjectLiteral>): Promise<T[]> {
+  if (!offThreadFile(query.connection)) return query.getRawMany<T>();
+  const [sql, params] = query.getQueryAndParameters();
+  return queryOffThread<T>(query.connection, sql, params);
+}
+
+/** `query.getCount()` of a query without joins, made off the main thread where {@link offThreadFile} allows. */
+export async function countOffThread(query: SelectQueryBuilder<ObjectLiteral>): Promise<number> {
+  if (!offThreadFile(query.connection)) return query.getCount();
+  const counting = query
+    .clone()
+    .orderBy()
+    .offset(undefined)
+    .limit(undefined)
+    .skip(undefined)
+    .take(undefined)
+    .select('COUNT(*)', 'count');
+  const [row] = await rawManyOffThread<{ count: number }>(counting);
+  return Number(row.count);
+}
+
+/** Have a reader thread read what `query` selects, before the main thread reads it (see {@link warmOffThread}). */
+export async function warmQuery(query: SelectQueryBuilder<ObjectLiteral>): Promise<void> {
+  if (!offThreadFile(query.connection)) return;
+  const [sql, params] = query.getQueryAndParameters();
+  await warmOffThread(query.connection, sql, params);
+}
+
+/** Have a reader thread read the whole rows `where` matches, before the main thread does. */
+export async function warmRows<T extends ObjectLiteral>(
+  repository: Repository<T>,
+  where: FindOptionsWhere<T>,
+): Promise<void> {
+  if (!offThreadFile(repository.manager?.connection)) return;
+  await warmQuery(repository.createQueryBuilder('warm').where(where));
 }
 
 /** End the reader threads of a data source, before it is closed. */
