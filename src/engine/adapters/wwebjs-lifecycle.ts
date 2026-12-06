@@ -708,6 +708,14 @@ export class WwebjsLifecycle {
         });
       };
     }
+    // A teardown that ran before whatsapp-web.js handed the browser over found nothing to kill, and a launch whose
+    // page never loads never reaches the end that closes it: kill the browser as it is handed over.
+    const hooks = authStrategy as unknown as { afterBrowserInitialized: () => Promise<void> };
+    const afterBrowser = hooks.afterBrowserInitialized.bind(hooks);
+    hooks.afterBrowserInitialized = async () => {
+      if (this.launching === client && (this.tearingDown || this.client !== client)) this.killBrowser(client);
+      await afterBrowser();
+    };
     this.client = client;
 
     this.setupEventHandlers();
@@ -1463,18 +1471,11 @@ export class WwebjsLifecycle {
     // With the client already let go, a launch still in progress can own a browser: whatsapp-web.js assigns
     // pupBrowser only after puppeteer.launch, so a stop that landed before that closed nothing, and a page that
     // never loads (page.goto without a timeout) never reaches the finally in runInitAttempt that would close it.
+    // A browser not yet handed over at all is killed as it is (see runInitAttempt).
     const target = client ?? this.launching;
     if (!target) return;
 
-    try {
-      // pupBrowser is the Puppeteer Browser; .process() is the Chromium ChildProcess (null if already gone).
-      const proc = (
-        target as unknown as { pupBrowser?: { process?: () => { kill?: (sig: string) => void } | null } }
-      ).pupBrowser?.process?.();
-      proc?.kill?.('SIGKILL');
-    } catch (err) {
-      this.host.logger.warn('forceDestroy: failed to kill the browser process', { error: String(err) });
-    }
+    this.killBrowser(target);
     if (!client) return;
 
     try {
@@ -1485,6 +1486,19 @@ export class WwebjsLifecycle {
       });
     } finally {
       this.finishClientTeardown(client);
+    }
+  }
+
+  /** SIGKILL this client's own Chromium process, if whatsapp-web.js has handed its browser over. */
+  private killBrowser(client: Client): void {
+    try {
+      // pupBrowser is the Puppeteer Browser; .process() is the Chromium ChildProcess (null if already gone).
+      const proc = (
+        client as unknown as { pupBrowser?: { process?: () => { kill?: (sig: string) => void } | null } }
+      ).pupBrowser?.process?.();
+      proc?.kill?.('SIGKILL');
+    } catch (err) {
+      this.host.logger.warn('Failed to kill the browser process', { error: String(err) });
     }
   }
 

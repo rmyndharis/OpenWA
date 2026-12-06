@@ -470,6 +470,45 @@ describe('WhatsAppWebJsAdapter initialize() retry on a navigation-killed first i
     expect(adapter.getStatus()).toBe(EngineStatus.DISCONNECTED);
   });
 
+  /** A launch that runs `before`, hands over a browser, and then waits on a page that never loads. */
+  const launchHandingOver = (before: () => Promise<void>) => {
+    const kill = jest.fn();
+    let handedOver!: () => void;
+    const done = new Promise<void>(resolve => (handedOver = resolve));
+    clientInitSpy.mockImplementationOnce(async function (this: unknown) {
+      await before();
+      const client = this as { pupBrowser: unknown; authStrategy: { afterBrowserInitialized: () => Promise<void> } };
+      client.pupBrowser = { process: () => ({ kill }), on: jest.fn() };
+      await client.authStrategy.afterBrowserInitialized();
+      handedOver();
+      await new Promise<never>(() => undefined);
+    });
+    return { kill, done };
+  };
+
+  // A force-kill that lands before whatsapp-web.js hands the browser over finds nothing to kill, and a launch whose
+  // page never loads never reaches the end that would close it: the browser stayed running with no owner, and the
+  // next launch of the session was refused as already running.
+  it('kills a browser handed over after the engine was torn down', async () => {
+    const adapter = newAdapter();
+    const { kill, done } = launchHandingOver(() => adapter.forceDestroy());
+
+    void adapter.initialize({ onError: jest.fn() });
+    await done;
+
+    expect(kill).toHaveBeenCalledWith('SIGKILL');
+  });
+
+  it('leaves the browser of a live engine running when it is handed over', async () => {
+    const adapter = newAdapter();
+    const { kill, done } = launchHandingOver(() => Promise.resolve());
+
+    void adapter.initialize({ onError: jest.fn() });
+    await done;
+
+    expect(kill).not.toHaveBeenCalled();
+  });
+
   it('does not launch when a teardown lands during the pre-launch sweep', async () => {
     const adapter = newAdapter();
     clientInitSpy.mockResolvedValue(undefined);
