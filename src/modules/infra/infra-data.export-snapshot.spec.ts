@@ -962,6 +962,47 @@ describe('what a data export sends while it prepares', () => {
   });
 });
 
+// A reply from the reader that is already waiting is taken in the same turn of the event loop as the one before it
+// (Node hands on up to a thousand at once): a reader quicker than the export held every request and timer meanwhile.
+describe('a data export whose reader answers before the loop turns', () => {
+  it('still gives up a turn of the event loop after every read', async () => {
+    const ds = await openDatabase('WAL');
+    await seedSession(ds, 's1');
+    await insertMessages(
+      ds,
+      Array.from({ length: 900 }, (_, i) => message(ds, 's1', i, 'text')),
+    );
+    const snapshot = await exportSnapshot.openExportSnapshot(ds);
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    const nothing = new Int32Array(new SharedArrayBuffer(4));
+    jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+      post.apply(this, args);
+      // The reply is in before the loop is back to take it.
+      Atomics.wait(nothing, 0, 0, 20);
+    });
+    let turns = 0;
+    let counting = true;
+    const count = (): void => {
+      turns++;
+      if (counting) setImmediate(count);
+    };
+    setImmediate(count);
+
+    let batches = 0;
+    for await (const batch of await snapshot.scan('SELECT id FROM messages', 100)) batches += batch.length / 100;
+    const afterScan = turns;
+    for (let i = 0; i < 5; i++) await snapshot.query('SELECT id FROM messages WHERE id IN (?)', ['m-s1-00001']);
+    counting = false;
+    jest.restoreAllMocks();
+    await snapshot.close(true);
+
+    expect(batches).toBe(9);
+    expect(afterScan).toBeGreaterThanOrEqual(9);
+    expect(turns - afterScan).toBeGreaterThanOrEqual(5);
+  });
+});
+
 describe('newestFirstWindows', () => {
   type Key = { id: string; payloadBytes: number; timestamp: unknown };
   const windowsOf = async (

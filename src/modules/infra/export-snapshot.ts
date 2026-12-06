@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { setTimeout as pause } from 'node:timers/promises';
+import { setImmediate as yieldToEventLoop, setTimeout as pause } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { HttpException, HttpStatus } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
@@ -232,8 +232,11 @@ function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): Ex
     at,
     failedStatementAborts: false,
     placeholder: () => '?',
+    // Node takes the replies already waiting in one turn of the event loop, so each read gives one up itself: a
+    // reader quicker than the export would otherwise hold every request and timer until the export was done.
     async query<T = unknown[]>(sql: string, params: unknown[] = []): Promise<T> {
       const { rows } = await reader.request('query', { sql, params });
+      await yieldToEventLoop();
       return withBuffers(rows!) as T;
     },
     async scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
@@ -245,6 +248,7 @@ function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): Ex
           while (!done) {
             const reply = await reader.request('next', { scan, rows });
             done = reply.done === true;
+            await yieldToEventLoop();
             if (reply.rows!.length > 0) yield withBuffers(reply.rows!);
           }
         } finally {
