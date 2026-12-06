@@ -2985,7 +2985,7 @@ describe('BulkMessageService.createBatch base64 media cap', () => {
       } as unknown as SendBulkMessageDto),
     ).resolves.toBeDefined();
 
-    expect(repo.findOne).toHaveBeenCalledWith({ where: { batchId: 'dup', sessionId: 's2' } });
+    expect(repo.findOne).toHaveBeenCalledWith({ where: { batchId: 'dup', sessionId: 's2' }, select: { id: true } });
   });
 
   it('collapses exact duplicate entries before persisting (first occurrence wins, order preserved)', async () => {

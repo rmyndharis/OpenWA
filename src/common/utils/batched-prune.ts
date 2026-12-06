@@ -1,6 +1,8 @@
 import { setImmediate, setTimeout } from 'timers/promises';
-import type { FindOptionsOrder, FindOptionsSelect, FindOptionsWhere, Repository } from 'typeorm';
+import { In } from 'typeorm';
+import type { FindManyOptions, FindOptionsOrder, FindOptionsSelect, FindOptionsWhere, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
+import { warmFind } from '../../database/off-thread-reads';
 
 /**
  * Rows one prune statement removes. Far below the bind-parameter limit of either dialect, and on SQLite, where a
@@ -44,10 +46,14 @@ export async function payloadRuns<T extends { id: string }>(
     .whereInIds(ids)
     .getRawMany<{ id: string; bytes: number | null }>();
   const sizes = new Map(sized.map(row => [row.id, Number(row.bytes) || 0]));
-  const runs: string[][] = [];
+  return cutRunsByBytes(ids.map(id => ({ id, bytes: sizes.get(id) ?? 0 })));
+}
+
+/** `rows`, cut in order into runs of at most SQLITE_STATEMENT_PAYLOAD_BYTES of payload each; a larger row goes alone. */
+export function cutRunsByBytes<T>(rows: Array<{ id: T; bytes: number }>): T[][] {
+  const runs: T[][] = [];
   let held = 0;
-  for (const id of ids) {
-    const bytes = sizes.get(id) ?? 0;
+  for (const { id, bytes } of rows) {
     if (runs.length === 0 || held + bytes > SQLITE_STATEMENT_PAYLOAD_BYTES) {
       runs.push([]);
       held = 0;
@@ -93,11 +99,16 @@ export async function pruneInBatches<T extends { id: string }>(options: PruneInB
   let handled = 0;
   while (handled < maxRows && !stopped?.()) {
     const take = Math.min(window, maxRows - handled);
-    const rows = await repository.find({ select: { id: true } as FindOptionsSelect<T>, where, order, take });
+    const read: FindManyOptions<T> = { select: { id: true } as FindOptionsSelect<T>, where, order, take };
+    // On a SQLite file a reader thread reads ahead of the statements here (see warmFind): they walk past inline data,
+    // which only a table with a payload column keeps.
+    if (payload) await warmFind(repository, read);
+    const rows = await repository.find(read);
     for (let from = 0; from < rows.length; from += PRUNE_BATCH_SIZE) {
       const ids = rows.slice(from, from + PRUNE_BATCH_SIZE).map(row => row.id);
       const runs = payload ? await payloadRuns(repository, payload, ids) : [ids];
       for (const [index, run] of runs.entries()) {
+        if (payload) await warmFind(repository, { where: { id: In(run) } as FindOptionsWhere<T> });
         if (stopped?.()) return handled;
         const result = clear ? await repository.update(run, clear) : await repository.delete(run);
         handled += result.affected ?? 0;

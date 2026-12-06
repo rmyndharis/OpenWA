@@ -44,6 +44,8 @@ import { Session as SessionEntity, SessionStatus } from '../session/entities/ses
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
+import { warmOffThread } from '../../database/off-thread-reads';
+import { cutRunsByBytes } from '../../common/utils/batched-prune';
 import { DateUtils } from 'typeorm/util/DateUtils';
 import type { MigrationTables, PluginInstanceRow, TableCounts } from './migration-tables.types';
 import { EXPORT_TABLES, EXPORT_TABLE_EXCLUSIONS, type AnyExportTable, type ExportReadContext } from './export-tables';
@@ -416,6 +418,16 @@ const RESTORE_CHUNK_ROWS = 500;
  * with one turn a health probe would queue behind every connection opened before it, for as long as the restore runs.
  */
 const RESTORE_TURNS_PER_CHUNK = 32;
+
+/** The column of each table a restore clears that keeps its data inline, whose bytes bound the statements that clear it. */
+const PAYLOAD_COLUMNS: Record<string, string | undefined> = {
+  messages: 'metadata',
+  message_batches: 'messages',
+  webhook_delivery_failures: 'payload',
+  webhook_outbox_events: 'payload',
+  integration_delivery_failures: 'payload',
+  ingress_events: 'payload',
+};
 
 const EMPTY_ARCHIVE_WARNING = 'Backup contained no rows to restore; refused to replace existing data. Check the file.';
 
@@ -1454,10 +1466,27 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
               await queryRunner.query(`DELETE FROM ${table}${where}`);
               return;
             }
-            const chunk = `SELECT rowid FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
-            const deleteChunk = `DELETE FROM ${table} WHERE rowid IN (${chunk})`;
-            while ((await queryRunner.query(deleteChunk, [], true)).affected === RESTORE_CHUNK_ROWS) {
-              await turn();
+            const payload = PAYLOAD_COLUMNS[table];
+            if (!payload) {
+              const chunk = `SELECT rowid FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
+              const deleteChunk = `DELETE FROM ${table} WHERE rowid IN (${chunk})`;
+              while ((await queryRunner.query(deleteChunk, [], true)).affected === RESTORE_CHUNK_ROWS) {
+                await turn();
+              }
+              return;
+            }
+            // Rows that keep data inline are removed in statements bounded by their bytes, each after a reader thread has
+            // read them: a statement reads every page of the rows it removes, on the event loop.
+            const read = `SELECT rowid AS id, OCTET_LENGTH(${payload}) AS bytes FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
+            for (;;) {
+              const rows = (await queryRunner.query(read)) as Array<{ id: number; bytes: number | null }>;
+              for (const run of cutRunsByBytes(rows.map(row => ({ id: row.id, bytes: Number(row.bytes) || 0 })))) {
+                const ids = run.join(',');
+                await warmOffThread(this.dataDataSource, `SELECT * FROM ${table} WHERE rowid IN (${ids})`);
+                await queryRunner.query(`DELETE FROM ${table} WHERE rowid IN (${ids})`);
+                await turn();
+              }
+              if (rows.length < RESTORE_CHUNK_ROWS) break;
             }
           };
           // There too it rewrites the restored messages by ranges of rowid, a turn after each as between the inserts: an

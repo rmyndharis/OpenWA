@@ -12,6 +12,7 @@ import {
   SESSION_DELETE_PAUSE_MS_SQLITE,
   SESSION_DELETE_READ_AHEAD_POSTGRES,
 } from '../../modules/session/session-engine-controls';
+import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
 
 @Entity('prune_rows')
 class PruneRow {
@@ -229,6 +230,49 @@ describe('pruneInBatches on SQLite', () => {
  * connection says postgres stands in for the real server in the default test run; the real one runs in
  * webhook-recovery.pg.spec.ts.
  */
+// Rows that keep data inline are read from the disk when a statement removes or clears them, and finding their ids
+// reads past it too: on a SQLite file a reader thread reads them first, so the statements find them cached.
+describe('pruneInBatches on a SQLite file', () => {
+  it('has a reader thread read the rows ahead of the id read and of each statement', async () => {
+    const { dataSource, close } = await openWalDataSource([PruneRow]);
+    try {
+      const rows = dataSource.getRepository(PruneRow);
+      await rows.insert([1, 2].map(age => ({ id: `row-${age}`, age, payload: 'x' })));
+
+      const { result, timeline } = await mainThreadStatements(dataSource, () =>
+        pruneInBatches({ repository: rows, where: { age: LessThan(10) }, payload: 'payload' }),
+      );
+
+      expect(result).toBe(2);
+      const events = timeline.filter(event => /prune_rows/.test(event.sql));
+      expect(events[0]).toMatchObject({ op: 'drain' });
+      const removal = events.findIndex(event => !event.op && /^DELETE/.test(event.sql));
+      const readAhead = events.slice(0, removal).filter(event => event.op);
+      expect(readAhead.at(-1)?.sql).toMatch(/"payload".*IN \(\?, \?\)/s);
+    } finally {
+      await close();
+    }
+  });
+
+  // A table of small rows, such as the audit log, has nothing to walk: no thread is started for it.
+  it('asks no reader thread for rows that keep no payload inline', async () => {
+    const { dataSource, close } = await openWalDataSource([PruneRow]);
+    try {
+      const rows = dataSource.getRepository(PruneRow);
+      await rows.insert([1, 2].map(age => ({ id: `row-${age}`, age, payload: 'x' })));
+
+      const { result, requests } = await mainThreadStatements(dataSource, () =>
+        pruneInBatches({ repository: rows, where: { age: LessThan(10) } }),
+      );
+
+      expect(result).toBe(2);
+      expect(requests).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('pruneInBatches on PostgreSQL', () => {
   const makeTable = (size: number) => {
     let ids = Array.from({ length: size }, (_, i) => `id-${i}`);

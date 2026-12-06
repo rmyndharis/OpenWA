@@ -123,6 +123,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         : await pruneInBatches({
             repository: this.failureRepository,
             where: { createdAt: LessThan(failuresCutoff) },
+            payload: 'payload',
             stopped: () => this.stopped,
           }).catch(logFailure('delivery-failure prune'));
     const aged = LessThan(eventsCutoff);
@@ -133,6 +134,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         { createdAt: aged, dispatchState: IsNull() },
         { createdAt: aged, payload: IsNull() },
       ],
+      payload: 'payload',
       stopped: () => this.stopped,
     }).catch(logFailure('dedup prune'));
     await this.reconciler.deadLetterAgedPending(eventsCutoff).catch(logFailure('undispatched event hand-off'));

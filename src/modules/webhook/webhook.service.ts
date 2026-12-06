@@ -131,6 +131,7 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
     return pruneInBatches({
       repository: this.failureRepository,
       where: { createdAt: LessThan(cutoff) },
+      payload: 'payload',
       stopped: () => this.stopped,
     });
   }
@@ -146,6 +147,7 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
       repository: this.failureRepository,
       where: { payload: Not(IsNull()), createdAt: LessThan(cutoff) },
       clear: { payload: null },
+      payload: 'payload',
       stopped: () => this.stopped,
     });
   }

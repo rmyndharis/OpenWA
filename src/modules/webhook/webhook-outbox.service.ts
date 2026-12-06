@@ -438,6 +438,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       const settledDeleted = await pruneInBatches({
         repository: this.outbox,
         where: { ...settled, engineRef: IsNull() },
+        payload: 'payload',
         maxRows,
         stopped: () => this.stopped,
       });
@@ -457,6 +458,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
                   `NOT EXISTS (SELECT 1 FROM "webhook_delivery_failures" "kept" WHERE "kept"."idempotencyKey" = ${key} AND "kept"."payload" IS NOT NULL)`,
               ),
             },
+            payload: 'payload',
             maxRows: remaining,
             stopped: () => this.stopped,
           })
@@ -472,6 +474,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       const legacyDeleted = await pruneInBatches({
         repository: this.outbox,
         where: { state: IsNull(), createdAt: LessThan(cutoff) },
+        payload: 'payload',
         maxRows: remaining,
         stopped: () => this.stopped,
       });

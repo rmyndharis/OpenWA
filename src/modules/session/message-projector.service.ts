@@ -4,7 +4,8 @@ import { chatKind } from '../../engine/identity/wa-id';
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
+import { EntityManager, type FindOneOptions, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Session } from './entities/session.entity';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
@@ -2896,8 +2897,11 @@ export class MessageProjector {
         ? await this.mutationProjector.writeTarget(sessionId, waMessageId, judgeBy!, verdict)
         : { sessionId, waMessageId };
     if (!target) return;
-    const clear = (where: FindOptionsWhere<Message>) =>
-      this.messageRepository.update(slot.unrevokedOnly ? { ...where, type: Not('revoked') } : where, REVOKED_ROW_PATCH);
+    const clear = async (where: FindOptionsWhere<Message>) => {
+      await warmFind(this.messageRepository, { where });
+      const unrevoked = slot.unrevokedOnly ? { ...where, type: Not('revoked') } : where;
+      return this.messageRepository.update(unrevoked, REVOKED_ROW_PATCH);
+    };
     let result = await clear(target);
     // A row stored since the last judge that the condition did not take is judged as a read judges it, and cleared by
     // its key: the condition cannot name a lid the lid store refuses only because its bound forgot a failed write of it.
@@ -3536,10 +3540,12 @@ export class MessageProjector {
     inFlight?: InFlightEntry,
   ): Promise<'absent' | 'stored' | 'foreign'> {
     try {
-      const row = await this.messageRepository.findOne({
+      const options: FindOneOptions<Message> = {
         where: { sessionId: id, waMessageId: messageId },
         select: { chatId: true, direction: true, author: true, engineRef: true },
-      });
+      };
+      await warmFind(this.messageRepository, options);
+      const row = await this.messageRepository.findOne(options);
       const ref = row ?? (this.inboundInFlight.get(`${id}:${messageId}`) ?? inFlight)?.ref;
       if (!ref) return 'absent';
       const foreign = await receiptTargetsForeignRowPersisted(
@@ -3591,15 +3597,18 @@ export class MessageProjector {
    * same-id row in another session. The In() guard makes the UPDATE forward-only (a late/out-of-order
    * ack can't downgrade) and idempotent on retry.
    */
-  private advanceAck(
+  private async advanceAck(
     id: string,
     messageId: string,
     messageStatus: MessageStatus,
     target: FindOptionsWhere<Message> = { sessionId: id, waMessageId: messageId },
   ): Promise<number> {
-    return this.messageRepository
-      .update({ ...target, status: In(ackStatusTransitionFrom(messageStatus)) }, { status: messageStatus })
-      .then(result => result.affected ?? 0);
+    await warmFind(this.messageRepository, { where: target });
+    const result = await this.messageRepository.update(
+      { ...target, status: In(ackStatusTransitionFrom(messageStatus)) },
+      { status: messageStatus },
+    );
+    return result.affected ?? 0;
   }
 
   /** Engine callback body, lifted out of initializeEngine so the wiring table stays readable. */

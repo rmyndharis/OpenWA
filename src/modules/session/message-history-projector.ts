@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
-import { Repository, In, IsNull, Not, Raw } from 'typeorm';
+import { type FindManyOptions, Repository, In, IsNull, Not, Raw } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { buildMessageMetadata, REVOKED_ROW_PATCH } from './message-row.mapper';
@@ -52,7 +53,7 @@ export async function persistHistoryMessages(
   let inserted = 0;
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunkIds = ids.slice(i, i + CHUNK);
-    const existing = await messageRepository.find({
+    const stored: FindManyOptions<Message> = {
       where: { sessionId: id, waMessageId: In(chunkIds) },
       select: {
         waMessageId: true,
@@ -64,7 +65,10 @@ export async function persistHistoryMessages(
         from: true,
         to: true,
       },
-    });
+    };
+    // A history sync after a link meets rows stored long ago, whose columns here follow their inline media.
+    await warmFind(messageRepository, stored);
+    const existing = await messageRepository.find(stored);
     // A delete() can retire the engine while a large batch works through its chunks; its transaction
     // has then already cleared this session's messages, and a row inserted after it (no FK) would
     // never be reaped. Same re-check the live inbound path makes after its awaits.
@@ -133,6 +137,13 @@ export async function persistHistoryMessages(
     // the tombstone is matched on the chat it names, not on the string. A row a hook filed under another chat or
     // side is matched on the engine's, and written under its own.
     const storedChats = new Map(existing.map(r => [r.waMessageId, r]));
+    // The tombstones below rewrite the rows they clear, and a statement that rewrites a row reads every page of it. The
+    // read of the chunk above did not: a column stored after the media costs no page while it holds nothing, as the
+    // author and the engine ref of a 1:1 message do.
+    const tombstoned = chunkIds.filter(
+      messageId => byId.get(messageId)?.type === 'revoked' && storedChats.has(messageId),
+    );
+    if (tombstoned.length) await warmFind(messageRepository, { where: { sessionId: id, waMessageId: In(tombstoned) } });
     for (const messageId of chunkIds) {
       const m = byId.get(messageId)!;
       if (m.type !== 'revoked') continue;

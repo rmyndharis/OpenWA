@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 import { createLogger } from '../common/services/logger.service';
+import { closeOffThreadReads } from './off-thread-reads';
 
 // better-sqlite3 creates its database files with 0666 & umask (0644 under the usual 022), so the
 // SQLite files end up group/world-readable while every sibling secret in data/ was tightened to
@@ -69,6 +70,10 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
    * closes the DataSources, leaving a self-contained database file for offline copies and backups.
    */
   async beforeApplicationShutdown(): Promise<void> {
+    // A reader thread in the middle of a read would hold the truncation back, and keeps the sidecars of its file.
+    for (const ds of [this.mainDataSource, this.dataDataSource]) {
+      if (ds) await closeOffThreadReads(ds);
+    }
     if (this.config.get<string>('database.journalMode', 'WAL') !== 'WAL') return;
 
     const connections: Array<[string, DataSource | undefined]> = [

@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PRUNE_PAUSE_MS_SQLITE, payloadRuns } from '../../common/utils/batched-prune';
+import { warmFind } from '../../database/off-thread-reads';
 import { RecoveryQueue, isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
@@ -34,6 +35,7 @@ import {
   LessThanOrEqual,
   DataSource,
   FindManyOptions,
+  FindOneOptions,
   FindOptionsWhere,
   Raw,
 } from 'typeorm';
@@ -1910,7 +1912,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   ): Promise<ReadonlyMap<string, string> | undefined> {
     if (!messageIds?.length || chatKind(chatId) !== 'group') return undefined;
     try {
-      const rows = await this.messageRepository.find({
+      const options: FindManyOptions<Message> = {
         where: {
           sessionId,
           chatId: toNeutralJid(chatId),
@@ -1918,7 +1920,10 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           direction: MessageDirection.INCOMING,
         },
         select: { waMessageId: true, author: true },
-      });
+      };
+      // The author is stored after the inline media.
+      await warmFind(this.messageRepository, options);
+      const rows = await this.messageRepository.find(options);
       return new Map(rows.flatMap(row => (row.waMessageId && row.author ? [[row.waMessageId, row.author]] : [])));
     } catch (error) {
       this.logger.warn('Could not read who posted the messages a read names; sending the read without them', {
@@ -1981,11 +1986,13 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           : receivedOnly
             ? [received]
             : [received, sent];
-      const row = await this.messageRepository.findOne({
+      const newest: FindOneOptions<Message> = {
         where,
         order: { timestamp: 'DESC', createdAt: 'DESC' },
         select: { id: true, waMessageId: true, chatId: true, direction: true, author: true, timestamp: true },
-      });
+      };
+      await warmFind(this.messageRepository, newest);
+      const row = await this.messageRepository.findOne(newest);
       if (!row) return null;
       // The lid the engine keys a lid-migrated chat by, read from the persisted mapping: the engine's
       // own cache can lack it (#1901). A phone can map to more than one lid, so the lid the row is
@@ -2181,15 +2188,18 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     const chatIds = [...new Set([chatId, ...expanded])];
     const burstId = ++chatPurges;
     for (;;) {
-      const rows = await this.messageRepository.find({
+      const batch: FindManyOptions<Message> = {
         where: { sessionId, chatId: In(chatIds), createdAt: LessThanOrEqual(bound) },
         select: { id: true, waMessageId: true, chatId: true, sessionId: true },
         take: BATCH,
-      });
+      };
+      await warmFind(this.messageRepository, batch);
+      const rows = await this.messageRepository.find(batch);
       if (rows.length === 0) return;
       const ids = rows.map(row => row.id);
       let from = 0;
       for (const run of await payloadRuns(this.messageRepository, 'metadata', ids)) {
+        await warmFind(this.messageRepository, { where: { id: In(run) } });
         await this.messageRepository.delete({ id: In(run) });
         const removed = rows.slice(from, (from += run.length)).map(row => ({
           id: row.id,
