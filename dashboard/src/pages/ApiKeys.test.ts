@@ -1002,17 +1002,41 @@ test('the form holds the session limit the gateway publishes', () => {
 });
 
 test('a stored session list past the limit does not block an unrelated edit, and unticking one of it does', async () => {
-  const { screen, fireEvent } = rtl;
+  const { screen, fireEvent, waitFor } = rtl;
   const stored = Array.from({ length: ALLOWED_SESSIONS_MAX + 2 }, (_, index) => `sess-${index}`);
-  const save = await openEdit({ ...billingBot, allowedSessions: stored });
+  const save = await openEdit({ ...billingBot, allowedSessions: stored, expiresAt: '2027-03-04T05:06:59.000Z' });
+  // Left as stored it is not sent, so its length is not checked.
   assert.equal(save.disabled, false);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove expiry' }));
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.deepEqual(updateBodies[0], { expiresAt: null });
 
+  rtl.cleanup();
+  const edited = await openEdit({ ...billingBot, allowedSessions: stored });
   fireEvent.click(screen.getByLabelText('sess-0'));
-  assert.equal(save.disabled, true);
+  assert.equal(edited.disabled, true);
   screen.getByText('Too many sessions (2001): a key may list at most 2000.');
 
   fireEvent.click(screen.getByLabelText('sess-1'));
+  assert.equal(edited.disabled, false);
+});
+
+// A promotion to admin clears the session list, so its length no longer holds the form.
+test('a session list past the limit stops holding Save once the key is made an admin', async () => {
+  const { screen, fireEvent, waitFor } = rtl;
+  const stored = Array.from({ length: ALLOWED_SESSIONS_MAX + 2 }, (_, index) => `sess-${index}`);
+  const save = await openEdit({ ...billingBot, allowedSessions: stored });
+  fireEvent.click(screen.getByLabelText('sess-0'));
+  assert.equal(save.disabled, true);
+
+  fireEvent.change(screen.getByLabelText('Role'), { target: { value: 'admin' } });
   assert.equal(save.disabled, false);
+  assert.equal(screen.queryByText('Too many sessions (2001): a key may list at most 2000.'), null);
+  fireEvent.click(save);
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  assert.equal(updateBodies[0].role, 'admin');
+  assert.deepEqual(updateBodies[0].allowedSessions, []);
 });
 
 test('a refused update keeps the editor open and shows the reason', async () => {
