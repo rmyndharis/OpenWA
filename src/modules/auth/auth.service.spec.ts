@@ -1273,6 +1273,7 @@ describe('AuthService', () => {
       (repository.find as jest.Mock).mockResolvedValue([
         createMockApiKey({
           id: 'over',
+          name: 'crm-bot',
           allowedIps: list(ALLOWED_IPS_MAX + 1),
           allowedSessions: list(ALLOWED_SESSIONS_MAX + 2),
           allowedChats: list(ALLOWED_CHATS_MAX),
@@ -1286,6 +1287,11 @@ describe('AuthService', () => {
       expect(warn.mock.calls.map(([, context]) => context)).toEqual([
         expect.objectContaining({ keyId: 'over', field: 'allowedIps', entries: ALLOWED_IPS_MAX + 1 }),
         expect.objectContaining({ keyId: 'over', field: 'allowedSessions', entries: ALLOWED_SESSIONS_MAX + 2 }),
+      ]);
+      // The key list in the dashboard shows names, not ids.
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        expect.stringContaining('"crm-bot"'),
+        expect.stringContaining('"crm-bot"'),
       ]);
     });
 

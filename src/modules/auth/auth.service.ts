@@ -205,7 +205,7 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
   async onApplicationBootstrap(): Promise<void> {
     const keys = await this.apiKeyRepository
       .find({
-        select: { id: true, allowedIps: true, allowedSessions: true, allowedChats: true },
+        select: { id: true, name: true, allowedIps: true, allowedSessions: true, allowedChats: true },
         where: { isActive: true },
       })
       // Only a note for the operator: a read that fails must not keep the gateway from starting.
@@ -221,7 +221,7 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
         const entries = key[field]?.length ?? 0;
         if (entries <= limit) continue;
         this.logger.warn(
-          `An API key holds ${entries} ${field} entries, more than the ${limit} a create or update takes; an update that names ${field} must bring it within that limit`,
+          `API key "${key.name}" holds ${entries} ${field} entries, more than the ${limit} a create or update takes; an update that names ${field} must bring it within that limit`,
           { keyId: key.id, field, entries, limit, action: 'api_key_list_over_limit' },
         );
       }
