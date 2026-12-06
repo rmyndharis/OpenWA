@@ -87,7 +87,10 @@ export interface RecoveryQueueOptions {
   restoreRunning?: () => Promise<boolean>;
 }
 
-/** A record that failed this many times for a reason of its own (not the database being away) is given up on. */
+/**
+ * A record that failed this many times for a reason of its own (not the database being away) is given up on. A pass
+ * counts it once, however many of its steps fail: its outbox step and the try that runs it again fail alike.
+ */
 export const RECOVERY_MAX_RECORD_FAILURES = 3;
 
 /** 64 MiB, the byte budget every lane shares. */
@@ -187,12 +190,13 @@ export function isDatabaseUnavailable(error: unknown): boolean {
  * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries the
  * records in order until one settles, which resets the wait and lets the pass drain the rest, and the first refusal
  * still ends it. A record that does not settle (one that waits for another) does not end it, so a record waiting first
- * cannot hold back the one it waits for. Any other error counts against its record alone, which is given up on after
- * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others. A
- * statement PostgreSQL canceled on its time limit ends the pass too. One canceled while no restore of the database runs
- * counts as well once the record's tries have been canceled so for longer than its lane keeps a record, so one canceled
- * on every try holds the others no longer, while one a restore holds waits for it however long it runs. A transaction
- * PostgreSQL aborted on a deadlock ends nothing: the next pass tries it again, timed as a canceled one is.
+ * cannot hold back the one it waits for. Any other error counts against its record alone, once a pass, which is
+ * given up on after {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold
+ * back the others. A statement PostgreSQL canceled on its time limit ends the pass too. One canceled while no
+ * restore of the database runs counts as well once the record's tries have been canceled so for longer than its
+ * lane keeps a record, so one canceled on every try holds the others no longer, while one a restore holds waits for
+ * it however long it runs. A transaction PostgreSQL aborted on a deadlock ends nothing: the next pass tries it
+ * again, timed as a canceled one is.
  */
 export class RecoveryQueue {
   // Per lane, in the order the records were first kept: one kept again under its key keeps its place, so the first is
@@ -214,6 +218,10 @@ export class RecoveryQueue {
   private readonly sizes = new Map<RecoveryRecord, number>();
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
+  // The numbers of the passes that counted each record against RECOVERY_MAX_RECORD_FAILURES, no more than that many:
+  // none counts it twice, though a pass the timer starts runs beside a shutdown pass still under way.
+  private readonly countedIn = new WeakMap<RecoveryRecord, Set<number>>();
+  private passes = 0;
   // Since when each record's tries have been canceled by PostgreSQL with no restore running, or aborted on a deadlock.
   // A try that fails for a reason of its own, or resolves without settling the record, starts its clock again; a pass
   // that ends where the database cannot answer, or where a restore runs or may run, starts every clock again, as the
@@ -325,12 +333,14 @@ export class RecoveryQueue {
     const was = lane.get(key);
     if (was && was !== record) {
       // One kept again under its key, as each refused write of a session's column is, goes on with the tries of the one
-      // it replaces: since when they have been canceled, and what they counted against it.
+      // it replaces: since when they have been canceled, what they counted against it, and the passes that did.
       const since = this.canceledSince.get(was);
       const failures = this.failures.get(was);
+      const counted = this.countedIn.get(was);
       this.forgetSize(was);
       if (since !== undefined && !afresh) this.canceledSince.set(record, since);
       if (failures !== undefined && !afresh) this.failures.set(record, failures);
+      if (counted !== undefined && !afresh) this.countedIn.set(record, new Set(counted));
     }
     lane.set(key, record);
     this.measure(key, record);
@@ -455,6 +465,7 @@ export class RecoveryQueue {
   }
 
   private async pass(final: boolean, lanes: readonly RecoveryLane[] = this.live()): Promise<void> {
+    const pass = ++this.passes;
     this.evictAged();
     try {
       if (this.failing && !final) {
@@ -464,8 +475,8 @@ export class RecoveryQueue {
         for (const entry of this.entries(lanes)) {
           if (!this.kept(...entry)) continue;
           // One put off runs at its turn only its outbox step, which a kept change's try ran first.
-          if (entry[1].waiting?.()) await this.step(entry, false);
-          else if (await this.step(entry, true)) {
+          if (entry[1].waiting?.()) await this.step(entry, false, pass);
+          else if (await this.step(entry, true, pass)) {
             settled = true;
             break;
           }
@@ -476,9 +487,9 @@ export class RecoveryQueue {
       // The outbox steps of every lane still kept go first, also in a pass that tries only some lanes.
       const prepared = [...new Set([...lanes, ...this.live()])];
       for (const entry of this.entries(prepared)) {
-        if (entry[1].prepare && this.kept(...entry)) await this.step(entry, false);
+        if (entry[1].prepare && this.kept(...entry)) await this.step(entry, false, pass);
       }
-      for (const entry of this.entries(lanes)) if (this.kept(...entry)) await this.step(entry, true);
+      for (const entry of this.entries(lanes)) if (this.kept(...entry)) await this.step(entry, true, pass);
       this.recovered();
     } catch {
       // Only a database failure leaves step(): the rest of the pass would fail the same way.
@@ -491,7 +502,7 @@ export class RecoveryQueue {
    * Run one step of a record; true when it settled. Rethrows a database failure, counting one PostgreSQL has canceled
    * for too long; times a deadlock as a cancel and goes on; counts any other.
    */
-  private async step([key, record]: [string, RecoveryRecord], retry: boolean): Promise<boolean> {
+  private async step([key, record]: [string, RecoveryRecord], retry: boolean, pass: number): Promise<boolean> {
     // What a lane's shutdown pass left is the next start's: a pass still under way after its budget tries none of it.
     if (this.drained.has(record.lane)) return false;
     try {
@@ -516,7 +527,7 @@ export class RecoveryQueue {
       // Aborted so the one it ran against could go on, it says nothing of the record nor of the database: the rest of
       // the pass goes on. Aborted on every try, it is given up as one canceled on every try is.
       if (isDeadlock(error)) {
-        this.outlast(key, record);
+        this.outlast(key, record, pass);
         return false;
       }
       if (isCanceledStatement(error)) {
@@ -526,7 +537,7 @@ export class RecoveryQueue {
         // the rest for good: once its tries have been canceled so for longer than its lane keeps a record, each counts.
         const restoring = await this.options.restoreRunning?.().catch(() => true);
         if (restoring) this.canceledSince.clear();
-        else this.outlast(key, record);
+        else this.outlast(key, record, pass);
         throw error;
       }
       if (isDatabaseUnavailable(error)) {
@@ -534,23 +545,25 @@ export class RecoveryQueue {
         throw error;
       }
       this.canceledSince.delete(record);
-      this.fail(key, record);
+      this.fail(key, record, pass);
       return false;
     }
   }
 
   /** Time a try canceled or aborted from the first such try: once that is longer ago than its lane keeps one, it counts. */
-  private outlast(key: string, record: RecoveryRecord): void {
+  private outlast(key: string, record: RecoveryRecord, pass: number): void {
     if (!this.kept(key, record)) return;
     const since = this.canceledSince.get(record) ?? this.now();
     this.canceledSince.set(record, since);
-    if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record);
+    if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record, pass);
   }
 
-  /** Count a failed try against its record, given up on after {@link RECOVERY_MAX_RECORD_FAILURES}. */
-  private fail(key: string, record: RecoveryRecord): void {
+  /** Count a failed try against its record, once a pass, given up on after {@link RECOVERY_MAX_RECORD_FAILURES}. */
+  private fail(key: string, record: RecoveryRecord, pass: number): void {
     // One that left the queue while it was tried is counted no more: nothing would clear its count.
-    if (!this.kept(key, record)) return;
+    const counted = this.countedIn.get(record) ?? new Set<number>();
+    if (!this.kept(key, record) || counted.has(pass)) return;
+    this.countedIn.set(record, counted.add(pass));
     const failures = (this.failures.get(record) ?? 0) + 1;
     this.failures.set(record, failures);
     if (failures >= RECOVERY_MAX_RECORD_FAILURES) {

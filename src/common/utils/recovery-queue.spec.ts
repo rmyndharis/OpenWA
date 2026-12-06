@@ -253,6 +253,141 @@ describe('RecoveryQueue', () => {
     expect(queue.size).toBe(0);
   });
 
+  it('counts the outbox step and the try of one pass that fail alike once', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    const change = record('change', 'change', { prepare: own, retry: own });
+    queue.park('change', change);
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(change.lostAs).toBeUndefined();
+    await queue.flush();
+
+    expect(change.lostAs).toBe('failures');
+  });
+
+  // A pass the timer starts beside a shutdown pass still under way says nothing of the records the other one tries.
+  it('counts a record once in its pass while another pass runs beside it', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    let hold = false;
+    let release: (() => void) | undefined;
+    const change = record('change', 'change', {
+      prepare: own,
+      retry: () =>
+        hold
+          ? new Promise<boolean>((_, reject) => (release = () => reject(new Error('invalid byte sequence'))))
+          : own(),
+    });
+    queue.park('change', change);
+    await queue.flush();
+    hold = true;
+    const drained = queue.drain(5_000, ['change']);
+    for (let turn = 0; turn < 100 && !release; turn++) await Promise.resolve();
+    expect(release).toBeDefined();
+    await queue.flush();
+    release!();
+    await drained;
+
+    expect(change.lostAs).toBe('shutdown');
+  });
+
+  // A shutdown pass of the dispatch lane runs the outbox steps of every lane still kept, and a timer pass can run beside
+  // it: each counts a record they both step once, in whatever order their steps fail.
+  it('counts a record once in each of two passes that step it, whatever order their steps fail in', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Error => new Error('invalid byte sequence');
+    const held: Array<() => void> = [];
+    const hold = <T>(): Promise<T> => new Promise<T>((_, reject) => held.push(() => reject(own())));
+    let prepares = 0;
+    const change = record('change', 'change', {
+      prepare: () => (++prepares === 1 ? hold<void>() : Promise.reject(own())),
+      retry: () => hold<boolean>(),
+    });
+    queue.park('change', change);
+    queue.park('dispatch', record('dispatch', 'dispatch'));
+    const drained = queue.drain(60_000, ['dispatch']);
+    for (let turn = 0; turn < 100 && held.length < 1; turn++) await Promise.resolve();
+    const flushed = queue.flush();
+    for (let turn = 0; turn < 100 && held.length < 2; turn++) await Promise.resolve();
+    expect(held).toHaveLength(2);
+    held[0]();
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    held[1]();
+    await flushed;
+    await drained;
+
+    expect(change.lostAs).toBeUndefined();
+  });
+
+  // Kept again under its key, a write goes on with the tries of the one it replaces, and with the pass that counted them;
+  // kept afresh, with none of them.
+  it.each([
+    ['again', false],
+    ['afresh', true],
+  ])(
+    'counts a write kept %s under its key in the pass that counted the one it replaces as its tries say',
+    async (_, afresh) => {
+      const queue = new RecoveryQueue(options());
+      const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+      let refused = true;
+      queue.park('status', record('first', 'session', { retry: () => (refused ? Promise.reject(down()) : own()) }));
+      await queue.flush();
+      refused = false;
+      const later = record('later', 'session', { retry: own });
+      queue.park(
+        'swap',
+        record('swap', 'send', { retry: () => (queue.park('status', later, afresh), Promise.resolve(true)) }),
+      );
+      await queue.flush();
+      await queue.flush();
+      expect(later.lostAs).toBeUndefined();
+      await queue.flush();
+
+      expect(later.lostAs).toBe('failures');
+    },
+  );
+
+  // Its outbox step and the try that runs it again fail alike: the first pass after an outage, which runs both after a
+  // try, or its outbox step, at its turn, says no more of the record than any other.
+  it.each([
+    ['tried at its turn', false],
+    ['put off for its row', true],
+  ])('counts a record %s once in a pass, however many of its steps fail', async (_, putOff) => {
+    const queue = new RecoveryQueue(options());
+    let refused = true;
+    queue.park(
+      'chat',
+      record('chat', 'purge', {
+        retry: () => (refused ? Promise.reject(down()) : (log.push('retry chat'), Promise.resolve(true))),
+      }),
+    );
+    await queue.flush();
+    let rowKept = putOff;
+    if (putOff) {
+      let aborted = true;
+      const land = (): Promise<boolean> => ((rowKept = false), Promise.resolve(true));
+      queue.park(
+        'row',
+        record('row', 'receive', { retry: () => (aborted ? ((aborted = false), Promise.reject(deadlock())) : land()) }),
+      );
+    }
+    let failing = true;
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    const change = record('change', 'change', {
+      prepare: () => (failing ? own() : Promise.resolve()),
+      retry: () => (failing ? own() : (log.push('retry change'), Promise.resolve(true))),
+      waiting: () => rowKept,
+    });
+    queue.park('change', change);
+    refused = false;
+    await queue.flush();
+    failing = false;
+    await queue.flush();
+
+    expect(change.lostAs).toBeUndefined();
+    expect(log).toEqual(['retry chat', 'retry change']);
+  });
+
   // PostgreSQL ends a wait for a lock, as for one a data import holds, at its statement timeout: the record is not at
   // fault, as it is not when SQLite's busy timeout ends the same wait.
   it('keeps a record whose retries PostgreSQL cancels on its time limit, and lands it once the database answers', async () => {
