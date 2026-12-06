@@ -49,7 +49,7 @@ export function sessionScopeNames(
 ): string[] | null {
   if (!allowedSessions || allowedSessions.length === 0) return null;
   const byId = new Map(sessions.map(session => [session.id, session.name]));
-  return allowedSessions.map(id => byId.get(id) ?? id);
+  return [...new Set(allowedSessions)].map(id => sessionIdLabel(id, byId.get(id)));
 }
 
 /** A free-text list as the gateway takes it: one entry per line or comma, trimmed, blanks and repeats dropped. */
@@ -126,6 +126,27 @@ function isChatId(entry: string): boolean {
  */
 export function invalidIpEntry(entries: readonly string[]): string | null {
   return entries.find(entry => !isIpOrCidr(entry)) ?? null;
+}
+
+/**
+ * Whether the gateway takes `entry` in a key's session list (isSessionId): not blank, not padded, no comma. A key
+ * written before it checked can hold one it refuses, which matches no session and fails an update that sends it back.
+ */
+export function isSessionId(entry: string): boolean {
+  return entry.length > 0 && entry.trim() === entry && !entry.includes(',');
+}
+
+/** The first session id of a key's list the gateway would refuse, or null. */
+export function invalidSessionEntry(entries: readonly string[]): string | null {
+  return entries.find(entry => !isSessionId(entry)) ?? null;
+}
+
+/**
+ * How a session id of a key's list is shown: its live session's name, else the id itself, quoted and escaped when the
+ * gateway refuses it, so a blank or padded one is visible and the message naming it matches its row.
+ */
+export function sessionIdLabel(id: string, name?: string): string {
+  return isSessionId(id) ? (name ?? id) : JSON.stringify(id);
 }
 
 /**
@@ -209,7 +230,8 @@ export interface ApiKeyPatch {
 export function apiKeyDraft(key: ScopedKey): ApiKeyDraft {
   return {
     role: key.role,
-    sessions: key.allowedSessions ?? [],
+    // Repeats dropped: the gateway refuses a list with one, which a key written before it checked can hold.
+    sessions: [...new Set(key.allowedSessions ?? [])],
     ips: (key.allowedIps ?? []).join('\n'),
     chats: (key.allowedChats ?? []).join('\n'),
     deniedPermissions: key.deniedPermissions ?? [],

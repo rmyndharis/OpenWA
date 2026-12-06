@@ -834,7 +834,8 @@
       "save": "Guardar",
       "choose": "Elegir sesiones",
       "leaveAll": "Dejar para todas las sesiones",
-      "tooMany": "Demasiadas sesiones ({{count}}): una clave puede listar como máximo {{max}}."
+      "tooMany": "Demasiadas sesiones ({{count}}): una clave puede listar como máximo {{max}}.",
+      "invalid": "No es un ID de sesión que una clave pueda contener: {{value}}. Desmárcalo."
     },
     "edit": {
       "title": "Editar acceso de la clave",

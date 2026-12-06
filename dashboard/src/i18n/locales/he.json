@@ -891,7 +891,8 @@
       "save": "שמירה",
       "choose": "בחירת Sessions",
       "leaveAll": "להשאיר לכל ה-Sessions",
-      "tooMany": "יותר מדי Sessions ({{count}}): מפתח יכול לכלול לכל היותר {{max}}."
+      "tooMany": "יותר מדי Sessions ({{count}}): מפתח יכול לכלול לכל היותר {{max}}.",
+      "invalid": "אינו מזהה Session שמפתח יכול לכלול: {{value}}. בטלו את הסימון שלו."
     },
     "edit": {
       "title": "עריכת הגישה של המפתח",

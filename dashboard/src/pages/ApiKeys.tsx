@@ -49,11 +49,13 @@ import {
   ALLOWED_IPS_MAX,
   ALLOWED_SESSIONS_MAX,
   invalidIpEntry,
+  invalidSessionEntry,
   ipFence,
   isExpired,
   normalizeChatScope,
   parseScopeList,
   sameSessionScope,
+  sessionIdLabel,
   sessionScopeNames,
   toDateTimeLocal,
   type ApiKeyDraft,
@@ -100,6 +102,8 @@ interface LimitErrors {
   chatCount: number | null;
   ipCount: number | null;
   sessionCount: number | null;
+  /** The first session id the gateway would refuse, as a key written before it checked can hold. */
+  session: string | null;
 }
 
 function limitErrors(
@@ -126,6 +130,7 @@ function limitErrors(
     chatCount: checksChats && chatList.length > ALLOWED_CHATS_MAX ? chatList.length : null,
     ipCount: checksIps && ipList.length > ALLOWED_IPS_MAX ? ipList.length : null,
     sessionCount: checksSessions && sessions.length > ALLOWED_SESSIONS_MAX ? sessions.length : null,
+    session: checksSessions ? invalidSessionEntry(sessions) : null,
   };
 }
 
@@ -230,6 +235,11 @@ function KeyLimitFields({
       {errors.sessionCount !== null && (
         <span className="key-field-hint error" role="alert">
           {t('apiKeys.sessions.tooMany', { count: errors.sessionCount, max: ALLOWED_SESSIONS_MAX })}
+        </span>
+      )}
+      {errors.session !== null && (
+        <span className="key-field-hint error" role="alert">
+          {t('apiKeys.sessions.invalid', { value: sessionIdLabel(errors.session) })}
         </span>
       )}
       <div className="access-scope-field key-permissions-field">
@@ -998,6 +1008,7 @@ export function ApiKeys() {
                 chatCount: null,
                 ipCount: null,
                 sessionCount: null,
+                session: null,
               }
             }
             onChange={patch =>

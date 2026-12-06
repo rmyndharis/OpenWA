@@ -878,7 +878,8 @@
       "save": "Save",
       "choose": "Choose sessions",
       "leaveAll": "Leave for all sessions",
-      "tooMany": "Too many sessions ({{count}}): a key may list at most {{max}}."
+      "tooMany": "Too many sessions ({{count}}): a key may list at most {{max}}.",
+      "invalid": "Not a session ID a key can hold: {{value}}. Untick it."
     },
     "edit": {
       "title": "Edit key access",

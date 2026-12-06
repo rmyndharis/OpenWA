@@ -878,7 +878,8 @@
       "save": "保存",
       "choose": "选择会话",
       "leaveAll": "保留为全部会话",
-      "tooMany": "会话过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
+      "tooMany": "会话过多（{{count}}）：一个密钥最多可列出 {{max}} 个。",
+      "invalid": "不是密钥可以包含的会话 ID：{{value}}。请取消勾选。"
     },
     "edit": {
       "title": "编辑密钥访问权限",

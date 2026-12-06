@@ -6,8 +6,10 @@ import {
   canScopeSessions,
   invalidChatEntry,
   invalidIpEntry,
+  invalidSessionEntry,
   ipEntriesWithin,
   isExpired,
+  isSessionId,
   normalizeChatScope,
   parseScopeList,
   sameSessionScope,
@@ -16,6 +18,7 @@ import {
   sessionScopeNames,
   sessionScopeRows,
 } from './sessionScope.ts';
+import { isSessionId as gatewayRule } from '../../../src/modules/auth/dto/session-id.ts';
 
 test('only operator and viewer keys can be session-scoped in the dashboard', () => {
   assert.equal(canScopeSessions('operator'), true);
@@ -45,6 +48,15 @@ test('a selected allowlist resolves to session names, falling back to the id', (
     { id: 'b', name: 'Support' },
   ];
   assert.deepEqual(sessionScopeNames(['b', 'missing'], sessions), ['Support', 'missing']);
+});
+
+// A key written before the gateway checked its session list can hold a repeat or an id it refuses.
+test('the key list counts a repeated session once and quotes an id the gateway refuses', () => {
+  const sessions = [
+    { id: 'a', name: 'Sales' },
+    { id: 'b ', name: 'Padded' },
+  ];
+  assert.deepEqual(sessionScopeNames(['a', 'a', '', 'b ', '\tc'], sessions), ['Sales', '""', '"b "', '"\\tc"']);
 });
 
 test('an unchanged selection is recognised so the save is skipped, and a reorder is not a change', () => {
@@ -185,6 +197,34 @@ test('reordered lists and a bare number for a stored contact are not changes', (
 test('a stored allow-list with a repeated entry is not re-sent when untouched', () => {
   const key = { role: 'operator', allowedIps: ['10.0.0.1', '10.0.0.1'] };
   assert.deepEqual(apiKeyPatch(key, apiKeyDraft(key)), {});
+});
+
+// A key written before the gateway checked its session list can hold a repeat, which an update refuses.
+test('a stored session list with a repeat is edited without it', () => {
+  const key = { role: 'operator', allowedSessions: ['sess-a', 'sess-a', 'sess-b'] };
+  const draft = apiKeyDraft(key);
+  assert.deepEqual(draft.sessions, ['sess-a', 'sess-b']);
+  assert.deepEqual(apiKeyPatch(key, draft), {});
+  assert.deepEqual(apiKeyPatch(key, { ...draft, sessions: ['sess-a'] }), { allowedSessions: ['sess-a'] });
+});
+
+test('a session id the gateway refuses is named: blank, padded or holding a comma', () => {
+  assert.equal(invalidSessionEntry(['sess-a', ' sess-b', 'sess-c']), ' sess-b');
+  assert.equal(invalidSessionEntry(['sess-a', 'sess-b ']), 'sess-b ');
+  assert.equal(invalidSessionEntry(['sess-a', '']), '');
+  assert.equal(invalidSessionEntry(['a,b']), 'a,b');
+  assert.equal(invalidSessionEntry(['sess-a', 'sess-b']), null);
+});
+
+test('the editor refuses exactly the session ids the gateway refuses', () => {
+  const ids = ['sess-a', 'a1b2c3d4-0000-4000-8000-000000000000', 'sess a', 'séss', '', ' ', 'sess-a ', ' sess-a'];
+  const padded = ['\t', '\n', '\r', '\v', '\f', '\u00a0', '\u2028', '\u3000', '\ufeff'].flatMap(pad => [
+    `${pad}sess-a`,
+    `sess-a${pad}`,
+  ]);
+  const values = [...ids, ...padded, 'a,b', ',', 'sess-a,'];
+  for (const value of values) assert.equal(isSessionId(value), gatewayRule(value), JSON.stringify(value));
+  assert.ok(values.some(value => gatewayRule(value)) && values.some(value => !gatewayRule(value)));
 });
 
 test('each changed field is sent on its own', () => {
