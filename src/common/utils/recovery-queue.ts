@@ -297,9 +297,10 @@ export class RecoveryQueue {
 
   /**
    * Keep a record (one already kept under the key keeps its place), then hold every bound. One larger than the whole
-   * byte budget is given up at once, and nothing older is given up for it: no eviction would make it fit.
+   * byte budget is given up at once, and nothing older is given up for it: no eviction would make it fit. One kept in
+   * place of another goes on with its tries, unless `afresh`, as one whose own work the database just ran.
    */
-  park(key: string, record: RecoveryRecord): void {
+  park(key: string, record: RecoveryRecord, afresh = false): void {
     if (record.ageCapped() && record.bytes() > this.options.maxBytes) {
       this.drop(key, record);
       record.lost('bytes');
@@ -325,8 +326,8 @@ export class RecoveryQueue {
       const since = this.canceledSince.get(was);
       const failures = this.failures.get(was);
       this.forgetSize(was);
-      if (since !== undefined) this.canceledSince.set(record, since);
-      if (failures !== undefined) this.failures.set(record, failures);
+      if (since !== undefined && !afresh) this.canceledSince.set(record, since);
+      if (failures !== undefined && !afresh) this.failures.set(record, failures);
     }
     lane.set(key, record);
     this.measure(key, record);

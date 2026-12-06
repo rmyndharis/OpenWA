@@ -439,6 +439,24 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['lost later failures']);
   });
 
+  // As a chat purge kept again after it ran: the tries of the one it replaces say nothing of the database now.
+  it.each<[string, () => Error, number]>([
+    ['canceled for longer than its lane keeps one', cancel, 1],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), 0],
+  ])('counts the tries of a record kept afresh in place of another anew, %s', async (_, error, before) => {
+    const queue = new RecoveryQueue(options());
+    const failing = { ageCapped: false, retry: () => Promise.reject(error()) };
+    queue.park('chat', record('first', 'purge', failing));
+    for (let pass = 0; pass < before; pass++) await queue.flush();
+    now += 60_001;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    queue.park('chat', record('later', 'purge', failing), true);
+    await queue.flush();
+
+    expect(log).toEqual([]);
+    expect(queue.size).toBe(1);
+  });
+
   // A try under way when its record left the queue (its session removed, or it settled or was kept again under its key)
   // leaves nothing of it behind, so the record, kept again later, starts afresh.
   it.each([

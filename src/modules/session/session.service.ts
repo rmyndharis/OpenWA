@@ -2123,7 +2123,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           chatId,
           action: 'chat_purge_kept',
         });
-        this.keepPurge(sessionId, chatId, cutoff);
+        this.keepPurge(sessionId, chatId, cutoff, true);
       }
     } catch (error) {
       // Kept rather than only logged: bounded by its cutoff, it removes nothing stored since when it runs late.
@@ -2134,7 +2134,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           error: error instanceof Error ? error.message : String(error),
           action: 'chat_purge_kept',
         });
-        this.keepPurge(sessionId, chatId, cutoff);
+        this.keepPurge(sessionId, chatId, cutoff, false);
         return;
       }
       this.logger.error(
@@ -2145,9 +2145,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     }
   }
 
-  private keepPurge(sessionId: string, chatId: string, cutoff: Date): void {
+  /**
+   * Keep a chat's purge, in place of one kept before it. One that `ran` counts that one's tries, canceled or failed, no
+   * longer: they say nothing of the database now.
+   */
+  private keepPurge(sessionId: string, chatId: string, cutoff: Date, ran: boolean): void {
     const key = chatPurgeKey(sessionId, chatId);
-    this.recovery!.park(key, new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps));
+    const purge = new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps);
+    this.recovery!.park(key, purge, ran);
   }
 
   /** Whether a record of the session kept by the recovery queue still has rows of `messages` to insert. */

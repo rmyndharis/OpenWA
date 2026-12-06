@@ -84,7 +84,13 @@ import { MessageProjector } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { EventsGateway } from '../events/events.gateway';
 import { WebhookService } from '../webhook/webhook.service';
-import { RecoveryQueue, recoveryQueueOptions, type RecoveryRecord } from '../../common/utils/recovery-queue';
+import {
+  RECOVERY_MAX_AGE_MS,
+  RECOVERY_MAX_RECORD_FAILURES,
+  RecoveryQueue,
+  recoveryQueueOptions,
+  type RecoveryRecord,
+} from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9956,6 +9962,41 @@ describe('SessionService', () => {
             expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
           },
         );
+
+        // Timed from before a removal the database ran, its next canceled tries would give the removal up at once.
+        it('times anew the cancels of the removal kept again after a clear the database ran', async () => {
+          await messages.clear();
+          Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+          jest.useFakeTimers({
+            now: at('13:39:01') + 500,
+            doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+          });
+          // Rows of the session still to be inserted, none of them landing meanwhile.
+          recovery.park('sess-uuid-1:kept', {
+            lane: 'send',
+            sessionId: 'sess-uuid-1',
+            since: at('13:38:00'),
+            bytes: () => 1,
+            ageCapped: () => false,
+            insertsMessages: () => true,
+            retry: () => Promise.resolve(false),
+            lost: released,
+          });
+          const canceled = (): Error => Object.assign(new Error('canceling statement'), { code: '57014' });
+          const find = jest.spyOn(messages, 'find');
+
+          await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+          find.mockRejectedValueOnce(canceled());
+          await recovery.flush();
+          jest.setSystemTime(at('13:39:01') + RECOVERY_MAX_AGE_MS + 60_000);
+          await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+          for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+            find.mockRejectedValueOnce(canceled());
+            await recovery.flush();
+          }
+
+          expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
+        });
       });
 
       it('runs a removal kept while the database was away up to the clear, sparing a message stored since', async () => {
@@ -9983,6 +10024,27 @@ describe('SessionService', () => {
 
         expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
         expect((await messages.find()).map(row => row.waMessageId)).toEqual(['later']);
+      });
+
+      // Counted afresh at each clear the database refuses, a removal failing for a reason of its own would stay for good.
+      it('goes on counting the failed tries of a removal the database refused again', async () => {
+        await messages.clear();
+        Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+        const refused = (): Error => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        const find = jest.spyOn(messages, 'find');
+
+        find.mockRejectedValueOnce(refused());
+        await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+        for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+          find.mockRejectedValueOnce(new Error('invalid byte sequence'));
+          await recovery.flush();
+        }
+        find.mockRejectedValueOnce(refused());
+        await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+        find.mockRejectedValueOnce(new Error('invalid byte sequence'));
+        await recovery.flush();
+
+        expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
       });
     });
 
@@ -10268,6 +10330,47 @@ describe('SessionService', () => {
 
         expect(kept()).toEqual([]);
         expect(readFileSync(path, 'utf8')).toBe('');
+        journal.close();
+      });
+
+      it('holds a removal kept again in the journal through its write, as the process may stop at it', async () => {
+        const journal = new RecoveryJournal(path);
+        recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 0), journal });
+        const owner = boot(journal);
+        // Rows of the session still to be inserted, none of them landing meanwhile.
+        recovery.park('sess-uuid-1:kept', {
+          lane: 'send',
+          sessionId: 'sess-uuid-1',
+          since: Date.now(),
+          bytes: () => 1,
+          ageCapped: () => false,
+          insertsMessages: () => true,
+          retry: () => Promise.resolve(false),
+          lost: () => undefined,
+        });
+        /** The removals the file keeps for the next start, the last line of each key winning as when it loads. */
+        const purges = (): string[] => {
+          const keys = new Set<string>();
+          for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
+            const { l, k, v } = JSON.parse(line) as { l: string; k: string; v?: unknown };
+            if (l !== 'purge') continue;
+            if (v === undefined) keys.delete(k);
+            else keys.add(k);
+          }
+          return [...keys];
+        };
+        await owner.clearChatMessages('sess-uuid-1', '123@c.us');
+        expect(purges()).toEqual(['sess-uuid-1:purge:123@c.us']);
+
+        // The process stops as the removal of the next clear is written.
+        const put = journal.put.bind(journal);
+        jest.spyOn(journal, 'put').mockImplementation((lane, key, value) => {
+          if (lane === 'purge') throw new Error('stopped');
+          return put(lane, key, value);
+        });
+        await owner.clearChatMessages('sess-uuid-1', '123@c.us');
+
+        expect(purges()).toEqual(['sess-uuid-1:purge:123@c.us']);
         journal.close();
       });
 
