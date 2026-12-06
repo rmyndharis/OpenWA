@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { RecoveryJournal } from './recovery-journal';
 import { LoggerService } from '../services/logger.service';
 import { KeptHistory } from '../../modules/session/received-row';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   RECOVERY_MAX_RECORD_FAILURES,
@@ -539,6 +540,7 @@ describe('RecoveryQueue', () => {
     ]),
     ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
+    ['a SQLite reader thread a shutdown closed', new ReaderUnavailableError('closed'), true],
     ['nothing', null, false],
   ])('reads %s as the database being away: %s', (_label, error, expected) => {
     expect(isDatabaseUnavailable(error)).toBe(expected);

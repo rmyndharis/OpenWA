@@ -1,5 +1,6 @@
 import { DatabaseError } from 'pg';
 import { type DataSource, QueryFailedError } from 'typeorm';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 
 /** Structural view of the driver errors these predicates classify, so classification survives realms. */
 type DriverErrorShape = { code?: string; message?: string };
@@ -38,12 +39,18 @@ export function markConnectFailures(dataSource: DataSource): void {
 
 /**
  * Whether an error came from a database rather than another dependency: a statement that failed (TypeORM wraps every
- * statement's failure, on both dialects), PostgreSQL refusing a connection, which reaches the caller unwrapped, or a
- * connection the data connection could not open. A closed WhatsApp, Redis or browser connection says "connection"
- * too, so a caller that cannot see which call failed asks this before reading an error as the database being away.
+ * statement's failure, on both dialects), PostgreSQL refusing a connection, which reaches the caller unwrapped, a
+ * connection the data connection could not open, or a SQLite reader thread a shutdown closed under a read. A closed
+ * WhatsApp, Redis or browser connection says "connection" too, so a caller that cannot see which call failed asks this
+ * before reading an error as the database being away.
  */
 export function isDatabaseError(err: unknown): boolean {
-  return isQueryFailedErrorLike(err) || err instanceof DatabaseError || connectFailures.has(err as object);
+  return (
+    isQueryFailedErrorLike(err) ||
+    err instanceof DatabaseError ||
+    err instanceof ReaderUnavailableError ||
+    connectFailures.has(err as object)
+  );
 }
 
 /**

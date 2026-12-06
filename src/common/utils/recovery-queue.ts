@@ -1,3 +1,4 @@
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 import { isTransientDbError } from './db-errors';
 import type { RecoveryJournal } from './recovery-journal';
 
@@ -150,9 +151,14 @@ const POSTGRES_UNAVAILABLE = /^(25006|53100|53200|58030|08000|08001|08003|08004|
  */
 export class HeldWriteError extends Error {}
 
-/** Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. */
+/**
+ * Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. A read whose
+ * SQLite reader thread a shutdown closed is one: the process is stopping.
+ */
 export function isDatabaseUnavailable(error: unknown): boolean {
-  if (error instanceof HeldWriteError || isTransientDbError(error)) return true;
+  if (error instanceof HeldWriteError || error instanceof ReaderUnavailableError || isTransientDbError(error)) {
+    return true;
+  }
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;
   const code = e?.driverError?.code ?? e?.code;
   return typeof code === 'string' && (SQLITE_UNAVAILABLE.test(code) || POSTGRES_UNAVAILABLE.test(code));
