@@ -28,6 +28,9 @@ const OUTBOX_PRUNE_SHUTDOWN_WAIT_MS = SHUTDOWN_MAINTENANCE_WAIT_MS;
  */
 export const OUTBOX_OPEN_BATCH_CHUNK_SIZE = 90;
 
+/** Delivery keys per engine-report lookup: each adds a term to one condition, which SQLite nests at most 1000 deep. */
+const ENGINE_REF_LOOKUP_CHUNK = 400;
+
 /**
  * How long a stranded delivery whose stored payload cannot be read is left out of the page reads, as the ingress sweep
  * does with its own. Held in memory: the row is not touched, and it is read again after the wait or a restart.
@@ -777,7 +780,6 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** Find still-open message outbox rows whose idempotencyKey matches `msg_<session>_<waId>_<webhookId>`. */
   /**
    * What the engine reported of the message each delivery key carries, where a handler filed it elsewhere, for the
    * copies a failed delivery keeps. The outbox row stays while such a copy does (see pruneSettled).
@@ -786,20 +788,22 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     webhookKeys: ReadonlyArray<{ webhookId: string; idempotencyKey: string }>,
   ): Promise<Map<string, MessageEngineRef>> {
     const refs = new Map<string, MessageEngineRef>();
-    if (webhookKeys.length === 0) return refs;
-    const rows = await this.outbox.find({
-      select: { webhookId: true, idempotencyKey: true, engineRef: true },
-      // By the pair its unique index leads with: by the key alone, every row of the outbox is read.
-      where: webhookKeys.map(({ webhookId, idempotencyKey }) => ({
-        webhookId,
-        idempotencyKey,
-        engineRef: Not(IsNull()),
-      })),
-    });
-    for (const row of rows) if (row.engineRef) refs.set(`${row.webhookId}\u0000${row.idempotencyKey}`, row.engineRef);
+    for (let offset = 0; offset < webhookKeys.length; offset += ENGINE_REF_LOOKUP_CHUNK) {
+      const rows = await this.outbox.find({
+        select: { webhookId: true, idempotencyKey: true, engineRef: true },
+        // By the pair its unique index leads with: by the key alone, every row of the outbox is read.
+        where: webhookKeys.slice(offset, offset + ENGINE_REF_LOOKUP_CHUNK).map(({ webhookId, idempotencyKey }) => ({
+          webhookId,
+          idempotencyKey,
+          engineRef: Not(IsNull()),
+        })),
+      });
+      for (const row of rows) if (row.engineRef) refs.set(`${row.webhookId}\u0000${row.idempotencyKey}`, row.engineRef);
+    }
     return refs;
   }
 
+  /** Find still-open message outbox rows whose idempotencyKey matches `msg_<session>_<waId>_<webhookId>`. */
   private async findPendingForMessage(sessionId: string, waMessageId: string): Promise<WebhookOutboxEvent[]> {
     const { pattern, keyFor } = messageDeliveryKeys(sessionId, waMessageId);
     let candidates: WebhookOutboxEvent[];

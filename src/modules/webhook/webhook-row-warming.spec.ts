@@ -163,4 +163,28 @@ describe('a webhook delivery row is read on a reader thread before the main thre
       /^SEARCH .* USING INDEX UQ_webhook_outbox_events_webhook_key/,
     );
   });
+
+  // SQLite refuses a condition nested deeper than 1000 terms, and a message edited often enough, with a few webhooks,
+  // keeps that many failed copies.
+  it('looks up the engine reports of more failed copies than one condition can name', async () => {
+    const keys = Array.from({ length: 1200 }, (_, index) => ({ webhookId: webhook.id, idempotencyKey: `k${index}` }));
+    const engineRef = { chatId: '628111@c.us', direction: 'incoming' } as const;
+    for (const index of [0, 1150]) {
+      await ds.getRepository(WebhookOutboxEvent).insert({
+        webhookId: webhook.id,
+        sessionId,
+        event: 'message.edited',
+        idempotencyKey: `k${index}`,
+        payload: { messageId: MESSAGE },
+        deliveryId: `d-k${index}`,
+        state: 'failed',
+        engineRef,
+      });
+    }
+
+    const refs = await outbox.engineRefsFor(keys);
+
+    expect([...refs.keys()]).toEqual([`${webhook.id}\u0000k0`, `${webhook.id}\u0000k1150`]);
+    expect(refs.get(`${webhook.id}\u0000k1150`)).toEqual(engineRef);
+  });
 });
