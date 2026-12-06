@@ -46,10 +46,14 @@ export async function payloadRuns<T extends { id: string }>(
     .whereInIds(ids)
     .getRawMany<{ id: string; bytes: number | null }>();
   const sizes = new Map(sized.map(row => [row.id, Number(row.bytes) || 0]));
-  const runs: string[][] = [];
+  return cutRunsByBytes(ids.map(id => ({ id, bytes: sizes.get(id) ?? 0 })));
+}
+
+/** `rows`, cut in order into runs of at most SQLITE_STATEMENT_PAYLOAD_BYTES of payload each; a larger row goes alone. */
+export function cutRunsByBytes<T>(rows: Array<{ id: T; bytes: number }>): T[][] {
+  const runs: T[][] = [];
   let held = 0;
-  for (const id of ids) {
-    const bytes = sizes.get(id) ?? 0;
+  for (const { id, bytes } of rows) {
     if (runs.length === 0 || held + bytes > SQLITE_STATEMENT_PAYLOAD_BYTES) {
       runs.push([]);
       held = 0;

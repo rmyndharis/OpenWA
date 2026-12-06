@@ -49,12 +49,14 @@ export interface DatabaseEvent {
 
 /**
  * Run `read` and report, in order, every statement the main thread runs meanwhile on the shared better-sqlite3
- * connection, whether TypeORM prepares it anew or runs one it prepared before, and what the reader threads are asked.
- * A reader thread loads the driver for itself, so what it runs is not among the statements.
+ * connection (on every connection of the process with `allConnections`, for a restore that runs on one of its own),
+ * whether TypeORM prepares it anew or runs one it prepared before, and what the reader threads are asked. A reader
+ * thread loads the driver for itself, so what it runs is not among the statements.
  */
 export async function mainThreadStatements<T>(
   dataSource: DataSource,
   read: () => Promise<T>,
+  { allConnections = false }: { allConnections?: boolean } = {},
 ): Promise<{ result: T; statements: string[]; requests: ReaderRequest[]; timeline: DatabaseEvent[] }> {
   const handle = (dataSource.driver as unknown as { databaseConnection: { prepare(sql: string): object } })
     .databaseConnection;
@@ -65,7 +67,7 @@ export async function mainThreadStatements<T>(
   const spies: jest.SpyInstance[] = ['run', 'get', 'all', 'iterate'].map(method => {
     const original = prototype[method];
     return jest.spyOn(prototype, method).mockImplementation(function (this: Statement, ...args: unknown[]) {
-      if (this.database === handle) {
+      if (allConnections || this.database === handle) {
         statements.push(this.source);
         timeline.push({ sql: this.source });
       }
