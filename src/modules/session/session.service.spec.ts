@@ -9741,7 +9741,11 @@ describe('SessionService', () => {
       messageRepository.delete = jest.fn(() => {
         turnedSince.push(turned);
         turned = false;
+        // Whichever phase this statement runs in, a task of the next turn flips the flag: an immediate, or, when the
+        // statement runs in a check phase and the host is too busy to reach the next one before the purge's pause is
+        // due, a timer due before that pause. An immediate alone made the test depend on the speed of the host.
         setImmediate(() => (turned = true));
+        setTimeout(() => (turned = true), 0);
         return Promise.resolve({ affected: 500, raw: [] });
       });
 
