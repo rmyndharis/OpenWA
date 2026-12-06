@@ -334,6 +334,16 @@ export class RecoveryQueue {
     this.schedule();
   }
 
+  /**
+   * Keep a record in place of the one kept under its key, going on with its tries (see park). False when none is kept,
+   * or the shutdown pass of its lane ran: the caller settles what is kept then.
+   */
+  replace(key: string, record: RecoveryRecord): boolean {
+    if (this.stopped.has(record.lane) || !this.lanes[record.lane].has(key)) return false;
+    this.park(key, record);
+    return true;
+  }
+
   /** Count a kept record against the byte budget again, once what it holds changed. */
   remeasure(lane: RecoveryLane, key: string): void {
     const record = this.lanes[lane].get(key);

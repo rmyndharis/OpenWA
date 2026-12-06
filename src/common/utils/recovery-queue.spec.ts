@@ -899,6 +899,24 @@ describe('RecoveryQueue with a journal', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  // A newer pairing of a chat spelling goes on with the tries of the one kept for its id; past the shutdown pass of its
+  // lane, what that pass left is the next start's.
+  it('keeps a record in place of the one kept under its key, and none in a lane whose shutdown pass ran', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('spelling', codec('spelling'));
+    const refused = { retry: () => Promise.reject(down()) };
+    expect(queue.replace('k', kept('none', 'spelling'))).toBe(false);
+    expect(queue.size).toBe(0);
+    queue.park('k', kept('first', 'spelling', refused));
+    const second = kept('second', 'spelling', refused);
+    expect(queue.replace('k', second)).toBe(true);
+    expect(queue.get('spelling', 'k')).toBe(second);
+
+    await queue.drain(0, ['spelling']);
+    expect(queue.replace('k', kept('third', 'spelling'))).toBe(false);
+    expect(queue.get('spelling', 'k')).toBe(second);
+  });
+
   it('journals each record kept and what it holds as it changes, and forgets it once it settles', async () => {
     const queue = new RecoveryQueue(options());
     queue.register('change', codec('change'));

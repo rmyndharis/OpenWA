@@ -1183,9 +1183,10 @@ export class SendPacingService {
   private async saveSpelling(sessionId: string, written: string, filed: string): Promise<void> {
     const held = this.unstored.get(sessionId)?.get(written);
     if (held?.spelling.filed === filed) return;
-    // A newer pairing of the written id replaces the one still kept for it.
-    if (held) this.recovery?.settle('spelling', spellingKey(held.spelling));
     const record = this.holdSpelling({ sessionId, written, filed, since: Date.now() });
+    // A newer pairing of the written id replaces the one still kept for it, going on with its tries.
+    const key = spellingKey(record.spelling);
+    if (held && !this.recovery?.replace(key, record)) this.recovery?.settle('spelling', key);
     const write = this.writeSpelling(record).then(
       () => this.spellingStored(record),
       (error: unknown) => this.keepSpelling(record, error),
@@ -1199,7 +1200,7 @@ export class SendPacingService {
     // newer pairing replaced, whose record the queue keeps under the same key.
     const late = (await Promise.race([write, bound])) === 'late';
     clearTimeout(timer);
-    if (late && this.isHeld(record)) this.recovery?.park(spellingKey(record.spelling), record);
+    if (late && this.isHeld(record)) this.recovery?.park(key, record);
   }
 
   private holdSpelling(spelling: Spelling): SpellingRecord {

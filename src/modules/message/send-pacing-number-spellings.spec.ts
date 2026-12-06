@@ -529,6 +529,28 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         expect(recovery.size).toBe(0);
       });
 
+      // Each send to the number can pair it anew: one starting afresh would never be given up.
+      it('goes on with the canceled tries of the kept pairing a newer one of its written id replaces', async () => {
+        let clock = Date.now();
+        recovery = new RecoveryQueue({
+          ...recoveryQueueOptions(false, 60_000),
+          now: () => clock,
+          restoreRunning: () => Promise.resolve(false),
+        });
+        service = await start(recovery);
+        upsert().mockRejectedValue(refusal('57014'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await recovery.flush();
+        clock += RECOVERY_MAX_AGE_MS + 1;
+        await recovery.flush();
+
+        await service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+        for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await recovery.flush();
+
+        expect(recovery.size).toBe(0);
+        expect(await pairings()).toEqual([]);
+      });
+
       it('keeps nothing of a session that is forgotten', async () => {
         upsert().mockRejectedValueOnce(refusal('SQLITE_IOERR'));
         await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
@@ -559,6 +581,58 @@ describe('cold-reachout rule for a number written in its other spelling', () => 
         await recovery.flush();
 
         expect(await pairings()).toEqual([[sessionId, WROTE, RESOLVED]]);
+      });
+
+      // Kept for the next start, the older pairing would be written there over the newer one.
+      it('lets go of the pairing kept past the shutdown pass once a newer one of its id comes', async () => {
+        dir = mkdtempSync(join(tmpdir(), 'openwa-spelling-'));
+        const journaled = (): RecoveryQueue =>
+          new RecoveryQueue({
+            ...recoveryQueueOptions(false, 60_000),
+            journal: new RecoveryJournal(join(dir!, 'journal.jsonl')),
+          });
+        const first = journaled();
+        service = await start(first);
+        const held = upsert().mockRejectedValue(refusal('SQLITE_IOERR'));
+        await service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await first.drain(0);
+        held.mockRestore();
+        await service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+
+        recovery = journaled();
+        service = await start(recovery);
+        recovery.ready();
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, '628999999999@c.us']]);
+      });
+
+      // Journaled, the older pairing would be written at the next start over the newer one stored meanwhile.
+      it('keeps no late write of a pairing a newer one of its id replaced', async () => {
+        dir = mkdtempSync(join(tmpdir(), 'openwa-spelling-'));
+        const journaled = (): RecoveryQueue =>
+          new RecoveryQueue({
+            ...recoveryQueueOptions(false, 60_000),
+            journal: new RecoveryJournal(join(dir!, 'journal.jsonl')),
+          });
+        service = await start(journaled());
+        jest.useFakeTimers({ now: NOW, doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+        let refuse!: () => void;
+        upsert().mockReturnValueOnce(new Promise((_, reject) => (refuse = () => reject(refusal('SQLITE_IOERR')))));
+        const older = service.rememberResolvedNumber(sessionId, WROTE, RESOLVED);
+        await jest.advanceTimersByTimeAsync(SPELLING_WRITE_WAIT_MS - 1);
+        const newer = service.rememberResolvedNumber(sessionId, WROTE, '628999999999@c.us');
+        await jest.advanceTimersByTimeAsync(1);
+        refuse();
+        await Promise.all([older, newer]);
+        jest.useRealTimers();
+
+        recovery = journaled();
+        service = await start(recovery);
+        recovery.ready();
+        await recovery.flush();
+
+        expect(await pairings()).toEqual([[sessionId, WROTE, '628999999999@c.us']]);
       });
 
       // Each write in flight keeps a database connection, so past two the queue takes the rest, one at a time.
