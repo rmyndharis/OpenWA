@@ -1641,6 +1641,8 @@ export class MessageSendService {
     const { sessionId, rowId, result, changed, engineRef } = write;
     const sent = sentPatch(changed, result, engineRef);
     try {
+      // Kept for a while, as the database refused it: the row holds the media of the send, and is read whole first.
+      await warmFind(this.messageRepository, { where: { id: rowId } });
       let updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.PENDING }, sent);
       if (!updated.affected) {
         updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.FAILED }, sent);

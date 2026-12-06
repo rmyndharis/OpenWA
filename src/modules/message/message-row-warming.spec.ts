@@ -98,6 +98,27 @@ describe('a message row is read on a reader thread before the main thread reads 
     expect(events[0]).toMatchObject({ op: 'drain' });
   });
 
+  it('is done for a kept SENT write replayed once the database answers', async () => {
+    const row = await messages.findOneByOrFail({ waMessageId: 'pending' });
+
+    const { events } = await ofMessages(() =>
+      sender.rerunSentWrite(
+        {
+          kind: 'update',
+          sessionId: 's1',
+          rowId: row.id,
+          result: { id: 'pending', timestamp: 1_700_000_000 },
+          changed: {},
+        },
+        Date.now(),
+      ),
+    );
+
+    const rewrite = events.findIndex(event => !event.op && /^UPDATE "messages"/.test(event.sql));
+    expect(rewrite).toBeGreaterThan(0);
+    expect(events[rewrite - 1].sql).toContain('"warm_metadata"');
+  });
+
   it('reads a quoted text without reading past it', async () => {
     const { result, events } = await ofMessages(() => internals().resolveQuotedBody('s1', 'm1'));
 

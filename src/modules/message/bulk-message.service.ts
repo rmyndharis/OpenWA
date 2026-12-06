@@ -427,6 +427,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     ).filter(batch => !this.processingBatches.has(batch.id));
     let failed = 0;
     for (const { id } of unfinished) {
+      // Inside the transaction of a takeover this reads on the connection that holds it, as it did.
+      await warmFind(repository, { where: { id } });
       const batch = await repository.findOne({ where: { id } });
       if (await this.failOrphanedBatch(batch ?? { id }, false, repository)) failed++;
     }

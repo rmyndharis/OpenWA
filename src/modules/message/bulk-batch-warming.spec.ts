@@ -40,6 +40,7 @@ describe('a message batch row is read on a reader thread before the main thread 
     ['its status', () => bulk.getBatchStatus('s1', 'b1')],
     ['its cancel', () => bulk.cancelBatch('s1', 'b1')],
     ['the check of unfinished batches at a start', () => bulk.onApplicationBootstrap()],
+    ['the reap of the unfinished batches of a session', () => bulk.reapProcessingBatches('s1', 'a takeover')],
   ])('for %s', async (_what: string, work: () => Promise<unknown>) => {
     const { timeline } = await mainThreadStatements(ds, work);
 
