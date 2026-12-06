@@ -3115,7 +3115,10 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
   it('reloads the in-memory lid mappings and chat states after a committed restore', async () => {
     await seedSession('s1');
     const lidMappingStore = { reload: jest.fn().mockResolvedValue(undefined) };
-    const chatStateStore = { reload: jest.fn().mockResolvedValue(undefined), rawRowHider: () => () => false };
+    const chatStateStore = {
+      reload: jest.fn().mockResolvedValue(undefined),
+      watchRawRowHider: () => () => () => false,
+    };
     const controller = build({ lidMappingStore, chatStateStore });
     const dump = await controller.exportData().then(readExport);
     const res = await controller.importData({ tables: dump.tables });

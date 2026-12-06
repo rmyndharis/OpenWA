@@ -656,18 +656,22 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     let complete = false;
 
     // What the Baileys stores hide of an unlinked account's rows is fixed with the snapshot: a kept clear that lands
-    // during the download deletes them from the live tables only, and lifts the hiding. Asked on both sides of the
-    // open, since a WAL reader takes its snapshot within the call, and a copy or a PostgreSQL one only by its end.
-    const hiddenAtCall = this.unlinkedRowHider();
+    // during the download deletes them from the live tables only, and lifts the hiding. The snapshot is taken at some
+    // point of the open, so every clear kept until it is open counts.
+    const watchedRows = this.watchUnlinkedRows();
+    let hidden: UnlinkedRowHider;
     // Held as soon as it opens, so a stop waiting for the open finds it to close.
     const opening = openExportSnapshot(
       this.dataDataSource,
       signal ? AbortSignal.any([this.stopping.signal, signal]) : this.stopping.signal,
     ).then(opened => (this.openSnapshot = opened));
     this.openingSnapshot = opening;
-    const snapshot = await opening;
-    const hiddenAtOpen = this.unlinkedRowHider();
-    const hidden: UnlinkedRowHider = (table, row) => hiddenAtCall(table, row) || hiddenAtOpen(table, row);
+    let snapshot: ExportSnapshot;
+    try {
+      snapshot = await opening;
+    } finally {
+      hidden = watchedRows();
+    }
     try {
       try {
         // A PostgreSQL open does not watch the stop: one that ends after it sends nothing.
@@ -801,14 +805,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
   /**
    * The rows an unlinked account left in the Baileys stores while its kept clear waits are hidden from every read, and
-   * from a backup too: restored, they would hand that account's messages and chat flags to the next one. Judged by the
-   * clears kept when this is called.
+   * from a backup too: restored, they would hand that account's messages and chat flags to the next one. Judged by
+   * every clear kept from this call until the returned function is called.
    */
-  private unlinkedRowHider(): UnlinkedRowHider {
-    const messages = this.baileysMessageStore?.rawRowHider();
-    const chats = this.chatStateStore?.rawRowHider();
-    return (table, row) =>
-      table === 'baileys_stored_messages' ? messages?.(row) === true : table === 'chat_states' && chats?.(row) === true;
+  private watchUnlinkedRows(): () => UnlinkedRowHider {
+    const watchedMessages = this.baileysMessageStore?.watchRawRowHider();
+    const watchedChats = this.chatStateStore?.watchRawRowHider();
+    return () => {
+      const messages = watchedMessages?.();
+      const chats = watchedChats?.();
+      return (table, row) =>
+        table === 'baileys_stored_messages'
+          ? messages?.(row) === true
+          : table === 'chat_states' && chats?.(row) === true;
+    };
   }
 
   /**

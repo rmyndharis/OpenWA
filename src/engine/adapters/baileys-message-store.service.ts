@@ -234,31 +234,40 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
 
   /** Read a session's rows written up to `upTo` as absent, until clearSession deletes them (an unlink kept for later). */
   hideUpTo(sessionId: string, upTo: Date): void {
-    const hidden = this.clearedUpTo.get(sessionId);
-    if (!hidden || hidden < upTo) this.clearedUpTo.set(sessionId, upTo);
+    for (const hides of [this.clearedUpTo, ...this.watchedHides]) {
+      const hidden = hides.get(sessionId);
+      if (!hidden || hidden < upTo) hides.set(sessionId, upTo);
+    }
   }
 
   /**
-   * Whether a row read raw from the table (a backup) is one an unlinked account left, by the clears kept when this is
-   * called: a backup asks as its snapshot is taken, so a clear that lands during the download, which deletes from the
-   * live table only, does not let through the rows the snapshot still holds. Its stamp is read as the ORM reads it for
-   * an entity, so it compares as the reads of this store do.
+   * Whether a row read raw from the table (a backup) is one an unlinked account left, by every clear kept from this
+   * call until the returned function is called. A backup watches while its snapshot is taken: a clear kept before, or
+   * kept and run meanwhile, or landing during the download, which deletes from the live table only, does not let
+   * through the rows the snapshot holds. A row's stamp is read as the ORM reads it for an entity, so it compares as
+   * the reads of this store do.
    */
-  rawRowHider(): (row: { sessionId?: unknown; createdAt?: unknown }) => boolean {
-    const clearedUpTo = new Map(this.clearedUpTo);
-    return row => {
-      const hidden = typeof row.sessionId === 'string' ? clearedUpTo.get(row.sessionId) : undefined;
-      if (!hidden) return false;
-      const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
-      const stamp: unknown = column
-        ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
-        : row.createdAt;
-      return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+  watchRawRowHider(): () => (row: { sessionId?: unknown; createdAt?: unknown }) => boolean {
+    const kept = new Map(this.clearedUpTo);
+    this.watchedHides.add(kept);
+    return () => {
+      this.watchedHides.delete(kept);
+      return row => {
+        const hidden = typeof row.sessionId === 'string' ? kept.get(row.sessionId) : undefined;
+        if (!hidden) return false;
+        const column = this.repo.metadata.findColumnWithPropertyName('createdAt');
+        const stamp: unknown = column
+          ? this.repo.manager.connection.driver.prepareHydratedValue(row.createdAt, column)
+          : row.createdAt;
+        return new Date(stamp as string | number | Date).getTime() <= hidden.getTime();
+      };
     };
   }
 
   // Up to when an unlinked account's rows read as absent, by session, until clearSession deletes them.
   private readonly clearedUpTo = new Map<string, Date>();
+  /** The clears each running watch of watchRawRowHider has seen. */
+  private readonly watchedHides = new Set<Map<string, Date>>();
 
   private visible(row: BaileysStoredMessage): boolean {
     const hidden = this.clearedUpTo.get(row.sessionId);

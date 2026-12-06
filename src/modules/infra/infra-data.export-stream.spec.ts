@@ -582,7 +582,10 @@ describe('GET /infra/export-data over HTTP', () => {
     await clear();
     expect((await stored.findBy({ sessionId: 's1' })).map(row => row.waMessageId)).toEqual(['NEW']);
     expect((await states.findBy({ sessionId: 's1' })).map(row => row.chatId)).toEqual(['new@c.us']);
-    expect([messageStore.rawRowHider()(oldMessage), chatStates.rawRowHider()(oldChat)]).toEqual([false, false]);
+    expect([messageStore.watchRawRowHider()()(oldMessage), chatStates.watchRawRowHider()()(oldChat)]).toEqual([
+      false,
+      false,
+    ]);
     for await (const piece of pieces) document += piece;
 
     expect((JSON.parse(document) as InfraExportDataResult).tables.messages).toHaveLength(100);
@@ -593,15 +596,17 @@ describe('GET /infra/export-data over HTTP', () => {
   it.each([
     ['a kept clear that lands once the snapshot is taken', 'after'],
     ['an unlink kept before the snapshot is taken', 'before'],
+    // A WAL snapshot is taken on the reader thread, so an unlink can be kept, and cleared, while the export waits.
+    ['an unlink kept and cleared while the snapshot is taken', 'during'],
   ] as const)('leaves those rows out for %s, while it opens', async (_case, when) => {
     await seedSession('s1');
     const { service, hide, clear } = await seedUnlinkedRows();
     if (when === 'after') hide();
     const open = exportSnapshot.openExportSnapshot;
     jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
-      if (when === 'before') hide();
+      if (when !== 'after') hide();
       const snapshot = await open(...args);
-      if (when === 'after') await clear();
+      if (when !== 'before') await clear();
       return snapshot;
     });
 

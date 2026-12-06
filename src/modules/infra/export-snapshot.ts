@@ -15,7 +15,7 @@ import type { LoggerService } from '../../common/services/logger.service';
  * meanwhile, or half of one.
  */
 export interface ExportSnapshot {
-  /** The instant the snapshot describes: nothing committed after it is in the archive. */
+  /** The instant the snapshot describes, no earlier than it was taken: nothing committed after it is in the archive. */
   readonly at: Date;
   /** A failed statement ends the snapshot's transaction, so one that may fail runs inside a savepoint. */
   readonly failedStatementAborts: boolean;
