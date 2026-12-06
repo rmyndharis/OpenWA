@@ -185,6 +185,8 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     const eventsDelete = jest.fn().mockResolvedValue({ affected: 1 });
     const failuresDelete = jest.fn().mockResolvedValue({ affected: 0 });
     const failuresFind = jest.fn().mockResolvedValue([]);
+    // What a SQLite repository answers to the size read that cuts a batch into statements by their payload bytes.
+    const sizes = { select: () => sizes, addSelect: () => sizes, whereInIds: () => sizes, getRawMany: () => [] };
     return {
       eventsDelete,
       failuresDelete,
@@ -193,11 +195,13 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
         manager,
         find: jest.fn().mockResolvedValue([{ id: 'expired' }]),
         delete: eventsDelete,
+        createQueryBuilder: () => sizes,
       } as unknown as Repository<IngressEvent>,
       failures: {
         manager,
         find: failuresFind,
         delete: failuresDelete,
+        createQueryBuilder: () => sizes,
       } as unknown as Repository<IntegrationDeliveryFailure>,
       reconciler: { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
     };

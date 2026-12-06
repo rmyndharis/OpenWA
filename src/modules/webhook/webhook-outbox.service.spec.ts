@@ -123,15 +123,19 @@ describe('WebhookOutboxService', () => {
 });
 
 describe('WebhookOutboxService retention', () => {
-  let repo: { find: jest.Mock; delete: jest.Mock; manager: unknown };
+  let repo: { find: jest.Mock; delete: jest.Mock; manager: unknown; createQueryBuilder: () => unknown };
   let service: WebhookOutboxService;
 
   beforeEach(() => {
     repo = {
       find: jest.fn().mockResolvedValue([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
       delete: jest.fn().mockResolvedValue({ affected: 3 }),
-      // The dialect the batched prune asks for.
+      // The dialect the batched prune asks for, and the size read that cuts its statements by payload bytes.
       manager: { connection: { options: { type: 'better-sqlite3' } } },
+      createQueryBuilder: () => {
+        const sizes = { select: () => sizes, addSelect: () => sizes, whereInIds: () => sizes, getRawMany: () => [] };
+        return sizes;
+      },
     };
     service = new WebhookOutboxService(repo as never);
   });

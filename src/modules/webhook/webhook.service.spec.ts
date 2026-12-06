@@ -80,8 +80,12 @@ describe('WebhookService', () => {
       find: jest.fn().mockResolvedValue([]),
       delete: jest.fn().mockResolvedValue({ affected: 0 }),
       update: jest.fn().mockResolvedValue({ affected: 0 }),
-      // The dialect the batched prunes ask for.
+      // The dialect the batched prunes ask for, and the size read that cuts their statements by payload bytes.
       manager: { connection: { options: { type: 'better-sqlite3' } } } as never,
+      createQueryBuilder: jest.fn().mockImplementation(() => {
+        const sizes = { select: () => sizes, addSelect: () => sizes, whereInIds: () => sizes, getRawMany: () => [] };
+        return sizes;
+      }),
     };
 
     sessionRepository = {
