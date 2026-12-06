@@ -1,11 +1,8 @@
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StatsService, timeSeriesTimestampSql, hourBucketSql, maxCreatedAtSql } from './stats.service';
 import * as offThreadReads from '../../database/off-thread-reads';
-import { mainThreadStatements } from '../../../test/helpers/main-thread-statements';
+import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 
@@ -650,21 +647,11 @@ describe('StatsService aggregate memo (in-process TTL)', () => {
 // The messages table stores inline media ahead of the columns these aggregates read, so on a slow disk one of them held
 // the gateway for minutes: the 30 day top chats of a 5 GB history read cold, for four.
 describe('the thread StatsService reads its aggregates on', () => {
-  let directory: string;
   let ds: DataSource;
+  let close: () => Promise<void>;
 
   beforeEach(async () => {
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-stats-'));
-    ds = new DataSource({
-      type: 'better-sqlite3',
-      database: path.join(directory, 'stats.sqlite'),
-      prepareDatabase: (db: { pragma: (source: string) => unknown }) => {
-        db.pragma('journal_mode = WAL');
-      },
-      entities: [Session, Message],
-      synchronize: true,
-    });
-    await ds.initialize();
+    ({ dataSource: ds, close } = await openWalDataSource([Session, Message]));
     await ds.getRepository(Session).insert({ id: 's1', name: 'one', config: {} });
     await ds.getRepository(Message).insert(
       ['628111@c.us', '628111@c.us', '120363-1@g.us'].map((chatId, i) => ({
@@ -683,9 +670,7 @@ describe('the thread StatsService reads its aggregates on', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
-    await offThreadReads.closeOffThreadReads(ds);
-    await ds.destroy();
-    fs.rmSync(directory, { recursive: true, force: true });
+    await close();
   });
 
   it('is not the main one, and answers as the main one would', async () => {

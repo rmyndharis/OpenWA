@@ -1,7 +1,4 @@
 import 'reflect-metadata';
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { NotImplementedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { HttpAdapterHost } from '@nestjs/core';
@@ -12,27 +9,16 @@ import { Session } from '../../../modules/session/entities/session.entity';
 import { BuiltInFtsProvider } from './builtin-fts.provider';
 import type { SearchQuery } from '../search.types';
 import { AddMessagesFts1782400000000 } from '../../../database/migrations/1782400000000-AddMessagesFts';
-import { closeOffThreadReads } from '../../../database/off-thread-reads';
-import { mainThreadStatements } from '../../../../test/helpers/main-thread-statements';
+import { mainThreadStatements, openWalDataSource } from '../../../../test/helpers/main-thread-statements';
 
 // A search reads rows whose later columns cost the whole inline payload stored before them, for seconds on a slow disk.
 describe('the thread the SQLite search reads on', () => {
-  let directory: string;
   let ds: DataSource;
+  let close: () => Promise<void>;
   let provider: BuiltInFtsProvider;
 
   beforeEach(async () => {
-    directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-search-'));
-    ds = new DataSource({
-      type: 'better-sqlite3',
-      database: path.join(directory, 'search.sqlite'),
-      prepareDatabase: (db: { pragma: (source: string) => unknown }) => {
-        db.pragma('journal_mode = WAL');
-      },
-      entities: [Session, Message],
-      synchronize: true,
-    });
-    await ds.initialize();
+    ({ dataSource: ds, close } = await openWalDataSource([Session, Message]));
     await new AddMessagesFts1782400000000().up(ds.createQueryRunner());
     provider = new BuiltInFtsProvider(ds, new ConfigService({ search: { containsEnabled: true } }));
     await provider.buildContainsIndex();
@@ -52,9 +38,7 @@ describe('the thread the SQLite search reads on', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
-    await closeOffThreadReads(ds);
-    await ds.destroy();
-    fs.rmSync(directory, { recursive: true, force: true });
+    await close();
   });
 
   it.each(['word', 'contains'] as const)('is not the main one (%s)', async match => {

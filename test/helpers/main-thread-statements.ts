@@ -1,4 +1,31 @@
-import type { DataSource } from 'typeorm';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { DataSource, type DataSourceOptions } from 'typeorm';
+import { closeOffThreadReads } from '../../src/database/off-thread-reads';
+
+/** A data database on disk in WAL mode, as the gateway runs SQLite, and a `close` that removes it. */
+export async function openWalDataSource(
+  entities: DataSourceOptions['entities'],
+): Promise<{ dataSource: DataSource; close: () => Promise<void> }> {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-wal-'));
+  const dataSource = new DataSource({
+    type: 'better-sqlite3',
+    database: path.join(directory, 'data.sqlite'),
+    prepareDatabase: (db: { pragma(source: string): unknown }) => {
+      db.pragma('journal_mode = WAL');
+    },
+    entities,
+    synchronize: true,
+  });
+  await dataSource.initialize();
+  const close = async (): Promise<void> => {
+    await closeOffThreadReads(dataSource);
+    await dataSource.destroy();
+    fs.rmSync(directory, { recursive: true, force: true });
+  };
+  return { dataSource, close };
+}
 
 type Execute = (this: { source: string }, ...args: unknown[]) => unknown;
 
