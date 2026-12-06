@@ -221,6 +221,12 @@
     "today": "Bugün",
     "switchSession": "Oturum değiştir",
     "searchMessages": "Mesajlarda ara",
+    "alerts": {
+      "toggle": "Bu oturum için yeni mesaj uyarıları",
+      "blocked": "Bu site için bildirimler engellendiğinden yalnızca ses çalar. Kimin yazdığını görmek için tarayıcının site ayarlarından bildirimlere izin verin.",
+      "unsupported": "Bu tarayıcı bildirim gösteremediğinden yalnızca ses çalar.",
+      "insecure": "Tarayıcı bildirimleri için panelin HTTPS üzerinden veya localhost üzerinde açılması gerektiğinden yalnızca ses çalar."
+    },
     "clearSearch": "Aramayı temizle",
     "filters": {
       "label": "Sohbetleri filtrele",

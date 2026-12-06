@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: a database restore and a session delete no longer run at once, where they could deadlock and fail either one: a restore asked for while a session is being deleted answers `409` (`IMPORT_SESSION_DELETE_RUNNING`), and a delete asked for while a restore replaces the database answers `503`; retry either.
 - PostgreSQL: a data import and the takeover of a lapsed node's session could deadlock and fail either one. No such session is taken over while an import replaces the database now: a stop or delete of it answers `503`, a start does too unless the import ends while it still waits, and the takeover sweep tries again.
 
+### Added
+
+- Dashboard: the Chats page can announce a new incoming message with a short tone and a browser notification showing the chat and a preview of the message; a click on it opens the chat, switching session if it came from another. Off by default and turned on per session with the bell button in the chat list's header, which asks for notification permission and is kept per browser; a previous global on flag is treated as on for every session until a session is written. Notifications need the dashboard over HTTPS or on localhost, and elsewhere only the tone plays. Enabled sessions are announced even while another session is on screen, and not the account's own messages, muted chats, the chat open while the page has the focus, or edits, reactions and late deliveries.
+
 ### Fixed
 
 - Data export: a Baileys unlink whose rows are cleared while the export opens no longer leaves the previous account's rows in the archive.

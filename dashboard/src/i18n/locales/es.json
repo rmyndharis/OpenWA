@@ -226,6 +226,12 @@
     "today": "Hoy",
     "switchSession": "Cambiar sesión",
     "searchMessages": "Buscar mensajes",
+    "alerts": {
+      "toggle": "Avisos de mensajes nuevos para esta sesión",
+      "blocked": "Las notificaciones están bloqueadas para este sitio, así que solo suena el aviso. Permítelas en la configuración del sitio del navegador para ver quién escribió.",
+      "unsupported": "Este navegador no puede mostrar notificaciones, así que solo suena el aviso.",
+      "insecure": "Las notificaciones del navegador necesitan el panel por HTTPS o en localhost, así que solo suena el aviso."
+    },
     "clearSearch": "Borrar búsqueda",
     "filters": {
       "label": "Filtrar chats",

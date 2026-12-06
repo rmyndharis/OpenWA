@@ -221,6 +221,12 @@
     "today": "今天",
     "switchSession": "切換工作階段",
     "searchMessages": "搜尋訊息",
+    "alerts": {
+      "toggle": "此工作階段的新訊息提示",
+      "blocked": "此網站的通知已被封鎖，因此只會播放提示音。請在瀏覽器的網站設定中允許通知，以查看是誰傳來的訊息。",
+      "unsupported": "此瀏覽器無法顯示通知，因此只會播放提示音。",
+      "insecure": "瀏覽器通知需要透過 HTTPS 或在 localhost 上開啟控制面板，因此只會播放提示音。"
+    },
     "clearSearch": "清除搜尋",
     "filters": {
       "label": "篩選聊天",

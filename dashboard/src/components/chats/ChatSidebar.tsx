@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Archive,
   ArrowLeft,
+  Bell,
   BellOff,
   Pin,
   CircleDashed,
@@ -44,6 +45,8 @@ interface ChatSidebarProps {
   formatChatTime: (timestamp?: number) => string;
   /** The full-text message search, or null when this key may not search. Shown behind a header toggle. */
   messageSearch?: ReactNode;
+  /** New-message alerts (a tone and a browser notification), turned on and off from the header. */
+  messageAlerts?: { enabled: boolean; onToggle: () => void };
   /** Opens the new-chat panel; absent for a key that cannot write. */
   onNewChat?: () => void;
   /** The new-chat panel, rendered in place of the lists while it is open. */
@@ -240,6 +243,7 @@ function ChatSidebar({
   onComposeStatus,
   formatChatTime,
   messageSearch,
+  messageAlerts,
   onNewChat,
   newChatPanel,
   chatsTab,
@@ -297,6 +301,18 @@ function ChatSidebar({
               aria-pressed={showMessageSearch}
             >
               <TextSearch size={22} />
+            </button>
+          )}
+          {messageAlerts && (
+            <button
+              type="button"
+              className={`icon-btn ${messageAlerts.enabled ? 'active' : ''}`}
+              onClick={messageAlerts.onToggle}
+              title={t('chats.alerts.toggle')}
+              aria-label={t('chats.alerts.toggle')}
+              aria-pressed={messageAlerts.enabled}
+            >
+              {messageAlerts.enabled ? <Bell size={22} /> : <BellOff size={22} />}
             </button>
           )}
           {onNewChat && (
