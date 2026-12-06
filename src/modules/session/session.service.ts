@@ -2146,13 +2146,16 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   }
 
   /**
-   * Keep a chat's purge, in place of one kept before it. One that `ran` counts that one's tries, canceled or failed, no
-   * longer: they say nothing of the database now.
+   * Keep a chat's purge, in place of one kept before it and up to the later of their cutoffs: clears of a chat that
+   * overlap can end in either order. One that `ran` up to the later cutoff counts that one's tries, canceled or failed,
+   * no longer: they say nothing of the database now. One that ran short of it says nothing of the rows beyond.
    */
   private keepPurge(sessionId: string, chatId: string, cutoff: Date, ran: boolean): void {
     const key = chatPurgeKey(sessionId, chatId);
-    const purge = new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps);
-    this.recovery!.park(key, purge, ran);
+    const kept = this.recovery!.get('purge', key);
+    const until = Math.max(cutoff.getTime(), kept instanceof KeptChatPurge ? kept.cutoff : 0);
+    const purge = new KeptChatPurge(key, sessionId, chatId, until, Date.now(), this.purgeSteps);
+    this.recovery!.park(key, purge, ran && until === cutoff.getTime());
   }
 
   /** Whether a record of the session kept by the recovery queue still has rows of `messages` to insert. */

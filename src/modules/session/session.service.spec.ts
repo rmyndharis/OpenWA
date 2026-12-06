@@ -9997,6 +9997,95 @@ describe('SessionService', () => {
 
           expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeDefined();
         });
+
+        it('runs up to the later of two clears that end out of order', async () => {
+          await messages.clear();
+          Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+          jest.useFakeTimers({
+            now: at('13:39:01') + 500,
+            doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+          });
+          // A row of the session refused before both clears, stored once it lands.
+          let lands = false;
+          recovery.park('sess-uuid-1:kept', {
+            lane: 'send',
+            sessionId: 'sess-uuid-1',
+            since: at('13:39:20'),
+            bytes: () => 1,
+            ageCapped: () => false,
+            insertsMessages: () => true,
+            retry: () => (lands ? store('kept', at('13:39:20')).then(() => true) : Promise.resolve(false)),
+            lost: released,
+          });
+          let reached!: () => void;
+          let finish!: () => void;
+          const engineCalled = new Promise<void>(resolve => (reached = resolve));
+          mockEngine.clearChatMessages.mockImplementationOnce(() => {
+            reached();
+            return new Promise<boolean>(resolve => (finish = () => resolve(true)));
+          });
+
+          // The first clear waits on WhatsApp while a second, taken later, ends first.
+          const first = service.clearChatMessages('sess-uuid-1', '123@c.us');
+          await engineCalled;
+          jest.setSystemTime(at('13:39:40') + 500);
+          await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+          finish();
+          await expect(first).resolves.toBe(true);
+          await store('after', at('13:39:50'));
+          lands = true;
+          await recovery.flush();
+
+          expect((await messages.find()).map(row => row.waMessageId)).toEqual(['after']);
+          expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+        });
+
+        // Counted afresh, a removal failing for a reason of its own would restart its tries at each earlier clear.
+        it('goes on counting the failed tries of a removal kept beyond a clear the database ran', async () => {
+          await messages.clear();
+          Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+          jest.useFakeTimers({
+            now: at('13:39:01') + 500,
+            doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+          });
+          // Rows of the session still to be inserted, none of them landing meanwhile.
+          recovery.park('sess-uuid-1:kept', {
+            lane: 'send',
+            sessionId: 'sess-uuid-1',
+            since: at('13:38:00'),
+            bytes: () => 1,
+            ageCapped: () => false,
+            insertsMessages: () => true,
+            retry: () => Promise.resolve(false),
+            lost: released,
+          });
+          const find = jest.spyOn(messages, 'find');
+          let reached!: () => void;
+          let finish!: () => void;
+          const engineCalled = new Promise<void>(resolve => (reached = resolve));
+          mockEngine.clearChatMessages.mockImplementationOnce(() => {
+            reached();
+            return new Promise<boolean>(resolve => (finish = () => resolve(true)));
+          });
+
+          // The first clear waits on WhatsApp while a second, taken later, ends first and is refused.
+          const first = service.clearChatMessages('sess-uuid-1', '123@c.us');
+          await engineCalled;
+          jest.setSystemTime(at('13:39:40') + 500);
+          find.mockRejectedValueOnce(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+          await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+          for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+            find.mockRejectedValueOnce(new Error('invalid byte sequence'));
+            await recovery.flush();
+          }
+          // The first ends, and the database runs its removal, up to its own earlier cutoff only.
+          finish();
+          await expect(first).resolves.toBe(true);
+          find.mockRejectedValueOnce(new Error('invalid byte sequence'));
+          await recovery.flush();
+
+          expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
+        });
       });
 
       it('runs a removal kept while the database was away up to the clear, sparing a message stored since', async () => {
@@ -10024,6 +10113,44 @@ describe('SessionService', () => {
 
         expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
         expect((await messages.find()).map(row => row.waMessageId)).toEqual(['later']);
+      });
+
+      it('runs up to the later of two clears the database refused that end out of order', async () => {
+        await messages.clear();
+        const seed = async (waMessageId: string, createdAt: string): Promise<void> => {
+          await messages.insert({ sessionId: 'sess-uuid-1', chatId: '123@c.us', from: 'a', to: 'b', waMessageId });
+          await messages.update({ waMessageId }, { createdAt: () => `'${createdAt}'` });
+        };
+        await seed('between', '2026-09-29 13:39:20');
+        await seed('later', '2026-09-29 13:39:50');
+        Object.assign(service as unknown as Record<string, unknown>, { messageRepository: messages });
+        jest.useFakeTimers({
+          now: Date.parse('2026-09-29T13:39:01.500Z'),
+          doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'clearImmediate', 'setTimeout', 'clearTimeout'],
+        });
+        const refused = (): Error => Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        const find = jest.spyOn(messages, 'find');
+        let reached!: () => void;
+        let finish!: () => void;
+        const engineCalled = new Promise<void>(resolve => (reached = resolve));
+        mockEngine.clearChatMessages.mockImplementationOnce(() => {
+          reached();
+          return new Promise<boolean>(resolve => (finish = () => resolve(true)));
+        });
+
+        // The first clear waits on WhatsApp while a second, taken later, ends first.
+        const first = service.clearChatMessages('sess-uuid-1', '123@c.us');
+        await engineCalled;
+        jest.setSystemTime(Date.parse('2026-09-29T13:39:40.500Z'));
+        find.mockRejectedValueOnce(refused());
+        await expect(service.clearChatMessages('sess-uuid-1', '123@c.us')).resolves.toBe(true);
+        find.mockRejectedValueOnce(refused());
+        finish();
+        await expect(first).resolves.toBe(true);
+        await recovery.flush();
+
+        expect((await messages.find()).map(row => row.waMessageId)).toEqual(['later']);
+        expect(recovery.get('purge', 'sess-uuid-1:purge:123@c.us')).toBeUndefined();
       });
 
       // Counted afresh at each clear the database refuses, a removal failing for a reason of its own would stay for good.
