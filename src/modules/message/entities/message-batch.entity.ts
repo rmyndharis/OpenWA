@@ -10,6 +10,9 @@ export enum BatchStatus {
   FAILED = 'failed',
 }
 
+/** The statuses of a finished batch: nothing runs for it any more. */
+export const TERMINAL_BATCH_STATUSES = [BatchStatus.COMPLETED, BatchStatus.CANCELLED, BatchStatus.FAILED];
+
 export enum BatchMessageStatus {
   PENDING = 'pending',
   SENT = 'sent',

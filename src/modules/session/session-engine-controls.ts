@@ -10,7 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { EntityTarget, EntityManager, In, IsNull, Raw, Repository, DataSource } from 'typeorm';
 import { Session, SessionStatus } from './entities/session.entity';
 import { Message } from '../message/entities/message.entity';
-import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatch, TERMINAL_BATCH_STATUSES } from '../message/entities/message-batch.entity';
 import { failUnfinishedSessionBatches } from '../message/batch-media.util';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
@@ -1199,9 +1199,9 @@ export class SessionEngineControls {
       );
 
       // DB removal is NOT best-effort: a genuine failure must surface (500) rather than be swallowed.
-      // Delete every child row explicitly, children before the parent: the three tables that grow with traffic
-      // go first, in batches (a failure part-way keeps the session with fewer rows), then the rest and the
-      // parent in one transaction. For
+      // Delete every child row explicitly, children before the parent: the rows that grow with traffic (messages,
+      // finished message batches, webhook outbox events and delivery failures) go first, in batches (a failure
+      // part-way keeps the session with fewer rows), then the rest and the parent in one transaction. For
       // messages/message_batches this is load-bearing: they carry a plain sessionId with no FK, so
       // nothing else would ever remove them. webhooks/templates/baileys_stored_messages (and
       // automation_rules and pacing_chat_spellings) DO declare an ON DELETE CASCADE FK that fires on BOTH engines —
@@ -1383,9 +1383,25 @@ export class SessionEngineControls {
       };
     };
     const messages = dataSource.getRepository(Message);
+    const batches = dataSource.getRepository(MessageBatch);
+    // Finished batches keep their media inline too. The unfinished ones go with the closing transaction, so a delete
+    // that fails after these passes still finds them to fail.
+    const finishedBatches: TrafficPass = {
+      rows: batches,
+      payload: 'messages',
+      next: async take =>
+        (
+          await batches.find({
+            select: { id: true },
+            where: { sessionId, status: In(TERMINAL_BATCH_STATUSES) },
+            take,
+          })
+        ).map(row => row.id),
+    };
     const passes: TrafficPass[] = [
       { rows: messages, next: this.stampedMessageIds(sessionId), payload: 'metadata' },
       { rows: messages, next: this.unstampedMessageIds(sessionId), payload: 'metadata' },
+      finishedBatches,
       head(WebhookOutboxEvent),
       head(WebhookDeliveryFailure),
     ];
