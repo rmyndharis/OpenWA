@@ -129,6 +129,22 @@ describe('reads made off the main thread', () => {
     expect(selected).not.toContain('"hidden"');
   });
 
+  // The statistics of a large history read for minutes; a search or a page of messages must not wait behind them.
+  it('answers a quick read while a long one of the statistics lane is still being read', async () => {
+    const ds = await open('WAL');
+    const long =
+      'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 30000000) SELECT count(*) AS n FROM c';
+    await queryOffThread(ds, 'SELECT 1');
+    await queryOffThread(ds, 'SELECT 1', [], 'stats');
+    let longDone = false;
+    const slow = queryOffThread(ds, long, [], 'stats').then(rows => ((longDone = true), rows));
+
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(2);
+
+    expect(longDone).toBe(false);
+    await expect(slow).resolves.toEqual([{ n: 30_000_000 }]);
+  });
+
   // The class decides how a failure is answered: a database that refuses is a retryable 503, any other error a 500.
   it('fails a statement the way the shared connection does', async () => {
     const ds = await open('WAL');

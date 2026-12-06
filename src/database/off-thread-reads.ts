@@ -13,7 +13,13 @@ import { openSqliteReader, ReaderUnavailableError, withBuffers, type SqliteReade
  */
 
 /** Answers for a caller, and rows read ahead of a statement of the main thread: a long answer must not hold up the other. */
-type Lane = 'query' | 'warm';
+type Lane = 'query' | 'stats' | 'warm';
+
+/**
+ * The lane an answer is read on: the statistics of a large history can read for minutes, and a search or a page of
+ * messages must not wait behind them.
+ */
+type AnswerLane = Exclude<Lane, 'warm'>;
 
 /** From this size of inline payload on, a row is read ahead on a reader thread before the main thread reads it whole. */
 export const LARGE_ROW_BYTES = 256 * 1024;
@@ -91,12 +97,13 @@ export async function queryOffThread<T = unknown>(
   dataSource: DataSource,
   sql: string,
   params: unknown[] = [],
+  lane: AnswerLane = 'query',
 ): Promise<T[]> {
   const file = offThreadFile(dataSource);
   if (!file || sharedConnectionIsHeld(dataSource)) return dataSource.query(sql, params);
   let reader: SqliteReader;
   try {
-    reader = await readerOf(dataSource, file, 'query');
+    reader = await readerOf(dataSource, file, lane);
   } catch (error) {
     readersUnavailable(dataSource, error);
     return dataSource.query(sql, params);
@@ -135,14 +142,20 @@ export async function warmOffThread(dataSource: DataSource, sql: string, params:
 }
 
 /** The raw rows of `query`, read off the main thread where {@link offThreadFile} allows. */
-export function rawManyOffThread<T = unknown>(query: SelectQueryBuilder<ObjectLiteral>): Promise<T[]> {
+export function rawManyOffThread<T = unknown>(
+  query: SelectQueryBuilder<ObjectLiteral>,
+  lane: AnswerLane = 'query',
+): Promise<T[]> {
   if (!offThreadFile(query.connection)) return query.getRawMany<T>();
   const [sql, params] = query.getQueryAndParameters();
-  return queryOffThread<T>(query.connection, sql, params);
+  return queryOffThread<T>(query.connection, sql, params, lane);
 }
 
 /** `query.getCount()` of a query without joins, made off the main thread where {@link offThreadFile} allows. */
-export async function countOffThread(query: SelectQueryBuilder<ObjectLiteral>): Promise<number> {
+export async function countOffThread(
+  query: SelectQueryBuilder<ObjectLiteral>,
+  lane: AnswerLane = 'query',
+): Promise<number> {
   if (!offThreadFile(query.connection)) return query.getCount();
   const counting = query
     .clone()
@@ -152,7 +165,7 @@ export async function countOffThread(query: SelectQueryBuilder<ObjectLiteral>): 
     .skip(undefined)
     .take(undefined)
     .select('COUNT(*)', 'count');
-  const [row] = await rawManyOffThread<{ count: number }>(counting);
+  const [row] = await rawManyOffThread<{ count: number }>(counting, lane);
   return Number(row.count);
 }
 

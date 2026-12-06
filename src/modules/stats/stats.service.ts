@@ -1,7 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { Repository } from 'typeorm';
+import { Repository, SelectQueryBuilder } from 'typeorm';
 import { countOffThread, offThreadFile, queryOffThread, rawManyOffThread } from '../../database/off-thread-reads';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
@@ -122,13 +122,23 @@ export class StatsService {
   }
 
   /**
-   * The failed messages `where` matches. Like the other reads of messages here, made on a reader thread where SQLite
-   * allows (see off-thread-reads): the table stores inline media ahead of columns they walk row by row.
+   * The raw rows of an aggregate, and the count of one: read on a reader thread where SQLite allows (see off-thread-reads),
+   * on a lane of their own, as the table stores inline media ahead of columns they walk row by row, for minutes on a
+   * large history, and a search or a page of messages must not wait behind them.
    */
+  private rawMany<T>(query: SelectQueryBuilder<Message>): Promise<T[]> {
+    return rawManyOffThread<T>(query, 'stats');
+  }
+
+  private countOf(query: SelectQueryBuilder<Message>): Promise<number> {
+    return countOffThread(query, 'stats');
+  }
+
+  /** The failed messages `where` matches. */
   private countFailed(where: { sessionId?: string } = {}): Promise<number> {
     const failed = { ...where, status: MessageStatus.FAILED };
     return offThreadFile(this.messageRepo.manager?.connection)
-      ? countOffThread(this.messageRepo.createQueryBuilder('m').where(failed))
+      ? this.countOf(this.messageRepo.createQueryBuilder('m').where(failed))
       : this.messageRepo.count({ where: failed });
   }
 
@@ -188,7 +198,7 @@ export class StatsService {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
-    const messageStats = await rawManyOffThread<{ direction: string; count: string }>(
+    const messageStats = await this.rawMany<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -196,7 +206,7 @@ export class StatsService {
         .groupBy('m.direction'),
     );
 
-    const todayStats = await rawManyOffThread<{ direction: string; count: string }>(
+    const todayStats = await this.rawMany<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -243,7 +253,7 @@ export class StatsService {
     // privacy-user events the engine maps to `unknown`) — counting them would put a misleading
     // "unknown" slice in the by-type chart, so they're excluded from the aggregation.
     const sinceParam = this.toBoundaryParam(since);
-    const byTypeRaw = await rawManyOffThread<{ type: string; count: string }>(
+    const byTypeRaw = await this.rawMany<{ type: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.type', 'type')
@@ -260,7 +270,7 @@ export class StatsService {
     }
 
     // By session
-    const bySessionRaw = await rawManyOffThread<{ sessionId: string; direction: string; count: string }>(
+    const bySessionRaw = await this.rawMany<{ sessionId: string; direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.sessionId', 'sessionId')
@@ -342,7 +352,7 @@ export class StatsService {
       `${chatLabelSql('w')} AS "chatName" FROM w GROUP BY w.chatId ORDER BY COUNT(*) DESC LIMIT 10`;
     const connection = this.messageRepo.manager.connection;
     return offThreadFile(connection)
-      ? queryOffThread(connection, sql, params)
+      ? queryOffThread(connection, sql, params, 'stats')
       : this.messageRepo.manager.query(sql, params);
   }
 
@@ -370,7 +380,7 @@ export class StatsService {
     todayStart.setHours(0, 0, 0, 0);
 
     // Message counts
-    const stats = await rawManyOffThread<{ direction: string; count: string }>(
+    const stats = await this.rawMany<{ direction: string; count: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select('m.direction', 'direction')
@@ -379,7 +389,7 @@ export class StatsService {
         .groupBy('m.direction'),
     );
 
-    const todayCount = await countOffThread(
+    const todayCount = await this.countOf(
       this.messageRepo
         .createQueryBuilder('m')
         .where('m.sessionId = :sessionId', { sessionId })
@@ -393,7 +403,7 @@ export class StatsService {
     const failed = await this.countFailed({ sessionId });
 
     // Top chats for this session
-    const topChats = await rawManyOffThread<{
+    const topChats = await this.rawMany<{
       chatId: string;
       count: string;
       lastActive: string;
@@ -455,7 +465,7 @@ export class StatsService {
     // PostgreSQL, so `GROUP BY timestamp` is not read as the output alias and the query 500s
     // ("column m.createdAt must appear in the GROUP BY"). SQLite tolerates it, hence the dialect-only
     // bug. The API field stays `timestamp` (mapped below).
-    const raw = await rawManyOffThread<{ bucket: string; sent: string; received: string }>(
+    const raw = await this.rawMany<{ bucket: string; sent: string; received: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select(timeSeriesTimestampSql(this.dataDbType, interval), 'bucket')
@@ -476,7 +486,7 @@ export class StatsService {
   private async getHourlyActivity(sessionId: string): Promise<Array<{ hour: number; sent: number; received: number }>> {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
-    const raw = await rawManyOffThread<{ hour: string; sent: string; received: string }>(
+    const raw = await this.rawMany<{ hour: string; sent: string; received: string }>(
       this.messageRepo
         .createQueryBuilder('m')
         .select(hourBucketSql(this.dataDbType), 'hour')
