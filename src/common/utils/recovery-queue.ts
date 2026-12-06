@@ -492,6 +492,8 @@ export class RecoveryQueue {
    * for too long; times a deadlock as a cancel and goes on; counts any other.
    */
   private async step([key, record]: [string, RecoveryRecord], retry: boolean): Promise<boolean> {
+    // What a lane's shutdown pass left is the next start's: a pass still under way after its budget tries none of it.
+    if (this.drained.has(record.lane)) return false;
     try {
       if (!retry) {
         await record.prepare?.();

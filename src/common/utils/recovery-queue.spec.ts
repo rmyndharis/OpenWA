@@ -1266,6 +1266,35 @@ describe('RecoveryQueue with a journal', () => {
     expect(new Map(restart().take('change')).get('a')).toEqual({ name: 'a', held: 'a changed', since: a.since });
   });
 
+  // A pass under way when the budget of the shutdown pass ends goes on, and the shutdown pass waits behind it: what either
+  // tried after the budget would count the database closing under it against what the journal keeps for the next start.
+  it('tries nothing of a lane once its shutdown pass is over, in a pass still under way included', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('session', codec('session'));
+    queue.register('change', codec('change'));
+    let release!: () => void;
+    let first = true;
+    const hung = (): Promise<boolean> =>
+      first
+        ? ((first = false), new Promise<boolean>(resolve => (release = () => resolve(false))))
+        : Promise.resolve(false);
+    queue.park('hung', kept('hung', 'session', { retry: hung }));
+    const closed = (): Promise<never> => Promise.reject(new Error('Driver not Connected'));
+    const change = kept('change', 'change', { prepare: closed, retry: closed });
+    queue.park('change', change);
+
+    const running = queue.flush();
+    const drained = queue.drain(20, ['session', 'change']);
+    await jest.advanceTimersByTimeAsync(20);
+    await drained;
+    release();
+    await running;
+    for (let turn = 0; turn < 100; turn++) await Promise.resolve();
+
+    expect(change.lostAs).toBeUndefined();
+    expect(journal.has('change', 'change')).toBe(true);
+  });
+
   it('loses what is kept after the shutdown pass when the journal cannot take it', async () => {
     const queue = new RecoveryQueue(options());
     queue.register('change', codec('change'));
