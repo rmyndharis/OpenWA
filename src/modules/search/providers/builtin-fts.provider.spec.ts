@@ -13,6 +13,7 @@ import { BuiltInFtsProvider } from './builtin-fts.provider';
 import type { SearchQuery } from '../search.types';
 import { AddMessagesFts1782400000000 } from '../../../database/migrations/1782400000000-AddMessagesFts';
 import { closeOffThreadReads } from '../../../database/off-thread-reads';
+import { mainThreadStatements } from '../../../../test/helpers/main-thread-statements';
 
 // A search reads rows whose later columns cost the whole inline payload stored before them, for seconds on a slow disk.
 describe('the thread the SQLite search reads on', () => {
@@ -57,24 +58,17 @@ describe('the thread the SQLite search reads on', () => {
   });
 
   it.each(['word', 'contains'] as const)('is not the main one (%s)', async match => {
-    // The first search builds what the index lacks, which is not what is checked here. Its filter keeps the statements
-    // apart from the checked ones: TypeORM prepares a statement it has already run only once.
-    await provider.search({ q: 'hello', match, sessionIds: ['s1'] });
-    const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-    const proto = Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown };
-    const prepare = proto.prepare;
-    const prepared: string[] = [];
-    jest.spyOn(proto, 'prepare').mockImplementation(function (this: unknown, sql: string) {
-      prepared.push(sql);
-      return prepare.call(this, sql);
-    });
+    // The first search builds what the index lacks, which is not what is checked here.
+    await provider.search({ q: 'hello', match });
 
     // A page past the first also counts every match.
-    const found = await provider.search({ q: 'hello', match, limit: 1, offset: 1 });
+    const { result: found, statements } = await mainThreadStatements(ds, () =>
+      provider.search({ q: 'hello', match, limit: 1, offset: 1 }),
+    );
 
     expect(found.hits).toHaveLength(1);
     expect(found.total).toBe(2);
-    expect(prepared.filter(sql => /JOIN messages m\b/.test(sql))).toEqual([]);
+    expect(statements.filter(sql => /JOIN messages m\b/.test(sql))).toEqual([]);
   });
 
   it('still refuses a query FTS5 cannot read', async () => {
