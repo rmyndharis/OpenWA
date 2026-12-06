@@ -59,6 +59,8 @@ describe('first-boot seeding and the active key index', () => {
       await module.init();
       expect(written).toMatch(/^owa_k1_[a-f0-9]{64}$/);
       expect(module.get(ActiveKeyIndex).recognise({ 'x-api-key': written }, '192.0.2.1')).toBe(rows[0].keyHash);
+      // The failure was injected: an index read failed, and a later one recovered.
+      expect(indexReads).toBeGreaterThanOrEqual(2);
     } finally {
       await module.close();
       chmodSpy.mockRestore();
