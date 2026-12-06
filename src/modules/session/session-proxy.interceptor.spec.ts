@@ -186,6 +186,10 @@ describe('SessionProxyInterceptor', () => {
     it.each([
       ['a lost connection', new Error('Connection terminated unexpectedly')],
       ['lock contention', Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' })],
+      [
+        'a statement PostgreSQL canceled on its time limit',
+        Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+      ],
     ])('answers a retryable 503 when the owner lookup fails on %s', async (_label, failure) => {
       const { interceptor, context, next, handle, findOne } = build({});
       findOne.mockRejectedValueOnce(failure);

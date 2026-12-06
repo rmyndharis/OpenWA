@@ -27,7 +27,7 @@ import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.ent
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { postgresUtcExtra } from '../../database/postgres-utc';
-import { holdRestoreLock, shareRestoreLock } from '../../database/postgres-restore-lock';
+import { holdRestoreLock, isRestoreRunning, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
 import { ScopeBindingService } from '../integration/scope-binding.service';
 import { PluginInstanceService } from '../integration/plugin-instance.service';
@@ -472,6 +472,22 @@ describePostgres('InfraDataController.importData (postgres)', () => {
           true,
         );
       });
+    });
+  });
+
+  // A write PostgreSQL canceled is held while a restore runs (RecoveryQueue): the queue asks, and holds nothing after.
+  it('tells a queue whether a restore holds the lock, holding nothing once it answers', async () => {
+    await expect(isRestoreRunning(ds)).resolves.toBe(false);
+    await ds.transaction(async restoring => {
+      await holdRestoreLock((sql, parameters) => restoring.query(sql, parameters), ds.options);
+      await expect(isRestoreRunning(ds)).resolves.toBe(true);
+    });
+
+    await expect(isRestoreRunning(ds)).resolves.toBe(false);
+    // From another connection: a session never waits for a lock it holds itself.
+    await admin.transaction(async restoring => {
+      await restoring.query('SET LOCAL lock_timeout = 200');
+      await holdRestoreLock((sql, parameters) => restoring.query(sql, parameters), ds.options);
     });
   });
 

@@ -36,7 +36,8 @@ export function markAfterEffect<T>(error: T): T {
 /**
  * Answers the documented retryable 503 for a request a database could not serve (a refused or dropped connection, a
  * server starting up or out of connections, a PostgreSQL server that cannot write now, read-only or out of disk or
- * memory, a locked SQLite file or one it cannot write to), which Nest answered with a 500 that reads as a fault in the
+ * memory, a PostgreSQL statement canceled on its time limit, as one that waited for a lock another gateway's data import
+ * holds, a locked SQLite file or one it cannot write to), which Nest answered with a 500 that reads as a fault in the
  * gateway. Every other error is answered as before, and so is a failure after the request acted: a send whose engine
  * call failed before the database did keeps the 500 of a failed send, as WhatsApp may have taken the message, and so
  * does one marked by markAfterEffect.

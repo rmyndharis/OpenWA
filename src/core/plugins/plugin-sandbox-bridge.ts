@@ -568,9 +568,14 @@ export class PluginSandboxBridge {
             try {
               const chatId = (hookCtx.data as { chatId?: string } | undefined)?.chatId;
               if (chatId && hookCtx.sessionId) {
+                // A takeover counts while its plugin is installed here, running or not: one removed serves no one.
                 const handover = await this.hostServices
                   .getConversationMappingPort()
-                  .findHandoverForChat(hookCtx.sessionId, chatId);
+                  .findHandoverForChat(
+                    hookCtx.sessionId,
+                    chatId,
+                    holder => this.plugins.has(holder) || this.pluginStorage.getPluginEntry(holder) !== undefined,
+                  );
                 if (!shouldDispatchToPlugin(handover, pluginId)) return { continue: true };
               }
             } catch (error) {

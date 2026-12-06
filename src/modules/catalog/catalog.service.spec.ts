@@ -45,7 +45,9 @@ describe('CatalogService', () => {
       assertSendAllowed: jest.fn().mockResolvedValue(undefined),
       recordSendSuccess: jest.fn(),
       recordSendFailure: jest.fn(),
-      rememberResolvedNumber: jest.fn(),
+      // The stored write of a pairing, which a send must not wait for.
+      rememberResolvedNumber: jest.fn(() => new Promise<void>(() => undefined)),
+      noteResolvedNumber: jest.fn(),
       ...pacing,
     };
     return {
@@ -164,7 +166,21 @@ describe('CatalogService', () => {
         timestamp: 1_700_000_101,
       });
       // Pacing is told all the same, so the next send to the written id is not read as a new conversation.
-      expect(pacing.rememberResolvedNumber.mock.calls).toEqual([['s1', '5511987654321@c.us', '551187654321@c.us']]);
+      expect(pacing.noteResolvedNumber.mock.calls).toEqual([['s1', '5511987654321@c.us', '551187654321@c.us']]);
+    });
+
+    it('answers a delivered send while pacing is still storing the number it went to', async () => {
+      const sendProduct = jest
+        .fn()
+        .mockResolvedValue({ id: 'OUT-1', timestamp: 1_700_000_101, resolvedChatId: '551187654321@c.us' });
+      const { svc } = makeService({ sendProduct });
+      // A write a restore holds never answers here; the send's own steps all settle before the next turn.
+      const nextTurn = new Promise(resolve => setImmediate(() => resolve('still waiting')));
+
+      await expect(Promise.race([svc.sendProduct('s1', '5511987654321@c.us', 'prod-1'), nextTurn])).resolves.toEqual({
+        id: 'OUT-1',
+        timestamp: 1_700_000_101,
+      });
     });
 
     it('offers the product send to message:sending and sends nothing when a plugin vetoes it', async () => {

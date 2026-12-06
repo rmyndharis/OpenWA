@@ -308,6 +308,23 @@ describe('PluginInstanceService provisioning', () => {
     expect(await state('3@c.us')).toBe('human');
   });
 
+  it('takes an activation change across many sessions', async () => {
+    const count = 2000;
+    let reads = 0;
+    const counted = (sessions: string[]) =>
+      new Proxy(sessions, {
+        get: (target, key, receiver) => {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      });
+    const sessions = Array.from({ length: count }, (_, index) => `sess-${index}`);
+
+    await service.releaseLeftTakeovers('chatwoot', counted(sessions), counted(sessions.slice(1)));
+
+    expect(reads).toBeLessThan(count * 10);
+  });
+
   it('update patches enabled/scope/config in one write; remove deletes', async () => {
     await service.create('chatwoot', 'acct1', { sessionScope: 'a' });
     const repo = ds.getRepository(PluginInstance);

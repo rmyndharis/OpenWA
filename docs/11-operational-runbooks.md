@@ -404,7 +404,7 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 
 ### Runbook: Database Unavailable (what the gateway keeps)
 
-**Trigger:** the database refuses statements (a dropped PostgreSQL connection, a PostgreSQL server that answers read-only after a failover or has run out of disk space or memory, a full or read-only SQLite volume) and the log shows `message_change_parked`, `webhook_dispatch_parked`, `sent_write_kept`, `message_row_kept`, `baileys_inbound_kept`, `chat_spelling_kept` or `session_row_write_kept`.
+**Trigger:** the database refuses statements (a dropped PostgreSQL connection, a PostgreSQL server that answers read-only after a failover or has run out of disk space or memory, a PostgreSQL statement canceled past `DATABASE_STATEMENT_TIMEOUT_MS`, as one waiting for another gateway's data import, a full or read-only SQLite volume) and the log shows `message_change_parked`, `webhook_dispatch_parked`, `sent_write_kept`, `message_row_kept`, `baileys_inbound_kept`, `chat_spelling_kept` or `session_row_write_kept`.
 
 **Impact:** message changes (revokes, edits, reactions, receipts), webhook events, session row writes and the SENT state of sends WhatsApp accepted wait in memory, and in the recovery journal, until the database answers; deliveries of a message whose change is waiting are held, and a change of a message whose send is waiting waits behind it. Past the bounds below, they are lost, each with a log line.
 
@@ -426,7 +426,7 @@ curl -H "X-API-Key: $ADMIN_API_KEY" \
 
 **Steps:**
 
-1. Restore the database; nothing else is needed. Kept work is retried on its own, every 1 s at first and up to every 30 s on SQLite (5 s on PostgreSQL) while the database keeps failing.
+1. Restore the database; nothing else is needed. Kept work is retried on its own, every 1 s at first and up to every 30 s on SQLite (5 s on PostgreSQL) while the database keeps failing. A try PostgreSQL cancels takes `DATABASE_STATEMENT_TIMEOUT_MS` first and holds the records behind it, as a refusal does, those with an age limit being given up at that age meanwhile, as through an outage. While a data import runs, such a try counts against nothing, however long the import lasts; a record kept with no age limit whose tries PostgreSQL keeps canceling for 60 minutes with no import running, as a statement too slow on its own, is then given up within three more tries.
 2. Keep the data volume: the journal is on it. When `recovery_journal_write_failed` is logged (the volume is full or read-only, often the same fault as the database), what is kept is in memory only: do not restart the gateway until the database answers and the kept work is written.
 3. Read the log actions:
 

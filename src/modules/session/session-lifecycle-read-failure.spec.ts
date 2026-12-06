@@ -16,6 +16,13 @@ const dropped = (): QueryFailedError =>
 
 /** A driver error for a statement the database rejected: a retry cannot succeed. */
 const rejected = (): QueryFailedError => new QueryFailedError('SELECT 1', [], new Error('no such column: missing'));
+/** A statement PostgreSQL canceled on its time limit: it changed nothing. */
+const canceled = (): QueryFailedError =>
+  new QueryFailedError(
+    'SELECT 1',
+    [],
+    Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+  );
 
 /** Runs fn as a database call does: on a later turn, a throw becoming the rejection. */
 const later = <T>(fn: () => T): Promise<T> => Promise.resolve().then(fn);
@@ -256,6 +263,23 @@ describe('a stop or delete whose row read fails before it acts answers 503', () 
     expect(f.rowPresent).toBe(true);
     expect(f.marked()).toBe(false);
     expect(f.requests.size).toBe(0);
+  });
+
+  it.each([
+    ['stop', 2, 'nothing was stopped'],
+    ['delete', 6, 'nothing was deleted'],
+    ['logout', 1, 'nothing was logged out'],
+    ['forceKill', 1, 'nothing was killed'],
+  ] as const)('%s() whose row read PostgreSQL canceled on its time limit', async (verb, failing, said) => {
+    const f = stack(failing, { error: canceled });
+
+    const error = await outcome(f.service[verb](ID));
+
+    expect(f.failed).toBe('repo.findOne');
+    expect(error).toBeInstanceOf(ServiceUnavailableException);
+    expect((error as Error).message).toContain(said);
+    expect(f.effects).toEqual([]);
+    expect(f.marked()).toBe(false);
   });
 });
 

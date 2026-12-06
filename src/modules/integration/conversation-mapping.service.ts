@@ -119,15 +119,21 @@ export class ConversationMappingService implements PluginConversationMappingPort
   // it, and the bot answered a chat a human had taken over. Rows stay keyed on the literal id, so one
   // plugin instance can hold a row under each form; setHandover writes the decision to every one of
   // them, and a new row under another form starts in the state the instance already holds, so they agree.
+  //
+  // `has` names the plugins the caller has: a takeover held by any other, as one a plugin left when it was removed, is
+  // served by nobody and governs nothing.
   async findHandoverForChat(
     sessionId: string,
     chatId: string,
+    has: (pluginId: string) => boolean = () => true,
   ): Promise<{ pluginId: string; handoverState: HandoverState } | null> {
     const rows = await this.repo.find({
       where: { sessionId, chatId: In(await this.chatIdAliases(chatId)) },
       order: { updatedAt: 'DESC' },
     });
-    const held = rows.find(row => row.handoverState === 'human' || row.handoverState === 'closed');
+    const held = rows.find(
+      row => (row.handoverState === 'human' || row.handoverState === 'closed') && has(row.pluginId),
+    );
     return held ? { pluginId: held.pluginId, handoverState: held.handoverState } : null;
   }
 

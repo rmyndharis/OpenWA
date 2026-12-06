@@ -294,7 +294,11 @@
 > **What does not exist yet, and is why one replica is still the answer.** The cross-replica gap just
 > named (WS rate-limit state) remains process-local. API keys and the audit log are per node: each
 > node keeps them in its own main SQLite file, so a key created, revoked or narrowed on one node is
-> unchanged on the others (see the routing paragraph above). `BulkMessageService` keeps its live
+> unchanged on the others (see the routing paragraph above). Plugins are per node as well: each node
+> loads the plugins installed in its own data directory, while their conversation mappings live in the
+> shared data database. A takeover held by a plugin the node running the session does not have keeps no
+> other plugin from the chat, and uninstalling a plugin on one node deletes its mappings for every
+> node, so install and uninstall plugins on every node alike. `BulkMessageService` keeps its live
 > batch state in process, so a takeover cannot resume a batch, only fail it. MCP/agent tool
 > invocations execute on the node that received them rather than being forwarded. A key restricted
 > to selected chats matches a chat's `@lid` and phone forms through the shared `lid_mappings` table;

@@ -1,4 +1,4 @@
-import type { DataSourceOptions } from 'typeorm';
+import type { DataSource, DataSourceOptions } from 'typeorm';
 import { PG_NOW_UTC } from './postgres-utc';
 
 /**
@@ -37,6 +37,13 @@ export const shareRestoreLock = async (query: Query, options: DataSourceOptions)
   const rows = await query(`SELECT pg_try_advisory_xact_lock_shared(${RESTORE_LOCK}) AS shared`, keys(options));
   return (rows as [{ shared: boolean }])[0].shared;
 };
+
+/**
+ * Whether a restore holds the lock or awaits it now, asked outside any transaction: the share is let go as the answer
+ * comes, so a restore never waits for it. A write PostgreSQL canceled meanwhile may have waited for what it holds.
+ */
+export const isRestoreRunning = async (dataSource: DataSource): Promise<boolean> =>
+  !(await shareRestoreLock((sql, parameters) => dataSource.query(sql, parameters), dataSource.options));
 
 /** Share the lock until the transaction of `query` ends, waiting while a restore holds it. */
 export const awaitRestoreShare = (query: Query, options: DataSourceOptions): Promise<unknown> =>

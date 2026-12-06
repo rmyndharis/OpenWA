@@ -116,6 +116,29 @@ describe('reads made off the main thread', () => {
     expect(prepared.filter(sql => sql.includes('FROM rows'))).toEqual([]);
   });
 
+  // The statement that follows is to find the rows cached, so it waits until the thread has read them.
+  it('settles only once the thread has answered that it read the rows', async () => {
+    const ds = await open('WAL');
+    const proto = Worker.prototype as unknown as { postMessage: (...args: unknown[]) => void };
+    const post = proto.postMessage;
+    const drainAsked = new Promise<() => void>(resolve => {
+      jest.spyOn(proto, 'postMessage').mockImplementation(function (this: unknown, ...args: unknown[]) {
+        if ((args[0] as { op: string }).op === 'drain') resolve(() => post.apply(this, args));
+        else post.apply(this, args);
+      });
+    });
+    let settled = false;
+    const warming = warmOffThread(ds, 'SELECT * FROM rows').then(() => (settled = true));
+
+    const send = await drainAsked;
+    for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    expect(settled).toBe(false);
+
+    send();
+    await warming;
+    expect(settled).toBe(true);
+  });
+
   // A column kept off the default reads can be the last one of a row, and nothing else reads past the data before it.
   it('reads a whole row, the columns left out of default reads too, unless the caller selects its own', async () => {
     const ds = await open('WAL');
@@ -283,15 +306,35 @@ describe('reads made off the main thread', () => {
     expect(messages).toEqual([]);
   });
 
+  /** From now on, in order: each reader thread that ends, and each statement the shared connections of `sources` run. */
+  const endsAndStatements = (...sources: DataSource[]): string[] => {
+    const order: string[] = [];
+    const proto = Worker.prototype as unknown as { terminate: () => Promise<number> };
+    const terminate = proto.terminate;
+    jest.spyOn(proto, 'terminate').mockImplementation(function (this: Worker) {
+      this.once('exit', () => order.push('ended'));
+      return terminate.call(this);
+    });
+    for (const ds of sources) {
+      const query = ds.query.bind(ds);
+      jest.spyOn(ds, 'query').mockImplementation((...args: Parameters<DataSource['query']>) => {
+        order.push(args[0]);
+        return query(...args);
+      });
+    }
+    return order;
+  };
+  const CHECKPOINT = 'PRAGMA wal_checkpoint(TRUNCATE)';
+
   it('is ended before the shutdown checkpoint of the write-ahead log', async () => {
     const ds = await open('WAL');
-    const messages = asked();
     await queryOffThread(ds, 'SELECT 1');
+    const order = endsAndStatements(ds);
     const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
 
     await new SqlitePermissionsBoot(config as never, undefined, ds).beforeApplicationShutdown();
 
-    expect(messages.map(message => message.op)).toEqual(['query', 'close']);
+    expect(order).toEqual(['ended', CHECKPOINT]);
   });
 
   // Whichever database a prune or a request read from, its thread is gone before the checkpoint, and the sidecars with it.
@@ -300,12 +343,12 @@ describe('reads made off the main thread', () => {
     const data = await open('WAL');
     await queryOffThread(main, 'SELECT 1');
     await queryOffThread(data, 'SELECT 1');
-    const messages = asked();
+    const order = endsAndStatements(main, data);
     const config = { get: (key: string, fallback?: unknown) => (key === 'database.journalMode' ? 'WAL' : fallback) };
 
     await new SqlitePermissionsBoot(config as never, main, data).beforeApplicationShutdown();
 
-    expect(messages.map(message => message.op).filter(op => op === 'close')).toHaveLength(2);
+    expect(order).toEqual(['ended', 'ended', CHECKPOINT, CHECKPOINT]);
   });
 
   it('gives up a turn of the event loop after every read', async () => {

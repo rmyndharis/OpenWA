@@ -87,7 +87,7 @@ export class CatalogService {
       engineAsked = true;
       const result = await this.recordedSend(sessionId, () => engine.sendProduct(chatId, gatedProductId, gatedBody));
       settle?.(true);
-      if (result.resolvedChatId) await this.pacing.rememberResolvedNumber(sessionId, chatId, result.resolvedChatId);
+      if (result.resolvedChatId) this.pacing.noteResolvedNumber(sessionId, chatId, result.resolvedChatId);
       // The answer of the route, named field by field: what else the engine result carries (the number WhatsApp
       // resolved, for the row a send stores) is not part of it, and no row is stored here.
       return { id: result.id, timestamp: result.timestamp };
