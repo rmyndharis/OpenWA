@@ -363,6 +363,32 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['retry ahead 0', 'retry ahead 1', 'retry ahead 2', 'lost held failures']);
   });
 
+  // A try under way when its record left the queue (its session removed, or it settled or was kept again under its key)
+  // leaves nothing of it behind, so the record, kept again later, starts afresh.
+  it.each([
+    ['canceled', cancel, RECOVERY_MAX_RECORD_FAILURES],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), RECOVERY_MAX_RECORD_FAILURES - 1],
+  ])('keeps nothing of a record that left the queue while its try was under way and %s', async (_, error, tries) => {
+    const queue = new RecoveryQueue(options());
+    let fail!: (failure: Error) => void;
+    let retry = (): Promise<boolean> => new Promise<boolean>((_, reject) => (fail = reject));
+    const gone = record('gone', 'change', { ageCapped: false, retry: () => retry() });
+    queue.park('gone', gone);
+    const pass = queue.flush();
+    await Promise.resolve();
+    queue.forget('s1');
+    fail(error());
+    await pass;
+
+    now += 60_001;
+    retry = () => Promise.reject(error());
+    queue.park('gone', gone);
+    for (let attempt = 0; attempt < tries; attempt++) await queue.flush();
+
+    expect(gone.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
   it('keeps a record whose retry is not finished for the next pass', async () => {
     const queue = new RecoveryQueue(options());
     let finished = false;

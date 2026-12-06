@@ -476,9 +476,11 @@ export class RecoveryQueue {
         // A wait for a lock, as another gateway's data import holds, ends with the import: the pass ends, as for a
         // refusal, so nothing kept behind the record lands first. Canceled for longer than its lane keeps a record, as
         // a statement too slow on its own is on every try, it would hold the rest for good, so each try counts as well.
-        const since = this.canceledSince.get(record) ?? this.now();
-        this.canceledSince.set(record, since);
-        if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record);
+        if (this.kept(key, record)) {
+          const since = this.canceledSince.get(record) ?? this.now();
+          this.canceledSince.set(record, since);
+          if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record);
+        }
         throw error;
       }
       this.canceledSince.delete(record);
@@ -490,9 +492,11 @@ export class RecoveryQueue {
 
   /** Count a failed try against its record, given up on after {@link RECOVERY_MAX_RECORD_FAILURES}. */
   private fail(key: string, record: RecoveryRecord): void {
+    // One that left the queue while it was tried is counted no more: nothing would clear its count.
+    if (!this.kept(key, record)) return;
     const failures = (this.failures.get(record) ?? 0) + 1;
     this.failures.set(record, failures);
-    if (failures >= RECOVERY_MAX_RECORD_FAILURES && this.kept(key, record)) {
+    if (failures >= RECOVERY_MAX_RECORD_FAILURES) {
       this.drop(key, record);
       record.lost('failures');
     }
