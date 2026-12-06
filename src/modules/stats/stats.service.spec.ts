@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { StatsService, timeSeriesTimestampSql, hourBucketSql, maxCreatedAtSql } from './stats.service';
-import * as offThreadReads from '../../database/off-thread-reads';
+import { closeOffThreadReads } from '../../database/off-thread-reads';
 import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
@@ -674,19 +674,26 @@ describe('the thread StatsService reads its aggregates on', () => {
   });
 
   it('is not the main one, and answers as the main one would', async () => {
-    const service = new StatsService(ds.getRepository(Session), ds.getRepository(Message), { get: () => 0 } as never);
-    const read = async () => [
+    const statsOf = (source: DataSource) =>
+      new StatsService(source.getRepository(Session), source.getRepository(Message), { get: () => 0 } as never);
+    const read = async (service: StatsService) => [
       await service.getOverview(),
       await service.getMessageStats('30d'),
       await service.getSessionStats('s1'),
     ];
+    // The same file through a connection whose readers were ended, which reads every statement on the main thread.
+    const main = await new DataSource({ ...ds.options, synchronize: false }).initialize();
+    await closeOffThreadReads(main);
 
-    const { result: there, statements } = await mainThreadStatements(ds, read);
-    jest.spyOn(offThreadReads, 'offThreadFile').mockReturnValue(undefined);
-    const here = await read();
+    try {
+      const { result: there, statements } = await mainThreadStatements(ds, () => read(statsOf(ds)));
+      const here = await read(statsOf(main));
 
-    expect(statements.filter(sql => /FROM "messages"/.test(sql))).toEqual([]);
-    expect(there).toEqual(here);
-    expect(there[1]).toMatchObject({ topChats: [{ chatId: '628111@c.us', chatName: 'Name', messageCount: 2 }, {}] });
+      expect(statements.filter(sql => /FROM "messages"/.test(sql))).toEqual([]);
+      expect(there).toEqual(here);
+      expect(there[1]).toMatchObject({ topChats: [{ chatId: '628111@c.us', chatName: 'Name', messageCount: 2 }, {}] });
+    } finally {
+      await main.destroy();
+    }
   });
 });
