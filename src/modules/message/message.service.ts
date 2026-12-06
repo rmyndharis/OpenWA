@@ -39,6 +39,13 @@ import { SessionWriteScope } from '../../common/utils/session-write-scope';
 import type { PluginMessagePort } from '../../core/plugins/plugin-host-ports';
 import { MessageWindow, messageTimeBoundarySeconds, validateMessageWindow } from './message-window';
 import { engineChatOf } from './engine-chat-of';
+import {
+  LARGE_ROW_BYTES,
+  countOffThread,
+  rawManyOffThread,
+  warmQuery,
+  warmRows,
+} from '../../database/off-thread-reads';
 
 // Re-exported for existing importers (bulk send shares the rendered-template cap with the send path).
 export { DEFAULT_TEMPLATE_RENDER_MAX_CHARS } from './message-send.service';
@@ -459,7 +466,7 @@ export class MessageService implements PluginMessagePort {
     // Unknown times cannot belong to a verified time window. Count the gap within the same
     // non-time filters, before applying time bounds, without loading message bodies.
     const unknownTimestampTotal = hasTimeSelection
-      ? await query.clone().andWhere('message.timestamp IS NULL').getCount()
+      ? await countOffThread(query.clone().andWhere('message.timestamp IS NULL'))
       : undefined;
     if (messageTimeOrder) narrow('message.timestamp IS NOT NULL');
     // Integer seconds preserve both boundaries with ceil; fractional bigint parameters fail on PostgreSQL.
@@ -475,7 +482,7 @@ export class MessageService implements PluginMessagePort {
     const inlineMediaBudget = inlineMedia === false ? 0 : resolveMessageListInlineMediaBudgetBytes();
 
     // `total` keeps its documented meaning, rows matching the filters, so count before narrowing.
-    const total = await query.clone().getCount();
+    const total = await countOffThread(query.clone());
 
     if (after !== undefined) {
       // A selection cursor must name a row inside this same selection, not merely a row from the
@@ -489,7 +496,7 @@ export class MessageService implements PluginMessagePort {
           options.direction !== undefined ||
           options.type !== undefined ||
           options.messageId !== undefined) &&
-        !(await cursorQuery.clone().andWhere('message.id = :cursorId', { cursorId: after }).getCount())
+        !(await countOffThread(cursorQuery.clone().andWhere('message.id = :cursorId', { cursorId: after })))
       ) {
         throw new BadRequestException('Unknown cursor for this message selection');
       }
@@ -510,8 +517,9 @@ export class MessageService implements PluginMessagePort {
     // The page is picked by id only. Each row's metadata can hold a whole base64 payload, so the
     // rows themselves are read in bounded chunks below, sized from a second, id-keyed statement.
     // The size stays out of the ordered one: a sort evaluates its result columns for every matching
-    // row, so a size there would be computed across the whole chat, not just this page.
-    const pageIds = (await query.select('message.id', 'id').getRawMany<{ id: string }>()).map(r => r.id);
+    // row, so a size there would be computed across the whole chat, not just this page. On SQLite
+    // these reads, and the counts above, are made on a reader thread: they walk rows past their media.
+    const pageIds = (await rawManyOffThread<{ id: string }>(query.select('message.id', 'id'))).map(r => r.id);
     const page = await this.readMetadataSizes(sessionId, pageIds);
 
     // An anchor that does not exist (or belongs to another session) makes the row comparison NULL,
@@ -545,13 +553,14 @@ export class MessageService implements PluginMessagePort {
     pageIds: string[],
   ): Promise<Array<{ id: string; metadataLength: number | string | null }>> {
     if (pageIds.length === 0) return [];
-    const sizes = await this.messageRepository
-      .createQueryBuilder('message')
-      .select('message.id', 'id')
-      .addSelect('OCTET_LENGTH(message.metadata)', 'metadataLength')
-      .where('message.id IN (:...pageIds)', { pageIds })
-      .andWhere(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId })
-      .getRawMany<{ id: string; metadataLength: number | string | null }>();
+    const sizes = await rawManyOffThread<{ id: string; metadataLength: number | string | null }>(
+      this.messageRepository
+        .createQueryBuilder('message')
+        .select('message.id', 'id')
+        .addSelect('OCTET_LENGTH(message.metadata)', 'metadataLength')
+        .where('message.id IN (:...pageIds)', { pageIds })
+        .andWhere(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId }),
+    );
     const sizeById = new Map(sizes.map(r => [r.id, r.metadataLength]));
     return pageIds.map(id => ({ id, metadataLength: sizeById.get(id) ?? null }));
   }
@@ -582,6 +591,7 @@ export class MessageService implements PluginMessagePort {
         .where(`${this.byPrimaryKey('message.sessionId')} = :sessionId`, { sessionId })
         .andWhere('message.id IN (:...chunkIds)', { chunkIds: chunk });
       for (const [clause, parameters] of filters) query.andWhere(this.byPrimaryKey(clause), parameters);
+      if (chunkBytes >= LARGE_ROW_BYTES) await warmQuery(query);
       const rows = await query.getMany();
       const byId = new Map(rows.map(row => [row.id, row]));
       for (const id of chunk) {
@@ -690,9 +700,9 @@ export class MessageService implements PluginMessagePort {
     // Match across dialects like getMessages does: an outbound row stores the caller's literal
     // chatId (REST persist) or the engine-neutral form (own-send echo) depending on which writer
     // won the persist race, so a literal match would 404 on half the rows this fallback exists for.
-    const row = await this.messageRepository.findOne({
-      where: { sessionId, chatId: In(chatIds), waMessageId: messageId },
-    });
+    const where = { sessionId, chatId: In(chatIds), waMessageId: messageId };
+    await warmRows(this.messageRepository, where);
+    const row = await this.messageRepository.findOne({ where });
     const inline = (row?.metadata as { media?: { data?: unknown; mimetype?: unknown; omitted?: unknown } })?.media;
     if (
       // A revoked message's media is gone, even on a row cleared before revokes dropped it.
