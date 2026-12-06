@@ -1,5 +1,6 @@
-import type { Repository } from 'typeorm';
+import type { FindOneOptions, Repository } from 'typeorm';
 import { createLogger } from '../../common/services/logger.service';
+import { warmFind } from '../../database/off-thread-reads';
 import type { Message } from './entities/message.entity';
 
 const logger = createLogger('MessageEngineChat');
@@ -19,10 +20,13 @@ export async function engineChatOf(
   thread: (chatId: string) => Promise<string[]>,
 ): Promise<string> {
   try {
-    const row = await messages.findOne({
+    const options: FindOneOptions<Message> = {
       where: { sessionId, waMessageId: messageId },
       select: { chatId: true, engineRef: true },
-    });
+    };
+    // The engine ref is stored after the inline media.
+    await warmFind(messages, options);
+    const row = await messages.findOne(options);
     if (!row?.engineRef?.addressed) return chatId;
     return row.chatId === chatId || (await thread(chatId)).includes(row.chatId) ? row.engineRef.chatId : chatId;
   } catch (error) {
