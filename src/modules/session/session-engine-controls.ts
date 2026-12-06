@@ -25,6 +25,7 @@ import { StatusUpdate } from '../status-store/entities/status-update.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { awaitRestoreShare, shareRestoreLock } from '../../database/postgres-restore-lock';
 import { payloadRuns } from '../../common/utils/batched-prune';
+import { warmFind } from '../../database/off-thread-reads';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { EngineFactory } from '../../engine/engine.factory';
@@ -1200,9 +1201,9 @@ export class SessionEngineControls {
 
       // DB removal is NOT best-effort: a genuine failure must surface (500) rather than be swallowed.
       // Delete every child row explicitly, children before the parent: the rows that grow with traffic (messages,
-      // finished message batches, webhook outbox events and delivery failures) go first, in batches (a failure
-      // part-way keeps the session with fewer rows), then the rest and the parent in one transaction. For
-      // messages/message_batches this is load-bearing: they carry a plain sessionId with no FK, so
+      // finished message batches, webhook outbox events, and webhook and integration delivery failures) go first,
+      // in batches (a failure part-way keeps the session with fewer rows), then the rest and the parent in one
+      // transaction. For messages/message_batches this is load-bearing: they carry a plain sessionId with no FK, so
       // nothing else would ever remove them. webhooks/templates/baileys_stored_messages (and
       // automation_rules and pacing_chat_spellings) DO declare an ON DELETE CASCADE FK that fires on BOTH engines —
       // better-sqlite3 defaults `foreign_keys` ON and TypeORM's driver re-asserts it at connection
@@ -1373,9 +1374,9 @@ export class SessionEngineControls {
           // What is left of the last read is still in the table and comes first in the next, so it is replaced.
           if (ahead.length < take && more) {
             const rows = take * readAhead;
-            ahead = (await repository.find({ select: { id: true }, where: { sessionId }, take: rows })).map(
-              row => row.id,
-            );
+            const options = { select: { id: true }, where: { sessionId }, take: rows };
+            await warmFind(repository, options);
+            ahead = (await repository.find(options)).map(row => row.id);
             more = ahead.length === rows;
           }
           return ahead.splice(0, take);
@@ -1402,8 +1403,9 @@ export class SessionEngineControls {
       { rows: messages, next: this.stampedMessageIds(sessionId), payload: 'metadata' },
       { rows: messages, next: this.unstampedMessageIds(sessionId), payload: 'metadata' },
       finishedBatches,
-      head(WebhookOutboxEvent),
-      head(WebhookDeliveryFailure),
+      { ...head(WebhookOutboxEvent), payload: 'payload' },
+      { ...head(WebhookDeliveryFailure), payload: 'payload' },
+      { ...head(IntegrationDeliveryFailure), payload: 'payload' },
     ];
     const pause = () =>
       new Promise<void>(resolve =>
@@ -1418,6 +1420,7 @@ export class SessionEngineControls {
         const runs = payload ? await payloadRuns(rows, payload, ids) : [ids];
         for (const [index, run] of runs.entries()) {
           if (index > 0) await pause();
+          if (payload) await warmFind(rows, { where: { id: In(run) } });
           await this.withDeleteClaim(session, ownsClaim, async manager => {
             await manager.getRepository(rows.target).delete({ id: In(run) });
           });
@@ -1427,6 +1430,8 @@ export class SessionEngineControls {
         await pause();
       }
     }
+    // The unfinished batches go with the closing transaction, which cannot wait for a reader thread (see warmFind).
+    await warmFind(batches, { where: { sessionId } });
   }
 
   /** Lock the owner row with each destructive unit, never across a hook or between batches. */
