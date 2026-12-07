@@ -37,7 +37,7 @@ import {
 } from '../interfaces/whatsapp-engine.interface';
 import { BadRequestException } from '@nestjs/common';
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
-import { isChannelJid, toParticipantWid, whatsappWebBuildsWid } from '../identity/wa-id';
+import { isChannelJid, sendChatId, toParticipantWid, whatsappWebBuildsWid } from '../identity/wa-id';
 import { LidMappingStore } from '../identity/lid-mapping-store.service';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
@@ -107,6 +107,18 @@ export interface WhatsAppWebJsConfig {
  */
 function pageId(id: string): string {
   const handed = id.trim().toLowerCase();
+  if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
+  return handed;
+}
+
+/**
+ * {@link pageId} for the chat a send, or an action on a chat or one of its messages, addresses, in the form a send files
+ * it ({@link sendChatId}): an id such as `<n>:abc@c.us`, `<n>.0.0@c.us` or a hosted one without its `:99` reaches the
+ * chat it names, as on Baileys, so an action on a message takes the id its send was addressed with. Group, channel and
+ * contact routes keep {@link pageId}.
+ */
+function chatPageId(id: string): string {
+  const handed = sendChatId(id);
   if (!whatsappWebBuildsWid(handed)) throw unbuildableId(id, handed);
   return handed;
 }
@@ -598,27 +610,27 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     options?: { linkPreview?: boolean; customPreview?: CustomLinkPreview },
   ): Promise<MessageResult> {
     checkPageIds(mentions);
-    return this.messaging.sendTextMessage(pageId(chatId), text, mentions, options);
+    return this.messaging.sendTextMessage(chatPageId(chatId), text, mentions, options);
   }
 
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     checkPageIds(media.mentions);
-    return this.messaging.sendImageMessage(pageId(chatId), media);
+    return this.messaging.sendImageMessage(chatPageId(chatId), media);
   }
 
   async sendVideoMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     checkPageIds(media.mentions);
-    return this.messaging.sendVideoMessage(pageId(chatId), media);
+    return this.messaging.sendVideoMessage(chatPageId(chatId), media);
   }
 
   async sendAudioMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     checkPageIds(media.mentions);
-    return this.messaging.sendAudioMessage(pageId(chatId), media);
+    return this.messaging.sendAudioMessage(chatPageId(chatId), media);
   }
 
   async sendDocumentMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     checkPageIds(media.mentions);
-    return this.messaging.sendDocumentMessage(pageId(chatId), media);
+    return this.messaging.sendDocumentMessage(chatPageId(chatId), media);
   }
 
   getContacts(): Promise<Contact[]> {
@@ -652,29 +664,29 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // ============= Phase 3: Extended Messaging =============
 
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
-    return this.messaging.sendLocationMessage(pageId(chatId), location);
+    return this.messaging.sendLocationMessage(chatPageId(chatId), location);
   }
 
   async sendContactMessage(chatId: string, contact: ContactCard): Promise<MessageResult> {
-    return this.messaging.sendContactMessage(pageId(chatId), contact);
+    return this.messaging.sendContactMessage(chatPageId(chatId), contact);
   }
 
   async sendStickerMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     checkPageIds(media.mentions);
-    return this.messaging.sendStickerMessage(pageId(chatId), media);
+    return this.messaging.sendStickerMessage(chatPageId(chatId), media);
   }
 
   async sendPollMessage(chatId: string, poll: PollInput): Promise<MessageResult> {
-    return this.messaging.sendPollMessage(pageId(chatId), poll);
+    return this.messaging.sendPollMessage(chatPageId(chatId), poll);
   }
 
   async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
     checkPageIds(mentions);
-    return this.messaging.replyToMessage(pageId(chatId), quotedMsgId, text, mentions);
+    return this.messaging.replyToMessage(chatPageId(chatId), quotedMsgId, text, mentions);
   }
 
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
-    return this.messaging.forwardMessage(pageId(fromChatId), pageId(toChatId), messageId);
+    return this.messaging.forwardMessage(chatPageId(fromChatId), chatPageId(toChatId), messageId);
   }
 
   // ============= Phase 3: Group Management =============
@@ -722,15 +734,15 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
 
   // Reactions (Phase 3)
   async reactToMessage(chatId: string, messageId: string, emoji: string): Promise<void> {
-    return this.messaging.reactToMessage(pageId(chatId), messageId, emoji);
+    return this.messaging.reactToMessage(chatPageId(chatId), messageId, emoji);
   }
 
   async getMessageReactions(chatId: string, messageId: string): Promise<MessageReaction[]> {
-    return this.messaging.getMessageReactions(pageId(chatId), messageId);
+    return this.messaging.getMessageReactions(chatPageId(chatId), messageId);
   }
 
   async getMessageReceipts(chatId: string, messageId: string): Promise<MessageReceipts> {
-    return this.messaging.getMessageReceipts(pageId(chatId), messageId);
+    return this.messaging.getMessageReceipts(chatPageId(chatId), messageId);
   }
 
   // Labels (Phase 3) - WhatsApp Business only
@@ -743,15 +755,15 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   async getChatLabels(chatId: string): Promise<Label[]> {
-    return this.labels.getChatLabels(pageId(chatId));
+    return this.labels.getChatLabels(chatPageId(chatId));
   }
 
   async addLabelToChat(chatId: string, labelId: string): Promise<void> {
-    return this.labels.addLabelToChat(pageId(chatId), labelId);
+    return this.labels.addLabelToChat(chatPageId(chatId), labelId);
   }
 
   async removeLabelFromChat(chatId: string, labelId: string): Promise<void> {
-    return this.labels.removeLabelFromChat(pageId(chatId), labelId);
+    return this.labels.removeLabelFromChat(chatPageId(chatId), labelId);
   }
 
   // Channels/Newsletter (Phase 3)
@@ -784,19 +796,19 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     mediaMaxBytes?: number,
     signal?: AbortSignal,
   ): Promise<IncomingMessage[]> {
-    return this.messaging.getChatHistory(pageId(chatId), limit, includeMedia, mediaMaxBytes, signal);
+    return this.messaging.getChatHistory(chatPageId(chatId), limit, includeMedia, mediaMaxBytes, signal);
   }
 
   async starMessage(chatId: string, messageId: string, star: boolean): Promise<void> {
-    return this.messaging.starMessage(pageId(chatId), messageId, star);
+    return this.messaging.starMessage(chatPageId(chatId), messageId, star);
   }
 
   async pinMessage(chatId: string, messageId: string, durationSeconds: number): Promise<void> {
-    return this.messaging.pinMessage(pageId(chatId), messageId, durationSeconds);
+    return this.messaging.pinMessage(chatPageId(chatId), messageId, durationSeconds);
   }
 
   async votePoll(chatId: string, pollMessageId: string, options: string[]): Promise<void> {
-    return this.messaging.votePoll(pageId(chatId), pollMessageId, options);
+    return this.messaging.votePoll(chatPageId(chatId), pollMessageId, options);
   }
 
   // whatsapp-web.js 1.34.8 has no album send.
@@ -813,7 +825,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   }
 
   async unpinMessage(chatId: string, messageId: string): Promise<void> {
-    return this.messaging.unpinMessage(pageId(chatId), messageId);
+    return this.messaging.unpinMessage(chatPageId(chatId), messageId);
   }
 
   async deleteMessage(
@@ -821,13 +833,13 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     messageId: string,
     forEveryone: boolean = true,
   ): Promise<{ id?: string; engineChatId: string }> {
-    return this.messaging.deleteMessage(pageId(chatId), messageId, forEveryone);
+    return this.messaging.deleteMessage(chatPageId(chatId), messageId, forEveryone);
   }
 
   // Edit Message
   async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
     checkPageIds(mentions);
-    return this.messaging.editMessage(pageId(chatId), messageId, body, mentions);
+    return this.messaging.editMessage(chatPageId(chatId), messageId, body, mentions);
   }
 
   // Get Profile Picture
@@ -1004,35 +1016,35 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // messageIds is dropped on purpose: whatsapp-web.js exposes only a chat-level sendSeen, which
   // already marks every message in the chat.
   async sendSeen(chatId: string): Promise<boolean> {
-    return this.chats.sendSeen(pageId(chatId));
+    return this.chats.sendSeen(chatPageId(chatId));
   }
 
   async muteChat(chatId: string, muteUntil: number | null): Promise<void> {
-    return this.chats.muteChat(pageId(chatId), muteUntil);
+    return this.chats.muteChat(chatPageId(chatId), muteUntil);
   }
 
   async pinChat(chatId: string, pin: boolean): Promise<boolean> {
-    return this.chats.pinChat(pageId(chatId), pin);
+    return this.chats.pinChat(chatPageId(chatId), pin);
   }
 
   async archiveChat(chatId: string, archive: boolean): Promise<boolean> {
-    return this.chats.archiveChat(pageId(chatId), archive);
+    return this.chats.archiveChat(chatPageId(chatId), archive);
   }
 
   async clearChatMessages(chatId: string): Promise<boolean> {
-    return this.chats.clearChatMessages(pageId(chatId));
+    return this.chats.clearChatMessages(chatPageId(chatId));
   }
 
   async markUnread(chatId: string): Promise<boolean> {
-    return this.chats.markUnread(pageId(chatId));
+    return this.chats.markUnread(chatPageId(chatId));
   }
 
   async deleteChat(chatId: string): Promise<boolean> {
-    return this.chats.deleteChat(pageId(chatId));
+    return this.chats.deleteChat(chatPageId(chatId));
   }
 
   async sendChatState(chatId: string, state: ChatState): Promise<void> {
-    return this.chats.sendChatState(pageId(chatId), state);
+    return this.chats.sendChatState(chatPageId(chatId), state);
   }
 
   setOnlinePresence(available: boolean): Promise<void> {
