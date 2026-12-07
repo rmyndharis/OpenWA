@@ -379,9 +379,11 @@ export class RecoveryQueue {
     this.bound(lane);
   }
 
-  /** The record needs nothing more, settled by a later change. */
-  settle(lane: RecoveryLane, key: string): void {
-    const record = this.lanes[lane].get(key);
+  /**
+   * The record needs nothing more, settled by a later change: the one kept under `key`, or `record` while it still is
+   * (one a newer record replaced under the key stays kept).
+   */
+  settle(lane: RecoveryLane, key: string, record = this.lanes[lane].get(key)): void {
     if (record) this.release(key, record);
   }
 

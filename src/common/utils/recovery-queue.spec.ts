@@ -1007,6 +1007,19 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual([]);
   });
 
+  it('settles under a key the record named, not one kept in its place since', () => {
+    const queue = new RecoveryQueue(options());
+    const older = record('older', 'change');
+    const newer = record('newer', 'change');
+    queue.park('k', older);
+    queue.park('k', newer);
+
+    queue.settle('change', 'k', older);
+    expect(queue.get('change', 'k')).toBe(newer);
+    queue.settle('change', 'k', newer);
+    expect(queue.get('change', 'k')).toBeUndefined();
+  });
+
   it('makes one bounded pass at shutdown, logs what is left as lost, and keeps nothing after it', async () => {
     const queue = new RecoveryQueue(options());
     const kept = record('kept', 'change', { retry: () => Promise.reject(down()) });

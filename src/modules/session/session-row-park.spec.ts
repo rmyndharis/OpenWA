@@ -308,6 +308,41 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       expect(node.events.emitSessionStatus).toHaveBeenLastCalledWith(id, SessionStatus.FAILED);
     });
 
+    // Landed before a claim is handed back: a refusal throws, so the release tries again further apart.
+    it('is landed for a claim once the database answers, and a refusal of it throws', async () => {
+      const node = await keptFailed();
+      refuse = patch => ('status' in patch ? unavailable() : undefined);
+      await expect(node.lifecycle.rows.landKept(id)).rejects.toThrow('disk I/O error');
+
+      refuse = undefined;
+      await expect(node.lifecycle.rows.landKept(id)).resolves.toBe(true);
+      expect((await rowOf()).status).toBe(SessionStatus.FAILED);
+    });
+
+    // A live write of the column issued while a kept write of it lands waits for that try (see begin), then is refused in
+    // turn and kept under the same key: landing the first one for a claim settles that one only.
+    it('keeps a write refused right after a kept write of its column landed for a claim', async () => {
+      const node = await keptFailed();
+      let newer: Promise<unknown> | undefined;
+      afterWrite = patch => {
+        if (!newer && patch.status === SessionStatus.FAILED) {
+          refuse = next => (next.status === SessionStatus.DISCONNECTED ? unavailable() : undefined);
+          newer = node.lifecycle.updateStatus(id, SessionStatus.DISCONNECTED).catch((error: unknown) => error);
+        }
+        return Promise.resolve();
+      };
+
+      await expect(node.lifecycle.rows.landKept(id)).resolves.toBe(false);
+      expect(await newer).toMatchObject({ message: 'disk I/O error' });
+      refuse = undefined;
+      afterWrite = undefined;
+      expect((await rowOf()).status).toBe(SessionStatus.FAILED);
+
+      await node.queue.flush();
+      expect((await rowOf()).status).toBe(SessionStatus.DISCONNECTED);
+      expect([...node.queue.records('session')]).toHaveLength(0);
+    });
+
     it('lands at the next boot before the reset, so auto-start leaves the failed session down', async () => {
       crash(await keptFailed());
 

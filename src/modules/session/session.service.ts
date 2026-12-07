@@ -1681,7 +1681,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (!this.ownership) return;
     // What is kept of the row lands only under this claim: the claim stays, to lapse with its lease, while it cannot.
     const rows = this.engineLifecycle.rows;
-    if (rows && !(await rows.landKept(id))) {
+    if (rows && !(await rows.landKept(id).catch(() => false))) {
       this.logger.warn(`Keeping the claim of session ${id}: a write of its row is kept until the database answers`, {
         sessionId: id,
         action: 'session_claim_release_failed',
@@ -1690,7 +1690,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     try {
-      // A later try of a release a restore held off lands what is kept again first, as above.
+      // A later try of a release a restore held off lands what is kept again first, as above; while the database refuses
+      // it, the tries come further apart.
       const settle = (): Promise<boolean> => rows?.landKept(id) ?? Promise.resolve(true);
       if (ownsClaim) await this.ownership.release(id, ownsClaim, { inUse, settle });
       else await this.ownership.release(id);
