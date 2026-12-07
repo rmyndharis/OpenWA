@@ -43,6 +43,9 @@ import type { ApiKey } from '../auth/entities/api-key.entity';
  */
 const describePostgres = process.env.DATABASE_TYPE === 'postgres' ? describe : describe.skip;
 
+// Each test exports and restores on a real PostgreSQL, which takes as long as the machine is busy.
+jest.setTimeout(30_000);
+
 describePostgres('InfraDataController.importData (postgres)', () => {
   const schema = `infra_import_${process.pid}_${randomBytes(4).toString('hex')}`;
   let admin: DataSource;
