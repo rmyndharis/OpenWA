@@ -354,7 +354,8 @@ export class SessionRows {
 
   /**
    * Land what is kept of a session now, before this node hands its claim back: the writes kept under that claim land
-   * only while it stands. Answers whether nothing is left; while something is, the claim is not handed back.
+   * only while it stands. Answers whether nothing is left; while something is, as a write put off (see waiting), the
+   * claim is not handed back. Throws while the database refuses a write, as a try does.
    */
   async landKept(sessionId: string): Promise<boolean> {
     const queue = this.deps.queue;
@@ -363,13 +364,8 @@ export class SessionRows {
       [...queue.records('session')].filter(record => record.sessionId === sessionId) as Array<
         RecoveryRecord & { key: string }
       >;
-    for (const record of kept()) {
-      try {
-        if (await record.retry()) queue.settle('session', record.key);
-      } catch {
-        return false;
-      }
-    }
+    // Settled as the record tried: a newer write kept under its key meanwhile has yet to land.
+    for (const record of kept()) if (await queue.attempt(record)) queue.settle('session', record.key, record);
     return kept().length === 0;
   }
 
@@ -384,7 +380,7 @@ export class SessionRows {
     if (!queue) return;
     for (const record of [...queue.records('session')] as KeptRowWrite[]) {
       try {
-        if (await record.retry()) queue.settle('session', record.key);
+        if (await queue.attempt(record)) queue.settle('session', record.key, record);
       } catch (error) {
         if (isDatabaseUnavailable(error)) return;
       }

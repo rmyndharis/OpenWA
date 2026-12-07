@@ -21,6 +21,18 @@ const down = (): Error => Object.assign(new Error('Connection terminated unexpec
 const cancel = (): Error => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
 const deadlock = (): Error => Object.assign(new Error('deadlock detected'), { code: '40P01' });
 
+/** A try the test ends when it chooses. */
+interface Ending {
+  promise: Promise<boolean>;
+  resolve(landed: boolean): void;
+  reject(error: Error): void;
+}
+const ending = (): Ending => {
+  const end = {} as Ending;
+  end.promise = new Promise<boolean>((resolve, reject) => Object.assign(end, { resolve, reject }));
+  return end;
+};
+
 describe('RecoveryQueue', () => {
   let now: number;
   let log: string[];
@@ -79,7 +91,10 @@ describe('RecoveryQueue', () => {
     now = 1_000_000;
     log = [];
   });
-  afterEach(() => jest.useRealTimers());
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   it('runs every outbox step before any retry, lanes in order and oldest first', async () => {
     const queue = new RecoveryQueue(options());
@@ -992,6 +1007,19 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual([]);
   });
 
+  it('settles under a key the record named, not one kept in its place since', () => {
+    const queue = new RecoveryQueue(options());
+    const older = record('older', 'change');
+    const newer = record('newer', 'change');
+    queue.park('k', older);
+    queue.park('k', newer);
+
+    queue.settle('change', 'k', older);
+    expect(queue.get('change', 'k')).toBe(newer);
+    queue.settle('change', 'k', newer);
+    expect(queue.get('change', 'k')).toBeUndefined();
+  });
+
   it('makes one bounded pass at shutdown, logs what is left as lost, and keeps nothing after it', async () => {
     const queue = new RecoveryQueue(options());
     const kept = record('kept', 'change', { retry: () => Promise.reject(down()) });
@@ -1040,17 +1068,229 @@ describe('RecoveryQueue', () => {
     expect(log).toEqual(['lost first bytes']);
   });
 
-  it('ends the shutdown pass at its budget', async () => {
+  // A try the budget cut short may still land: its record is given up, and its loss logged only once it ends without.
+  it.each([
+    ['answers that it did not land', (end: Ending) => end.resolve(false)],
+    ['fails', (end: Ending) => end.reject(down())],
+  ])(
+    'ends the shutdown pass at its budget, and logs the loss of a record whose try then %s',
+    async (_label, finish) => {
+      const queue = new RecoveryQueue(options());
+      const end = ending();
+      const hung = record('hung', 'change', { retry: () => end.promise });
+      queue.park('hung', hung);
+
+      const drained = queue.drain(1000);
+      await jest.advanceTimersByTimeAsync(1000);
+      await drained;
+      expect(queue.size).toBe(0);
+      expect(hung.lostAs).toBeUndefined();
+
+      finish(end);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(hung.lostAs).toBe('shutdown');
+    },
+  );
+
+  it('logs nothing lost for a record whose try lands after the shutdown pass ended', async () => {
     const queue = new RecoveryQueue(options());
-    const hung = record('hung', 'change', { retry: () => new Promise<boolean>(() => undefined) });
-    queue.park('hung', hung);
+    const end = ending();
+    const dropped = jest.fn();
+    const late = Object.assign(record('late', 'change', { retry: () => end.promise }), { dropped });
+    queue.park('late', late);
+    const once = jest.spyOn(process, 'once');
+    const removed = jest.spyOn(process, 'removeListener');
 
     const drained = queue.drain(1000);
     await jest.advanceTimersByTimeAsync(1000);
     await drained;
+    end.resolve(true);
+    await jest.advanceTimersByTimeAsync(0);
 
+    expect(late.lostAs).toBeUndefined();
+    expect(dropped).toHaveBeenCalledTimes(1);
+    // Nothing is left to judge at the exit.
+    const [, atExit] = once.mock.calls.find(([event]) => event === 'exit')!;
+    expect(removed).toHaveBeenCalledWith('exit', atExit);
+  });
+
+  // As on a database that answers nothing until the force-exit: whether the write landed is never known.
+  it('logs as lost at the exit a record whose try has not ended by then', async () => {
+    const queue = new RecoveryQueue(options());
+    const hung = record('hung', 'change', { retry: () => new Promise<boolean>(() => undefined) });
+    queue.park('hung', hung);
+    const once = jest.spyOn(process, 'once').mockImplementation(() => process);
+
+    const drained = queue.drain(1000);
+    await jest.advanceTimersByTimeAsync(1000);
+    await drained;
+    expect(hung.lostAs).toBeUndefined();
+
+    const [, atExit] = once.mock.calls.find(([event]) => event === 'exit')!;
+    (atExit as () => void)();
     expect(hung.lostAs).toBe('shutdown');
   });
+
+  // The projector's lanes and the webhook dispatches share one queue and get a shutdown pass each: on a database that
+  // answers nothing, both passes can leave a try under way, and the end of one must not take the exit from the other.
+  it('logs as lost at the exit the record whose try is still open, of two shutdown passes', async () => {
+    const queue = new RecoveryQueue(options());
+    const first = ending();
+    const change = record('change', 'change', { retry: () => first.promise });
+    const dispatch = record('dispatch', 'dispatch', { retry: () => new Promise<boolean>(() => undefined) });
+    queue.park('change', change);
+    queue.park('dispatch', dispatch);
+    const once = jest.spyOn(process, 'once').mockImplementation(() => process);
+    const removed = jest.spyOn(process, 'removeListener');
+
+    for (const lane of ['change', 'dispatch'] as const) {
+      const drained = queue.drain(1000, [lane]);
+      await jest.advanceTimersByTimeAsync(1000);
+      await drained;
+    }
+    first.resolve(false);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(change.lostAs).toBe('shutdown');
+    expect(dispatch.lostAs).toBeUndefined();
+
+    const exits = once.mock.calls.filter(([event]) => event === 'exit');
+    expect(exits).toHaveLength(1);
+    const atExit = exits[0][1] as () => void;
+    expect(removed).not.toHaveBeenCalledWith('exit', atExit);
+    atExit();
+    expect(dispatch.lostAs).toBe('shutdown');
+  });
+
+  // An owner may keep a later change in the record a pass is trying, as the projector merges one into a kept change:
+  // given up meanwhile and kept again, it is the queue's again, and the end of the old try judges it no more.
+  it.each([
+    ['answers that it did not land', (end: Ending) => end.resolve(false)],
+    ['fails', (end: Ending) => end.reject(down())],
+  ])('keeps a record kept again while its given-up try runs, when that try then %s', async (_label, finish) => {
+    const queue = new RecoveryQueue(options());
+    const end = ending();
+    const dropped = jest.fn();
+    const tried = Object.assign(record('tried', 'change', { retry: () => end.promise }), { dropped });
+    queue.park('tried', tried);
+    const pass = queue.flush();
+    await jest.advanceTimersByTimeAsync(0);
+
+    for (const name of ['a', 'b', 'c']) queue.park(name, record(name, 'change'));
+    expect(queue.get('change', 'tried')).toBeUndefined();
+    queue.park('tried', tried);
+
+    finish(end);
+    await pass;
+    await jest.advanceTimersByTimeAsync(0);
+    expect(tried.lostAs).toBeUndefined();
+    expect(dropped).not.toHaveBeenCalled();
+    expect(queue.get('change', 'tried')).toBe(tried);
+  });
+
+  it('logs a record kept again after the shutdown pass gave it up mid-try as lost once', async () => {
+    const queue = new RecoveryQueue(options());
+    const end = ending();
+    const hung = record('hung', 'change', { retry: () => end.promise });
+    queue.park('hung', hung);
+    const drained = queue.drain(1000);
+    await jest.advanceTimersByTimeAsync(1000);
+    await drained;
+
+    queue.park('hung', hung);
+    end.resolve(false);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(log).toEqual(['lost hung shutdown']);
+  });
+
+  // An owner that lands what it keeps before it lets go of a claim tries it outside a pass (SessionRows.landKept).
+  it.each([
+    ['lands', true, undefined, 1],
+    ['does not land', false, 'count', 0],
+  ] as const)(
+    'judges a record given up while its owner tries it outside a pass once that try %s',
+    async (_label, landed, lostAs, droppedCalls) => {
+      const queue = new RecoveryQueue(options());
+      const end = ending();
+      const dropped = jest.fn();
+      const tried = Object.assign(record('tried', 'change', { retry: () => end.promise }), { dropped });
+      queue.park('tried', tried);
+      const attempt = queue.attempt(tried);
+
+      for (const name of ['a', 'b', 'c']) queue.park(name, record(name, 'change'));
+      expect(queue.get('change', 'tried')).toBeUndefined();
+      expect(tried.lostAs).toBeUndefined();
+
+      end.resolve(landed);
+      await expect(attempt).resolves.toBe(landed);
+      await jest.advanceTimersByTimeAsync(0);
+      expect(tried.lostAs).toBe(lostAs);
+      expect(dropped).toHaveBeenCalledTimes(droppedCalls);
+    },
+  );
+
+  it('lets a try asked for while one of the record is under way take that try, so it is written once', async () => {
+    const queue = new RecoveryQueue(options());
+    const end = ending();
+    let tries = 0;
+    const kept = record('kept', 'change', { retry: () => (tries++, end.promise) });
+    queue.park('kept', kept);
+    const pass = queue.flush();
+    await jest.advanceTimersByTimeAsync(0);
+
+    const asked = queue.attempt(kept);
+    end.resolve(true);
+    await expect(asked).resolves.toBe(true);
+    await pass;
+    expect(tries).toBe(1);
+    expect(queue.get('change', 'kept')).toBeUndefined();
+  });
+
+  it('logs a record given up again during the same try for the later reason', async () => {
+    const queue = new RecoveryQueue(options());
+    const end = ending();
+    const tried = record('tried', 'change', { bytes: 100, retry: () => end.promise });
+    queue.park('tried', tried);
+    const pass = queue.flush();
+    await jest.advanceTimersByTimeAsync(0);
+
+    // Given up for the count cap, kept again, then given up for the byte budget, all during one try.
+    for (const name of ['a', 'b', 'c']) queue.park(name, record(name, 'change'));
+    queue.park('tried', tried);
+    queue.park('big', record('big', 'change', { bytes: 950 }));
+    expect(queue.get('change', 'tried')).toBeUndefined();
+
+    end.resolve(false);
+    await pass;
+    await jest.advanceTimersByTimeAsync(0);
+    expect(tried.lostAs).toBe('bytes');
+  });
+
+  // The oldest is tried first and given up first: a record kept meanwhile can push out the one being tried.
+  it.each([
+    ['lands', (end: Ending) => end.resolve(true), undefined, 1],
+    ['fails', (end: Ending) => end.reject(down()), 'bytes', 0],
+  ] as const)(
+    'gives up for the byte budget a record whose try is under way, and judges it once that try %s',
+    async (_label, finish, lostAs, droppedCalls) => {
+      const queue = new RecoveryQueue(options());
+      const end = ending();
+      const dropped = jest.fn();
+      const tried = Object.assign(record('tried', 'change', { bytes: 600, retry: () => end.promise }), { dropped });
+      queue.park('tried', tried);
+      const pass = queue.flush();
+      await jest.advanceTimersByTimeAsync(0);
+
+      queue.park('newer', record('newer', 'change', { bytes: 600 }));
+      expect(queue.get('change', 'tried')).toBeUndefined();
+      expect(tried.lostAs).toBeUndefined();
+
+      finish(end);
+      await pass;
+      await jest.advanceTimersByTimeAsync(0);
+      expect(tried.lostAs).toBe(lostAs);
+      expect(dropped).toHaveBeenCalledTimes(droppedCalls);
+    },
+  );
 
   it.each([
     ['a dropped connection', down(), true],

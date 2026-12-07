@@ -150,9 +150,19 @@ describe('postgres UTC pin', () => {
       expect(stock('2026-01-01 00:00:00').getTime()).toBe(new Date(2026, 0, 1, 0, 0, 0).getTime());
     });
 
+    // PostgreSQL prints a year past 9999 with more digits and one before year 1 with an era. The stock
+    // parser read both, but as the host's wall clock.
+    it('reads a timestamp outside the years 0001 to 9999 as UTC too', () => {
+      expect((parseTimestampAsUtc('10000-01-01 00:00:00') as Date).toISOString()).toBe('+010000-01-01T00:00:00.000Z');
+      expect((parseTimestampAsUtc('0044-03-15 12:00:00 BC') as Date).toISOString()).toBe('-000043-03-15T12:00:00.000Z');
+      expect((parseTimestampAsUtc('0044-03-15 12:00:00.5 BC') as Date).toISOString()).toBe(
+        '-000043-03-15T12:00:00.500Z',
+      );
+    });
+
     it('leaves text the zoned parser cannot read to the stock parser', () => {
       const stock = pgTypes.getTypeParser(1114, 'text') as (value: string) => unknown;
-      for (const value of ['infinity', '-infinity', '0044-03-15 12:00:00 BC']) {
+      for (const value of ['infinity', '-infinity']) {
         expect(parseTimestampAsUtc(value)).toEqual(stock(value));
       }
     });
@@ -209,7 +219,7 @@ describe('postgres UTC pin', () => {
       const fake = await startFakeServer('cut');
       const { rejection, uncaught } = await acquireThrough(fake);
 
-      expect(fake.queries).toEqual(["SET TIME ZONE 'UTC'"]);
+      expect(fake.queries).toEqual(["SET TIME ZONE 'UTC'; SET datestyle = 'ISO'"]);
       expect(rejection).toBeTruthy();
       expect(uncaught).toEqual([]);
       await fake.close();
@@ -235,7 +245,7 @@ describe('postgres UTC pin', () => {
       const fake = await startFakeServer('silent');
       const { rejection, uncaught, socketsOnRejection } = await acquireThrough(fake, 250);
 
-      expect(fake.queries).toEqual(["SET TIME ZONE 'UTC'"]);
+      expect(fake.queries).toEqual(["SET TIME ZONE 'UTC'; SET datestyle = 'ISO'"]);
       expect(rejection).toMatch(/Query read timeout/);
       expect(socketsOnRejection).toBe(0);
       expect(uncaught).toEqual([]);
@@ -245,7 +255,7 @@ describe('postgres UTC pin', () => {
     it.each([undefined, 0, -1, NaN, Infinity])('bounds the pin with the default budget for %s', async value => {
       const query = jest.fn().mockResolvedValue({});
       await postgresUtcExtra(value).onConnect({ query } as unknown as ClientBase);
-      expect(query).toHaveBeenCalledWith({ text: "SET TIME ZONE 'UTC'", query_timeout: 10000 });
+      expect(query).toHaveBeenCalledWith({ text: "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'", query_timeout: 10000 });
     });
 
     it('bounds the pin with the connection budget the data source was given', async () => {
@@ -254,7 +264,7 @@ describe('postgres UTC pin', () => {
         onConnect: (client: ClientBase) => Promise<unknown>;
       };
       await extra.onConnect({ query } as unknown as ClientBase);
-      expect(query).toHaveBeenCalledWith({ text: "SET TIME ZONE 'UTC'", query_timeout: 2500 });
+      expect(query).toHaveBeenCalledWith({ text: "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'", query_timeout: 2500 });
     });
 
     // PgBouncer refuses statement_timeout in the startup packet, so the pool's session settings ride in
@@ -266,7 +276,7 @@ describe('postgres UTC pin', () => {
       } as unknown as ClientBase);
       expect(query).toHaveBeenCalledTimes(1);
       expect(query).toHaveBeenCalledWith({
-        text: "SET TIME ZONE 'UTC'; SET statement_timeout = 30000; SELECT set_config('search_path', 'openwa,public', false)",
+        text: "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'; SET statement_timeout = 30000; SELECT set_config('search_path', 'openwa,public', false)",
         query_timeout: 2500,
       });
     });
@@ -277,7 +287,10 @@ describe('postgres UTC pin', () => {
         const query = jest.fn().mockResolvedValue({});
         const extra = postgresUtcExtra(undefined, { statementTimeoutMs: value });
         await extra.onConnect({ query } as unknown as ClientBase);
-        expect(query).toHaveBeenCalledWith({ text: "SET TIME ZONE 'UTC'", query_timeout: 10000 });
+        expect(query).toHaveBeenCalledWith({
+          text: "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'",
+          query_timeout: 10000,
+        });
         expect(extra.onConnect).toBe(postgresUtcExtra().onConnect);
       },
     );
@@ -286,7 +299,7 @@ describe('postgres UTC pin', () => {
       const query = jest.fn().mockResolvedValue({});
       await postgresUtcExtra(undefined, { searchPath: "o'wa,public" }).onConnect({ query } as unknown as ClientBase);
       expect(query).toHaveBeenCalledWith({
-        text: "SET TIME ZONE 'UTC'; SELECT set_config('search_path', 'o''wa,public', false)",
+        text: "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'; SELECT set_config('search_path', 'o''wa,public', false)",
         query_timeout: 10000,
       });
     });

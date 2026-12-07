@@ -108,9 +108,11 @@ export function isMissingTableError(err: unknown): boolean {
  * as `code: 'SQLITE_BUSY'` with the message `database is locked`, and TypeORM's QueryFailedError
  * copies the driver's properties onto itself while rewriting the message, so the code is the only
  * reliable token for SQLite. The Postgres codes are admin_shutdown (57P01), cannot_connect_now
- * (57P03), too_many_connections (53300) and deadlock_detected (40P01, see isDeadlock).
+ * (57P03), too_many_connections (53300), deadlock_detected (40P01, see isDeadlock) and query_canceled
+ * (57014, see isCanceledStatement), which ends a wait for a lock on the statement timeout as SQLITE_BUSY
+ * ends one on SQLite's.
  */
-const TRANSIENT_DB_CODES = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', '57P01', '57P03', '53300', '40P01']);
+const TRANSIENT_DB_CODES = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', '57P01', '57P03', '53300', '40P01', '57014']);
 
 /**
  * A transaction PostgreSQL aborted on a deadlock (40P01), so the one it ran against could go on: its documentation says

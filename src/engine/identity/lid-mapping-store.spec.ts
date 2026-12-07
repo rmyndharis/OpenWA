@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { waitUntil } from '../../../test/helpers/wait-until';
 import { DataSource, FindOperator, In, Repository } from 'typeorm';
 import { LidMappingStoreService } from './lid-mapping-store.service';
 import { LidMapping } from './lid-mapping.entity';
@@ -2996,7 +2997,8 @@ describe('LidMappingStoreService: a phone reported under a second lid', () => {
       const owedInFlight = owedChecks(store).size;
       land.forEach(write => write());
       await Promise.all(firsts);
-      await until(() => reports.length > 0);
+      // Ten thousand writes land first: on the wall clock that takes as long as the machine is busy.
+      await waitUntil(() => reports.length > 0);
 
       expect(owedInFlight).toBe(0);
       expect(reports).toEqual([expect.objectContaining({ phone: '628999', previousLid: '111', newLid: '222' })]);
@@ -3006,7 +3008,7 @@ describe('LidMappingStoreService: a phone reported under a second lid', () => {
       if (saved === undefined) delete process.env.LID_MAPPING_CACHE_MAX;
       else process.env.LID_MAPPING_CACHE_MAX = saved;
     }
-  });
+  }, 60_000);
 
   it('keeps at most its cap of owed checks and logs a drop at most once a minute, with a count', async () => {
     const { repo, store, warn } = await watched();

@@ -1389,6 +1389,18 @@ describe('SessionService', () => {
       expect(mockEngine.initialize).toHaveBeenCalledTimes(1);
     });
 
+    // Canceled on DATABASE_STATEMENT_TIMEOUT_MS, the statement already held the start that long.
+    it('does NOT retry a launch whose statement PostgreSQL canceled on its timeout', async () => {
+      (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());
+      (repository.update as jest.Mock).mockResolvedValue({ affected: 1 });
+      (engineFactory.create as jest.Mock).mockClear().mockReturnValue(mockEngine);
+      const driverError = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+      mockEngine.initialize.mockRejectedValue(new QueryFailedError('UPDATE sessions SET status = $1', [], driverError));
+
+      await expect(service.start('sess-uuid-1')).rejects.toBeInstanceOf(QueryFailedError);
+      expect(mockEngine.initialize).toHaveBeenCalledTimes(1);
+    });
+
     // A database host that does not resolve is transient once the data connection marks its error; an engine's is not.
     it("does NOT retry an engine's DNS failure, whose code a database host can raise too", async () => {
       (repository.findOne as jest.Mock).mockResolvedValue(createMockSession());

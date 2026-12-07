@@ -13,11 +13,12 @@ import { openSqliteReader, ReaderUnavailableError, withBuffers, type SqliteReade
  */
 
 /** Answers for a caller, and rows read ahead of a statement of the main thread: a long answer must not hold up the other. */
-type Lane = 'query' | 'stats' | 'warm';
+type Lane = 'query' | 'stats' | 'previews' | 'warm';
 
 /**
  * The lane an answer is read on: the statistics of a large history can read for minutes, and a search or a page of
- * messages must not wait behind them.
+ * messages must not wait behind them. A Baileys start gives up on its stored chats after a while, so they are read on
+ * a lane of their own.
  */
 type AnswerLane = Exclude<Lane, 'warm'>;
 
@@ -31,6 +32,8 @@ const logger = createLogger('OffThreadReads');
 const lanes = new WeakMap<DataSource, Partial<Record<Lane, Promise<SqliteReader>>>>();
 /** The data sources whose readers were ended for good (see closeOffThreadReads). */
 const ended = new WeakSet<DataSource>();
+/** The data sources nothing is read ahead for any more (see stopReadingAhead). */
+const unwarmed = new WeakSet<DataSource>();
 /** When each data source gets its readers back after one failed (see readersUnavailable). */
 const pausedUntil = new WeakMap<DataSource, number>();
 
@@ -128,20 +131,34 @@ export async function queryOffThread<T = unknown>(
 }
 
 /**
+ * Read nothing ahead of the main thread any more, as a stop begins: a read ahead only spares the main thread the wait for
+ * the disk, and a destroy hook that waited for one would wait behind every read queued on its thread. Their callers go on
+ * at once; the read the thread runs goes on to its end (see closeOffThreadReads). The answers keep their threads.
+ */
+export function stopReadingAhead(dataSource: DataSource): void {
+  unwarmed.add(dataSource);
+  void lanes.get(dataSource)?.warm?.then(
+    reader => reader.close(),
+    () => undefined,
+  );
+}
+
+/**
  * Read `sql` on a thread of its own and drop its rows, so that the main thread's read or write of them finds their pages
  * cached instead of waiting for the disk. Best effort: a read that fails leaves the main thread to meet the failure.
  */
 export async function warmOffThread(dataSource: DataSource, sql: string, params: unknown[] = []): Promise<void> {
-  const file = offThreadFile(dataSource);
+  const file = unwarmed.has(dataSource) ? undefined : offThreadFile(dataSource);
   if (!file) return;
   try {
     const reader = await readerOf(dataSource, file, 'warm');
     await reader.request('drain', { sql, params: bound(params) }).catch((error: unknown) => {
-      if (error instanceof ReaderUnavailableError) readersUnavailable(dataSource, error);
+      // Closed by a stop, the reader says nothing of the others.
+      if (error instanceof ReaderUnavailableError && !unwarmed.has(dataSource)) readersUnavailable(dataSource, error);
       // Any other failure is the statement's: the one it ran ahead of reads the same rows and reports it.
     });
   } catch (error) {
-    readersUnavailable(dataSource, error);
+    if (!unwarmed.has(dataSource)) readersUnavailable(dataSource, error);
   }
   await yieldToEventLoop();
 }

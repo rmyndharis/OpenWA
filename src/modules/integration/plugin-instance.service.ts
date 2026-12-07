@@ -1,11 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { sessionScopeVisible } from '../../common/security/session-scope';
 import type { PluginConfigSchema, PluginManifest } from '../../core/plugins/plugin.interfaces';
@@ -20,6 +23,9 @@ import { redactSecretConfig, restoreSecretConfig, SECRET_SENTINEL } from '../plu
 // Type-only: the module binds this class to PLUGIN_INSTANCE_PORT with a `useExisting` alias, which
 // TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginInstancePort } from '../../core/plugins/plugin-host-ports';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import { createLogger } from '../../common/services/logger.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 // A supplied ingress secret must be a real, guessing-resistant value; an empty/short one would make the
 // public HMAC forgeable. Absent => auto-generate. Trimmed so pasted whitespace can't slip a weak secret in.
@@ -40,6 +46,9 @@ export class InstanceExistsError extends Error {
 }
 
 const INSTANCE_SANITIZATION_DRAIN_MS = 5000;
+
+/** How long after a session lease a takeover handback looks again at the sessions other nodes held (see recheckLater). */
+const LEASE_RECHECK_MARGIN_MS = 5_000;
 
 // The mode a data import's restore takes: it conflicts with itself and with every row write.
 const LOCK_INSTANCES = 'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE';
@@ -62,15 +71,27 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     string,
     Array<{ redirectedKeys: string[]; manifest: ConfigLayerManifest }>
   >();
-  /** The redirect sanitization passes past the restore hold, until they settle. */
+  /** The redirect sanitization passes and the takeover rechecks past the restore hold, until they settle. */
   private readonly sanitizing = new Set<Promise<void>>();
   /** Set while a data import restores the rows, see holdSanitization. */
   private restoreHold?: Promise<void>;
+  private readonly logger = createLogger('PluginInstanceService');
+  /** The second looks of the takeover handbacks that left sessions to other nodes (see recheckLater). */
+  private readonly rechecks = new Set<ReturnType<typeof setTimeout>>();
+  /** Set as the module stops: no second look is set up after that. */
+  private stopped = false;
 
-  constructor(@InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>) {}
+  constructor(
+    @InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>,
+    private readonly moduleRef?: ModuleRef,
+  ) {}
 
   async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.rechecks) clearTimeout(timer);
+    this.rechecks.clear();
     const inflight = [
+      ...this.sanitizing,
       ...this.mutationChains.values(),
       ...[...this.pendingSanitizations.values()].flatMap(set => [...set].map(entry => entry.promise)),
     ];
@@ -179,13 +200,20 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
    * it takes the instance table as a data import's restore does, so a change another gateway serves on the same
    * database waits for the restore, or the restore for it, and reads the rows it writes once it holds the table. Nothing
    * in this process may be awaited inside `work`. Elsewhere this process is the only writer, and runChange,
-   * serializeMutation and the import's holds keep its writes apart.
+   * serializeMutation and the import's holds keep its writes apart; `work` that writes several rows (`atomic`) runs in a
+   * transaction there too, so a failure part way changes none of them.
    */
-  private exclusive<T>(work: (rows: Repository<PluginInstance>) => Promise<T>): Promise<T> {
-    if (this.repo.manager.dataSource.options.type !== 'postgres') return work(this.repo);
+  private async exclusive<T>(work: (rows: Repository<PluginInstance>) => Promise<T>, atomic = false): Promise<T> {
+    const dataSource = this.repo.manager.dataSource;
+    const postgres = dataSource.options.type === 'postgres';
+    if (!postgres && !atomic) return work(this.repo);
+    // On SQLite every caller shares one connection: see remove().
+    if (!(await awaitNoOpenTransaction(dataSource))) {
+      throw new ServiceUnavailableException('Another database transaction stayed open. Retry the change.');
+    }
     return this.repo.manager.transaction(async manager => {
-      await manager.query(LOCK_INSTANCES);
-      return work(manager.getRepository(PluginInstance));
+      if (postgres) await manager.query(LOCK_INSTANCES);
+      return work(manager.withRepository(this.repo));
     });
   }
 
@@ -199,9 +227,12 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         if (!row.config) continue;
         const stripped = stripInheritedSecretsForRedirect(row.config, redirectedKeys, manifest);
         if (stripped === undefined) continue;
-        await rows.update({ id: row.id }, { config: stripped } as QueryDeepPartialEntity<PluginInstance>);
+        await rows.update({ id: row.id }, {
+          config: stripped,
+          updatedAt: stampPast(row),
+        } as QueryDeepPartialEntity<PluginInstance>);
       }
-    });
+    }, true);
   }
 
   private async awaitPendingSanitization(pluginId: string): Promise<void> {
@@ -353,8 +384,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
 
   // update() and regenerateSecret() write only the columns they change, and only to a row that still
   // exists: a whole-row save() would re-insert a row deleted meanwhile, or write back a stale secret
-  // over a concurrent rotation. Both re-read the row after the write so the result carries the fresh
-  // updatedAt the database stamped. `sessions`, the allowedSessions of a restricted key, must hold the
+  // over a concurrent rotation. Both re-read the row after the write so the result carries the
+  // updatedAt the write left. `sessions`, the allowedSessions of a restricted key, must hold the
   // row they write: the caller checked them on its own read, which another gateway's change or a data
   // import can have replaced by then. Either answers null for a row it does not write.
   async regenerateSecret(
@@ -379,6 +410,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     schema?: PluginConfigSchema,
     layer?: { net?: PluginManifest['net']; beneath?: Record<string, unknown> },
     sessions?: string[] | null,
+    /** Given the row as read under the lock, before it is written: what an undo of the update writes back. */
+    read?: (row: PluginInstance) => void,
   ): Promise<PluginInstance | null> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
@@ -386,6 +419,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       return this.exclusive(async rows => {
         const inst = await rows.findOneBy({ id });
         if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+        // The write below goes through update() and changes nothing on `inst`, so it stays the row as read.
+        read?.(inst);
         const changes: Partial<Pick<PluginInstance, 'enabled' | 'sessionScope' | 'config'>> = {};
         if (patch.enabled !== undefined) changes.enabled = patch.enabled;
         if (patch.sessionScope !== undefined) changes.sessionScope = patch.sessionScope || null;
@@ -403,7 +438,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
           changes.config = restoreSecretConfig(patch.config, stored, schema);
         }
         if (Object.keys(changes).length === 0) return inst;
-        const { affected } = await rows.update({ id }, changes as QueryDeepPartialEntity<PluginInstance>);
+        const { affected } = await rows.update({ id }, {
+          ...changes,
+          updatedAt: stampPast(inst),
+        } as QueryDeepPartialEntity<PluginInstance>);
         return affected ? rows.findOneBy({ id }) : null;
       });
     });
@@ -411,9 +449,9 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
 
   /**
    * `sessions`, the allowedSessions of a restricted key that deletes it, must hold the row, as for update(), and bound
-   * the takeovers it hands back. False when nothing was deleted.
+   * the takeovers it hands back. Answers the row it deleted, as read under its lock, or null when nothing was deleted.
    */
-  remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<boolean> {
+  remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<PluginInstance | null> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
       // On SQLite every caller shares one connection: opened beside another caller's transaction, this one would be a
@@ -428,7 +466,7 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         if (this.repo.manager.dataSource.options.type === 'postgres') await manager.query(LOCK_INSTANCES);
         const id = `${pluginId}:${instanceId}`;
         const inst = await manager.findOneBy(PluginInstance, { id });
-        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return false;
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
         const result = await manager.delete(PluginInstance, { id });
         // Its conversation mappings stay, so the same instance provisioned again keeps its provider
         // conversations. A takeover they hold does not: it is scoped to the chat, not to the plugin, and
@@ -456,8 +494,44 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
             { handoverState: 'bot' },
           );
         }
-        return (result.affected ?? 0) > 0;
+        return (result.affected ?? 0) > 0 ? inst : null;
       });
+    });
+  }
+
+  /**
+   * Delete the row a create wrote (`written`) and nothing else: the undo of a create whose binding the database could not
+   * serve. True once that row is gone, one another gateway deleted first included; false while another write stands in
+   * its place, as another gateway's create of the same id or a change to the row.
+   */
+  discard(written: PluginInstance): Promise<boolean> {
+    return this.serializeMutation(written.pluginId, () =>
+      this.exclusive(async rows => {
+        const now = await rows.findOneBy({ id: written.id });
+        if (now && !sameStoredFields(now, written)) return false;
+        if (now) await rows.delete({ id: written.id });
+        return true;
+      }, true),
+    );
+  }
+
+  /**
+   * Write an instance back as it was read (`before`) ahead of a change whose binding the database could not serve, and
+   * answer whether it did. An updated row goes back only while it still holds what the change wrote (`written`), so
+   * another gateway's change since then, or a strip of its secrets for a moved host, stands. A deleted row comes back only
+   * while no row has its id. Written as read, secrets included, with no masking, and only while `safe` holds when its
+   * turn comes, after any strip queued ahead of it, as a host the plugin calls still being the one the row was read with.
+   */
+  restore(before: PluginInstance, written?: PluginInstance, safe: () => boolean = () => true): Promise<boolean> {
+    return this.serializeMutation(before.pluginId, async () => {
+      await this.awaitPendingSanitization(before.pluginId);
+      return this.exclusive(async rows => {
+        const now = await rows.findOneBy({ id: before.id });
+        if (written ? !now || !sameStoredFields(now, written) : now) return false;
+        if (!safe()) return false;
+        await rows.save(before);
+        return true;
+      }, true);
     });
   }
 
@@ -467,8 +541,11 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
    * binds the session, a disabled one included: enabling it runs the plugin there again, on the chats it holds.
    * Otherwise nothing can hand them back, since ctx.handover only reaches a session the plugin runs on, and
    * an adapter may key its rows by session, as chatwoot-adapter does, so no instance delete reaches them either.
+   * A session another node holds on a live lease is left alone: the activation is each node's own, and that node's
+   * decides whether the plugin runs there. It is looked at once more a lease later, when a node that stopped without
+   * handing its sessions back holds them no more (`again` false for that look).
    */
-  async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[]): Promise<void> {
+  async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[], again = true): Promise<void> {
     const now = after ?? ['*'];
     if (now.includes('*')) return;
     const was = before ?? ['*'];
@@ -477,7 +554,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     if (left?.length === 0) return;
     const instances = await this.repo.findBy({ pluginId });
     if (instances.some(i => isAllSessionsScope(i.sessionScope))) return;
-    const served = new Set([...now, ...instances.flatMap(i => i.sessionScope ?? [])]);
+    const ownership = this.sessionOwnership();
+    const elsewhere = (await ownership?.heldByOtherNodes()) ?? [];
+    const bound = new Set([...now, ...instances.flatMap(i => i.sessionScope ?? [])]);
+    const served = new Set([...bound, ...elsewhere]);
     await this.repo.manager.update(
       ConversationMapping,
       {
@@ -488,5 +568,92 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       },
       { handoverState: 'bot' },
     );
+    const heldOff = elsewhere.filter(s => !bound.has(s) && (!left || left.includes(s)));
+    if (again && ownership && heldOff.length) this.recheckLater(pluginId, heldOff, ownership.leaseTtlMs);
   }
+
+  /**
+   * Hand back once more, a lease later, the takeovers on `sessions`, which other nodes held when the plugin left them:
+   * a node still running holds them still, and one that stopped without handing them back no longer does. The plugin's
+   * activation then decides, and a plugin no longer loaded keeps its takeovers, as at start.
+   */
+  private recheckLater(pluginId: string, sessions: string[], leaseMs: number): void {
+    if (this.stopped) return;
+    const timer = setTimeout(() => {
+      this.rechecks.delete(timer);
+      const look = this.recheck(pluginId, sessions).catch((error: unknown) => {
+        this.logger.warn('The takeovers on the sessions a plugin left could not be handed back', {
+          action: 'takeover_release_failed',
+          pluginId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // A database that does not answer yet: looked at again a lease later.
+        if (isDatabaseUnavailable(error)) this.recheckLater(pluginId, sessions, leaseMs);
+      });
+      // A data import waits for it before it restores, and a stop for it as for a sanitization pass.
+      this.sanitizing.add(look);
+      void look.finally(() => this.sanitizing.delete(look));
+    }, leaseMs + LEASE_RECHECK_MARGIN_MS);
+    timer.unref();
+    this.rechecks.add(timer);
+  }
+
+  /** One second look, held back while a data import restores the rows, as a sanitization pass is. */
+  private async recheck(pluginId: string, sessions: string[]): Promise<void> {
+    while (this.restoreHold) await this.restoreHold;
+    const plugin = this.pluginLoader()?.getPlugin(pluginId);
+    if (plugin) await this.releaseLeftTakeovers(pluginId, sessions, plugin.activeSessions, false);
+  }
+
+  /** The loaded plugins, absent where no plugin loader is wired (a minimal test module). */
+  private pluginLoader(): PluginLoaderService | undefined {
+    try {
+      return this.moduleRef?.get(PluginLoaderService, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The session claims of the nodes, absent where no session module is wired (a minimal test module). */
+  private sessionOwnership(): SessionOwnershipService | undefined {
+    try {
+      return this.moduleRef?.get(SessionOwnershipService, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/**
+ * The stamp of a write over `row`: past the one it holds. PostgreSQL's own is the start of the transaction, taken before
+ * the instance lock, so a later write could carry the stamp of an earlier one, and an undo tells writes apart by it. A
+ * new secret needs none: no later write gives the row its old one back.
+ */
+function stampPast(row: PluginInstance): Date {
+  const stamp = new Date(Math.max(Date.now(), Number(row.updatedAt) + 1));
+  // A stamp that reads as no time, or as the last one a Date holds, has none past it: the clock's time then.
+  return Number.isNaN(stamp.getTime()) ? new Date() : stamp;
+}
+
+/**
+ * Whether a row as read is the one a write left (`b`, read back or as created): the same fields, the same write stamp,
+ * which a create takes from the database and an update or a secret strip moves past the one the row held, so a row
+ * created or written again with the same fields is another, and the same config as stored, which keeps no -0 or
+ * Infinity.
+ */
+function sameStoredFields(a: PluginInstance, b: PluginInstance): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.sessionScope === b.sessionScope &&
+    a.secret === b.secret &&
+    a.verifyToken === b.verifyToken &&
+    // A data import can store a stamp that reads as no Date: Number() compares it all the same.
+    Object.is(Number(a.updatedAt), Number(b.updatedAt)) &&
+    isDeepStrictEqual(asStored(a.config), asStored(b.config))
+  );
+}
+
+/** A config as the JSON column gives it back. */
+function asStored(config: Record<string, unknown> | null | undefined): unknown {
+  return JSON.parse(JSON.stringify(config ?? null));
 }

@@ -202,6 +202,18 @@ export class PluginsController {
   @ApiResponse({ status: 400, description: 'Validation failed, or the body carries a field the DTO does not declare.' })
   @ApiResponse({ status: 404, description: 'Plugin not found' })
   @ApiResponse({ status: 409, description: UNINSTALLING_CONFLICT })
+  @ApiResponse({
+    status: 500,
+    description:
+      "A write that points a net.allowConfigHosts key at another origin first clears the secrets the plugin's " +
+      'instances inherit from it, and that step failed; nothing was changed',
+  })
+  @ApiResponse({
+    status: 503,
+    description:
+      'The database could not serve that step, or on SQLite another database transaction stayed open for 10 s; ' +
+      'nothing was changed, retry',
+  })
   async updateConfig(
     @Param('id') id: string,
     @Body() configDto: PluginConfigDto,

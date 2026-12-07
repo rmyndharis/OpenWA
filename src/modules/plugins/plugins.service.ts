@@ -34,6 +34,8 @@ import { assertDownloadSha256, assertPluginInstallUrl, fetchSafeBuffer } from '.
 import { annotateCatalog, CatalogEntry, CatalogPlugin, isCatalogEntry } from './catalog';
 import { redactSsrfError } from '../../common/security/ssrf-guard';
 import { createLogger } from '../../common/services/logger.service';
+import { isDatabaseError } from '../../common/utils/db-errors';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 
 /** Cap on the catalog JSON download (the catalog is small; this bounds a hostile response). */
 const CATALOG_MAX_BYTES = 1 * 1024 * 1024;
@@ -294,6 +296,12 @@ export class PluginsService {
     } catch (error) {
       if (error instanceof PluginUninstallingError) throw new ConflictException(error.message);
       if (error instanceof PluginInstanceSanitizationError) {
+        // Nothing was stored: a database that could not serve the strip answers the retryable 503, as on every route,
+        // and so does a strip that waited too long for another transaction on SQLite's one connection.
+        const { cause } = error;
+        if (cause instanceof ServiceUnavailableException || (isDatabaseError(cause) && isDatabaseUnavailable(cause))) {
+          throw cause;
+        }
         throw new InternalServerErrorException(error.message);
       }
       return {

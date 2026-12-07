@@ -338,7 +338,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     this.shuttingDown = true;
     for (const id of [...this.processingBatches.keys()]) {
       try {
-        await warmFind(this.batchRepository, { where: { id } });
+        // Read on the event loop, not ahead on the reader thread: there it would wait behind any read under way.
         const row = await this.batchRepository.findOne({ where: { id } });
         if (await this.failOrphanedBatch(row ?? { id })) this.processingBatches.set(id, false);
       } catch (error) {

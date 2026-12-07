@@ -228,6 +228,15 @@ export class RecoveryQueue {
   // records behind were not tried meanwhile. A pass that puts the record off (see RecoveryRecord.waiting) does not, nor
   // an outbox step that went through, which a full pass runs before any retry is canceled.
   private readonly canceledSince = new Map<RecoveryRecord, number>();
+  // The try of each record under way: one given up meanwhile is judged by how it ends (see giveUp).
+  private readonly trying = new Map<RecoveryRecord, Promise<boolean>>();
+  // Those given up whose try has not ended yet, with what they were given up for.
+  private readonly unjudged = new Map<RecoveryRecord, RecoveryLoss>();
+  // Run as the process exits: whether those landed is never known, and they are logged lost.
+  private readonly judgeAtExit = (): void => {
+    for (const [record, reason] of this.unjudged) record.lost(reason);
+    this.unjudged.clear();
+  };
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
@@ -312,6 +321,8 @@ export class RecoveryQueue {
    * place of another goes on with its tries, unless `afresh`, as one whose own work the database just ran.
    */
   park(key: string, record: RecoveryRecord, afresh = false): void {
+    // One given up while a try of it runs, kept again meanwhile: how that try ends decides it no more (see giveUp).
+    this.unjudge(record);
     if (record.ageCapped() && record.bytes() > this.options.maxBytes) {
       this.drop(key, record);
       record.lost('bytes');
@@ -368,10 +379,30 @@ export class RecoveryQueue {
     this.bound(lane);
   }
 
-  /** The record needs nothing more, settled by a later change. */
-  settle(lane: RecoveryLane, key: string): void {
-    const record = this.lanes[lane].get(key);
+  /**
+   * The record needs nothing more, settled by a later change: the one kept under `key`, or `record` while it still is
+   * (one a newer record replaced under the key stays kept).
+   */
+  settle(lane: RecoveryLane, key: string, record = this.lanes[lane].get(key)): void {
     if (record) this.release(key, record);
+  }
+
+  /**
+   * One try of a kept record made outside a pass, as by an owner that lands what it keeps before it lets go of a claim.
+   * A give-up that comes while it runs is decided by how it ends, as for a pass's try (see giveUp).
+   */
+  async attempt(record: RecoveryRecord): Promise<boolean> {
+    // One try of a record at a time: one asked for while a try is under way takes that try's answer, so the record is
+    // written once and a give-up is judged by the one try that wrote it.
+    const under = this.trying.get(record);
+    if (under) return under;
+    const trying = record.retry();
+    this.trying.set(record, trying);
+    try {
+      return await trying;
+    } finally {
+      this.trying.delete(record);
+    }
   }
 
   /** Drop a removed session's records: nothing they hold can apply any more. */
@@ -381,7 +412,7 @@ export class RecoveryQueue {
 
   /**
    * One pass at shutdown over `lanes`, bounded by `budgetMs` (the outbox steps of every lane run first, as in any pass),
-   * then the loss of whatever is left in them that the journal does not hold is logged. Nothing in them is tried after
+   * then whatever is left in them that the journal does not hold is given up (see giveUp). Nothing in them is tried after
    * it: what the journal holds stays kept for the next start, as does what is kept in them afterwards (see park), each
    * read by get() and records() and written again by a compaction, and counted against no bound. The other lanes go on
    * until their own pass.
@@ -410,8 +441,7 @@ export class RecoveryQueue {
         this.forgetSize(record);
         kept++;
       } else {
-        this.drop(key, record);
-        record.lost('shutdown');
+        this.giveUp(key, record, 'shutdown');
       }
     }
     this.options.journal?.noteKept(kept);
@@ -511,7 +541,7 @@ export class RecoveryQueue {
         return false;
       }
       if (record.waiting?.()) return false;
-      if (await record.retry()) {
+      if (await this.attempt(record)) {
         this.release(key, record);
         return true;
       }
@@ -623,6 +653,37 @@ export class RecoveryQueue {
     if (unjournal) this.options.journal?.del(record.lane, key);
   }
 
+  /**
+   * Take a record out of the queue, given up for `reason`. One whose try is still under way may land yet: its loss is
+   * logged once that try ends without landing it, and one that lands leaves with nothing lost. One whose try has not
+   * ended when the process exits, as at the force-exit, is logged lost then. One its owner keeps again before that try
+   * ends, as a later change merged into it, is a kept record again and nothing of the kind.
+   */
+  private giveUp(key: string, record: RecoveryRecord, reason: RecoveryLoss): void {
+    this.drop(key, record);
+    const trying = this.trying.get(record);
+    if (!trying) {
+      record.lost(reason);
+      return;
+    }
+    if (this.unjudged.size === 0) process.once('exit', this.judgeAtExit);
+    this.unjudged.set(record, reason);
+    // Given up again after it was kept again, it is judged once, for the last reason.
+    const judge = (landed: boolean): void => {
+      const given = this.unjudged.get(record);
+      if (given === undefined) return;
+      this.unjudge(record);
+      if (landed) record.dropped?.();
+      else record.lost(given);
+    };
+    void trying.then(judge, () => judge(false));
+  }
+
+  /** Leave a record given up mid-try to no judgement any more. */
+  private unjudge(record: RecoveryRecord): void {
+    if (this.unjudged.delete(record) && this.unjudged.size === 0) process.removeListener('exit', this.judgeAtExit);
+  }
+
   /** Remove a record with nothing lost. */
   private release(key: string, record: RecoveryRecord): void {
     if (!this.kept(key, record)) return;
@@ -640,15 +701,13 @@ export class RecoveryQueue {
       const entries = [...inLane.entries()].filter(([, kept]) => kept.pinned?.() !== true);
       const entry = entries.find(([, kept]) => kept.expendable?.() === true) ?? entries[0];
       if (!entry) break;
-      this.drop(...entry);
-      entry[1].lost('count');
+      this.giveUp(...entry, 'count');
     }
     while (this.bytes > this.options.maxBytes && this.evictable.size > 0) {
       const evictable = [...this.evictable.entries()].filter(([kept]) => kept.pinned?.() !== true);
       const [record, key] = evictable.find(([kept]) => kept.expendable?.() === true) ?? evictable[0] ?? [];
       if (!record || key === undefined) break;
-      this.drop(key, record);
-      record.lost('bytes');
+      this.giveUp(key, record, 'bytes');
     }
   }
 
@@ -656,8 +715,7 @@ export class RecoveryQueue {
     const now = this.now();
     for (const [key, record] of this.entries(this.live())) {
       if (record.ageCapped() && now - record.since > this.options.maxAgeMs[record.lane]) {
-        this.drop(key, record);
-        record.lost('age');
+        this.giveUp(key, record, 'age');
       }
     }
   }

@@ -872,7 +872,8 @@ describe('the thread a data export reads on', () => {
           () => 'completed',
           () => 'failed',
         ),
-        pause(3_000).then(() => 'still waiting'),
+        // Its timer, never cleared, must not hold the process open past the file.
+        pause(3_000, undefined, { ref: false }).then(() => 'still waiting'),
       ]);
 
       expect(outcome).toBe('failed');

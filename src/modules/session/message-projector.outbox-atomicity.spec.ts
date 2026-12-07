@@ -337,6 +337,34 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  // A statement PostgreSQL canceled on its time limit, as one waiting for a lock a data import holds, changed nothing,
+  // as a busy database's did. Stored alone, the row would go without its outbox rows, and its webhooks with no record
+  // to deliver them again.
+  it('asks once more for a commit of row and outbox rows the database canceled, and keeps the outbox rows', async () => {
+    await seedWebhook(['message.received']);
+    const msg = incomingMsg({ id: 'WA-CANCELED-1' });
+    const realOpenBatch = outbox.openBatch.bind(outbox);
+    let canceled = false;
+    const openBatch = jest.spyOn(outbox, 'openBatch').mockImplementation((rows, manager) => {
+      if (!manager || canceled) return realOpenBatch(rows, manager);
+      canceled = true;
+      return Promise.reject(
+        Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+      );
+    });
+
+    const receipt = projector.handleInboundMessage(sessionId, engine, msg);
+    await receipt?.settled;
+    await waitFor(() => mockFetch.mock.calls.length === 1);
+    await waitFor(outboxRowDispatched);
+    await flush();
+
+    expect(openBatch.mock.calls.map(([, manager]) => manager !== undefined)).toEqual([true, true]);
+    expect(await ds.getRepository(Message).count({ where: { sessionId } })).toBe(1);
+    expect(await ds.getRepository(WebhookOutboxEvent).count({ where: { sessionId } })).toBe(1);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['an error that is not retried', (): Error => new Error('simulated failure after the commit')],
     ['a busy database', busy],

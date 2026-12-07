@@ -146,8 +146,9 @@ function isTransientLaunchFailure(error: unknown): boolean {
   // regex relying on the 504 texts never containing 'connection') pins that intent.
   if (error instanceof EngineTransportError) return true;
   if (error instanceof HttpException) return false;
-  // TypeORM QueryFailedError and driver errors carry no HttpException shape.
-  return error instanceof Error && isTransientDbError(error);
+  // TypeORM QueryFailedError and driver errors carry no HttpException shape. A statement PostgreSQL canceled on its
+  // timeout already held the start that long: tried again, it would hold it as long once more.
+  return error instanceof Error && isTransientDbError(error) && !isCanceledStatement(error);
 }
 
 /** Pause between sequential auto-start launches so a burst of Chromium boots does not spike the host. */
@@ -1681,7 +1682,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (!this.ownership) return;
     // What is kept of the row lands only under this claim: the claim stays, to lapse with its lease, while it cannot.
     const rows = this.engineLifecycle.rows;
-    if (rows && !(await rows.landKept(id))) {
+    if (rows && !(await rows.landKept(id).catch(() => false))) {
       this.logger.warn(`Keeping the claim of session ${id}: a write of its row is kept until the database answers`, {
         sessionId: id,
         action: 'session_claim_release_failed',
@@ -1690,7 +1691,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       return;
     }
     try {
-      // A later try of a release a restore held off lands what is kept again first, as above.
+      // A later try of a release a restore held off lands what is kept again first, as above; while the database refuses
+      // it, the tries come further apart.
       const settle = (): Promise<boolean> => rows?.landKept(id) ?? Promise.resolve(true);
       if (ownsClaim) await this.ownership.release(id, ownsClaim, { inUse, settle });
       else await this.ownership.release(id);
@@ -1991,7 +1993,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         order: { timestamp: 'DESC', createdAt: 'DESC' },
         select: { id: true, waMessageId: true, chatId: true, direction: true, author: true, timestamp: true },
       };
-      await warmFind(this.messageRepository, newest);
+      // findOne reads one row; a read ahead without the limit walks every row of the chat.
+      await warmFind(this.messageRepository, { ...newest, take: 1 });
       const row = await this.messageRepository.findOne(newest);
       if (!row) return null;
       // The lid the engine keys a lid-migrated chat by, read from the persisted mapping: the engine's

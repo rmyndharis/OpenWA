@@ -1026,8 +1026,47 @@ const enc = encodeURIComponent;
 /** Safety cap on paginated chat and contact list walks so a non-terminating server cannot loop forever. */
 export const MAX_PAGINATED_LIST_ITEMS = 50_000;
 
+/** The rows each page of a list walk reads again from the page before (see requestAllPages). */
+const PAGE_OVERLAP = 100;
+
+/**
+ * Every row of a list route that answers at most 1000 rows, the first 1000 when no window is named: the first page
+ * goes out as the plain path, and a short page is the last one. A page still throttled after the retries fails the
+ * read with its 429, as a throttled first page does, so no caller shows a list cut short.
+ */
+async function requestAllPages<T extends { id: string }>(path: string): Promise<T[]> {
+  let lastError: unknown;
+  // Where the next page starts: a row deleted ahead of it while the walk runs moves the rows after it a place up, so
+  // each page after the first starts PAGE_OVERLAP rows back.
+  let from = 0;
+  // A row added while the walk runs moves the rows after it a place down, and the pages overlap: a row read again is
+  // left out of its page, so the walk's cap counts each row once.
+  const seen = new Set<string>();
+  const { items, throttled } = await fetchAllPages<T>(
+    async (limit, offset) => {
+      try {
+        const page = await request<T[]>(from === 0 ? path : `${path}?limit=${limit}&offset=${from}`);
+        const last = page.length < limit;
+        if (!last) from += limit - PAGE_OVERLAP;
+        const data = page.filter(row => {
+          if (seen.has(row.id)) return false;
+          seen.add(row.id);
+          return true;
+        });
+        return { data, total: last ? offset + data.length : Infinity };
+      } catch (err) {
+        lastError = err;
+        throw err;
+      }
+    },
+    { pageSize: 1000, maxItems: MAX_PAGINATED_LIST_ITEMS },
+  );
+  if (throttled) throw lastError;
+  return items;
+}
+
 export const sessionApi = {
-  list: () => request<Session[]>('/sessions'),
+  list: () => requestAllPages<Session>('/sessions'),
   get: (id: string) => request<Session>(`/sessions/${enc(id)}`),
   create: (name: string, options?: CreateSessionOptions) =>
     request<Session>('/sessions', {
@@ -1063,7 +1102,7 @@ export const sessionApi = {
     }),
   getStats: () => request<SessionStats>('/sessions/stats/overview'),
   getGroups: (id: string) =>
-    request<{ id: string; name?: string; linkedParentJID?: string | null }[]>(`/sessions/${enc(id)}/groups`),
+    requestAllPages<{ id: string; name?: string; linkedParentJID?: string | null }>(`/sessions/${enc(id)}/groups`),
   // Operator route, on both engines. Participants are WhatsApp ids (`…@c.us`).
   createGroup: (id: string, name: string, participants: string[]) =>
     request<{ id: string; name: string }>(`/sessions/${enc(id)}/groups`, {
@@ -1227,7 +1266,7 @@ export const sessionApi = {
 
 export const webhookApi = {
   listBySession: (sessionId: string) => request<Webhook[]>(`/sessions/${enc(sessionId)}/webhooks`),
-  listAll: () => request<Webhook[]>('/webhooks'),
+  listAll: () => requestAllPages<Webhook>('/webhooks'),
   create: (sessionId: string, data: CreateWebhookRequest) =>
     request<Webhook>(`/sessions/${enc(sessionId)}/webhooks`, {
       method: 'POST',

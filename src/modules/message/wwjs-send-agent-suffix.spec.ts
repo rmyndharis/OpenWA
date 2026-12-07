@@ -135,7 +135,7 @@ describe('a whatsapp-web.js send to a phone id written with the .0 agent suffix'
     await settle();
 
     expect(askPage.mock.calls).toEqual([[NUMBER]]);
-    expect(sendMessage.mock.calls.map(([to]) => to as unknown)).toEqual([answer]);
+    expect(sendMessage.mock.calls.map(([to]) => to as unknown)).toStrictEqual([answer]);
     expect(await rows()).toEqual([['M1', answer]]);
     expect(await thread(`${NUMBER}@c.us`)).toEqual(['M1']);
     expect(await pair()).toBe(answer === LID ? NUMBER : null);
@@ -152,7 +152,7 @@ describe('a whatsapp-web.js send to a phone id written with the .0 agent suffix'
     await settle();
 
     expect(askPage.mock.calls).toEqual([[NUMBER]]);
-    expect(sendMessage.mock.calls.map(([to]) => to as unknown)).toEqual([`${NUMBER}@c.us`]);
+    expect(sendMessage.mock.calls.map(([to]) => to as unknown)).toStrictEqual([`${NUMBER}@c.us`]);
     expect(await rows()).toEqual([['M1', `${NUMBER}@c.us`]]);
     expect(await thread(`${NUMBER}@c.us`)).toEqual(['M1']);
   });

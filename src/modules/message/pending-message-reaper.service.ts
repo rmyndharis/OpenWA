@@ -121,6 +121,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
       };
       // A stuck send keeps its media: read ahead, as is the rewrite of it below.
       await warmFind(this.messages, stuck);
+      if (this.stopping) return stats;
       const rows = await this.messages.find(stuck);
       for (const row of rows) {
         if (this.stopping) break;

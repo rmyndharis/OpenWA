@@ -110,6 +110,19 @@ describe('scope binding of an instance of a global (sessionScoped: false) ingres
     expect(logWarn).not.toHaveBeenCalled();
   });
 
+  // A global plugin reads no instances for its activation, so the retraction reads the siblings itself.
+  it('hands the base the secret another enabled wildcard instance still defines when one is torn down', async () => {
+    const { svc } = service([
+      { pluginId: 'relay', instanceId: 'i2', sessionScope: '*', config: { token: 'T2' }, enabled: true },
+    ]);
+    const projected = { baseUrl: 'https://a.example', token: 'T1' };
+    await svc.applyScopeBinding('relay', '*', projected, true);
+
+    await svc.applyScopeBinding('relay', '*', {}, false, { previousConfig: projected });
+
+    expect(loader.getPlugin('relay')?.config.token).toBe('T2');
+  });
+
   it('keeps the lost-binding warning for a plugin that is not loaded', async () => {
     const { svc, logWarn } = service([]);
 
