@@ -5,7 +5,15 @@ import { Worker } from 'worker_threads';
 import { Column, DataSource, Entity, PrimaryColumn, QueryFailedError } from 'typeorm';
 import { isDatabaseError } from '../common/utils/db-errors';
 import { holdSharedConnection } from '../common/utils/shared-connection';
-import { closeOffThreadReads, offThreadFile, queryOffThread, warmFind, warmOffThread } from './off-thread-reads';
+import { LoggerService } from '../common/services/logger.service';
+import {
+  closeOffThreadReads,
+  offThreadFile,
+  queryOffThread,
+  stopReadingAhead,
+  warmFind,
+  warmOffThread,
+} from './off-thread-reads';
 import { SqlitePermissionsBoot } from './sqlite-file-permissions';
 
 @Entity('rows')
@@ -167,6 +175,32 @@ describe('reads made off the main thread', () => {
 
     expect(longDone).toBe(false);
     await expect(slow).resolves.toEqual([{ n: 10_000_000 }]);
+  }, 60_000);
+
+  // A read ahead only spares the main thread the wait for the disk: once a stop begins, a destroy hook must not wait for
+  // one behind every read queued on its thread. The answers a request still needs keep their threads.
+  it('lets the callers of reads ahead go on at once when a stop begins, and keeps the answers off the main thread', async () => {
+    const ds = await open('WAL');
+    const long =
+      'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 10000000) SELECT count(*) AS n FROM c';
+    await warmOffThread(ds, 'SELECT 1');
+    await queryOffThread(ds, 'SELECT 1');
+    let released = 0;
+    void warmOffThread(ds, long).then(() => released++);
+    void warmOffThread(ds, 'SELECT id FROM rows').then(() => released++);
+    const warn = jest.spyOn(LoggerService.prototype, 'warn');
+
+    stopReadingAhead(ds);
+    for (let turn = 0; turn < 20 && released < 2; turn++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(released).toBe(2);
+    const prepared = preparedHere(ds);
+    const messages = asked();
+    await expect(queryOffThread(ds, 'SELECT id FROM rows ORDER BY id')).resolves.toHaveLength(2);
+    await warmOffThread(ds, 'SELECT id FROM rows');
+    expect(prepared).toEqual([]);
+    expect(messages.map(({ op }) => op)).toEqual(['query']);
+    expect(warn).not.toHaveBeenCalled();
   }, 60_000);
 
   // A shutdown ends the readers, and what one was still reading fails: run again on the shared connection, a read of
