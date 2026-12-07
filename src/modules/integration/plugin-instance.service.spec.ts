@@ -347,6 +347,25 @@ describe('PluginInstanceService provisioning', () => {
     expect(await service.remove('chatwoot', 'acct1')).toBe(false);
   });
 
+  // One row's write takes no transaction of its own (only a write of several rows does), so it answers no 503 here.
+  it('updates an instance beside a transaction that stays open without waiting for it', async () => {
+    await service.create('chatwoot', 'beside', { sessionScope: 'a' });
+    const other = ds.createQueryRunner();
+    await other.connect();
+    await other.startTransaction();
+    const start = Date.now();
+    let calls = 0;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => start + FOREIGN_TRANSACTION_WAIT_MS * calls++);
+
+    try {
+      await expect(service.update('chatwoot', 'beside', { enabled: false })).resolves.toMatchObject({ enabled: false });
+    } finally {
+      clock.mockRestore();
+    }
+    await other.commitTransaction();
+    await other.release();
+  });
+
   // On SQLite every caller shares one connection. A transaction begun in the same turn of the event loop as the
   // remove's would nest in it or hold it, so either could fail on the other's state or undo the other's writes.
   describe('a remove beside another transaction begun in the same turn', () => {
@@ -607,6 +626,63 @@ describe('PluginInstanceService provisioning', () => {
       expect((await service.resolve('other-plugin', 'inst-other'))?.config).toEqual({
         apiKey: 'OTHER-PLUGIN-SECRET',
       });
+    });
+
+    // One transaction: a pass that fails part way leaves every row as it was, as the refused change answers.
+    it('strips the secrets of every inheriting row or of none', async () => {
+      for (const n of ['1', '2', '3']) {
+        await service.create('chatwoot', `inst-${n}`, { sessionScope: `sess-${n}`, config: { apiKey: n, label: n } });
+      }
+      const repo = ds.getRepository(PluginInstance);
+      let writes = 0;
+      // The second row's write fails; the others go through the manager of the repository written with, as update does.
+      jest.spyOn(repo, 'update').mockImplementation(function (this: typeof repo, criteria, patch) {
+        if (++writes === 2) return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
+        return this.manager.update(PluginInstance, criteria, patch);
+      });
+
+      await expect(
+        service.sanitizeForBaseRedirect(
+          'chatwoot',
+          { baseUrl: 'https://good.example' },
+          { baseUrl: 'https://attacker.example' },
+          manifest,
+          { retryOnFailure: false },
+        ),
+      ).rejects.toThrow('disk I/O error');
+
+      const rows = await repo.find({ where: { pluginId: 'chatwoot' }, order: { id: 'ASC' } });
+      expect(rows.map(row => row.config)).toStrictEqual(['1', '2', '3'].map(n => ({ apiKey: n, label: n })));
+    });
+
+    // Its writes run in a transaction of their own: beside another caller's on SQLite's one connection, they would nest.
+    it('refuses a pass with 503 and changes nothing while a transaction beside it stays open', async () => {
+      await service.create('chatwoot', 'held', { sessionScope: 'sess-A', config: { apiKey: 'KEPT' } });
+      const other = ds.createQueryRunner();
+      await other.connect();
+      await other.startTransaction();
+      const start = Date.now();
+      let calls = 0;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => start + FOREIGN_TRANSACTION_WAIT_MS * calls++);
+
+      try {
+        await expect(
+          service.sanitizeForBaseRedirect(
+            'chatwoot',
+            { baseUrl: 'https://good.example' },
+            { baseUrl: 'https://attacker.example' },
+            manifest,
+            { retryOnFailure: false },
+          ),
+        ).rejects.toThrow(ServiceUnavailableException);
+      } finally {
+        clock.mockRestore();
+      }
+      await other.commitTransaction();
+      await other.release();
+
+      const row = await ds.getRepository(PluginInstance).findOneByOrFail({ id: 'chatwoot:held' });
+      expect(row.config).toStrictEqual({ apiKey: 'KEPT' });
     });
 
     // A data import replaces the rows a pass reads and then writes back by id, so it waits for a pass under way and

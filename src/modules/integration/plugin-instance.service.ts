@@ -199,13 +199,20 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
    * it takes the instance table as a data import's restore does, so a change another gateway serves on the same
    * database waits for the restore, or the restore for it, and reads the rows it writes once it holds the table. Nothing
    * in this process may be awaited inside `work`. Elsewhere this process is the only writer, and runChange,
-   * serializeMutation and the import's holds keep its writes apart.
+   * serializeMutation and the import's holds keep its writes apart; `work` that writes several rows (`atomic`) runs in a
+   * transaction there too, so a failure part way changes none of them.
    */
-  private exclusive<T>(work: (rows: Repository<PluginInstance>) => Promise<T>): Promise<T> {
-    if (this.repo.manager.dataSource.options.type !== 'postgres') return work(this.repo);
+  private async exclusive<T>(work: (rows: Repository<PluginInstance>) => Promise<T>, atomic = false): Promise<T> {
+    const dataSource = this.repo.manager.dataSource;
+    const postgres = dataSource.options.type === 'postgres';
+    if (!postgres && !atomic) return work(this.repo);
+    // On SQLite every caller shares one connection: see remove().
+    if (!(await awaitNoOpenTransaction(dataSource))) {
+      throw new ServiceUnavailableException('Another database transaction stayed open. Retry the change.');
+    }
     return this.repo.manager.transaction(async manager => {
-      await manager.query(LOCK_INSTANCES);
-      return work(manager.getRepository(PluginInstance));
+      if (postgres) await manager.query(LOCK_INSTANCES);
+      return work(manager.withRepository(this.repo));
     });
   }
 
@@ -221,7 +228,7 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         if (stripped === undefined) continue;
         await rows.update({ id: row.id }, { config: stripped } as QueryDeepPartialEntity<PluginInstance>);
       }
-    });
+    }, true);
   }
 
   private async awaitPendingSanitization(pluginId: string): Promise<void> {
