@@ -146,8 +146,9 @@ function isTransientLaunchFailure(error: unknown): boolean {
   // regex relying on the 504 texts never containing 'connection') pins that intent.
   if (error instanceof EngineTransportError) return true;
   if (error instanceof HttpException) return false;
-  // TypeORM QueryFailedError and driver errors carry no HttpException shape.
-  return error instanceof Error && isTransientDbError(error);
+  // TypeORM QueryFailedError and driver errors carry no HttpException shape. A statement PostgreSQL canceled on its
+  // timeout already held the start that long: tried again, it would hold it as long once more.
+  return error instanceof Error && isTransientDbError(error) && !isCanceledStatement(error);
 }
 
 /** Pause between sequential auto-start launches so a burst of Chromium boots does not spike the host. */
