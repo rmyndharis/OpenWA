@@ -242,6 +242,22 @@ const SqliteSession = new EntitySchema<Record<string, unknown>>({
     expect(await text('baileys_stored_messages', 'createdAt')).toBe('2026-01-01 00:00:00');
   });
 
+  // PostgreSQL prints a year past 9999 with more digits and one before year 1 with an era: text the pin
+  // has to read as UTC as well, or the date comes back shifted by the host's offset.
+  it('reads back a date outside the years 0001 to 9999 at the instant the app wrote', async () => {
+    const mappings = ds.getRepository(LidMapping);
+    try {
+      for (const at of [new Date(Date.UTC(10000, 0, 1)), new Date(Date.UTC(-43, 2, 15, 12))]) {
+        await ds.query('DELETE FROM lid_mappings');
+        await mappings.upsert({ lid: '55502', phone: '628112', sessionId: null, updatedAt: at }, ['lid']);
+
+        expect((await mappings.findOneByOrFail({ lid: '55502' })).updatedAt.toISOString()).toBe(at.toISOString());
+      }
+    } finally {
+      await ds.query('DELETE FROM lid_mappings');
+    }
+  });
+
   it('stores what the app wrote and the server defaulted in the same zone', async () => {
     const connectedAt = new Date('2026-01-01T00:00:00.000Z');
     await seedSession(SESSION_ID, connectedAt);

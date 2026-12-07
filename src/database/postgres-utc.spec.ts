@@ -150,9 +150,19 @@ describe('postgres UTC pin', () => {
       expect(stock('2026-01-01 00:00:00').getTime()).toBe(new Date(2026, 0, 1, 0, 0, 0).getTime());
     });
 
+    // PostgreSQL prints a year past 9999 with more digits and one before year 1 with an era. The stock
+    // parser read both, but as the host's wall clock.
+    it('reads a timestamp outside the years 0001 to 9999 as UTC too', () => {
+      expect((parseTimestampAsUtc('10000-01-01 00:00:00') as Date).toISOString()).toBe('+010000-01-01T00:00:00.000Z');
+      expect((parseTimestampAsUtc('0044-03-15 12:00:00 BC') as Date).toISOString()).toBe('-000043-03-15T12:00:00.000Z');
+      expect((parseTimestampAsUtc('0044-03-15 12:00:00.5 BC') as Date).toISOString()).toBe(
+        '-000043-03-15T12:00:00.500Z',
+      );
+    });
+
     it('leaves text the zoned parser cannot read to the stock parser', () => {
       const stock = pgTypes.getTypeParser(1114, 'text') as (value: string) => unknown;
-      for (const value of ['infinity', '-infinity', '0044-03-15 12:00:00 BC']) {
+      for (const value of ['infinity', '-infinity']) {
         expect(parseTimestampAsUtc(value)).toEqual(stock(value));
       }
     });
