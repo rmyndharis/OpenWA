@@ -6791,7 +6791,7 @@ Update a plugin's base configuration object.
 
 Update failures are returned in-band as `{ "success": false, "message": "…" }` (HTTP 200).
 
-**Errors:** `400` extra top-level field · `401` · `403` · `404` unknown id · `409` the plugin is being uninstalled; nothing was changed
+**Errors:** `400` extra top-level field · `401` · `403` · `404` unknown id · `409` the plugin is being uninstalled; nothing was changed · `500` a write that points a `net.allowConfigHosts` key at another origin first clears the secrets the plugin's instances inherit from it, and that step failed; nothing was changed · `503` the database could not serve that step (see the `503` row above), or on SQLite another database transaction stayed open for 10 s; nothing was changed, retry
 
 ---
 

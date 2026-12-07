@@ -14,9 +14,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import AdmZip from 'adm-zip';
-import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
+import { QueryFailedError } from 'typeorm';
 import { PluginsService, isIngressCapable } from './plugins.service';
 import { fetchSafeBuffer } from './plugin-download';
 import { SECRET_SENTINEL } from './redact-config';
@@ -1139,6 +1146,74 @@ describe('PluginsService — per-session config', () => {
     releaseLeftTakeovers.mockRejectedValueOnce(new Error('SQLITE_BUSY'));
     expect((await svc.updateSessions('sess-cfg', [])).activeSessions).toEqual([]);
     expect(releaseLeftTakeovers).toHaveBeenLastCalledWith('sess-cfg', ['sess-A'], []);
+  });
+
+  // A save that moves a host key strips the secrets the instance rows inherit before it stores the move. A database
+  // that could not serve that strip answers as it does on every route, with the retryable 503, so its error must
+  // reach the filter; nothing was stored. Any other failure of the strip stays a 500.
+  describe('when the strip before a host move fails', () => {
+    const hostManifest = {
+      ...manifest,
+      id: 'moved-host',
+      net: { allowConfigHosts: ['baseUrl'] },
+      configSchema: {
+        type: 'object',
+        properties: { baseUrl: { type: 'string' }, apiKey: { type: 'string', secret: true } },
+      },
+    };
+    let sanitizeForBaseRedirect: jest.Mock;
+    let svc: PluginsService;
+    let hostLoader: PluginLoaderService;
+
+    beforeEach(async () => {
+      sanitizeForBaseRedirect = jest.fn().mockResolvedValue(undefined);
+      const config = {
+        get: (k: string) => (k === 'plugins.dir' ? pluginsDir : k === 'dataDir' ? tmpDir : undefined),
+      } as unknown as ConfigService;
+      const moduleRef = {
+        get: (token: unknown) => {
+          if (token !== PLUGIN_INSTANCE_PORT) throw new Error('not provided');
+          return { sanitizeForBaseRedirect };
+        },
+      } as unknown as ModuleRef;
+      hostLoader = new PluginLoaderService(config, new HookManager(), new PluginStorageService(config), moduleRef);
+      svc = new PluginsService(hostLoader, config);
+      const z = new AdmZip();
+      z.addFile('manifest.json', Buffer.from(JSON.stringify(hostManifest)));
+      z.addFile('index.js', Buffer.from('module.exports = class {};'));
+      svc.install({ buffer: z.toBuffer() });
+      await svc.updateConfig('moved-host', { baseUrl: 'https://old.example', apiKey: 'SECRET' });
+    });
+
+    it('passes on a statement the database canceled, so the request answers 503', async () => {
+      const canceled = new QueryFailedError(
+        'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE',
+        [],
+        Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+      );
+      sanitizeForBaseRedirect.mockRejectedValueOnce(canceled);
+
+      await expect(svc.updateConfig('moved-host', { baseUrl: 'https://new.example' })).rejects.toBe(canceled);
+      expect(hostLoader.getRegistryEntry('moved-host')?.config).toMatchObject({ baseUrl: 'https://old.example' });
+    });
+
+    // On SQLite the strip waits for another transaction on the one connection to end, up to a bound.
+    it('passes on a strip refused because another transaction stayed open, so the request answers 503', async () => {
+      const refused = new ServiceUnavailableException('Another database transaction stayed open. Retry the change.');
+      sanitizeForBaseRedirect.mockRejectedValueOnce(refused);
+
+      await expect(svc.updateConfig('moved-host', { baseUrl: 'https://new.example' })).rejects.toBe(refused);
+      expect(hostLoader.getRegistryEntry('moved-host')?.config).toMatchObject({ baseUrl: 'https://old.example' });
+    });
+
+    it('answers 500 for a strip that failed for a reason of its own', async () => {
+      sanitizeForBaseRedirect.mockRejectedValueOnce(new Error('row rejected'));
+
+      await expect(svc.updateConfig('moved-host', { baseUrl: 'https://new.example' })).rejects.toThrow(
+        InternalServerErrorException,
+      );
+      expect(hostLoader.getRegistryEntry('moved-host')?.config).toMatchObject({ baseUrl: 'https://old.example' });
+    });
   });
 
   it('clears the override when an empty slice is written', () => {

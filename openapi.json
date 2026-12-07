@@ -17496,6 +17496,26 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "A write that points a net.allowConfigHosts key at another origin first clears the secrets the plugin's instances inherit from it, and that step failed; nothing was changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database could not serve that step, or on SQLite another database transaction stayed open for 10 s; nothing was changed, retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Update plugin configuration",

@@ -33,6 +33,7 @@ export class PluginInstanceSanitizationError extends Error {
       `Failed to sanitize plugin instances for ${pluginId} before redirecting base host: ${
         cause instanceof Error ? cause.message : String(cause)
       }`,
+      { cause },
     );
     this.name = 'PluginInstanceSanitizationError';
   }
