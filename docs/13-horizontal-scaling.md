@@ -298,8 +298,14 @@
 > loads the plugins installed in its own data directory, while their conversation mappings live in the
 > shared data database. A takeover held by a plugin the node running the session does not have keeps no
 > other plugin from the chat, and uninstalling a plugin on one node deletes its mappings for every
-> node, so install and uninstall plugins on every node alike. `BulkMessageService` keeps its live
-> batch state in process, so a takeover cannot resume a batch, only fail it. MCP/agent tool
+> node, so install and uninstall plugins on every node alike. The sessions a plugin is activated for are
+> per node too. At start and on a data import, a node hands back the plugin's takeovers on every session
+> its own activation leaves out and no instance of the plugin binds, and on an activation or instance
+> change those on the sessions it takes the plugin off. Neither touches a session another node holds on a
+> live lease; that session is looked at again once `SESSION_LEASE_TTL_MS` has passed, by when a node that
+> stopped without handing its sessions back holds them no more. Activate each plugin on the same sessions
+> on every node. `BulkMessageService` keeps its live batch state in process, so a takeover cannot resume a
+> batch, only fail it. MCP/agent tool
 > invocations execute on the node that received them rather than being forwarded. A key restricted
 > to selected chats matches a chat's `@lid` and phone forms through the shared `lid_mappings` table;
 > while a node cannot read that table, it matches with the pairings it holds in memory, which

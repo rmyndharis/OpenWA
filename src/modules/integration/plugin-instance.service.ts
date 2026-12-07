@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
 import { BadRequestException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { isUniqueViolation } from '../../common/utils/db-errors';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { sessionScopeVisible } from '../../common/security/session-scope';
 import type { PluginConfigSchema, PluginManifest } from '../../core/plugins/plugin.interfaces';
@@ -20,6 +22,9 @@ import { redactSecretConfig, restoreSecretConfig, SECRET_SENTINEL } from '../plu
 // Type-only: the module binds this class to PLUGIN_INSTANCE_PORT with a `useExisting` alias, which
 // TypeScript does not check, so `implements` is what keeps the two in step.
 import type { PluginInstancePort } from '../../core/plugins/plugin-host-ports';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import { createLogger } from '../../common/services/logger.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 // A supplied ingress secret must be a real, guessing-resistant value; an empty/short one would make the
 // public HMAC forgeable. Absent => auto-generate. Trimmed so pasted whitespace can't slip a weak secret in.
@@ -40,6 +45,9 @@ export class InstanceExistsError extends Error {
 }
 
 const INSTANCE_SANITIZATION_DRAIN_MS = 5000;
+
+/** How long after a session lease a takeover handback looks again at the sessions other nodes held (see recheckLater). */
+const LEASE_RECHECK_MARGIN_MS = 5_000;
 
 // The mode a data import's restore takes: it conflicts with itself and with every row write.
 const LOCK_INSTANCES = 'LOCK TABLE plugin_instances IN SHARE ROW EXCLUSIVE MODE';
@@ -62,15 +70,27 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     string,
     Array<{ redirectedKeys: string[]; manifest: ConfigLayerManifest }>
   >();
-  /** The redirect sanitization passes past the restore hold, until they settle. */
+  /** The redirect sanitization passes and the takeover rechecks past the restore hold, until they settle. */
   private readonly sanitizing = new Set<Promise<void>>();
   /** Set while a data import restores the rows, see holdSanitization. */
   private restoreHold?: Promise<void>;
+  private readonly logger = createLogger('PluginInstanceService');
+  /** The second looks of the takeover handbacks that left sessions to other nodes (see recheckLater). */
+  private readonly rechecks = new Set<ReturnType<typeof setTimeout>>();
+  /** Set as the module stops: no second look is set up after that. */
+  private stopped = false;
 
-  constructor(@InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>) {}
+  constructor(
+    @InjectRepository(PluginInstance, 'data') private readonly repo: Repository<PluginInstance>,
+    private readonly moduleRef?: ModuleRef,
+  ) {}
 
   async onModuleDestroy(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.rechecks) clearTimeout(timer);
+    this.rechecks.clear();
     const inflight = [
+      ...this.sanitizing,
       ...this.mutationChains.values(),
       ...[...this.pendingSanitizations.values()].flatMap(set => [...set].map(entry => entry.promise)),
     ];
@@ -467,8 +487,11 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
    * binds the session, a disabled one included: enabling it runs the plugin there again, on the chats it holds.
    * Otherwise nothing can hand them back, since ctx.handover only reaches a session the plugin runs on, and
    * an adapter may key its rows by session, as chatwoot-adapter does, so no instance delete reaches them either.
+   * A session another node holds on a live lease is left alone: the activation is each node's own, and that node's
+   * decides whether the plugin runs there. It is looked at once more a lease later, when a node that stopped without
+   * handing its sessions back holds them no more (`again` false for that look).
    */
-  async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[]): Promise<void> {
+  async releaseLeftTakeovers(pluginId: string, before?: string[], after?: string[], again = true): Promise<void> {
     const now = after ?? ['*'];
     if (now.includes('*')) return;
     const was = before ?? ['*'];
@@ -477,7 +500,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     if (left?.length === 0) return;
     const instances = await this.repo.findBy({ pluginId });
     if (instances.some(i => isAllSessionsScope(i.sessionScope))) return;
-    const served = new Set([...now, ...instances.flatMap(i => i.sessionScope ?? [])]);
+    const ownership = this.sessionOwnership();
+    const elsewhere = (await ownership?.heldByOtherNodes()) ?? [];
+    const bound = new Set([...now, ...instances.flatMap(i => i.sessionScope ?? [])]);
+    const served = new Set([...bound, ...elsewhere]);
     await this.repo.manager.update(
       ConversationMapping,
       {
@@ -488,5 +514,58 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       },
       { handoverState: 'bot' },
     );
+    const heldOff = elsewhere.filter(s => !bound.has(s) && (!left || left.includes(s)));
+    if (again && ownership && heldOff.length) this.recheckLater(pluginId, heldOff, ownership.leaseTtlMs);
+  }
+
+  /**
+   * Hand back once more, a lease later, the takeovers on `sessions`, which other nodes held when the plugin left them:
+   * a node still running holds them still, and one that stopped without handing them back no longer does. The plugin's
+   * activation then decides, and a plugin no longer loaded keeps its takeovers, as at start.
+   */
+  private recheckLater(pluginId: string, sessions: string[], leaseMs: number): void {
+    if (this.stopped) return;
+    const timer = setTimeout(() => {
+      this.rechecks.delete(timer);
+      const look = this.recheck(pluginId, sessions).catch((error: unknown) => {
+        this.logger.warn('The takeovers on the sessions a plugin left could not be handed back', {
+          action: 'takeover_release_failed',
+          pluginId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        // A database that does not answer yet: looked at again a lease later.
+        if (isDatabaseUnavailable(error)) this.recheckLater(pluginId, sessions, leaseMs);
+      });
+      // A data import waits for it before it restores, and a stop for it as for a sanitization pass.
+      this.sanitizing.add(look);
+      void look.finally(() => this.sanitizing.delete(look));
+    }, leaseMs + LEASE_RECHECK_MARGIN_MS);
+    timer.unref();
+    this.rechecks.add(timer);
+  }
+
+  /** One second look, held back while a data import restores the rows, as a sanitization pass is. */
+  private async recheck(pluginId: string, sessions: string[]): Promise<void> {
+    while (this.restoreHold) await this.restoreHold;
+    const plugin = this.pluginLoader()?.getPlugin(pluginId);
+    if (plugin) await this.releaseLeftTakeovers(pluginId, sessions, plugin.activeSessions, false);
+  }
+
+  /** The loaded plugins, absent where no plugin loader is wired (a minimal test module). */
+  private pluginLoader(): PluginLoaderService | undefined {
+    try {
+      return this.moduleRef?.get(PluginLoaderService, { strict: false });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The session claims of the nodes, absent where no session module is wired (a minimal test module). */
+  private sessionOwnership(): SessionOwnershipService | undefined {
+    try {
+      return this.moduleRef?.get(SessionOwnershipService, { strict: false });
+    } catch {
+      return undefined;
+    }
   }
 }

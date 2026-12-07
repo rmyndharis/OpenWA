@@ -1,12 +1,17 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Module, ServiceUnavailableException } from '@nestjs/common';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { FOREIGN_TRANSACTION_WAIT_MS } from '../../common/utils/shared-connection';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { ConversationMappingService } from './conversation-mapping.service';
 import { PluginInstanceService, InstanceExistsError } from './plugin-instance.service';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AddIntegrationFabric1781900000000 } from '../../database/migrations/1781900000000-AddIntegrationFabric';
 import type { PluginConfigSchema } from '../../core/plugins/plugin.interfaces';
+import { Session, SessionStatus } from '../session/entities/session.entity';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 describe('PluginInstanceService', () => {
   let ds: DataSource;
@@ -946,5 +951,235 @@ describe('PluginInstanceService provisioning', () => {
       expect(readRow?.config).toEqual({ label: 'A' });
       updateSpy.mockRestore();
     });
+  });
+});
+
+// Which sessions a plugin runs on is each node's own: a session another node runs is judged there, by that node's
+// activation of the plugin. A restart or an activation change on one node must not hand back what a peer still serves.
+describe('PluginInstanceService, takeovers on sessions another node runs', () => {
+  let ds: DataSource;
+  let app: TestingModule;
+  let service: PluginInstanceService;
+  let held: Record<'peerLive' | 'ownLive' | 'peerLapsed' | 'free', Session>;
+  // The plugin as the loader holds it: its activation when a handback looks again.
+  let loaded: { activeSessions?: string[] } | undefined;
+  beforeEach(async () => {
+    loaded = { activeSessions: [] };
+    ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [PluginInstance, ConversationMapping, Session],
+      synchronize: true,
+    }).initialize();
+    const sessions = ds.getRepository(Session);
+    const mappings = ds.getRepository(ConversationMapping);
+    const lease = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const row = async (name: string, nodeId: string | null, leaseExpiresAt: Date | null) => {
+      const session = await sessions.save(
+        sessions.create({ name, status: SessionStatus.READY, config: {}, nodeId, leaseExpiresAt }),
+      );
+      await mappings.save(
+        mappings.create({
+          sessionId: session.id,
+          chatId: `${name}@c.us`,
+          pluginId: 'chatwoot',
+          instanceId: session.id,
+          providerConversationId: name,
+          handoverState: 'human',
+        }),
+      );
+      return session;
+    };
+    held = {
+      peerLive: await row('peer-live', 'node-b', lease(1)),
+      ownLive: await row('own-live', 'node-a', lease(1)),
+      peerLapsed: await row('peer-lapsed', 'node-b', lease(-1)),
+      free: await row('free', null, null),
+    };
+    const ownership = new SessionOwnershipService(sessions, {
+      get: (key: string) => (key === 'session.nodeId' ? 'node-a' : undefined),
+    } as never);
+    @Module({
+      providers: [
+        { provide: SessionOwnershipService, useValue: ownership },
+        { provide: PluginLoaderService, useValue: { getPlugin: () => loaded } },
+      ],
+      exports: [SessionOwnershipService, PluginLoaderService],
+    })
+    class Sessions {}
+    // As in the app, where the integration module does not import the session module.
+    @Module({
+      providers: [
+        PluginInstanceService,
+        { provide: getRepositoryToken(PluginInstance, 'data'), useValue: ds.getRepository(PluginInstance) },
+      ],
+    })
+    class Integration {}
+    app = await Test.createTestingModule({ imports: [Sessions, Integration] }).compile();
+    service = app.get(PluginInstanceService);
+  });
+  afterEach(async () => {
+    await app.close();
+    if (ds.isInitialized) await ds.destroy();
+    jest.useRealTimers();
+  });
+
+  const states = async () =>
+    Object.fromEntries(
+      await Promise.all(
+        Object.entries(held).map(
+          async ([name, session]) =>
+            [
+              name,
+              (await ds.getRepository(ConversationMapping).findOneByOrFail({ sessionId: session.id })).handoverState,
+            ] as const,
+        ),
+      ),
+    );
+
+  it.each([
+    ['the sessions it names', (all: string[]) => all],
+    ['every session', () => undefined],
+  ])(
+    'keeps the takeovers on a session another node holds on a live lease when the plugin leaves %s',
+    async (_, before) => {
+      await service.releaseLeftTakeovers('chatwoot', before(Object.values(held).map(session => session.id)), []);
+
+      expect(await states()).toStrictEqual({ peerLive: 'human', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
+    },
+  );
+
+  // A node that stopped without handing its sessions back holds them until its leases lapse: a lease later, the handback
+  // looks again at what other nodes held, by the plugin's activation then.
+  describe('a lease later', () => {
+    const leaseOf = (session: Session, minutes: number) =>
+      ds.getRepository(Session).update(session.id, { leaseExpiresAt: new Date(Date.now() + minutes * 60_000) });
+    /** Hand back with the plugin on no session, then let a lease and its margin pass. */
+    const handBackThenWait = async (meanwhile: () => Promise<unknown>) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      await service.releaseLeftTakeovers('chatwoot', undefined, []);
+      expect((await states()).peerLive).toBe('human');
+      await meanwhile();
+      await jest.advanceTimersByTimeAsync(65_000);
+      for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('hands back the takeovers on a session whose node stopped and let its lease lapse', async () => {
+      await handBackThenWait(() => leaseOf(held.peerLive, -1));
+      expect(await states()).toStrictEqual({ peerLive: 'bot', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
+    });
+
+    it('leaves a node still holding its session on a live lease its takeovers', async () => {
+      await handBackThenWait(() => leaseOf(held.peerLive, 10));
+      expect((await states()).peerLive).toBe('human');
+      // Looked at once: a live node's sessions are not looked at again and again.
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('judges by the activation then, so a session the plugin runs on again keeps its takeovers', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        loaded = { activeSessions: [held.peerLive.id] };
+      });
+      expect((await states()).peerLive).toBe('human');
+    });
+
+    it('leaves the takeovers of a plugin no longer loaded by then, as a start does', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        loaded = undefined;
+      });
+      expect((await states()).peerLive).toBe('human');
+    });
+
+    const turns = async () => {
+      for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('waits while a data import restores the rows, and looks once the import lets it', async () => {
+      let release!: () => void;
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        release = await service.holdSanitization();
+      });
+      expect((await states()).peerLive).toBe('human');
+
+      release();
+      await turns();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    it('looks again a lease later when the database did not answer', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        const down = Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        jest.spyOn(ds.getRepository(PluginInstance), 'findBy').mockRejectedValueOnce(down);
+      });
+      expect((await states()).peerLive).toBe('human');
+
+      await jest.advanceTimersByTimeAsync(65_000);
+      await turns();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    /** Hand back, let the lease lapse, and hold the second look on its read of the instances until the returned call. */
+    const heldLook = async (): Promise<() => void> => {
+      let finishRead!: () => void;
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        const repo = ds.getRepository(PluginInstance);
+        const findBy = repo.findBy.bind(repo);
+        jest.spyOn(repo, 'findBy').mockImplementationOnce(async where => {
+          await new Promise<void>(resolve => (finishRead = resolve));
+          return findBy(where);
+        });
+      });
+      return finishRead;
+    };
+
+    it('keeps a data import from restoring while a second look runs', async () => {
+      const finishRead = await heldLook();
+      let holding = false;
+      const hold = service.holdSanitization().then(release => ((holding = true), release));
+      await turns();
+      expect(holding).toBe(false);
+
+      finishRead();
+      (await hold)();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    it('lets a stop wait for a second look that runs, and sets up none after it', async () => {
+      const finishRead = await heldLook();
+      let stopped = false;
+      const stop = service.onModuleDestroy().then(() => (stopped = true));
+      await turns();
+      expect(stopped).toBe(false);
+
+      finishRead();
+      await stop;
+      expect((await states()).peerLive).toBe('bot');
+      // Another node holds the session again: a handback now would set up a second look, but the module stopped.
+      await leaseOf(held.peerLive, 10);
+      await service.releaseLeftTakeovers('chatwoot', undefined, []);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  // A module that wires no session claims, as one built for a test, knows of no session held elsewhere.
+  it('hands back the takeovers on every left session where no session claims are wired', async () => {
+    const alone = await Test.createTestingModule({
+      providers: [
+        PluginInstanceService,
+        { provide: getRepositoryToken(PluginInstance, 'data'), useValue: ds.getRepository(PluginInstance) },
+      ],
+    }).compile();
+    try {
+      await alone.get(PluginInstanceService).releaseLeftTakeovers('chatwoot', undefined, []);
+    } finally {
+      await alone.close();
+    }
+
+    expect(await states()).toStrictEqual({ peerLive: 'bot', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
   });
 });
