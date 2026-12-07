@@ -95,14 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API keys: when a capability-restricted ADMIN key creates, updates, revokes or deletes a key, that key's `allowedIps` are matched against the networks of the admin's own list by prefix length; the answers are unchanged.
 - MCP: `TemplateCreate` takes a null `header` or `footer` as none, as the REST route does, where it refused the whole call.
 - Taking a plugin off a session, by moving, narrowing, disabling or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless one of its instances, enabled or not, still binds that session or another node still holds it on a live lease once `SESSION_LEASE_TTL_MS` has passed; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
-- Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
 - Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
 - Integrations: an instance update that changes neither its session nor whether it is enabled, such as a config edit in the dashboard, no longer narrows a plugin running on all sessions to its instances' sessions, as it did with a key not restricted to sessions.
 - Integrations: editing, moving or deleting a disabled instance leaves its plugin on the sessions it runs on, where it took the plugin off the instance's session and narrowed a plugin running on every session to its enabled instances' sessions, or took it off every session when none was enabled.
 - Integrations: a plugin binding that fails during an instance create or delete is audited as `integration_instance_created` or `integration_instance_deleted`, where it was always `integration_instance_updated`.
-- Integrations: an instance deleted with a session-restricted key hands back only the takeovers in that key's sessions, where it reached those of any session filed under the instance's id.
 - Integrations: deleting an instance named like a session it does not serve no longer hands back the takeovers a plugin that keys its rows by session, such as chatwoot-adapter, holds on that session.
-- Integrations: a session-restricted key's update, secret regeneration or delete of an instance, sent while another request moves the instance off that key's sessions, answers `404`, where it was carried out.
 - Integrations: deleting or moving an instance while another request creates or moves it, or while a data import rebinds the plugins, no longer leaves the plugin running on a session the instance has left, with the instance's config.
 - Infrastructure: an integration instance created, updated, deleted or given a new secret while `POST /api/infra/import-data` runs waits for the import to end and acts on the instances it left; on PostgreSQL one created or moved meanwhile left its plugin running on the instance's session, with its config, after the restore dropped it.
 - Infrastructure: a plugin config change that moves a host key while `POST /api/infra/import-data` runs strips the secrets of the instances the import restores, where it could write the config it had read before the restore over one of them.
@@ -119,6 +116,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Storage: an archive import whose store refuses an entry before reading it, such as one whose path leaves the storage root, counts the entry as failed, where it could end the gateway process.
 - Storage: an archive import that cannot create its temporary directory closes the archive file, where it left it open, and no longer ends the process when that file cannot be opened either.
 - Storage: an archive import into S3 counts an entry whose temporary file fails to read as failed at once, where a read error of that file, before or during the upload, ended the gateway process.
+
+### Security
+
+- Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
+- Integrations: an instance deleted with a session-restricted key hands back only the takeovers in that key's sessions, where it reached those of any session filed under the instance's id.
+- Integrations: a session-restricted key's update, secret regeneration or delete of an instance, sent while another request moves the instance off that key's sessions, answers `404`, where it was carried out.
 
 ## [0.35.0] - 2026-12-03
 
