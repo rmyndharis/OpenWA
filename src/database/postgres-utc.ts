@@ -72,7 +72,12 @@ export const utcTimestampTypes = {
   },
 };
 
-const SET_SESSION_UTC = "SET TIME ZONE 'UTC'";
+/**
+ * The zone, and with it the output style the timestamp parsers read. A server, database or role may default
+ * to another style (German, SQL, Postgres), which prints text none of them takes: every timestamp would read
+ * as null.
+ */
+const SET_SESSION_UTC = "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'";
 /** The pin's budget when no connect timeout is configured, or when it is 0 (the pool's timer off). */
 const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000;
 
