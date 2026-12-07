@@ -1991,7 +1991,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         order: { timestamp: 'DESC', createdAt: 'DESC' },
         select: { id: true, waMessageId: true, chatId: true, direction: true, author: true, timestamp: true },
       };
-      await warmFind(this.messageRepository, newest);
+      // findOne reads one row; a read ahead without the limit walks every row of the chat.
+      await warmFind(this.messageRepository, { ...newest, take: 1 });
       const row = await this.messageRepository.findOne(newest);
       if (!row) return null;
       // The lid the engine keys a lid-migrated chat by, read from the persisted mapping: the engine's
