@@ -118,7 +118,7 @@ function resetFetchCalls(): void {
   proxyPatchGate = null;
   afterMutation = null;
   listThrottle = null;
-  listRefusedUntil = 0;
+  listRefusals = 0;
 }
 
 function findFetchCall(method: string, path: string): FetchCall | undefined {
@@ -182,8 +182,8 @@ let afterMutation: (() => void) | null = null;
 // When set, GET /api/sessions answers after `delayMs` and is refused past `limit` reads in a one-second window, as
 // the gateway's per-route throttle refuses them.
 let listThrottle: { limit: number; delayMs: number; windowStart: number; hits: number } | null = null;
-// Until this time, GET /api/sessions is refused as throttled, naming a one-second wait.
-let listRefusedUntil = 0;
+// The next this many GET /api/sessions are refused as throttled, each naming a one-second wait.
+let listRefusals = 0;
 const throttled = (): Response =>
   new Response(JSON.stringify({ statusCode: 429, message: 'ThrottlerException: Too Many Requests' }), {
     status: 429,
@@ -213,7 +213,10 @@ function installFetchStub(): void {
     fetchCalls.push({ method, path, body, at: performance.now() });
 
     if (method === 'GET' && path === '/api/sessions') {
-      if (Date.now() < listRefusedUntil) return Promise.resolve(throttled());
+      if (listRefusals > 0) {
+        listRefusals--;
+        return Promise.resolve(throttled());
+      }
       if (listThrottle) {
         const now = Date.now();
         if (now - listThrottle.windowStart >= 1_000) Object.assign(listThrottle, { windowStart: now, hits: 0 });
@@ -2392,7 +2395,8 @@ test('ready pushes that arrive together share one list read', async () => {
 });
 
 // A refused read names its wait in Retry-After. A retry sent at once lands in the same window and is refused too,
-// which spent the one retry a connect allows and left the throttle error over a stale list.
+// which spent the one retry a connect allows and left the throttle error over a stale list. The read retries a
+// refusal twice itself, one second and then two apart, so the page sees one only when all three were refused.
 test('a throttled list read is retried after the wait the gateway names', async () => {
   const { screen, waitFor, act } = rtl;
   resetFetchCalls();
@@ -2402,7 +2406,7 @@ test('a throttled list read is retried after the wait the gateway names', async 
   await waitFor(() => assert.ok(lastSocket()?.connected));
   const socket = lastSocket()!;
 
-  listRefusedUntil = Date.now() + 1_000;
+  listRefusals = 3;
   act(() =>
     socket.receive('message', {
       type: 'event',
