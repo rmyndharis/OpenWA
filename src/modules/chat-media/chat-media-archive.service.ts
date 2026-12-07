@@ -485,6 +485,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
       // A row keeps its media inline ahead of its archive pointer, so the pointer is read past all of it: from a reader
       // thread first, as are the clearing statements below.
       await warmQuery(walk);
+      if (this.closed) break;
       const expired = await walk.getMany();
       if (expired.length === 0) break;
       after = expired[expired.length - 1].id;
@@ -520,6 +521,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
         for (const run of await payloadRuns(this.repository, 'metadata', clearedIds)) {
           if (this.dbClosed) break;
           await warmFind(this.repository, { where: { id: In(run) } });
+          if (this.dbClosed) break;
           await this.repository.update(run, {
             mediaPath: null as unknown as undefined,
             mediaMimetype: null as unknown as undefined,
@@ -550,8 +552,8 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
    * itself there made SQLite load it whole). It is then looked up on its own in the database instead of being read
    * and rewritten by the compare-and-set. That lookup scans the row's whole metadata, once per expired row, and
    * better-sqlite3 answers it without a turn of the event loop, so the loop gets one before each lookup rather than
-   * being held for the batch. A shutdown that lands in one of those turns stops the loop and leaves the remaining
-   * rows for the next run. Returns the ids whose marker is still there.
+   * being held for the batch. A shutdown that lands in one of those turns, or while a large row is read ahead, leaves
+   * that row and the large rows after it for the next run. Returns the ids whose marker is still there.
    */
   private async dropArchivedMarkers(ids: string[]): Promise<Set<string>> {
     if (this.dbClosed) return new Set(ids);
@@ -567,6 +569,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
         { maxBytes: ARCHIVED_MARKER_MAX_METADATA_BYTES, marker },
       );
     await warmQuery(find);
+    if (this.dbClosed) return new Set(ids);
     const candidates = await find.getRawMany<{ id: string; bytes: number | string }>();
     const kept = new Set<string>();
     for (const [index, { id, bytes }] of candidates.entries()) {
@@ -590,6 +593,9 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
       }
+      // The checks above, read again after each read ahead below: the row is kept, and the next turn of the loop
+      // applies them to the rows after it.
+      const stop = (): boolean => this.dbClosed || (large && this.stopping);
       try {
         if (large) {
           const lookup = this.repository
@@ -597,15 +603,25 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
             .where('m.id = :id', { id })
             .andWhere('m.metadata LIKE :marker', { marker });
           await warmQuery(lookup);
+          if (stop()) {
+            kept.add(id);
+            continue;
+          }
           if (!(await lookup.getExists())) continue;
         }
-        await updateMessageMetadata(this.repository, { id }, metadata => {
-          const media = metadata.media as Record<string, unknown> | undefined;
-          if (!media || !('archived' in media)) return metadata;
-          const { archived: _archived, ...rest } = media;
-          void _archived;
-          return { ...metadata, media: rest };
-        });
+        await updateMessageMetadata(
+          this.repository,
+          { id },
+          metadata => {
+            const media = metadata.media as Record<string, unknown> | undefined;
+            if (!media || !('archived' in media)) return metadata;
+            const { archived: _archived, ...rest } = media;
+            void _archived;
+            return { ...metadata, media: rest };
+          },
+          stop,
+        );
+        if (stop()) kept.add(id);
       } catch (error) {
         kept.add(id);
         this.logger.warn(`Failed to drop the archived marker of message ${id}; keeping its row for the next sweep`, {

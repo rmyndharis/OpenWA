@@ -7,7 +7,7 @@
  *
  *   stage                                   cap      applies when
  *   SHUTDOWN_DELAY_MS drain                  3 s     always (default; the grace before teardown)
- *   ingress reconciler wait                  5 s     a pass in flight (worst case)
+ *   ingress module drains (prune 1s || 5s)   5 s     reconciler/redrive/retention prune (parallel in module)
  *   engine teardown                         10 s     always
  *   kept rows and changes pass               1 s     a session row or change the database refused (what it leaves stays journaled)
  *   auto-start wait                          5 s     shutdown during the boot window
@@ -83,7 +83,10 @@ export const DEFAULT_SHUTDOWN_DELAY_MS = 3_000;
 /** Default for WEBHOOK_SHUTDOWN_DRAIN_MS, the one other operator-set input to a stage in the table. */
 export const DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS = 5_000;
 
-/** Shared cap of each bounded 1 s maintenance prune/index destroy hook (chat-media, status-store, fts, outbox). */
+/**
+ * Shared cap of each bounded 1 s maintenance prune/index destroy hook (chat-media, status-store, fts, outbox), and of
+ * the integration retention prune, which runs beside the 5 s ingress waits of its module.
+ */
 export const SHUTDOWN_MAINTENANCE_WAIT_MS = 1_000;
 
 /** Shutdown wait cap for periodic webhook prune drain (parallel with delivery drain in WebhookModule). */

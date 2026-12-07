@@ -23,7 +23,7 @@ import { WebhookService } from '../webhook/webhook.service';
 import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service';
 import { MessageProjector, PARKED_CHANGE_MAX_AGE_MS, PARKED_VARIANTS_MAX } from './message-projector.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { RECOVERY_MAX_BYTES } from '../../common/utils/recovery-queue';
+import { RECOVERY_MAX_BYTES, RECOVERY_MAX_RECORD_FAILURES } from '../../common/utils/recovery-queue';
 import { SessionOwnershipService } from './session-ownership.service';
 import * as sharedConnection from '../../common/utils/shared-connection';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -860,6 +860,29 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(await rowOf('S-3')).toMatchObject({ body: 'first text' });
     });
 
+    // Tried on through the teardown, it would count the database closing under it against itself, and so be given up
+    // and taken out of the journal that keeps it for the next start.
+    it('ends the tries of a kept chat removal with its pass at shutdown', async () => {
+      const queue = projector.recoveryQueue();
+      const retry = jest.fn().mockRejectedValue(new Error('Driver not Connected'));
+      const given = jest.fn();
+      queue.park(`${sessionId}:purge:${CHAT}`, {
+        lane: 'purge',
+        sessionId,
+        since: Date.now(),
+        bytes: () => 1,
+        ageCapped: () => false,
+        retry,
+        lost: given,
+      });
+
+      await projector.settleParkedChanges(1000);
+      for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+      expect(retry).toHaveBeenCalledTimes(1);
+      expect(given).toHaveBeenCalledWith('shutdown');
+    });
+
     it('makes one pass at shutdown, and logs as lost what the database still refuses', async () => {
       await storeRow('S-1');
       await storeRow('S-2');
@@ -898,6 +921,28 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       expect(keptFor('W-1')).toBe(true);
       await recover();
 
+      expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
+    });
+
+    // A row PostgreSQL aborts on a deadlock is tried again at the next pass, which goes on past it: tried meanwhile, the
+    // revoke would count the row it waits for against itself, and be given up before the row lands with its text.
+    it.each([
+      ['with no actor', undefined],
+      ['with an actor', { kind: 'revoke', chatId: CHAT, fromMe: false }],
+    ] as const)('waits for a row whose insert PostgreSQL aborts on deadlocks (%s)', async (_label, source) => {
+      outage = 'on';
+      await projector.handleInboundMessage(sessionId, engine, message('W-1'))?.settled;
+      outage = 'off';
+      await projector.recordRevoke(sessionId, 'W-1', source, true);
+      expect(keptFor('W-1')).toBe(true);
+      const insert = jest.spyOn(ds.getRepository(Message), 'insert');
+      for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+        insert.mockRejectedValueOnce(Object.assign(new Error('deadlock detected'), { code: '40P01' }));
+        await recover();
+      }
+      await recover();
+
+      expect(changesLost()).toEqual([]);
       expect(await rowOf('W-1')).toMatchObject({ type: 'revoked', body: '' });
     });
   });

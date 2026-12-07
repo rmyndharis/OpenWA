@@ -123,6 +123,7 @@ export class RedriveService implements OnModuleDestroy {
         // A dead letter keeps the payload of its delivery inline, ahead of its state, and is days old: read first on a
         // reader thread (see warmFind), not for the first time on the event loop.
         await warmFind(this.repo, { where: target });
+        if (this.stop.signal.aborted) break;
         row = await this.repo.findOneBy(target);
       } catch (rowError) {
         this.logger.error(

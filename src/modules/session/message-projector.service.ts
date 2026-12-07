@@ -568,6 +568,7 @@ export class MessageProjector {
   private parkSeq = 0;
   private readonly parkSteps: ParkedChangeSteps = {
     outbox: change => this.parkedOutboxSteps(change),
+    pending: change => this.rowPending(change.sessionId, change.waMessageId),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, () =>
         this.runSlots(change.sessionId, change.waMessageId, change.slots, {
@@ -688,7 +689,10 @@ export class MessageProjector {
     });
   }
 
-  /** Whether the row of a message is kept to be written (a send's SENT write, a received row), so a change waits for it. */
+  /**
+   * Whether the row of a message is kept to be written (a send's SENT write, a received row, a history batch holding it),
+   * so a change waits for it.
+   */
   private rowPending(sessionId: string, waMessageId: string): boolean {
     return (
       this.recovery.get('send', sendRerunKey(sessionId, waMessageId)) !== undefined ||
@@ -990,12 +994,14 @@ export class MessageProjector {
   }
 
   /**
-   * At shutdown, once the engines are gone: one bounded pass over the session rows and changes the database refused,
-   * then the loss of what is left is logged (`message_change_lost`), as nothing outlives the process.
+   * At shutdown, once the engines are gone: one bounded pass over the session rows, changes and chat removals the
+   * database refused. What is left stays in the journal for the next start, and the loss of what it does not hold is
+   * logged (`message_change_lost` for a change).
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
-    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain.
-    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'spelling']);
+    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain. A chat removal tried
+    // past this pass would count the database closing under it against itself.
+    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
   }
 
   /** The queue this process keeps what the database refused in, shared with the send path's SENT writes. */

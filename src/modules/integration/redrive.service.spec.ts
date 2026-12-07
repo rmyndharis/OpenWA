@@ -5,6 +5,7 @@ import { IngressEvent } from './entities/ingress-event.entity';
 import { Repository } from 'typeorm';
 import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 import { LoggerService } from '../../common/services/logger.service';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 describe('RedriveService', () => {
   let repo: jest.Mocked<Partial<Repository<IntegrationDeliveryFailure>>>;
@@ -547,6 +548,28 @@ describe('RedriveService', () => {
       await destroyed;
       expect(ingressEnqueue.enqueue).toHaveBeenCalledTimes(1);
       expect((repo.update as jest.Mock).mock.calls).toEqual([claim('f1'), retire('f1')]);
+    });
+
+    // As when shutdown begins while a reader thread reads the row ahead of its read.
+    it('reads no row once shutdown began during its read ahead', async () => {
+      setRows([failure('f1', 'd1'), failure('f2', 'd2')]);
+      (repo.count as jest.Mock).mockResolvedValue(2);
+      const svc = makeSvc();
+      let destroyed: Promise<void> | undefined;
+      const warm = jest.spyOn(offThreadReads, 'warmFind').mockImplementation(() => {
+        destroyed ??= svc.onModuleDestroy();
+        return Promise.resolve();
+      });
+      try {
+        expect(await svc.redriveInstance('p', 'i', null)).toEqual({ redriven: 0, remaining: 2, batchSize: 100 });
+        await destroyed;
+        expect(warm).toHaveBeenCalledTimes(1);
+        expect(repo.findOneBy).not.toHaveBeenCalled();
+        expect(repo.update).not.toHaveBeenCalled();
+        expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+      } finally {
+        warm.mockRestore();
+      }
     });
 
     it('puts back the row and event it took when its enqueue is refused because shutdown began', async () => {

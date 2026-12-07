@@ -1384,7 +1384,7 @@ export class MessageSendService {
         ? { id: data.quotedMessageId, body: await this.resolveQuotedBody(sessionId, data.quotedMessageId) }
         : undefined;
       const chatId = data.resolvedChatId ?? data.chatId;
-      if (data.resolvedChatId) await this.pacing.rememberResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
+      if (data.resolvedChatId) this.pacing.noteResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
       const engineRef = data.waMessageId ? addressedRef(chatId, data.engineChatId) : undefined;
       const message = this.messageRepository.create({
         sessionId,
@@ -1520,9 +1520,7 @@ export class MessageSendService {
     // else uses.
     const resolved = result.resolvedChatId ? { chatId: result.resolvedChatId, to: result.resolvedChatId } : {};
     // The id the caller wrote holds no row from here on: pacing has to know it is a contact the account knows.
-    if (result.resolvedChatId) {
-      await this.pacing.rememberResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
-    }
+    if (result.resolvedChatId) this.pacing.noteResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
     Object.assign(message, resolved);
     changed = { ...changed, ...resolved };
     // Kept off `message`, which goes to `message:persisted`: written with the id, so the echo of the send, and any

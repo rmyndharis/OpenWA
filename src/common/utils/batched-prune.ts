@@ -103,8 +103,10 @@ export async function pruneInBatches<T extends { id: string }>(options: PruneInB
     // On a SQLite file a reader thread reads ahead of the statements here (see warmFind): they walk past inline data,
     // which only a table with a payload column keeps.
     if (payload) await warmFind(repository, read);
+    if (stopped?.()) return handled;
     const rows = await repository.find(read);
     for (let from = 0; from < rows.length; from += PRUNE_BATCH_SIZE) {
+      if (stopped?.()) return handled;
       const ids = rows.slice(from, from + PRUNE_BATCH_SIZE).map(row => row.id);
       const runs = payload ? await payloadRuns(repository, payload, ids) : [ids];
       for (const [index, run] of runs.entries()) {

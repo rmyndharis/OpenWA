@@ -69,6 +69,8 @@ export interface ChangeSlots {
 export interface ParkedChangeSteps {
   /** Withdraw or rewrite the delivery copies, judged by their payloads; throws when the database fails. */
   outbox(change: ParkedChange): Promise<void>;
+  /** Whether the row of its message is kept to be written (see MessageProjector.rowPending): the change waits for it. */
+  pending(change: ParkedChange): boolean;
   /** Write the row, dropping each slot that settles; throws when the database fails or the row cannot be read. */
   apply(change: ParkedChange): Promise<void>;
   /** The record left the queue: settled, given up on (`reason`), or forgotten with its session. */
@@ -136,6 +138,14 @@ export class ParkedChange implements RecoveryRecord {
 
   prepare(): Promise<void> {
     return this.steps.outbox(this);
+  }
+
+  /**
+   * Put off while the row of its message is kept to be written: tried then, as when a pass goes on past a row aborted on
+   * a deadlock, it would count the tries of that row against itself and be given up before the row lands.
+   */
+  waiting(): boolean {
+    return this.steps.pending(this);
   }
 
   async retry(): Promise<boolean> {

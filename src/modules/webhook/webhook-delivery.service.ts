@@ -52,6 +52,8 @@ import { RecoveryQueue, recoveryQueueOptions, type RecoveryLoss } from '../../co
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { warmQuery } from '../../database/off-thread-reads';
+import { isRestoreRunning } from '../../database/postgres-restore-lock';
 import { ParkedDispatch, type ParkedDispatchSteps } from './parked-dispatch';
 import { jobHoldKey } from './utils/job-hold';
 
@@ -396,13 +398,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     this.degradedSessionConcurrency =
       this.configService.get<number | undefined>('webhook.degradedSessionConcurrency') ??
       Math.max(1, Math.floor(dispatchConcurrency / 4));
+    const data = webhookRepository.manager?.connection;
+    const postgres = data?.options?.type === 'postgres';
     this.recovery = new RecoveryQueue({
       ...recoveryQueueOptions(
-        webhookRepository.manager?.connection?.options?.type === 'postgres',
+        postgres,
         // The sweep's grace (WebhookReconcilerService), which the waits on PostgreSQL stay under.
         resolveNonNegativeIntEnv(process.env.WEBHOOK_RECONCILE_GRACE_MS, 60_000),
       ),
       journal,
+      // The rows every kept write lands in are in the data database, where a restore takes its lock.
+      restoreRunning: postgres ? () => isRestoreRunning(data) : undefined,
     });
     // A worker of another node reads what this node knows of a job it queued with no outbox row from the job itself.
     if (this.queueEnabled && this.webhookQueue) {
@@ -1151,15 +1157,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     await this.outbox.changeUnwrittenForMessage(sessionId, waMessageId, change, shouldApply, passes);
     await this.outbox.changeOpenForMessage(sessionId, waMessageId, change, shouldApply, passes);
     const { pattern, keyFor } = messageDeliveryKeys(sessionId, waMessageId);
-    const rows = await this.failureRepository
+    const copies = this.failureRepository
       .createQueryBuilder('f')
       .select(['f.id', 'f.webhookId', 'f.idempotencyKey', 'f.event'])
       .addSelect('f.payload')
       .where('f.sessionId = :sessionId', { sessionId })
       .andWhere('f.event IN (:...events)', { events: MESSAGE_DELIVERY_EVENTS })
       .andWhere('f.payload IS NOT NULL')
-      .andWhere("f.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern })
-      .getMany();
+      .andWhere("f.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern });
+    // A kept copy can be hours old and carry media inline: on a reader thread first (see warmQuery).
+    await warmQuery(copies);
+    const rows = await copies.getMany();
     const kept = rows.filter(row => row.payload && row.idempotencyKey === keyFor(row.webhookId));
     const engineRefs =
       shouldApply && kept.length ? await this.outbox.engineRefsFor(kept) : new Map<string, MessageEngineRef>();
@@ -1184,15 +1192,17 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     waMessageId: string,
     shouldApply?: MessageCopyPredicate,
   ): Promise<void> {
-    const rows = await this.failureRepository
+    const copies = this.failureRepository
       .createQueryBuilder('f')
       .select(['f.id', 'f.webhookId', 'f.idempotencyKey'])
       .addSelect('f.payload')
       .where('f.sessionId = :sessionId', { sessionId })
       .andWhere('f.event IN (:...events)', { events: MESSAGE_CHANGE_EVENTS })
       .andWhere('f.payload IS NOT NULL')
-      .andWhere("f.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern: messageEditKeys(sessionId, waMessageId) })
-      .getMany();
+      .andWhere("f.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern: messageEditKeys(sessionId, waMessageId) });
+    // The session's failures are walked through its index: on a reader thread first (see warmQuery).
+    await warmQuery(copies);
+    const rows = await copies.getMany();
     const kept = rows.filter(row => row.payload?.messageId === waMessageId);
     const engineRefs =
       shouldApply && kept.length ? await this.outbox.engineRefsFor(kept) : new Map<string, MessageEngineRef>();

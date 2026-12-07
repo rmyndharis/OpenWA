@@ -1070,7 +1070,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * one.
    */
   private unavailableIfDatabaseDown(error: unknown, verb: LifecycleVerb, id: string): unknown {
-    if (error instanceof HttpException || !isTransientDbError(error)) return error;
+    if (error instanceof HttpException || !(isTransientDbError(error) || isCanceledStatement(error))) return error;
     const done = LIFECYCLE_DONE[verb];
     this.logger.warn(`Could not check session ${id} for the ${verb}; nothing was ${done}`, {
       sessionId: id,
@@ -2123,7 +2123,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           chatId,
           action: 'chat_purge_kept',
         });
-        this.keepPurge(sessionId, chatId, cutoff);
+        this.keepPurge(sessionId, chatId, cutoff, true);
       }
     } catch (error) {
       // Kept rather than only logged: bounded by its cutoff, it removes nothing stored since when it runs late.
@@ -2134,7 +2134,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           error: error instanceof Error ? error.message : String(error),
           action: 'chat_purge_kept',
         });
-        this.keepPurge(sessionId, chatId, cutoff);
+        this.keepPurge(sessionId, chatId, cutoff, false);
         return;
       }
       this.logger.error(
@@ -2145,9 +2145,17 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     }
   }
 
-  private keepPurge(sessionId: string, chatId: string, cutoff: Date): void {
+  /**
+   * Keep a chat's purge, in place of one kept before it and up to the later of their cutoffs: clears of a chat that
+   * overlap can end in either order. One that `ran` up to the later cutoff counts that one's tries, canceled or failed,
+   * no longer: they say nothing of the database now. One that ran short of it says nothing of the rows beyond.
+   */
+  private keepPurge(sessionId: string, chatId: string, cutoff: Date, ran: boolean): void {
     const key = chatPurgeKey(sessionId, chatId);
-    this.recovery!.park(key, new KeptChatPurge(key, sessionId, chatId, cutoff.getTime(), Date.now(), this.purgeSteps));
+    const kept = this.recovery!.get('purge', key);
+    const until = Math.max(cutoff.getTime(), kept instanceof KeptChatPurge ? kept.cutoff : 0);
+    const purge = new KeptChatPurge(key, sessionId, chatId, until, Date.now(), this.purgeSteps);
+    this.recovery!.park(key, purge, ran && until === cutoff.getTime());
   }
 
   /** Whether a record of the session kept by the recovery queue still has rows of `messages` to insert. */

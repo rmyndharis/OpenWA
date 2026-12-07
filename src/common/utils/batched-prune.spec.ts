@@ -13,6 +13,7 @@ import {
   SESSION_DELETE_READ_AHEAD_POSTGRES,
 } from '../../modules/session/session-engine-controls';
 import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 @Entity('prune_rows')
 class PruneRow {
@@ -152,6 +153,40 @@ describe('pruneInBatches on SQLite', () => {
 
     expect(find).not.toHaveBeenCalled();
     expect(await rows.count()).toBe(10);
+  });
+
+  // A read ahead gives up the event loop, and the data source may be closed by the time it ends.
+  it('reads no ids once the owner stopped while a reader thread read the rows ahead', async () => {
+    await seed(3);
+    let stopped = false;
+    const warm = jest.spyOn(offThreadReads, 'warmFind').mockImplementation(() => ((stopped = true), Promise.resolve()));
+    const find = jest.spyOn(rows, 'find');
+
+    try {
+      await expect(prune({ payload: 'payload', stopped: () => stopped })).resolves.toBe(0);
+    } finally {
+      warm.mockRestore();
+    }
+
+    expect(find).not.toHaveBeenCalled();
+    expect(await rows.count()).toBe(3);
+  });
+
+  it('sizes no rows once the owner stopped while their ids were read', async () => {
+    await seed(3);
+    let stopped = false;
+    const read = rows.find.bind(rows);
+    jest.spyOn(rows, 'find').mockImplementation(async options => {
+      const found = await read(options);
+      stopped = true;
+      return found;
+    });
+    const sized = jest.spyOn(rows, 'createQueryBuilder');
+
+    await expect(prune({ payload: 'payload', stopped: () => stopped })).resolves.toBe(0);
+
+    expect(sized).not.toHaveBeenCalled();
+    expect(await rows.count()).toBe(3);
   });
 
   it('handles at most maxRows in a run and leaves the rest for the next', async () => {

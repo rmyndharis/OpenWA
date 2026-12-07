@@ -472,17 +472,18 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     const now = after ?? ['*'];
     if (now.includes('*')) return;
     const was = before ?? ['*'];
-    const left = was.includes('*') ? null : was.filter(s => !now.includes(s));
+    const staying = new Set(now);
+    const left = was.includes('*') ? null : was.filter(s => !staying.has(s));
     if (left?.length === 0) return;
     const instances = await this.repo.findBy({ pluginId });
     if (instances.some(i => isAllSessionsScope(i.sessionScope))) return;
-    const served = [...now, ...instances.flatMap(i => i.sessionScope ?? [])];
+    const served = new Set([...now, ...instances.flatMap(i => i.sessionScope ?? [])]);
     await this.repo.manager.update(
       ConversationMapping,
       {
         pluginId,
         // An all-sessions activation left every session but the ones still served.
-        sessionId: left ? In(left.filter(s => !served.includes(s))) : Not(In(served)),
+        sessionId: left ? In(left.filter(s => !served.has(s))) : Not(In([...served])),
         handoverState: In(['human', 'closed']),
       },
       { handoverState: 'bot' },

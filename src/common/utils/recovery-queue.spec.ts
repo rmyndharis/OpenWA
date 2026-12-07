@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { RecoveryJournal } from './recovery-journal';
 import { LoggerService } from '../services/logger.service';
 import { KeptHistory } from '../../modules/session/received-row';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
 import {
   RECOVERY_MAX_RECORD_FAILURES,
@@ -17,6 +18,8 @@ import {
 } from './recovery-queue';
 
 const down = (): Error => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+const cancel = (): Error => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+const deadlock = (): Error => Object.assign(new Error('deadlock detected'), { code: '40P01' });
 
 describe('RecoveryQueue', () => {
   let now: number;
@@ -49,6 +52,7 @@ describe('RecoveryQueue', () => {
       prepare: () => Promise<void>;
       expendable: boolean;
       pinned: boolean;
+      waiting: () => boolean;
     }> = {},
   ): RecoveryRecord & { lostAs?: RecoveryLoss } => {
     const r: RecoveryRecord & { lostAs?: RecoveryLoss } = {
@@ -61,6 +65,7 @@ describe('RecoveryQueue', () => {
       ...(over.prepare ? { prepare: over.prepare } : {}),
       ...(over.expendable !== undefined ? { expendable: () => over.expendable! } : {}),
       ...(over.pinned !== undefined ? { pinned: () => over.pinned! } : {}),
+      ...(over.waiting ? { waiting: over.waiting } : {}),
       lost: reason => {
         r.lostAs = reason;
         log.push(`lost ${name} ${reason}`);
@@ -246,6 +251,531 @@ describe('RecoveryQueue', () => {
 
     expect(refused.lostAs).toBe('failures');
     expect(queue.size).toBe(0);
+  });
+
+  it('counts the outbox step and the try of one pass that fail alike once', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    const change = record('change', 'change', { prepare: own, retry: own });
+    queue.park('change', change);
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(change.lostAs).toBeUndefined();
+    await queue.flush();
+
+    expect(change.lostAs).toBe('failures');
+  });
+
+  // A pass the timer starts beside a shutdown pass still under way says nothing of the records the other one tries.
+  it('counts a record once in its pass while another pass runs beside it', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    let hold = false;
+    let release: (() => void) | undefined;
+    const change = record('change', 'change', {
+      prepare: own,
+      retry: () =>
+        hold
+          ? new Promise<boolean>((_, reject) => (release = () => reject(new Error('invalid byte sequence'))))
+          : own(),
+    });
+    queue.park('change', change);
+    await queue.flush();
+    hold = true;
+    const drained = queue.drain(5_000, ['change']);
+    for (let turn = 0; turn < 100 && !release; turn++) await Promise.resolve();
+    expect(release).toBeDefined();
+    await queue.flush();
+    release!();
+    await drained;
+
+    expect(change.lostAs).toBe('shutdown');
+  });
+
+  // A shutdown pass of the dispatch lane runs the outbox steps of every lane still kept, and a timer pass can run beside
+  // it: each counts a record they both step once, in whatever order their steps fail.
+  it('counts a record once in each of two passes that step it, whatever order their steps fail in', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Error => new Error('invalid byte sequence');
+    const held: Array<() => void> = [];
+    const hold = <T>(): Promise<T> => new Promise<T>((_, reject) => held.push(() => reject(own())));
+    let prepares = 0;
+    const change = record('change', 'change', {
+      prepare: () => (++prepares === 1 ? hold<void>() : Promise.reject(own())),
+      retry: () => hold<boolean>(),
+    });
+    queue.park('change', change);
+    queue.park('dispatch', record('dispatch', 'dispatch'));
+    const drained = queue.drain(60_000, ['dispatch']);
+    for (let turn = 0; turn < 100 && held.length < 1; turn++) await Promise.resolve();
+    const flushed = queue.flush();
+    for (let turn = 0; turn < 100 && held.length < 2; turn++) await Promise.resolve();
+    expect(held).toHaveLength(2);
+    held[0]();
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    held[1]();
+    await flushed;
+    await drained;
+
+    expect(change.lostAs).toBeUndefined();
+  });
+
+  // Kept again under its key, a write goes on with the tries of the one it replaces, and with the pass that counted them;
+  // kept afresh, with none of them.
+  it.each([
+    ['again', false],
+    ['afresh', true],
+  ])(
+    'counts a write kept %s under its key in the pass that counted the one it replaces as its tries say',
+    async (_, afresh) => {
+      const queue = new RecoveryQueue(options());
+      const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+      let refused = true;
+      queue.park('status', record('first', 'session', { retry: () => (refused ? Promise.reject(down()) : own()) }));
+      await queue.flush();
+      refused = false;
+      const later = record('later', 'session', { retry: own });
+      queue.park(
+        'swap',
+        record('swap', 'send', { retry: () => (queue.park('status', later, afresh), Promise.resolve(true)) }),
+      );
+      await queue.flush();
+      await queue.flush();
+      expect(later.lostAs).toBeUndefined();
+      await queue.flush();
+
+      expect(later.lostAs).toBe('failures');
+    },
+  );
+
+  // Its outbox step and the try that runs it again fail alike: the first pass after an outage, which runs both after a
+  // try, or its outbox step, at its turn, says no more of the record than any other.
+  it.each([
+    ['tried at its turn', false],
+    ['put off for its row', true],
+  ])('counts a record %s once in a pass, however many of its steps fail', async (_, putOff) => {
+    const queue = new RecoveryQueue(options());
+    let refused = true;
+    queue.park(
+      'chat',
+      record('chat', 'purge', {
+        retry: () => (refused ? Promise.reject(down()) : (log.push('retry chat'), Promise.resolve(true))),
+      }),
+    );
+    await queue.flush();
+    let rowKept = putOff;
+    if (putOff) {
+      let aborted = true;
+      const land = (): Promise<boolean> => ((rowKept = false), Promise.resolve(true));
+      queue.park(
+        'row',
+        record('row', 'receive', { retry: () => (aborted ? ((aborted = false), Promise.reject(deadlock())) : land()) }),
+      );
+    }
+    let failing = true;
+    const own = (): Promise<never> => Promise.reject(new Error('invalid byte sequence'));
+    const change = record('change', 'change', {
+      prepare: () => (failing ? own() : Promise.resolve()),
+      retry: () => (failing ? own() : (log.push('retry change'), Promise.resolve(true))),
+      waiting: () => rowKept,
+    });
+    queue.park('change', change);
+    refused = false;
+    await queue.flush();
+    failing = false;
+    await queue.flush();
+
+    expect(change.lostAs).toBeUndefined();
+    expect(log).toEqual(['retry chat', 'retry change']);
+  });
+
+  // PostgreSQL ends a wait for a lock, as for one a data import holds, at its statement timeout: the record is not at
+  // fault, as it is not when SQLite's busy timeout ends the same wait.
+  it('keeps a record whose retries PostgreSQL cancels on its time limit, and lands it once the database answers', async () => {
+    const queue = new RecoveryQueue(options());
+    let canceled = true;
+    const held = record('held', 'change', {
+      retry: () =>
+        canceled
+          ? Promise.reject(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }))
+          : (log.push('retry held'), Promise.resolve(true)),
+    });
+    queue.park('held', held);
+
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES + 1; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+
+    canceled = false;
+    await queue.flush();
+    expect(log).toEqual(['retry held']);
+    expect(queue.size).toBe(0);
+  });
+
+  // A change waits for the row it changes, and a session's events go out in order: neither may land before a record
+  // kept ahead of it whose write PostgreSQL cancels.
+  it('holds the records kept behind one PostgreSQL cancels, so none lands before it', async () => {
+    const queue = new RecoveryQueue(options());
+    let canceled = true;
+    const row = record('row', 'receive', {
+      retry: () => (canceled ? Promise.reject(cancel()) : (log.push('retry row'), Promise.resolve(true))),
+    });
+    queue.park('row', row);
+    queue.park(
+      'revoke',
+      record('revoke', 'change', { prepare: () => (log.push('prepare revoke'), Promise.resolve()) }),
+    );
+    queue.park('event', record('event', 'dispatch'));
+
+    await queue.flush();
+    await queue.flush();
+    expect(log).toEqual(['prepare revoke']);
+    expect(queue.size).toBe(3);
+
+    canceled = false;
+    log.length = 0;
+    await queue.flush();
+    expect(log).toEqual(['retry row', 'prepare revoke', 'retry revoke', 'retry event']);
+    expect(queue.size).toBe(0);
+  });
+
+  // A statement slow on its own is canceled however long the records behind it wait. The clock runs from the first
+  // canceled try, not from when the record was kept: one kept through a long outage is not given up at its first cancel.
+  it('gives up on a record PostgreSQL keeps canceling for longer than its lane keeps one, holding the rest meanwhile', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    now += 10 * 60_000;
+    queue.park('held', held);
+    queue.park('next', record('next', 'receive', { ageCapped: false }));
+
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    now += 60_000;
+    await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+
+    now += 1;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    await queue.flush();
+    expect(held.lostAs).toBe('failures');
+    expect(log).toEqual(['lost held failures']);
+
+    await queue.flush();
+    expect(log).toEqual(['lost held failures', 'retry next']);
+    expect(queue.size).toBe(0);
+  });
+
+  // A chat purge that ran to its end runs again once the rows of its session still kept are stored.
+  it.each<[string, () => Promise<boolean>]>([
+    ['the database refused', () => Promise.reject(down())],
+    ['failed for a reason of its own', () => Promise.reject(new Error('invalid byte sequence'))],
+    ['the database answered, with part of the record left for later', () => Promise.resolve(false)],
+  ])('times the cancels of a record anew after a try that %s', async (_, between) => {
+    const queue = new RecoveryQueue(options());
+    let next: () => Promise<boolean> = () => Promise.reject(cancel());
+    const held = record('held', 'session', { ageCapped: false, retry: () => next() });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 2 * 60_000;
+    next = between;
+    await queue.flush();
+    next = () => Promise.reject(cancel());
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // Counted afresh, a purge that fails for a reason of its own between runs that leave it kept would never be given up.
+  it('goes on counting the failures of a record over a try that leaves it kept', async () => {
+    const queue = new RecoveryQueue(options());
+    const own = (): Promise<boolean> => Promise.reject(new Error('invalid byte sequence'));
+    let next = own;
+    const failing = record('failing', 'purge', { ageCapped: false, retry: () => next() });
+    queue.park('failing', failing);
+
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    next = () => Promise.resolve(false);
+    await queue.flush();
+    next = own;
+    await queue.flush();
+
+    expect(log).toEqual(['lost failing failures']);
+  });
+
+  it('gives up on a record whose outbox step PostgreSQL keeps canceling for longer than its lane keeps one', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'change', { ageCapped: false, prepare: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 60_001;
+    // While failing, a pass tries the retries until one lands, then runs every outbox step: a session record lands first.
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) {
+      queue.park(`ahead ${pass}`, record(`ahead ${pass}`, 'session'));
+      await queue.flush();
+    }
+
+    expect(held.lostAs).toBe('failures');
+    expect(log).toEqual(['retry ahead 0', 'retry ahead 1', 'retry ahead 2', 'lost held failures']);
+  });
+
+  // A kept session row write waits while a live write of its column is under way: a pass goes on past it, untried.
+  it('goes on timing the cancels of a record over a pass that puts it off', async () => {
+    const queue = new RecoveryQueue(options());
+    let waiting = false;
+    const held = record('held', 'session', {
+      ageCapped: false,
+      retry: () => Promise.reject(cancel()),
+      waiting: () => waiting,
+    });
+    queue.park('held', held);
+    queue.park('next', record('next', 'receive'));
+
+    await queue.flush();
+    waiting = true;
+    await queue.flush();
+    expect(log).toEqual(['retry next']);
+    waiting = false;
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBe('failures');
+  });
+
+  // A change put off for its row runs no try, whose first step was its outbox step: while failing, no full pass runs one,
+  // and a record refused behind it ends the pass.
+  it.each([
+    ['nothing behind it', false],
+    ['a record refused behind it', true],
+  ])('runs at its turn the outbox step of a record put off while failing, with %s', async (_, behind) => {
+    const queue = new RecoveryQueue(options());
+    let refused = true;
+    queue.park('row', record('row', 'receive', { retry: () => Promise.reject(refused ? down() : deadlock()) }));
+    queue.park(
+      'change',
+      record('change', 'change', {
+        prepare: () => (log.push('outbox change'), Promise.resolve()),
+        waiting: () => true,
+      }),
+    );
+    if (behind) {
+      queue.park('chat', record('chat', 'purge', { retry: () => (log.push('retry chat'), Promise.reject(down())) }));
+    }
+    await queue.flush();
+    log.length = 0;
+    refused = false;
+    await queue.flush();
+
+    expect(log).toEqual(behind ? ['outbox change', 'retry chat'] : ['outbox change']);
+  });
+
+  // Aborted so the transaction it ran against could go on, it says nothing of the record nor of the database.
+  it('tries a write the database aborted on a deadlock again, counting nothing and holding nothing behind it', async () => {
+    const queue = new RecoveryQueue(options());
+    let aborted = RECOVERY_MAX_RECORD_FAILURES;
+    const first = record('first', 'change', {
+      retry: () => (aborted-- > 0 ? Promise.reject(deadlock()) : (log.push('retry first'), Promise.resolve(true))),
+    });
+    queue.park('first', first);
+    queue.park('next', record('next'));
+
+    await queue.flush();
+    expect(log).toEqual(['retry next']);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(log).toEqual(['retry next', 'retry first']);
+    expect(queue.size).toBe(0);
+  });
+
+  it('gives up a write with no age limit aborted on every try once its lane keeps a record no longer', async () => {
+    const queue = new RecoveryQueue(options());
+    const aborted = record('aborted', 'purge', { ageCapped: false, retry: () => Promise.reject(deadlock()) });
+    queue.park('chat', aborted);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(aborted.lostAs).toBeUndefined();
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(aborted.lostAs).toBe('failures');
+  });
+
+  // Not an outage: the cancels of the others before it say as much of the database after it as they did.
+  it('goes on timing the cancels of a write through a deadlock of another', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.park('aborted', record('aborted', 'session', { ageCapped: false, retry: () => Promise.reject(deadlock()) }));
+    const canceled = record('canceled', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('canceled', canceled);
+    await queue.flush();
+    now += 60_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(canceled.lostAs).toBe('failures');
+  });
+
+  // A session row write the database refuses is kept again under its key, over the one kept before.
+  it('goes on timing the cancels of a write kept again under its key', async () => {
+    const queue = new RecoveryQueue(options());
+    const canceled = { ageCapped: false, retry: () => Promise.reject(cancel()) };
+    queue.park('status', record('first', 'session', canceled));
+    await queue.flush();
+    now += 30_000;
+    const later = record('later', 'session', canceled);
+    queue.park('status', later);
+    now += 30_001;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(later.lostAs).toBe('failures');
+  });
+
+  // Counted afresh, a write the database refuses more often than it is tried would never be given up.
+  it.each<[string, () => Error, number]>([
+    ['canceled for longer than its lane keeps one', cancel, 1],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), 0],
+  ])('goes on counting the tries of a write kept again under its key, %s', async (_, error, before) => {
+    const queue = new RecoveryQueue(options());
+    const failing = { ageCapped: false, retry: () => Promise.reject(error()) };
+    queue.park('status', record('first', 'session', failing));
+    for (let pass = 0; pass < before; pass++) await queue.flush();
+    now += 60_001;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    queue.park('status', record('later', 'session', failing));
+    await queue.flush();
+
+    expect(log).toEqual(['lost later failures']);
+  });
+
+  // As a chat purge kept again after it ran: the tries of the one it replaces say nothing of the database now.
+  it.each<[string, () => Error, number]>([
+    ['canceled for longer than its lane keeps one', cancel, 1],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), 0],
+  ])('counts the tries of a record kept afresh in place of another anew, %s', async (_, error, before) => {
+    const queue = new RecoveryQueue(options());
+    const failing = { ageCapped: false, retry: () => Promise.reject(error()) };
+    queue.park('chat', record('first', 'purge', failing));
+    for (let pass = 0; pass < before; pass++) await queue.flush();
+    now += 60_001;
+    for (let pass = 1; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    queue.park('chat', record('later', 'purge', failing), true);
+    await queue.flush();
+
+    expect(log).toEqual([]);
+    expect(queue.size).toBe(1);
+  });
+
+  // A try under way when its record left the queue (its session removed, or it settled or was kept again under its key)
+  // leaves nothing of it behind, so the record, kept again later, starts afresh.
+  it.each([
+    ['canceled', cancel, RECOVERY_MAX_RECORD_FAILURES],
+    ['failed for a reason of its own', () => new Error('invalid byte sequence'), RECOVERY_MAX_RECORD_FAILURES - 1],
+  ])('keeps nothing of a record that left the queue while its try was under way and %s', async (_, error, tries) => {
+    const queue = new RecoveryQueue(options());
+    let fail!: (failure: Error) => void;
+    let retry = (): Promise<boolean> => new Promise<boolean>((_, reject) => (fail = reject));
+    const gone = record('gone', 'change', { ageCapped: false, retry: () => retry() });
+    queue.park('gone', gone);
+    const pass = queue.flush();
+    await Promise.resolve();
+    queue.forget('s1');
+    fail(error());
+    await pass;
+
+    now += 60_001;
+    retry = () => Promise.reject(error());
+    queue.park('gone', gone);
+    for (let attempt = 0; attempt < tries; attempt++) await queue.flush();
+
+    expect(gone.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // A data import holds what it restores for as long as it runs: a try it cancels says nothing of its record.
+  it('holds a record PostgreSQL cancels while a restore runs, however long the restore lasts', async () => {
+    let restoring = false;
+    const queue = new RecoveryQueue(options({ restoreRunning: () => Promise.resolve(restoring) }));
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+    queue.park('next', record('next', 'receive', { ageCapped: false }));
+
+    await queue.flush();
+    restoring = true;
+    now += 3 * 60_000;
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+
+    // Once the restore is over, the cancels are timed from the next one.
+    restoring = false;
+    await queue.flush();
+    now += 60_000;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(held.lostAs).toBeUndefined();
+    now += 1;
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+    expect(log).toEqual(['lost held failures']);
+  });
+
+  it('holds a canceled record when it cannot tell whether a restore runs', async () => {
+    const queue = new RecoveryQueue(options({ restoreRunning: () => Promise.reject(down()) }));
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+
+    await queue.flush();
+    now += 3 * 60_000;
+    for (let pass = 0; pass <= RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(held.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // A pass that ends where the database cannot answer, or where a restore may hold it, tries nothing behind: an outage
+  // or an import between two cancels of a record says nothing of how long PostgreSQL has been canceling its tries.
+  it.each<[string, (state: { cut: boolean }) => Partial<RecoveryQueueOptions>, () => Error]>([
+    ['refuses one ahead of it', () => ({}), down],
+    [
+      'cancels one ahead of it while a restore runs',
+      state => ({ restoreRunning: () => Promise.resolve(state.cut) }),
+      cancel,
+    ],
+    [
+      'cancels one ahead of it with no telling whether a restore runs',
+      state => ({ restoreRunning: () => (state.cut ? Promise.reject(down()) : Promise.resolve(false)) }),
+      cancel,
+    ],
+  ])('times anew the cancels of a record while the database %s', async (_, over, failure) => {
+    const state = { cut: false };
+    const queue = new RecoveryQueue(options(over(state)));
+    const behind = record('behind', 'purge', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('behind', behind);
+    await queue.flush();
+
+    let ahead = (): Promise<boolean> => Promise.reject(failure());
+    queue.park('ahead', record('ahead', 'session', { ageCapped: false, retry: () => ahead() }));
+    state.cut = true;
+    for (let minute = 0; minute < 3; minute++) {
+      now += 60_000;
+      await queue.flush();
+    }
+    state.cut = false;
+    ahead = () => Promise.resolve(true);
+    for (let pass = 0; pass < RECOVERY_MAX_RECORD_FAILURES; pass++) await queue.flush();
+
+    expect(behind.lostAs).toBeUndefined();
+    expect(queue.size).toBe(1);
+  });
+
+  // What has an age limit is given up at that age whatever holds it, as through an outage, while what has none is held.
+  it('gives up a record with an age limit kept behind one PostgreSQL cancels at that age', async () => {
+    const queue = new RecoveryQueue(options());
+    const held = record('held', 'session', { ageCapped: false, retry: () => Promise.reject(cancel()) });
+    queue.park('held', held);
+    queue.park('content', record('content', 'receive'));
+
+    await queue.flush();
+    now += 60_001;
+    await queue.flush();
+
+    expect(log).toEqual(['lost content age']);
+    expect(held.lostAs).toBeUndefined();
   });
 
   it('keeps a record whose retry is not finished for the next pass', async () => {
@@ -538,7 +1068,11 @@ describe('RecoveryQueue', () => {
       true,
     ]),
     ['a PostgreSQL protocol violation', { driverError: { code: '08P01' } }, false],
+    // As SQLite's busy timeout ends a wait for a lock: one a data import holds, say.
+    ['a PostgreSQL statement canceled on its time limit', { driverError: { code: '57014' } }, true],
+    ['a PostgreSQL transaction aborted on a deadlock', { driverError: { code: '40P01' } }, true],
     ['a refused value', Object.assign(new Error('invalid byte sequence'), { code: '22021' }), false],
+    ['a SQLite reader thread a shutdown closed', new ReaderUnavailableError('closed'), true],
     ['nothing', null, false],
   ])('reads %s as the database being away: %s', (_label, error, expected) => {
     expect(isDatabaseUnavailable(error)).toBe(expected);
@@ -625,6 +1159,24 @@ describe('RecoveryQueue with a journal', () => {
     jest.useRealTimers();
     jest.restoreAllMocks();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  // A newer pairing of a chat spelling goes on with the tries of the one kept for its id; past the shutdown pass of its
+  // lane, what that pass left is the next start's.
+  it('keeps a record in place of the one kept under its key, and none in a lane whose shutdown pass ran', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('spelling', codec('spelling'));
+    const refused = { retry: () => Promise.reject(down()) };
+    expect(queue.replace('k', kept('none', 'spelling'))).toBe(false);
+    expect(queue.size).toBe(0);
+    queue.park('k', kept('first', 'spelling', refused));
+    const second = kept('second', 'spelling', refused);
+    expect(queue.replace('k', second)).toBe(true);
+    expect(queue.get('spelling', 'k')).toBe(second);
+
+    await queue.drain(0, ['spelling']);
+    expect(queue.replace('k', kept('third', 'spelling'))).toBe(false);
+    expect(queue.get('spelling', 'k')).toBe(second);
   });
 
   it('journals each record kept and what it holds as it changes, and forgets it once it settles', async () => {
@@ -847,6 +1399,35 @@ describe('RecoveryQueue with a journal', () => {
     expect(log).toEqual(['retry a', 'lost e1 age', 'lost e2 age', 'lost e3 age']);
     expect(['a', 'b', 'c', 'd'].map(key => journal.has('change', key))).toEqual([true, true, true, true]);
     expect(new Map(restart().take('change')).get('a')).toEqual({ name: 'a', held: 'a changed', since: a.since });
+  });
+
+  // A pass under way when the budget of the shutdown pass ends goes on, and the shutdown pass waits behind it: what either
+  // tried after the budget would count the database closing under it against what the journal keeps for the next start.
+  it('tries nothing of a lane once its shutdown pass is over, in a pass still under way included', async () => {
+    const queue = new RecoveryQueue(options());
+    queue.register('session', codec('session'));
+    queue.register('change', codec('change'));
+    let release!: () => void;
+    let first = true;
+    const hung = (): Promise<boolean> =>
+      first
+        ? ((first = false), new Promise<boolean>(resolve => (release = () => resolve(false))))
+        : Promise.resolve(false);
+    queue.park('hung', kept('hung', 'session', { retry: hung }));
+    const closed = (): Promise<never> => Promise.reject(new Error('Driver not Connected'));
+    const change = kept('change', 'change', { prepare: closed, retry: closed });
+    queue.park('change', change);
+
+    const running = queue.flush();
+    const drained = queue.drain(20, ['session', 'change']);
+    await jest.advanceTimersByTimeAsync(20);
+    await drained;
+    release();
+    await running;
+    for (let turn = 0; turn < 100; turn++) await Promise.resolve();
+
+    expect(change.lostAs).toBeUndefined();
+    expect(journal.has('change', 'change')).toBe(true);
   });
 
   it('loses what is kept after the shutdown pass when the journal cannot take it', async () => {

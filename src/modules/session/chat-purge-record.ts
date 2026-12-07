@@ -13,9 +13,9 @@ export interface ChatPurgeSteps {
 /**
  * The removal of a cleared or deleted chat's stored rows the database refused, kept to run once it answers, or kept
  * after it ran while rows of its session the database refused are still to be inserted, to run again after them.
- * Bounded by its cutoff, so it removes nothing that arrived since; a later purge of the same chat replaces it, its
- * cutoff the later. Kept whatever its age, as a delete is: the messages the account cleared would otherwise stay in the
- * API.
+ * Bounded by its cutoff, so it removes nothing that arrived since; a purge of the same chat kept later replaces it, up
+ * to the later of their cutoffs. Kept whatever its age, as a delete is: the messages the account cleared would
+ * otherwise stay in the API.
  */
 export class KeptChatPurge implements RecoveryRecord {
   readonly lane = 'purge' as const;

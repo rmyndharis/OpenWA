@@ -132,7 +132,7 @@ describe('integration retention prune on SQLite', () => {
     } as unknown as IngressReconcilerService);
     const remove = failures.delete.bind(failures) as (ids: string[]) => Promise<unknown>;
     jest.spyOn(failures, 'delete').mockImplementationOnce(((ids: string[]) => {
-      retention.onModuleDestroy();
+      void retention.onModuleDestroy();
       return remove(ids);
     }) as never);
 

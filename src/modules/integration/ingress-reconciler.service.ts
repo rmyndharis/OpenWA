@@ -244,6 +244,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         try {
           // The payload is stored ahead of the state: read first on a reader thread (see warmFind).
           await warmFind(this.events, { where: { id } });
+          if (this.stop.signal.aborted) break;
           row = await this.events.findOneBy({ id });
         } catch (err) {
           this.logger.error('Ingress reconcile row failed', err instanceof Error ? err.message : String(err), {
@@ -406,6 +407,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
           let row: IngressEvent | null;
           try {
             await warmFind(this.events, { where: { id } });
+            if (this.stop.signal.aborted) return retired;
             row = await this.events.findOneBy({ id });
           } catch (err) {
             kept.push(id);

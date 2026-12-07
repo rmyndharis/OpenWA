@@ -23,7 +23,7 @@ import { presentedApiKey } from '../../common/security/bearer-token';
 import { FORWARDED_HOP_HEADER, signForwardedHop } from '../../common/security/inter-node-proxy-auth';
 import { createLogger } from '../../common/services/logger.service';
 import { getRequestId } from '../../common/services/request-context';
-import { isTransientDbError } from '../../common/utils/db-errors';
+import { isCanceledStatement, isTransientDbError } from '../../common/utils/db-errors';
 import { normalizeIp } from '../../common/utils/ip';
 import { BODY_WIDTH_MESSAGES, exceededBodyWidth } from '../../common/validation/body-width';
 
@@ -320,11 +320,11 @@ export class SessionProxyInterceptor implements NestInterceptor {
           });
     } catch (error) {
       // This lookup is the first statement of every session request on a routed node. A database that cannot serve it
-      // for the moment (isTransientDbError: a lost, refused or timed-out connection, a failed host lookup, a lock, a
-      // connection limit, a database starting up or shutting down) has done nothing yet, so it answers the retryable
-      // 503 that a start, stop or delete answers for its own checks, which a 500 from here would hide. Any other
-      // failure is a fault and stays one.
-      if (!isTransientDbError(error)) throw error;
+      // for the moment (isTransientDbError: a lost, refused or timed-out connection, a failed host lookup, a lock or a
+      // deadlock, a connection limit, a database starting up or shutting down; isCanceledStatement: a statement PostgreSQL canceled
+      // on its time limit) has done nothing yet, so it answers the retryable 503 that a start, stop or delete answers
+      // for its own checks, which a 500 from here would hide. Any other failure is a fault and stays one.
+      if (!(isTransientDbError(error) || isCanceledStatement(error))) throw error;
       this.logger.warn('Could not look up the owner of a session; nothing was routed or run', {
         sessionId,
         action: 'session_owner_lookup_failed',
