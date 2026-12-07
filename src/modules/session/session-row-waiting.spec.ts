@@ -1,6 +1,7 @@
 import type { Repository } from 'typeorm';
 import { createLogger } from '../../common/services/logger.service';
 import { RecoveryQueue, recoveryQueueOptions } from '../../common/utils/recovery-queue';
+import { stopRecovery } from '../../../test/helpers/recovery-queue';
 import type { Session } from './entities/session.entity';
 import { type KeptRowWrite, SessionRows } from './session-row-park';
 
@@ -10,6 +11,10 @@ const canceled = (): Error =>
 // A kept write tried while a live write of its column is under way could land over it: the queue passes it by,
 // untried, and its tries are timed on as if that pass had not come.
 describe('SessionRows, a kept write and a live write of its column', () => {
+  const queues: RecoveryQueue[] = [];
+  // A queue still keeping the write would try it again on its timer, after the file has ended.
+  afterEach(() => queues.splice(0).forEach(stopRecovery));
+
   function kept(claim?: { stands: boolean }) {
     const update = jest.fn().mockRejectedValue(canceled());
     const queue = new RecoveryQueue({
@@ -17,6 +22,7 @@ describe('SessionRows, a kept write and a live write of its column', () => {
       baseDelayMs: 600_000,
       capDelayMs: 600_000,
     });
+    queues.push(queue);
     const rows = new SessionRows({
       repository: { update } as unknown as Repository<Session>,
       queue,

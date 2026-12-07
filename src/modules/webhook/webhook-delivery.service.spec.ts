@@ -2143,6 +2143,8 @@ describe('WebhookDeliveryService', () => {
 
       expect(webhookQueue.getJob).toHaveBeenCalledWith('d');
       expect(forget.mock.calls).toStrictEqual(dropped ? [['wh-1', 'k', 'message.received']] : []);
+      // The start set the timer that drops such copies every ten minutes, which would outlive the file.
+      await queueService.onModuleDestroy();
     });
 
     // A worker of another node has no copy of a job this node queued with no outbox row: the job tells it instead.
