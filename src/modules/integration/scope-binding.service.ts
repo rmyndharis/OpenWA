@@ -1,17 +1,19 @@
 import { isDeepStrictEqual } from 'node:util';
-import { Injectable, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, OnApplicationBootstrap, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { recordsBinding, sessionScopeKey } from '../../core/plugins/plugin-activation';
-import { updatePluginConfigDurable } from '../../core/plugins/plugin-lifecycle';
+import { PluginInstanceSanitizationError, updatePluginConfigDurable } from '../../core/plugins/plugin-lifecycle';
 import { Session } from '../session/entities/session.entity';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import type { PluginConfigField } from '../../core/plugins/plugin.interfaces';
 import { createLogger } from '../../common/services/logger.service';
+import { isDatabaseError } from '../../common/utils/db-errors';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { KeyedAsyncLock } from './ordering-lock';
 
 /** Whether a config field is a secret, or holds one at any depth. */
@@ -339,16 +341,21 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       previousConfig?: Record<string, unknown> | null;
       action?: AuditAction;
       bound?: boolean;
+      /** Answer a binding the database could not serve with a 503, which changed nothing, rather than auditing it. */
+      failOnDatabase?: boolean;
+      /** Throw a binding that fails for any reason rather than auditing it, for an undo that says whether it bound. */
+      throwOnFailure?: boolean;
     } = {},
-  ): Promise<void> {
+  ): Promise<ActivationChange | undefined> {
     const active = this.loader.getPlugin(pluginId)?.activeSessions;
     // A teardown also ends the instance's binding of its scope, which kept a disabled instance's takeovers.
     const before = activate ? active : [...new Set([...(active ?? ['*']), scope || '*'])];
-    if (activate || opts.bound !== false) await this.bindScope(pluginId, scope, config, activate, opts);
+    const change =
+      activate || opts.bound !== false ? await this.bindScope(pluginId, scope, config, activate, opts) : undefined;
     const plugin = this.loader.getPlugin(pluginId);
     // A global plugin runs on every session whatever its activation says, and one that is not loaded leaves its
     // takeovers to its uninstall.
-    if (!plugin || plugin.manifest.sessionScoped === false) return;
+    if (!plugin || plugin.manifest.sessionScoped === false) return change;
     try {
       await this.instances.releaseLeftTakeovers(pluginId, before, plugin.activeSessions);
     } catch (err) {
@@ -357,6 +364,14 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         metadata: { pluginId, scope, releaseError: String(err) },
       });
     }
+    return change;
+  }
+
+  /** Run the plugin on `sessions`, answering what that replaced, read in the same step as the write. */
+  private activate(pluginId: string, sessions: string[]): ActivationChange {
+    const from = this.loader.getPlugin(pluginId)?.activeSessions;
+    this.loader.setPluginSessions(pluginId, sessions);
+    return { from, to: sessions };
   }
 
   private async bindScope(
@@ -364,8 +379,16 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     scope: string | null,
     config: Record<string, unknown>,
     activate: boolean,
-    opts: { additive?: boolean; previousConfig?: Record<string, unknown> | null; action?: AuditAction },
-  ): Promise<void> {
+    opts: {
+      additive?: boolean;
+      previousConfig?: Record<string, unknown> | null;
+      action?: AuditAction;
+      failOnDatabase?: boolean;
+      throwOnFailure?: boolean;
+    },
+  ): Promise<ActivationChange | undefined> {
+    // Every step that reads or writes the database comes before the first change, so one the database cannot serve
+    // leaves the binding as it was.
     try {
       // A global (sessionScoped: false) plugin has no session activation or per-session config, and the loader
       // refuses both; dispatch layers each instance's own row for it. Only a wildcard's base config applies.
@@ -381,20 +404,25 @@ export class ScopeBindingService implements OnApplicationBootstrap {
             ...(await this.retractedSecrets(pluginId, config, opts.previousConfig)),
             ...config,
           });
-          if (!globalPlugin) this.loader.setPluginSessions(pluginId, ['*']);
-          return;
+          return globalPlugin ? undefined : this.activate(pluginId, ['*']);
         }
-        const retracted = await this.retractedSecrets(pluginId, {}, opts.previousConfig);
+        // One read of the instances serves the retraction and the activation, before either changes anything.
+        const rows = globalPlugin ? [] : await this.instances.list(pluginId);
+        const retracted = await this.retractedSecrets(
+          pluginId,
+          {},
+          opts.previousConfig,
+          globalPlugin ? undefined : rows,
+        );
         if (Object.keys(retracted).length > 0) await this.updateBaseConfig(pluginId, retracted);
         if (globalPlugin) return;
-        const rows = await this.instances.list(pluginId);
         const anyWildcardLeft = rows.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'));
         if (!anyWildcardLeft) {
           // Activating a wildcard replaced activeSessions with ['*'], dropping the scopes enabled
           // concrete siblings bind, so put those back rather than leave them silenced until a restart.
           const current = this.loader.getPlugin(pluginId)?.activeSessions ?? [];
           const concrete = rows.filter(i => i.enabled && i.sessionScope).map(i => i.sessionScope as string);
-          this.loader.setPluginSessions(pluginId, [...new Set([...current.filter(s => s !== '*'), ...concrete])]);
+          return this.activate(pluginId, [...new Set([...current.filter(s => s !== '*'), ...concrete])]);
         }
         return;
       }
@@ -444,8 +472,16 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       if (current.includes('*') && siblings.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'))) {
         set.add('*');
       }
-      this.loader.setPluginSessions(pluginId, [...set]);
+      return this.activate(pluginId, [...set]);
     } catch (err) {
+      // An instance route puts its change back and answers 503 for this, so a retry starts clean.
+      if (opts.failOnDatabase && databaseRefused(err)) {
+        throw new ServiceUnavailableException(
+          `The database could not serve the binding of plugin ${pluginId}; nothing was changed, so retry`,
+          { cause: err },
+        );
+      }
+      if (opts.throwOnFailure) throw err;
       // Best-effort: don't fail provisioning if the plugin is momentarily unloaded. WARN (not INFO):
       // the binding is LOST until the next boot-time reconciliation — the instance row reads `enabled`
       // but the ingress worker won't resolve its config — so this degradation must stand out in the
@@ -491,6 +527,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     pluginId: string,
     config: Record<string, unknown>,
     previous: Record<string, unknown> | null | undefined,
+    /** The plugin's instances when the caller has already read them. */
+    instances?: PluginInstance[],
   ): Promise<Record<string, unknown>> {
     const before = previous ?? {};
     const plugin = this.loader.getPlugin(pluginId);
@@ -505,11 +543,26 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         isDeepStrictEqual(plugin?.config?.[key], before[key]),
     );
     if (removed.length === 0) return {};
-    const siblings = (await this.instances.list(pluginId))
+    const siblings = (instances ?? (await this.instances.list(pluginId)))
       .filter(row => row.enabled && (!row.sessionScope || row.sessionScope === '*'))
       .sort((a, b) => String(a.instanceId).localeCompare(String(b.instanceId)));
     return Object.fromEntries(
       removed.map(key => [key, siblings.findLast(row => isDefined(row.config?.[key]))?.config?.[key] ?? null]),
     );
   }
+}
+
+/**
+ * Whether a binding failed because the database could not serve it, as a secret strip refused on its lock or connection.
+ * A database error is told by its shape first: a loader error naming a plugin whose id holds "connection" is not one.
+ */
+function databaseRefused(err: unknown): boolean {
+  const cause = err instanceof PluginInstanceSanitizationError ? err.cause : err;
+  return cause instanceof ServiceUnavailableException || (isDatabaseError(cause) && isDatabaseUnavailable(cause));
+}
+
+/** Where a binding moved a plugin to run: the sessions it replaced (undefined: none recorded) and the ones it set. */
+export interface ActivationChange {
+  from: string[] | undefined;
+  to: string[];
 }

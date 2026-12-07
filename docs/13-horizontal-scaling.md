@@ -304,7 +304,11 @@
 > change those on the sessions it takes the plugin off. Neither touches a session another node holds on a
 > live lease; that session is looked at again once `SESSION_LEASE_TTL_MS` has passed, by when a node that
 > stopped without handing its sessions back holds them no more. Activate each plugin on the same sessions
-> on every node. `BulkMessageService` keeps its live batch state in process, so a takeover cannot resume a
+> on every node. A node that answers an instance change with `503` puts the instance back from the row
+> alone: it does not see what another node did in that moment to the same instance or to its own copy of
+> the plugin's config (an identical instance deleted and created again, a host moved there, a data
+> import), so change a plugin's instances and config through one node at a time. `BulkMessageService`
+> keeps its live batch state in process, so a takeover cannot resume a
 > batch, only fail it. MCP/agent tool
 > invocations execute on the node that received them rather than being forwarded. A key restricted
 > to selected chats matches a chat's `@lid` and phone forms through the shared `lid_mappings` table;

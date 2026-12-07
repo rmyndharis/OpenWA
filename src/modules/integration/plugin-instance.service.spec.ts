@@ -342,9 +342,191 @@ describe('PluginInstanceService provisioning', () => {
     expect(patched?.sessionScope).toBe('b');
     expect(patched?.config).toEqual({ k: 1 });
     expect((await service.resolve('chatwoot', 'acct1'))?.enabled).toBe(false);
-    expect(await service.remove('chatwoot', 'acct1')).toBe(true);
+    expect(await service.remove('chatwoot', 'acct1')).toMatchObject({ id: 'chatwoot:acct1' });
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
-    expect(await service.remove('chatwoot', 'acct1')).toBe(false);
+    expect(await service.remove('chatwoot', 'acct1')).toBeNull();
+  });
+
+  // An instance change whose binding the database could not serve is undone: the row goes back as the route read it.
+  describe('an instance change undone', () => {
+    const read = async () => (await service.resolve('chatwoot', 'back'))!;
+
+    it('writes an updated row back while it holds what the update wrote, and a deleted one while its id is free', async () => {
+      const created = await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      const kept = { enabled: true, sessionScope: 'a', config: { apiKey: 'KEY' }, secret: created.secret };
+
+      const written = (await service.update('chatwoot', 'back', { enabled: false, config: { apiKey: 'OTHER' } }))!;
+      await expect(service.restore(before, written)).resolves.toBe(true);
+      expect(await read()).toMatchObject(kept);
+
+      await service.remove('chatwoot', 'back');
+      await expect(service.restore(before)).resolves.toBe(true);
+      expect(await read()).toMatchObject(kept);
+    });
+
+    it('leaves a row another change wrote since, and one created again under the id', async () => {
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      const written = (await service.update('chatwoot', 'back', { config: { apiKey: 'OTHER' } }))!;
+      await service.update('chatwoot', 'back', { config: { apiKey: 'THIRD' } });
+
+      await expect(service.restore(before, written)).resolves.toBe(false);
+      expect((await read()).config).toStrictEqual({ apiKey: 'THIRD' });
+
+      await service.remove('chatwoot', 'back');
+      await service.create('chatwoot', 'back', { sessionScope: 'b', config: { apiKey: 'NEW' } });
+      await expect(service.restore(before)).resolves.toBe(false);
+      expect(await read()).toMatchObject({ sessionScope: 'b', config: { apiKey: 'NEW' } });
+    });
+
+    it('hands the row it read under its lock to an update caller, and restores nothing a guard refuses', async () => {
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      let locked: PluginInstance | undefined;
+      const written = (await service.update(
+        'chatwoot',
+        'back',
+        { config: { apiKey: 'OTHER' } },
+        undefined,
+        undefined,
+        undefined,
+        row => (locked = row),
+      ))!;
+      expect(locked?.config).toStrictEqual({ apiKey: 'KEY' });
+
+      // Asked in restore's own turn, as after a host of the plugin moved.
+      await expect(service.restore(locked!, written, () => false)).resolves.toBe(false);
+      expect((await read()).config).toStrictEqual({ apiKey: 'OTHER' });
+
+      // The row read under the lock saves as it was.
+      await expect(service.restore(locked!, written)).resolves.toBe(true);
+      expect(await read()).toMatchObject({ config: { apiKey: 'KEY' }, sessionScope: 'a', enabled: true });
+    });
+
+    // A strip queued ahead of the write back runs first: the guard sees the host it moved to.
+    it('asks the guard only once a strip queued ahead of the write back has run', async () => {
+      const manifest = {
+        net: { allowConfigHosts: ['baseUrl'] },
+        configSchema: {
+          type: 'object' as const,
+          properties: { baseUrl: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true } },
+        },
+      };
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      await service.remove('chatwoot', 'back');
+      const repo = ds.getRepository(PluginInstance);
+      const find = repo.find.bind(repo);
+      let release!: () => void;
+      let stripRead = false;
+      jest.spyOn(repo, 'find').mockImplementationOnce(async options => {
+        await new Promise<void>(resolve => (release = resolve));
+        const rows = await find(options);
+        stripRead = true;
+        return rows;
+      });
+      const strip = service.sanitizeForBaseRedirect(
+        'chatwoot',
+        { baseUrl: 'https://old.example' },
+        { baseUrl: 'https://new.example' },
+        manifest,
+      );
+      let seen: boolean | undefined;
+      const restoring = service.restore(before, undefined, () => ((seen = stripRead), true));
+      for (let turn = 0; turn < 20 && !release; turn++) await new Promise(resolve => setImmediate(resolve));
+      expect(seen).toBeUndefined();
+
+      release();
+      await strip;
+      await expect(restoring).resolves.toBe(true);
+      expect(seen).toBe(true);
+    });
+
+    // A create undone takes back its row only: a takeover filed under the id, as a plugin keying rows by session files
+    // one, is the session's and stays.
+    it('discards a created row and nothing else', async () => {
+      const created = await service.create('chatwoot', 'sess-1', {
+        sessionScope: 'sess-1',
+        config: { apiKey: 'KEY', nested: { list: [1, 2.5, 'x'], none: null } },
+      });
+      const mappings = ds.getRepository(ConversationMapping);
+      await mappings.save(
+        mappings.create({
+          sessionId: 'sess-1',
+          chatId: '1@c.us',
+          pluginId: 'chatwoot',
+          instanceId: 'sess-1',
+          providerConversationId: 'c1',
+          handoverState: 'human',
+        }),
+      );
+
+      await expect(service.discard(created)).resolves.toBe(true);
+
+      expect(await service.resolve('chatwoot', 'sess-1')).toBeNull();
+      // One another gateway deleted first is gone all the same.
+      await expect(service.discard(created)).resolves.toBe(true);
+      expect((await mappings.findOneByOrFail({ chatId: '1@c.us' })).handoverState).toBe('human');
+    });
+
+    // Another gateway deleted the row and created the id again, or changed it: that write is not the create's to undo.
+    it('discards nothing that another write put in place of the created row', async () => {
+      const created = await service.create('chatwoot', 'again', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      await service.remove('chatwoot', 'again');
+      await service.create('chatwoot', 'again', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+
+      await expect(service.discard(created)).resolves.toBe(false);
+      expect(await service.resolve('chatwoot', 'again')).not.toBeNull();
+
+      const replaced = (await service.resolve('chatwoot', 'again'))!;
+      await service.update('chatwoot', 'again', { config: { apiKey: 'OTHER' } });
+      await expect(service.discard(replaced)).resolves.toBe(false);
+      expect((await service.resolve('chatwoot', 'again'))?.config).toStrictEqual({ apiKey: 'OTHER' });
+    });
+
+    // A body that supplies its secret and token can create the same row again: only its write stamp tells it apart.
+    it('discards nothing created again with the same fields', async () => {
+      const body = { sessionScope: 'a', secret: 'client-secret-0123456789', verifyToken: 'token', config: { k: 1 } };
+      const repo = ds.getRepository(PluginInstance);
+      // SQLite stamps a write to the second: one a second later stands for another gateway's.
+      const later = (row: PluginInstance) =>
+        repo.update({ id: row.id }, { updatedAt: new Date(row.updatedAt.getTime() + 1000) });
+      const created = await service.create('chatwoot', 'same', body);
+      await service.remove('chatwoot', 'same');
+      await later(await service.create('chatwoot', 'same', body));
+
+      await expect(service.discard(created)).resolves.toBe(false);
+      expect(await service.resolve('chatwoot', 'same')).not.toBeNull();
+    });
+
+    // A data import can store a stamp no Date reads: the row reads as another write, not as an error.
+    it('answers false, not an error, for a row stamped with what no Date reads', async () => {
+      await service.create('chatwoot', 'odd-stamp', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      let locked: PluginInstance | undefined;
+      const written = (await service.update(
+        'chatwoot',
+        'odd-stamp',
+        { config: { apiKey: 'OTHER' } },
+        undefined,
+        undefined,
+        undefined,
+        row => (locked = row),
+      ))!;
+      await ds.query(`UPDATE "plugin_instances" SET "updatedAt" = 12345 WHERE "id" = ?`, [written.id]);
+
+      await expect(service.restore(locked!, written)).resolves.toBe(false);
+    });
+
+    // The JSON column keeps no -0 and stores Infinity as null: the row still reads as the one the create wrote.
+    it('discards a created row whose config the database stores in another form', async () => {
+      const created = await service.create('chatwoot', 'odd', {
+        sessionScope: 'a',
+        config: { zero: -0, huge: Number.POSITIVE_INFINITY },
+      });
+
+      await expect(service.discard(created)).resolves.toBe(true);
+      expect(await service.resolve('chatwoot', 'odd')).toBeNull();
+    });
   });
 
   // One row's write takes no transaction of its own (only a write of several rows does), so it answers no 503 here.
@@ -403,7 +585,7 @@ describe('PluginInstanceService provisioning', () => {
       for (let steps = 0; steps <= 40; steps += 1) {
         const instanceId = `acct-${steps}`;
         await provision(instanceId);
-        const remove = () => service.remove('chatwoot', instanceId);
+        const remove = () => service.remove('chatwoot', instanceId).then(Boolean);
         const [removed] =
           order === 'after'
             ? await Promise.all([settle(remove()), settle(after(steps, failing))])
@@ -417,8 +599,8 @@ describe('PluginInstanceService provisioning', () => {
         await provision(`first-${steps}`);
         await provision(`second-${steps}`);
         const removed = await Promise.all([
-          settle(service.remove('chatwoot', `first-${steps}`)),
-          settle(after(steps, () => service.remove('chatwoot', `second-${steps}`))),
+          settle(service.remove('chatwoot', `first-${steps}`).then(Boolean)),
+          settle(after(steps, () => service.remove('chatwoot', `second-${steps}`).then(Boolean))),
         ]);
         expect({ steps, removed, first: await left(`first-${steps}`), second: await left(`second-${steps}`) }).toEqual({
           steps,
@@ -535,7 +717,7 @@ describe('PluginInstanceService provisioning', () => {
     await expect(
       service.update('chatwoot', 'acct1', { enabled: false }, undefined, undefined, ['sess-1']),
     ).resolves.toBeNull();
-    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBe(false);
+    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBeNull();
 
     expect(await service.resolve('chatwoot', 'acct1')).toMatchObject({
       secret: created.secret,

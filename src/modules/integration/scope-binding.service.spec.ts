@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { ScopeBindingService } from './scope-binding.service';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -13,6 +13,8 @@ import type { PluginRegistryEntry } from '../../core/plugins/plugin.interfaces';
 import { PLUGIN_INSTANCE_PORT } from '../../core/plugins/plugin-host-ports';
 import { HookManager } from '../../core/hooks';
 import { PluginsService } from '../plugins/plugins.service';
+import { PluginInstanceSanitizationError } from '../../core/plugins/plugin-lifecycle';
+import { ServiceUnavailableException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import type { PluginWorkerHost } from '../../core/plugins/sandbox/plugin-worker-host';
@@ -49,6 +51,33 @@ describe('ScopeBindingService.onApplicationBootstrap reconciliation', () => {
   /** The session list written by the nth setPluginSessions call, as an order-insensitive set. */
   const sessionsWritten = (mock: jest.Mock, call = 0): Set<string> =>
     new Set((mock.mock.calls[call] as [string, string[]])[1]);
+
+  // Each instance's binding stands on its own at boot: one the database cannot serve is audited and the rest go on.
+  it('binds the next instance on boot when the database could not serve one', async () => {
+    const { loader, sessions, setPluginSessionConfig } = build();
+    const logWarn = jest.fn();
+    const audit = { logInfo: jest.fn(), logWarn } as unknown as AuditService;
+    // A database error by its shape, as an instance route would answer with a 503: boot audits it all the same.
+    const down = new QueryFailedError(
+      'SELECT 1',
+      [],
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }),
+    );
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      listAll: jest.fn().mockResolvedValue([
+        { pluginId: 'chatwoot', instanceId: 'a', sessionScope: 'sess-1', config: { baseUrl: 'x' }, enabled: true },
+        { pluginId: 'chatwoot', instanceId: 'b', sessionScope: 'sess-2', config: { baseUrl: 'y' }, enabled: true },
+      ]),
+      list: jest.fn().mockRejectedValueOnce(down).mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
+
+    await new ScopeBindingService(instances, loader, audit, sessions).onApplicationBootstrap();
+
+    expect(setPluginSessionConfig).toHaveBeenCalledTimes(1);
+    expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot', 'sess-2', { baseUrl: 'y' });
+    expect(logWarn).toHaveBeenCalledTimes(1);
+  });
 
   it('restores an enabled concrete-scope instance (sessionConfig + activeSessions) on boot', async () => {
     const { loader, audit, sessions, setPluginSessionConfig, setPluginSessions } = build();
@@ -890,6 +919,17 @@ describe('ScopeBindingService.applyScopeBinding retracts a secret an instance no
     expect(setPluginSessions).toHaveBeenCalledWith('chatwoot', []);
   });
 
+  // A database that answers the first read and not a second would otherwise leave the secret in the base.
+  it('reads the instances once to retract a secret and end the "*" activation', async () => {
+    const { svc, list, updatePluginConfig } = build();
+    list.mockResolvedValue([sibling('b', { apiToken: 'B-TOKEN' })]);
+
+    await svc.applyScopeBinding('chatwoot', null, {}, false, { previousConfig: { apiToken: 'LEAKED' } });
+
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot', { apiToken: 'B-TOKEN' });
+  });
+
   it('hands the base the value another enabled wildcard instance still defines when it is torn down', async () => {
     const { svc, list, updatePluginConfig } = build();
     list.mockResolvedValue([sibling('b', { apiToken: 'B-TOKEN' }), sibling('c', { baseUrl: 'https://c' })]);
@@ -1275,5 +1315,105 @@ describe('Base host redirect sanitizes persisted plugin_instances rows across in
     } finally {
       await cleanup();
     }
+  });
+});
+
+// An instance route binds with failOnDatabase: a binding the database cannot serve answers 503, and changes nothing
+// before that, so the route can put its row back.
+describe('ScopeBindingService.applyScopeBinding when the database cannot serve the binding', () => {
+  const down = (): Error =>
+    new QueryFailedError(
+      'SELECT 1',
+      [],
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }),
+    );
+  const quiet = () => ({ findOne: jest.fn() }) as unknown as Repository<Session>;
+
+  it('retracts no secret when a wildcard teardown cannot read the instances it keeps', async () => {
+    const updatePluginConfig = jest.fn();
+    const setPluginSessions = jest.fn();
+    const plugin = {
+      manifest: {
+        id: 'chatwoot',
+        configSchema: { type: 'object', properties: { apiKey: { type: 'string', secret: true } } },
+      },
+      config: { apiKey: 'WILD' },
+      activeSessions: ['*'],
+    };
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      updatePluginConfig,
+      setPluginSessions,
+    } as unknown as PluginLoaderService;
+    const logWarn = jest.fn();
+    const audit = { logInfo: jest.fn(), logWarn } as unknown as AuditService;
+    const sessions = { findOne: jest.fn() } as unknown as Repository<Session>;
+    // The teardown reads the instances once, for the retraction and the activation both, and the database is gone.
+    const list = jest.fn().mockRejectedValue(down());
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      list,
+    } as unknown as PluginInstanceService;
+    const service = new ScopeBindingService(instances, loader, audit, sessions);
+
+    await expect(
+      service.applyScopeBinding('chatwoot', '*', {}, false, {
+        previousConfig: { apiKey: 'WILD' },
+        failOnDatabase: true,
+      }),
+    ).rejects.toMatchObject({ status: 503 });
+
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(updatePluginConfig).not.toHaveBeenCalled();
+    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(logWarn).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 for a secret strip refused because the database could not serve it', async () => {
+    const plugin = {
+      manifest: { id: 'chatwoot', net: { allowConfigHosts: ['baseUrl'] } },
+      config: { baseUrl: 'https://old.example' },
+      activeSessions: [],
+    };
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      updatePluginConfig: jest.fn(),
+      setPluginSessions: jest.fn(),
+    } as unknown as PluginLoaderService;
+    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const refused = new PluginInstanceSanitizationError('chatwoot', new ServiceUnavailableException('held open'));
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      list: jest.fn().mockResolvedValue([]),
+      sanitizeForBaseRedirect: jest.fn().mockRejectedValue(refused),
+    } as unknown as PluginInstanceService;
+    const service = new ScopeBindingService(instances, loader, audit, quiet());
+
+    await expect(
+      service.applyScopeBinding('chatwoot', '*', { baseUrl: 'https://new.example' }, true, { failOnDatabase: true }),
+    ).rejects.toMatchObject({ status: 503 });
+  });
+
+  // "Connection" in a plugin's id is no database failure: the binding that fails on it is audited, as before.
+  it('audits a loader error that only names a plugin whose id says connection', async () => {
+    const logWarn = jest.fn();
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue({ manifest: { id: 'db-connection' }, activeSessions: ['sess-1'] }),
+      setPluginSessionConfig: jest.fn(() => {
+        throw new Error('Plugin db-connection not found');
+      }),
+      setPluginSessions: jest.fn(),
+    } as unknown as PluginLoaderService;
+    const audit = { logInfo: jest.fn(), logWarn } as unknown as AuditService;
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      list: jest.fn().mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
+    const service = new ScopeBindingService(instances, loader, audit, quiet());
+
+    await expect(
+      service.applyScopeBinding('db-connection', 'sess-1', {}, false, { failOnDatabase: true }),
+    ).resolves.toBeUndefined();
+    expect(logWarn).toHaveBeenCalledTimes(1);
   });
 });

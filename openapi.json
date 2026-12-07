@@ -18579,6 +18579,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database could not serve the binding of the new instance; its row is deleted again, and the message says whether it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18794,6 +18804,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database could not serve the binding of the change; the row is written back as it was read when it can (takeovers a move handed back stay handed back), and the message says whether it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18865,7 +18885,7 @@
             }
           },
           "503": {
-            "description": "On SQLite, another database transaction stayed open for 10 s; nothing was deleted, so retry.",
+            "description": "On SQLite, another database transaction stayed open for 10 s, or the database could not serve the teardown of the binding; the instance is put back when it can (takeovers it handed back stay handed back), and the message says whether it was.",
             "content": {
               "application/json": {
                 "schema": {

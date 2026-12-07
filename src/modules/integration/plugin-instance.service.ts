@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { BadRequestException, Injectable, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -226,7 +227,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         if (!row.config) continue;
         const stripped = stripInheritedSecretsForRedirect(row.config, redirectedKeys, manifest);
         if (stripped === undefined) continue;
-        await rows.update({ id: row.id }, { config: stripped } as QueryDeepPartialEntity<PluginInstance>);
+        await rows.update({ id: row.id }, {
+          config: stripped,
+          updatedAt: stampPast(row),
+        } as QueryDeepPartialEntity<PluginInstance>);
       }
     }, true);
   }
@@ -380,8 +384,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
 
   // update() and regenerateSecret() write only the columns they change, and only to a row that still
   // exists: a whole-row save() would re-insert a row deleted meanwhile, or write back a stale secret
-  // over a concurrent rotation. Both re-read the row after the write so the result carries the fresh
-  // updatedAt the database stamped. `sessions`, the allowedSessions of a restricted key, must hold the
+  // over a concurrent rotation. Both re-read the row after the write so the result carries the
+  // updatedAt the write left. `sessions`, the allowedSessions of a restricted key, must hold the
   // row they write: the caller checked them on its own read, which another gateway's change or a data
   // import can have replaced by then. Either answers null for a row it does not write.
   async regenerateSecret(
@@ -406,6 +410,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
     schema?: PluginConfigSchema,
     layer?: { net?: PluginManifest['net']; beneath?: Record<string, unknown> },
     sessions?: string[] | null,
+    /** Given the row as read under the lock, before it is written: what an undo of the update writes back. */
+    read?: (row: PluginInstance) => void,
   ): Promise<PluginInstance | null> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
@@ -413,6 +419,8 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       return this.exclusive(async rows => {
         const inst = await rows.findOneBy({ id });
         if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
+        // The write below goes through update() and changes nothing on `inst`, so it stays the row as read.
+        read?.(inst);
         const changes: Partial<Pick<PluginInstance, 'enabled' | 'sessionScope' | 'config'>> = {};
         if (patch.enabled !== undefined) changes.enabled = patch.enabled;
         if (patch.sessionScope !== undefined) changes.sessionScope = patch.sessionScope || null;
@@ -430,7 +438,10 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
           changes.config = restoreSecretConfig(patch.config, stored, schema);
         }
         if (Object.keys(changes).length === 0) return inst;
-        const { affected } = await rows.update({ id }, changes as QueryDeepPartialEntity<PluginInstance>);
+        const { affected } = await rows.update({ id }, {
+          ...changes,
+          updatedAt: stampPast(inst),
+        } as QueryDeepPartialEntity<PluginInstance>);
         return affected ? rows.findOneBy({ id }) : null;
       });
     });
@@ -438,9 +449,9 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
 
   /**
    * `sessions`, the allowedSessions of a restricted key that deletes it, must hold the row, as for update(), and bound
-   * the takeovers it hands back. False when nothing was deleted.
+   * the takeovers it hands back. Answers the row it deleted, as read under its lock, or null when nothing was deleted.
    */
-  remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<boolean> {
+  remove(pluginId: string, instanceId: string, sessions?: string[]): Promise<PluginInstance | null> {
     return this.serializeMutation(pluginId, async () => {
       await this.awaitPendingSanitization(pluginId);
       // On SQLite every caller shares one connection: opened beside another caller's transaction, this one would be a
@@ -455,7 +466,7 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
         if (this.repo.manager.dataSource.options.type === 'postgres') await manager.query(LOCK_INSTANCES);
         const id = `${pluginId}:${instanceId}`;
         const inst = await manager.findOneBy(PluginInstance, { id });
-        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return false;
+        if (!inst || !sessionScopeVisible(sessions, inst.sessionScope)) return null;
         const result = await manager.delete(PluginInstance, { id });
         // Its conversation mappings stay, so the same instance provisioned again keeps its provider
         // conversations. A takeover they hold does not: it is scoped to the chat, not to the plugin, and
@@ -483,8 +494,44 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
             { handoverState: 'bot' },
           );
         }
-        return (result.affected ?? 0) > 0;
+        return (result.affected ?? 0) > 0 ? inst : null;
       });
+    });
+  }
+
+  /**
+   * Delete the row a create wrote (`written`) and nothing else: the undo of a create whose binding the database could not
+   * serve. True once that row is gone, one another gateway deleted first included; false while another write stands in
+   * its place, as another gateway's create of the same id or a change to the row.
+   */
+  discard(written: PluginInstance): Promise<boolean> {
+    return this.serializeMutation(written.pluginId, () =>
+      this.exclusive(async rows => {
+        const now = await rows.findOneBy({ id: written.id });
+        if (now && !sameStoredFields(now, written)) return false;
+        if (now) await rows.delete({ id: written.id });
+        return true;
+      }, true),
+    );
+  }
+
+  /**
+   * Write an instance back as it was read (`before`) ahead of a change whose binding the database could not serve, and
+   * answer whether it did. An updated row goes back only while it still holds what the change wrote (`written`), so
+   * another gateway's change since then, or a strip of its secrets for a moved host, stands. A deleted row comes back only
+   * while no row has its id. Written as read, secrets included, with no masking, and only while `safe` holds when its
+   * turn comes, after any strip queued ahead of it, as a host the plugin calls still being the one the row was read with.
+   */
+  restore(before: PluginInstance, written?: PluginInstance, safe: () => boolean = () => true): Promise<boolean> {
+    return this.serializeMutation(before.pluginId, async () => {
+      await this.awaitPendingSanitization(before.pluginId);
+      return this.exclusive(async rows => {
+        const now = await rows.findOneBy({ id: before.id });
+        if (written ? !now || !sameStoredFields(now, written) : now) return false;
+        if (!safe()) return false;
+        await rows.save(before);
+        return true;
+      }, true);
     });
   }
 
@@ -575,4 +622,38 @@ export class PluginInstanceService implements PluginInstancePort, OnModuleDestro
       return undefined;
     }
   }
+}
+
+/**
+ * The stamp of a write over `row`: past the one it holds. PostgreSQL's own is the start of the transaction, taken before
+ * the instance lock, so a later write could carry the stamp of an earlier one, and an undo tells writes apart by it. A
+ * new secret needs none: no later write gives the row its old one back.
+ */
+function stampPast(row: PluginInstance): Date {
+  const stamp = new Date(Math.max(Date.now(), Number(row.updatedAt) + 1));
+  // A stamp that reads as no time, or as the last one a Date holds, has none past it: the clock's time then.
+  return Number.isNaN(stamp.getTime()) ? new Date() : stamp;
+}
+
+/**
+ * Whether a row as read is the one a write left (`b`, read back or as created): the same fields, the same write stamp,
+ * which a create takes from the database and an update or a secret strip moves past the one the row held, so a row
+ * created or written again with the same fields is another, and the same config as stored, which keeps no -0 or
+ * Infinity.
+ */
+function sameStoredFields(a: PluginInstance, b: PluginInstance): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.sessionScope === b.sessionScope &&
+    a.secret === b.secret &&
+    a.verifyToken === b.verifyToken &&
+    // A data import can store a stamp that reads as no Date: Number() compares it all the same.
+    Object.is(Number(a.updatedAt), Number(b.updatedAt)) &&
+    isDeepStrictEqual(asStored(a.config), asStored(b.config))
+  );
+}
+
+/** A config as the JSON column gives it back. */
+function asStored(config: Record<string, unknown> | null | undefined): unknown {
+  return JSON.parse(JSON.stringify(config ?? null));
 }

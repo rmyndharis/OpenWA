@@ -7503,7 +7503,7 @@ Create an instance of an ingress-capable plugin.
 `ingressUrls[].url` is absolute when `BASE_URL` is set, otherwise a relative path to prepend with
 the deployment's own host.
 
-**Errors:** `400` validation, or the plugin is not ingress-capable · `401` · `403` key role < ADMIN, or `sessionScope` outside the key's `allowedSessions` · `404` unknown plugin · `409` instance id already exists
+**Errors:** `400` validation, or the plugin is not ingress-capable · `401` · `403` key role < ADMIN, or `sessionScope` outside the key's `allowedSessions` · `404` unknown plugin · `409` instance id already exists · `503` the database could not serve the binding of the new instance: its row is deleted again, so retry; a message that says the change could not be undone means the instance and its binding may disagree (see the audit log)
 
 #### GET /api/integration/plugins/:pluginId/instances
 
@@ -7549,7 +7549,7 @@ A move to another `sessionScope` hands back the chats the plugin had taken over 
 
 **Response** `200` — the updated `InstanceView`.
 
-**Errors:** `400` validation · `401` · `403` key role < ADMIN, or the new `sessionScope` outside the key's `allowedSessions` (`null` included) · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes, or the body changes `config` while the plugin is not loaded; nothing is written
+**Errors:** `400` validation · `401` · `403` key role < ADMIN, or the new `sessionScope` outside the key's `allowedSessions` (`null` included) · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes, or the body changes `config` while the plugin is not loaded; nothing is written · `503` the database could not serve the binding of the change: the row is written back as it was read while it still holds what the change wrote and no host of the plugin moved, and a scope a move tore down is bound again, with the sessions the plugin ran on unless they were set since, so retry, though the takeovers the move handed back stay handed back; a message that says the change could not be undone means the instance and its binding may disagree (see the audit log)
 
 #### DELETE /api/integration/plugins/:pluginId/instances/:instanceId
 
@@ -7559,7 +7559,7 @@ Delete the instance and tear down its session-scope binding. A chat the instance
 
 **Response** `204`
 
-**Errors:** `401` · `403` · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes (nothing is deleted; retry once it is loaded) · `503` on SQLite, another database transaction stayed open for 10 s (nothing is deleted; retry)
+**Errors:** `401` · `403` · `404` unknown instance, or one outside the key's scope · `409` the plugin is installed but not loaded with its sessions or config recorded, as the start of this section describes (nothing is deleted; retry once it is loaded) · `503` on SQLite, another database transaction stayed open for 10 s (nothing is deleted; retry), or the database could not serve the teardown of the binding: the instance is put back while no host of the plugin moved, so retry, and the takeovers the delete handed back stay handed back; a message that says the change could not be undone means the instance and its binding may disagree (see the audit log)
 
 #### POST /api/integration/plugins/:pluginId/instances/:instanceId/regenerate-secret
 
