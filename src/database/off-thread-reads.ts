@@ -13,11 +13,12 @@ import { openSqliteReader, ReaderUnavailableError, withBuffers, type SqliteReade
  */
 
 /** Answers for a caller, and rows read ahead of a statement of the main thread: a long answer must not hold up the other. */
-type Lane = 'query' | 'stats' | 'warm';
+type Lane = 'query' | 'stats' | 'previews' | 'warm';
 
 /**
  * The lane an answer is read on: the statistics of a large history can read for minutes, and a search or a page of
- * messages must not wait behind them.
+ * messages must not wait behind them. A Baileys start gives up on its stored chats after a while, so they are read on
+ * a lane of their own.
  */
 type AnswerLane = Exclude<Lane, 'warm'>;
 
