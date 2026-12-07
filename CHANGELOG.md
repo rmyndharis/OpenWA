@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.36.0] - 2026-12-06
+## [0.36.0] - 2026-12-07
 
 ### Upgrade notes (behavior changes)
 
@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Plugins: a takeover held by a plugin not installed on the gateway running the session, as one a version before 0.25.0 left at an uninstall, no longer keeps the other plugins from its chat; one held by a plugin installed but not running still does.
 - Plugins: the conversation mappings an earlier version left at an uninstall count again once that plugin is installed again; install and uninstall it to delete them.
 - Integrations: a restart or a data import keeps a plugin with no recorded session activation, as after a reinstall, on every session and adds its enabled instances' sessions, where it narrowed the plugin to those sessions; an import that restores no enabled all-sessions instance of such a plugin that had one leaves it only on the sessions its restored enabled instances bind, as deleting its all-sessions instances does.
-- Integrations: an instance update or delete answers `409` and changes nothing while its plugin is installed but not loaded, where it was carried out and the plugin loaded again still bound to the instance's session and config.
+- Integrations: an instance update or delete answers `409` and changes nothing while its plugin is installed but not loaded with its sessions or config recorded, where one without config was carried out and the plugin loaded again still bound to the instance's session and config.
 - Integrations: an instance create, update, secret regeneration or delete sent while `POST /api/infra/import-data` runs waits for the import to end and rebind its plugins, then acts on the instances it left; an update, regeneration or delete of one the restore dropped, or moved off the key's sessions, answers `404`.
 - Plugins: on PostgreSQL, a `PUT /api/plugins/:id/sessions` sent while `POST /api/infra/import-data` runs that takes a plugin off a session where it holds a taken-over chat waits for the restore to commit, at most `DATABASE_STATEMENT_TIMEOUT_MS`, before it answers.
 - Plugins: a config change that moves a host key while `POST /api/infra/import-data` runs holds the plugin's ingress routes, event dispatch and outbound requests until the restore has ended and the secrets that inherit the key are stripped.
@@ -36,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- SQLite: statistics, search, message lists, media downloads, batch status and the chat list after a restart read message rows on a worker thread, where the dashboard's statistics over a large history on a slow disk held the whole gateway for minutes.
-- SQLite: receipts, reactions, edits, deletes, history syncs, chat purges, session deletes and data restores read the message and payload rows they change on a worker thread first, and the delivery failure, outbox, dead letter and ingress prunes remove their rows in statements bounded by payload bytes, like the message prunes.
-- SQLite: webhook deliveries, the sweep of stranded deliveries and webhook redrives read their stored rows, inline media included, on a worker thread first.
+- SQLite: with the data database in WAL mode (the default), statistics, search, message lists, media downloads, batch status and the chat list after a restart read message rows on a worker thread, where the dashboard's statistics over a large history on a slow disk held the whole gateway for minutes.
+- SQLite: with the data database in WAL mode, receipts, reactions, edits, deletes, history syncs, chat purges, session deletes, data restores and the chat media retention purge read the message and payload rows they change on a worker thread first.
+- SQLite: the delivery failure, outbox, dead letter and ingress prunes and the chat media retention purge go through their rows in statements bounded by payload bytes, like the message prunes.
+- SQLite: with the data database in WAL mode, webhook deliveries, the sweep of stranded deliveries and webhook redrives read their stored rows, inline media included, on a worker thread first.
 - SQLite: a message edited or deleted no longer reads the payload of every other open webhook delivery of its session.
 - Webhooks: a message edited or deleted finds what the engine reported for its failed deliveries by index, where it read every outbox row.
 - Data export: while it prepares for more than 20 s, as with a large history on a slow disk, it sends spaces between the document's tokens, so a proxy or a browser waiting for bytes no longer gives the download up.
@@ -54,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PostgreSQL: any other request that had not acted yet when the database canceled its statement past `DATABASE_STATEMENT_TIMEOUT_MS`, as an integration instance change waiting for another gateway's data import, answers the retryable `503` where it answered `500`.
 - PostgreSQL: a request whose transaction the database aborted on a deadlock answers the retryable `503` where it answered `500`.
 - PostgreSQL: a write the gateway keeps while the database is away, as a received message or a chat purge, is kept too when the database aborts it on a deadlock, and tried again, where it was dropped at once or given up after three deadlocks.
-- PostgreSQL: a write the gateway keeps while the database is away, as a received message or its receipt, a session's status or a chat purge, is kept too when the database cancels it past `DATABASE_STATEMENT_TIMEOUT_MS`, where it was dropped at once or after three canceled retries. While a data import runs, a canceled retry counts against nothing, though what has an age limit, as a received message, is still given up at that age; with no import running, a write whose retries are canceled for an hour is given up after three more.
+- PostgreSQL: a write the gateway keeps while the database is away, as a received message or its receipt, a session's status or a chat purge, is kept too when the database cancels it past `DATABASE_STATEMENT_TIMEOUT_MS`, where it was dropped at once or after three canceled retries. While a data import runs, a canceled retry counts against nothing, though what has an age limit, as a received message, is still given up at that age; with no import running, a write whose retries are canceled for an hour is given up within three more tries.
 - PostgreSQL: a message whose webhook lookup or commit the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is tried once more, where it was stored without its webhook outbox rows.
 - Integrations: on PostgreSQL, an ingress event whose read the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is read again when the reconcile walk comes back to it, where it was set aside for an hour.
 - Webhooks: on PostgreSQL, a stranded delivery whose read the database cancels past `DATABASE_STATEMENT_TIMEOUT_MS` is read again by the next sweep, where it was left out for an hour.
@@ -96,7 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Taking a plugin off a session, by moving, narrowing, disabling or deleting an integration instance or with `PUT /api/plugins/:id/sessions`, hands back the chats it had taken over there unless one of its instances, enabled or not, still binds that session or another node still holds it on a live lease once `SESSION_LEASE_TTL_MS` has passed; a plugin that keys its conversation mappings by session, as chatwoot-adapter does, kept every other plugin silent on those chats.
 - Integrations: an instance created, moved, disabled or deleted with a session-restricted key no longer narrows a plugin with no recorded session activation, which the API lists as `["*"]`, to that key's session or takes it off every session; it stays on every session, as with an explicit `["*"]`.
 - Integrations: an instance created, moved, disabled or deleted with an unrestricted key no longer takes a plugin with no recorded session activation off the sessions of its other enabled instances until the next restart.
-- Integrations: an instance update that changes neither its session nor whether it is enabled, such as a config edit in the dashboard, leaves its plugin on the sessions it runs on, where with a key not restricted to sessions it narrowed a plugin running on all sessions to its instances' sessions.
+- Integrations: an instance update that changes neither its session nor whether it is enabled, such as a config edit in the dashboard, no longer narrows a plugin running on all sessions to its instances' sessions, as it did with a key not restricted to sessions.
 - Integrations: editing, moving or deleting a disabled instance leaves its plugin on the sessions it runs on, where it took the plugin off the instance's session and narrowed a plugin running on every session to its enabled instances' sessions, or took it off every session when none was enabled.
 - Integrations: a plugin binding that fails during an instance create or delete is audited as `integration_instance_created` or `integration_instance_deleted`, where it was always `integration_instance_updated`.
 - Integrations: an instance deleted with a session-restricted key hands back only the takeovers in that key's sessions, where it reached those of any session filed under the instance's id.
@@ -110,13 +111,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Infrastructure: `POST /api/infra/import-data` names in a notice, with `restartRequired: true`, a plugin that is installed but not loaded when the restore drops, changes or adds the scope or config of one of its enabled instances, which cannot be applied to it, where it said nothing.
 - Integrations: an instance update with `"config": null` answers `409` while its plugin is not loaded, as any config write does, where it cleared the instance's config once the plugin was uninstalled.
 - Integrations: on PostgreSQL, an instance update, secret regeneration or delete, and a host key move's secret strip, take the instance table as a data import's restore does, so one that overlaps a restore acts on the rows the restore left.
+- Infrastructure: when `POST /api/infra/import-data` cannot re-apply the plugin bindings, its notice names `PUT /api/plugins/:id/config/:sessionId` with `{"config": {}}` to clear the config, secrets included, that a dropped instance left on a session, where it named no route that can.
 - Infrastructure: `POST /api/infra/restart` starts or stops a profile it names twice once, where it did so for each mention.
 - Dashboard: a marker pair with nothing between them, such as `**` in `a ** b`, stays as text in a chat bubble, where it rendered as an empty bold, italic or strikethrough span and its two characters disappeared. Thanks @SelmanBoray.
 - Dashboard: two backticks, or two triple backticks, with nothing between them stay as text in a chat bubble, where they rendered as an empty code span or block and disappeared.
 - Dashboard: every session list and picker, the webhook list and the Message Tester's group list load every page, where they showed only the first 1000 sessions, webhooks or groups.
 - Storage: an archive import whose store refuses an entry before reading it, such as one whose path leaves the storage root, counts the entry as failed, where it could end the gateway process.
 - Storage: an archive import that cannot create its temporary directory closes the archive file, where it left it open, and no longer ends the process when that file cannot be opened either.
-- Storage: an archive import into S3 counts an entry whose temporary file fails to read as failed at once, where a read error during the upload ended the gateway process and one before it held the import for the 30-second socket timeout.
+- Storage: an archive import into S3 counts an entry whose temporary file fails to read as failed at once, where a read error of that file, before or during the upload, ended the gateway process.
 
 ## [0.35.0] - 2026-12-03
 
