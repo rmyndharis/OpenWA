@@ -2366,8 +2366,8 @@ describe('BaileysAdapter passkey request while linking', () => {
     attrs: { from: 's.whatsapp.net', type, id: 'fixture-1' },
     content: child ? [{ tag: child }] : [],
   });
-  // Every name Baileys 7.0.0-rc14 dispatches a received frame under (lib/Socket/socket.js,
-  // onMessageReceived), copied because the library is mocked here: a listener registered under a name
+  // Every name Baileys 7.0.2 dispatches a received frame under (lib/Socket/socket.js,
+  // handleFrame), copied because the library is mocked here: a listener registered under a name
   // the library never emits would pass a test that emitted that name itself.
   const deliver = (frame: Frame): void => {
     const child = frame.content?.[0]?.tag ?? '';

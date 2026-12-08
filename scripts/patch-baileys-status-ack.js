@@ -70,8 +70,10 @@ const MAP_WITH_STATUS = `    const offlineNodeProcessor = makeOfflineNodeProcess
 
 const MAP_REPLACE = `    // ${MARKER}.
     // WhatsApp delivers some accounts' contact statuses as a <status> node instead of
-    // <message from="status@broadcast">. Nothing answers it, so the server ends the stream about 50 minutes
-    // later ("Stream Errored (ack)") and redelivers the node on every reconnect.
+    // <message from="status@broadcast">. Left unanswered, the server ends the stream about 50 minutes later
+    // ("Stream Errored (ack)") and redelivers the node on every reconnect. The library's own handler answers it
+    // as a message, with a receipt when it decrypts and an error ack when it does not; only a plain ack is shown
+    // to clear it.
     const handleStatus = async (node) => {
         // The status message under another tag. Any other shape is only acknowledged: decodeMessageNode
         // would file a contact JID in \`from\` under that contact's chat.
