@@ -47,7 +47,7 @@ updates:
       # engine smoke tests before adopting the next major.
       - dependency-name: "puppeteer"
         versions: [">=26.0.0"]
-      # audio-decode v3 collides with Baileys: every 7.0.0-rc line so far (through rc14) declares
+      # audio-decode v3 collides with Baileys: every release so far (through 7.0.2) declares
       # `peerOptional audio-decode@"^2.1.3"`, so the bump fails `npm ci` with ERESOLVE before any
       # CI job runs. The pairing is load-bearing, not incidental — Baileys uses audio-decode to
       # draw voice-note amplitude bars, and src/engine/adapters/baileys-voice-waveform.spec.ts

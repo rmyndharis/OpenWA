@@ -28,8 +28,7 @@
  * groups.update case without the first-wins guard, and a buffer that handles lidPnMappings and
  * eventResponses) is left alone. A library that carries only some of them fails too, as an unknown shape.
  *
- * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. rc14 is the latest release,
- * and the main branch still drops all three.
+ * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.0.2 still drops all three.
  */
 'use strict';
 
