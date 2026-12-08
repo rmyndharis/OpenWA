@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a retry receipt is answered only with a message the account sent.
 - Baileys: the server's certificate is verified in the Noise handshake.
 - Baileys: a downloaded media file is checked against its MAC and fetched from WhatsApp media hosts only, redirects included; a file that fails the check or is cut short is not delivered with its message.
+- Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
 - Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
 
 ## [0.36.0] - 2026-12-08
