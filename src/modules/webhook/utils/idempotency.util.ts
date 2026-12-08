@@ -142,6 +142,12 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
       // the key would end on B.
       return `vote_${toStr(data.sessionId)}_${toStr(data.pollMessageId)}_${toStr(data.voterId)}_${toStr(data.timestampMs ?? data.timestamp)}_${hashData({ selectedOptions: data.selectedOptions ?? null })}`;
 
+    case 'chat.update':
+      // A chat's state carries no id, and muting, unmuting and muting it again repeats the payload, so the key is
+      // salted per occurrence like presence.update. The state is hashed in too: two changes of one chat in the same
+      // dispatch instant report different states.
+      return `chat_${toStr(data.sessionId)}_${toStr(data.chatId)}_${hashData({ muted: data.muted, muteExpiration: data.muteExpiration, archived: data.archived })}${occurrence}`;
+
     case 'presence.update':
       // Keyed on the chat and salted per occurrence. Only genuine state CHANGES are dispatched, and
       // a contact who types, stops, and types again produces the same payload each time — content

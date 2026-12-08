@@ -204,6 +204,22 @@ describe('chat-scoped WebSocket rooms', () => {
     expect(events(unrestricted)).toHaveLength(2);
   });
 
+  it('delivers a chat update only to keys whose chats include the chat it names', async () => {
+    const inside = await connect('inside', [PHONE]);
+    const outside = await connect('outside', [OTHER]);
+    const unrestricted = await connect('unrestricted', null);
+    gateway.emitChatUpdate('s1', { chatId: PHONE, muted: true, muteExpiration: 0, archived: false });
+    gateway.emitChatUpdate('s1', { chatId: '', muted: false, archived: true });
+    await flush();
+    expect(events(inside).map(frame => frame.payload.event)).toEqual(['chat.update']);
+    expect(events(inside).map(frame => frame.payload.data)).toEqual([
+      expect.objectContaining({ chatId: PHONE, muted: true }),
+    ]);
+    expect(events(outside)).toHaveLength(0);
+    // An unrestricted key hears both, the update that names no chat included.
+    expect(events(unrestricted)).toHaveLength(2);
+  });
+
   it('delivers receipts only to named subscriptions within the allowed session and chat', async () => {
     const group = '120363000000000001@g.us';
     const named = await connect('named', [group], ['s1'], 's1', ['message.receipt']);

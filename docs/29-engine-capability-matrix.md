@@ -858,7 +858,7 @@ OpenWA consumes events by normalizing them into `EngineEventCallbacks`; anything
 | --------------------------- | ------------ | --- | ---------------------- | ------------------------------------------------------------------------------- |
 | `message`                   | ✅           |     | `change_battery`       | ❌                                                                              |
 | `message_create`            | ✅           |     | `change_state`         | ✅ logged only (`action: wa_state_changed`)                                     |
-| `message_ack`               | ✅           |     | `chat_archived`        | ❌ candidate                                                                    |
+| `message_ack`               | ✅           |     | `chat_archived`        | ✅                                                                              |
 | `message_edit`              | ✅           |     | `chat_removed`         | ❌                                                                              |
 | `message_reaction`          | ✅           |     | `contact_changed`      | ❌                                                                              |
 | `message_revoke_everyone`   | ✅           |     | `group_admin_changed`  | ❌                                                                              |
@@ -1398,7 +1398,7 @@ adapter sources — re-derive the same way when anything changes:
   4 internal wiring, 1 class plumbing, **39 ❌ not exposed** (25 real capabilities, 6 served in-page
   by an adapter page function, and 8 session/transport settings that are not WhatsApp capabilities).
   The backlog is the ❌ rows minus those 6 and those 8 settings; 🔩 plumbing is correctly never exposed.
-- Events: Baileys **34** (18 consumed / 16 dropped), wwjs **31** (18 consumed / 13 dropped).
+- Events: Baileys **34** (18 consumed / 16 dropped), wwjs **31** (19 consumed / 12 dropped).
 - **0** capabilities in 29.5.3: every capability with first-class symbols on both libraries is
   either wired or classified with evidence. Some are Baileys-only despite typed whatsapp-web.js
   symbols: `demoteChannelAdmin`, whose page function WhatsApp Web no longer provides;

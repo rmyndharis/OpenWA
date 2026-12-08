@@ -4708,6 +4708,29 @@ describe('WhatsAppWebJsAdapter inbound media (MEDIA_DOWNLOAD_ENABLED=false)', ()
   });
 });
 
+describe('WhatsAppWebJsAdapter chat_archived (chat.update)', () => {
+  it('registers the chat events on the client it builds', () => {
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'sess-chat-update-test',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const client = Object.assign(new EventEmitter(), {
+      info: { wid: { _serialized: 'me@c.us', user: '628123' }, pushname: 'Tester' },
+      getState: jest.fn().mockResolvedValue(WAState.CONNECTED),
+      pupPage: { evaluate: jest.fn().mockResolvedValue(true) },
+    });
+    (adapter as unknown as { client: unknown }).client = client;
+    const onChatUpdate = jest.fn();
+    (adapter as unknown as { callbacks: unknown }).callbacks = { onChatUpdate };
+    (adapter as unknown as { lifecycle: WwebjsLifecycle }).lifecycle.setupEventHandlers();
+
+    client.emit('chat_archived', { id: { _serialized: 'peer@c.us' }, isMuted: false, muteExpiration: 0 }, true, false);
+
+    expect(onChatUpdate).toHaveBeenCalledWith({ chatId: 'peer@c.us', muted: false, archived: true });
+  });
+});
+
 describe('WhatsAppWebJsAdapter vote_update (poll.vote)', () => {
   const wireVoteHandler = (): { onPollVote: jest.Mock; client: EventEmitter } => {
     const adapter = new WhatsAppWebJsAdapter({

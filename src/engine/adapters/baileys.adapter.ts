@@ -124,7 +124,18 @@ export class BaileysAdapter implements IWhatsAppEngine {
   constructor(private readonly config: BaileysAdapterConfig) {
     // Isolate each session's auth state under its own subdirectory of the shared auth dir.
     this.authPath = baileysAuthDir(config.authDir, config.sessionId);
-    this.sessionStore = new BaileysSessionStore(config.lidMappingStore, config.sessionId, config.chatStateStore);
+    this.sessionStore = new BaileysSessionStore(
+      config.lidMappingStore,
+      config.sessionId,
+      config.chatStateStore,
+      event => {
+        try {
+          this.callbacks.onChatUpdate?.(event);
+        } catch (error) {
+          this.logger.warn('chat.update consumer failed', { chatId: event.chatId, error: String(error) });
+        }
+      },
+    );
     // Constructed before messaging: the messaging delegate's own-send echo maps through
     // events.mapMessage (and the lifecycle delegate clears that same live-call cache on teardown).
     // One host literal for every delegate (the wwebjs-host pattern): a new cross-cutting member
@@ -283,7 +294,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       chatTwins: jid => this.sessionStore.chatTwins(jid),
       chatDeletedAt: chatId => this.sessionStore.chatDeletedAt(chatId),
       upsertContacts: records => this.sessionStore.upsertContacts(records),
-      upsertChats: records => this.sessionStore.upsertChats(records),
+      upsertChats: (records, history?: boolean) => this.sessionStore.upsertChats(records, history),
       removeChats: ids => this.sessionStore.removeChats(ids),
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),

@@ -867,7 +867,7 @@ export class BaileysLifecycle {
               name: undefined,
             })),
           );
-          this.upsertMergedChats(history.chats);
+          this.upsertMergedChats(history.chats, true);
           this.host.addLidMappings(history.lidPnMappings ?? []);
           void this.host
             .captureHistoryMessages(history.messages ?? [])
@@ -924,7 +924,7 @@ export class BaileysLifecycle {
    * message of its own until the messages have been seen: it is held, and settled in the microtask that follows the
    * flush, which runs after all of its events.
    */
-  private heldChats: Array<{ chat: Partial<Chat>; merged: boolean }> = [];
+  private heldChats: Array<{ chat: Partial<Chat>; merged: boolean; history: boolean }> = [];
   private settleScheduled = false;
   private chatFlushEpoch = 0;
   /** What the library's unread count took the messages of that flush for, per chat. */
@@ -969,14 +969,17 @@ export class BaileysLifecycle {
       return counts && counts.content === 0 ? counts.noContent : 0;
     };
     // The library emits the chunks and upserts of a flush before its updates, and so they are applied.
-    this.host.upsertChats(
+    const merged = (history: boolean) =>
       held
-        .filter(h => h.merged)
+        .filter(h => h.merged && h.history === history)
         .map(h => {
           const noContent = noContentOnly(h.chat);
           return withoutMergedNonContentMessage(h.chat, lib, noContent === h.chat.unreadCount ? noContent : 1);
-        }),
-    );
+        });
+    // A flush holds a chat in its history chunk or in its upserts, never in both.
+    const chunks = merged(true);
+    if (chunks.length) this.host.upsertChats(chunks, true);
+    this.host.upsertChats(merged(false));
     this.applyChatUpdates(
       held.filter(h => !h.merged).map(h => h.chat),
       update => {
@@ -987,8 +990,8 @@ export class BaileysLifecycle {
   }
 
   /** Hold a chat that may hold only messages of no content until the messages of its flush have been seen. */
-  private hold(chat: Partial<Chat>, merged: boolean): void {
-    this.heldChats.push({ chat, merged });
+  private hold(chat: Partial<Chat>, merged: boolean, history = false): void {
+    this.heldChats.push({ chat, merged, history });
     if (this.settleScheduled) return;
     this.settleScheduled = true;
     const epoch = this.chatFlushEpoch;
@@ -1026,15 +1029,15 @@ export class BaileysLifecycle {
   /**
    * The chats of a history chunk or an upsert, as the library's event buffer hands them over: one that a chat update
    * was merged into carries that update's last message and time, which a message that is none of its own must not
-   * leave on the chat (see {@link withoutMergedNonContentMessage}).
+   * leave on the chat (see {@link withoutMergedNonContentMessage}). A history chunk's are applied as history.
    */
-  private upsertMergedChats(chats: Partial<Chat>[] | undefined): void {
+  private upsertMergedChats(chats: Partial<Chat>[] | undefined, history = false): void {
     const now: Partial<Chat>[] = [];
     for (const chat of chats ?? []) {
-      if (mayCountSeveralNonContent(chat, this.loadedLib)) this.hold(chat, true);
+      if (mayCountSeveralNonContent(chat, this.loadedLib)) this.hold(chat, true, history);
       else now.push(withoutMergedNonContentMessage(chat, this.loadedLib));
     }
-    this.host.upsertChats(now);
+    this.host.upsertChats(now, history);
   }
 
   /**

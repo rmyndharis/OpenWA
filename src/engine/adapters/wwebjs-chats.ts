@@ -212,6 +212,16 @@ export async function listChats(host: WwebjsEngineHost, context: string): Promis
 }
 
 /**
+ * A whatsapp-web.js mute end (epoch SECONDS, -1 = forever) as {@link ChatSummary.muteExpiration}: ms, 0 for a mute
+ * with no end, undefined when not muted. Shared with `chat.update`, so the event and the chat list never disagree.
+ */
+export function wwebjsMuteExpiration(muted: boolean, expiration: number | undefined): number | undefined {
+  if (!muted) return undefined;
+  const end = expiration ?? 0;
+  return end > 0 ? end * 1000 : 0;
+}
+
+/**
  * The neutral summary of one chat that carries a serialized id. The chat list and the chats of a label are the same
  * rows (docs/06), so both are built here and a field is never added to one and forgotten in the other.
  */
@@ -236,8 +246,7 @@ export function summarizeChat(chat: Chat, id: string): ChatSummary {
     pinned: Boolean(chat.pinned),
     // Chat.isMuted is the current verdict; muteExpiration is wwjs epoch SECONDS with -1 = forever.
     muted: Boolean(chat.isMuted),
-    // Expose the expiry as ms (0 = indefinite), present only when muted, per ChatSummary.
-    muteExpiration: chat.isMuted ? ((chat.muteExpiration ?? 0) > 0 ? (chat.muteExpiration ?? 0) * 1000 : 0) : undefined,
+    muteExpiration: wwebjsMuteExpiration(Boolean(chat.isMuted), chat.muteExpiration),
   };
 }
 
