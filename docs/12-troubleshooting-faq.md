@@ -299,7 +299,7 @@ initialization deadline, without it.
 
 **Cause:** WhatsApp added a passkey (WebAuthn) step to its companion linking handshake for some
 accounts. That step is enforced server-side inside the linking frames, which live in the engine
-libraries; neither whatsapp-web.js 1.34.8 nor Baileys 7.0.2 implements it, and OpenWA passes the
+libraries; neither whatsapp-web.js 1.34.8 nor Baileys 7.1.1 implements it, and OpenWA passes the
 QR string and the pairing-code request straight through to those libraries. There is no OpenWA-side
 fix, and nothing on the client side changes the outcome: switching engine, using a pairing code instead
 of a QR, or presenting a different client identity (`BAILEYS_BROWSER_NAME` or otherwise) all end at the
@@ -338,7 +338,7 @@ keeps the name it was paired with until it is re-linked. See the phone-number pa
 - From the fifth attempt, `lastError` on `GET /api/sessions/{sessionId}` names the same stage
 
 **What a first login does:** once the link is accepted the device logs in on a new connection.
-WhatsApp confirms the login, and the engine then generates its pre-keys (812 with Baileys 7.0.2),
+WhatsApp confirms the login, and the engine then generates its pre-keys (812 with Baileys 7.1.1),
 writes each one to the session's auth directory with a flush to disk, uploads them in one request of
 about 40 KB and activates the connection. Only then is the session `ready`. On a healthy host all of
 that takes a few seconds; Baileys gives the pre-key step 30. The `stage` on the drop line says how far
@@ -801,7 +801,7 @@ had existed:
 | `registration`      | while the session waited for a QR scan or a pairing code                                                                                                          |
 | `linked`            | right after the link was accepted                                                                                                                                 |
 | `login_unconfirmed` | before WhatsApp confirmed a linked device's login                                                                                                                 |
-| `login_confirmed`   | after WhatsApp confirmed the login and before the session opened; in between the engine stores and uploads its pre-keys (812 on a first login with Baileys 7.0.2) |
+| `login_confirmed`   | after WhatsApp confirmed the login and before the session opened; in between the engine stores and uploads its pre-keys (812 on a first login with Baileys 7.1.1) |
 | `open`              | after the session had opened                                                                                                                                      |
 
 The restart WhatsApp asks for once it has accepted a link (close `515`) is expected, and is logged on
@@ -904,15 +904,14 @@ not recognise: see "Session stuck at `action_required`" above.
 - Startup logs contain `The installed whatsapp-web.js is missing N of OpenWA's install-time patches: …`,
   or the same line naming `@whiskeysockets/baileys`
 - One capability fails while everything around it works: an unnamed `500` from a single route,
-  a status media send that never arrives, an app-state
-  resync that never settles
+  or a status media send that never arrives
 - On Baileys, the log can repeat `Baileys connection dropped; reconnecting` with `statusCode=500` and
   `reason=Stream Errored (ack)` about every 50 minutes, and the account may stop receiving until the
   session is restarted (the status-ack patch is missing)
 - On whatsapp-web.js, a session that is not linked yet never shows a QR code, and the start fails with
   `auth timeout` (the login-route patch is missing)
 
-**Cause:** OpenWA applies thirteen exact source transforms to its engine libraries at install time
+**Cause:** OpenWA applies twelve exact source transforms to its engine libraries at install time
 (docs/29 §29.3). The Docker image runs them without `--best-effort`, so a source shape a patcher
 cannot recognise fails the image build. Source installs run the Puppeteer compatibility transform
 without best-effort too, because browser teardown depends on it. The other transforms use

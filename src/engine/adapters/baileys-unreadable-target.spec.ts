@@ -40,7 +40,7 @@ const lib = {
   BufferJSON,
   decryptEventResponse,
   jidNormalizedUser: (jid: string) => jid.replace(/:\d+@/, '@'),
-  // As 7.0.2 has it: a key's other addressing form, when it carries one, comes first.
+  // As 7.1.1 has it: a key's other addressing form, when it carries one, comes first.
   getKeyAuthor: (
     key:
       | { fromMe?: boolean; participant?: string; participantAlt?: string; remoteJid?: string; remoteJidAlt?: string }

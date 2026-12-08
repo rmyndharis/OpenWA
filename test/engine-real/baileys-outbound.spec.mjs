@@ -301,9 +301,11 @@ test('a logout of a socket that never linked refuses with the 409 and sends noth
 test('a logout while a pairing code is pending refuses with the 409 and sends nothing', async t => {
   const { sock, creds, sent, logout } = loggedOutSocket(t);
   await sock.requestPairingCode('6281234567890').catch(noop);
-  // The request names the number in the credentials; the socket's user is the copy made when it was built.
+  // The request names the number in the credentials; since 7.1 `sock.user` is a live getter for creds.me,
+  // while `creds.account` stays unset until linking completes — which is what refuses the unlink.
   assert.equal(creds.me?.id, '6281234567890@s.whatsapp.net');
-  assert.equal(sock.user, undefined);
+  assert.equal(sock.user?.id, '6281234567890@s.whatsapp.net');
+  assert.equal(creds.account, undefined);
   assert.ok((await logout()) instanceof EngineNotReadyError);
   assert.equal(sent.length, 0);
 });
@@ -316,7 +318,7 @@ test('a logout right after pairing, before the restart, unlinks the device', asy
     account: lib.proto.ADVSignedDeviceIdentity.fromObject({ details: Buffer.from([1]) }),
     platform: 'android',
   });
-  assert.equal(sock.user, undefined);
+  assert.equal(sock.user?.id, '6281234567890:12@s.whatsapp.net');
   assert.equal(await logout(), 'unlinked');
   assert.equal(sent.length, 1);
   assert.equal(sent[0].content[0].tag, 'remove-companion-device');
@@ -356,7 +358,7 @@ test('own presence is published once the account name has synced on the running 
   // The app-state pushNameSetting (or an own message's pushName) reaches the socket as this creds.update.
   sock.ev.emit('creds.update', { me: { ...creds.me, name: 'Synced Name' } });
   assert.equal(creds.me.name, 'Synced Name');
-  assert.equal(sock.user.name, undefined);
+  assert.equal(sock.user?.name, 'Synced Name');
 
   await messaging.setOnlinePresence(false);
 
@@ -593,12 +595,17 @@ async function intervalsLeftBy(work) {
   return [...live.values()];
 }
 
-test('the library builds a key cache with an interval timer that only the library could close', async () => {
+test('the interval instrument sees an uncleared timer, while Baileys 7.1 key cache leaves none', async t => {
+  let leaked;
+  t.after(() => clearInterval(leaked));
+  const caught = await intervalsLeftBy(() => {
+    leaked = setInterval(noop, 60_000);
+  });
+  assert.equal(caught.length, 1, 'the instrument sees an interval left open');
+
   const keyStore = { get: () => Promise.resolve({}), set: () => Promise.resolve() };
-
   const left = await intervalsLeftBy(() => lib.makeCacheableSignalKeyStore(keyStore, silent));
-
-  assert.equal(left.length, 1, 'the instrument sees the timer of the cache the library makes on its own');
+  assert.deepEqual(left, []);
 });
 
 test('connecting, and reconnecting, leaves no interval timer running for a socket that has ended', async t => {

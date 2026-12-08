@@ -384,14 +384,22 @@ export const CONNECTION_LOST_DURING_MESSAGE_CHANGE =
  * encoding anything, and a query still pending when the WebSocket closes rejects with the bare close
  * code. Either way nothing reached WhatsApp, so it is EngineNotSentError, which a retry may repeat.
  * Every other failure is returned untouched: a write the socket itself failed may have left.
+ *
+ * Exception (`connectionCloseMayHaveSent`): since Baileys 7.1, channel message edits/revokes
+ * (`newsletterMutation`) call `sendWithAckTracking(..., true)` and await the server ACK *after*
+ * `sendNode(stanza)` — so on socket close `clearMessageAcks` rejects with the same `428 Connection
+ * Closed` Boom as a pre-write drop. Those calls cannot prove nothing went out, so they map to
+ * `EngineTransportError` rather than `EngineNotSentError`.
  */
-export function mapSendRefusal(error: unknown): unknown {
+export function mapSendRefusal(error: unknown, connectionCloseMayHaveSent = false): unknown {
   const code = refusedStatusCode(error);
   if (code === 429) return new EngineThrottledError('WhatsApp rate-limited the send (code 429)');
   if (code === 408) return new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)');
   const boom = error as { isBoom?: unknown; output?: { statusCode?: unknown } } | null;
   if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === CONNECTION_CLOSED)) {
-    return new EngineNotSentError('The WhatsApp connection closed before the message was sent');
+    return connectionCloseMayHaveSent
+      ? new EngineTransportError('The WhatsApp connection closed before the operation was acknowledged')
+      : new EngineNotSentError('The WhatsApp connection closed before the message was sent');
   }
   return error;
 }
@@ -748,10 +756,8 @@ export class BaileysMessaging {
    * failure surfaces instead of leaving the account silently online (#871).
    *
    * Baileys resolves this call without sending anything when `creds.me.name` is unset (it logs
-   * "no name present, ignoring presence update request" and returns). It reads the live credentials,
-   * so this does too: `sock.user` is a copy of creds.me made when the socket was built, and a newly
-   * linked account's name syncs after that. Refusing here keeps PUT /presence from reporting success
-   * for an update that never left.
+   * "no name present, ignoring presence update request" and returns). Reading the live credentials
+   * keeps PUT /presence from reporting success for an update that never left.
    */
   async setOnlinePresence(available: boolean): Promise<void> {
     this.host.ensureReady();
@@ -1619,7 +1625,7 @@ export class BaileysMessaging {
                   : CONNECTION_LOST_DURING_SEND_MESSAGE,
               ),
             );
-      throw mapSendRefusal(error);
+      throw mapSendRefusal(error, jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message));
     }
     // Mutations are announced by their library echo; no local callback replaces it.
     if (!('react' in message || 'delete' in message || 'edit' in message)) this.host.rememberOwnSend(sent?.key?.id);

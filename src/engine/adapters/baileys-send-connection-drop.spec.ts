@@ -1,5 +1,6 @@
 import { Boom } from '@hapi/boom';
 import type { WASocket } from '@whiskeysockets/baileys';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
 import { BaileysStatus } from './baileys-status';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
@@ -17,7 +18,7 @@ import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/
  * bare close code the WebSocket emitted (Socket/socket.js, sendRawMessage and waitForMessage).
  */
 describe('Baileys send on a connection that closed before the message was written', () => {
-  function messaging(failure: unknown) {
+  function messaging(failure: unknown, hostOverrides: Partial<BaileysMessagingHost> = {}) {
     const sock = {
       ws: { isOpen: false },
       sendMessage: jest.fn().mockRejectedValue(failure),
@@ -47,6 +48,7 @@ describe('Baileys send on a connection that closed before the message was writte
       recordLidMapping: jest.fn(),
       getOnMessageCreate: () => undefined,
       mapMessage: jest.fn(),
+      ...hostOverrides,
     } as unknown as BaileysMessagingHost;
     return { delegate: new BaileysMessaging(host), sock };
   }
@@ -109,5 +111,34 @@ describe('Baileys send on a connection that closed before the message was writte
 
     expect(sentNothing(error)).toBe(true);
     expect(countsTowardSendBreaker(error)).toBe(false);
+  });
+
+  it('does not claim nothing was sent when a channel edit or delete drops on 428 after sendNode', async () => {
+    const failure = new Boom('Connection Closed', { statusCode: 428 });
+    const { delegate } = messaging(failure, {
+      loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
+    });
+    jest.spyOn(delegate as unknown as { requireStored: () => Promise<unknown> }, 'requireStored').mockResolvedValue({
+      key: { id: 'M1', remoteJid: '120363@newsletter', fromMe: true },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1,
+    });
+    jest
+      .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
+      .mockResolvedValue(undefined);
+
+    const editErr: unknown = await delegate.editMessage('120363@newsletter', 'M1', 'updated').then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    expect(editErr).toBeInstanceOf(EngineTransportError);
+    expect(sentNothing(editErr)).toBe(false);
+
+    const delErr: unknown = await delegate.deleteMessage('120363@newsletter', 'M1', true).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    expect(delErr).toBeInstanceOf(EngineTransportError);
+    expect(sentNothing(delErr)).toBe(false);
   });
 });

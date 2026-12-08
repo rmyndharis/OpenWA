@@ -48,6 +48,9 @@ test('extracts socket method names across Baileys layer files, deduped', () => {
     '};',
   ].join('\n');
   const chats = [
+    'export type PendingNewsletterAck = {',
+    '    finish: () => void;',
+    '};',
     'export declare const makeChatsSocket: (config: SocketConfig) => {',
     '    fetchBlocklist: () => Promise<(string | undefined)[]>;',
     '    groupMetadata: (jid: string) => Promise<GroupMetadata>;',

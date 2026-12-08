@@ -662,7 +662,7 @@ describe('BaileysEvents inbound media source', () => {
       expect(incoming.media).toEqual(omitted);
     });
 
-    // 7.0.2 waits for the phone's answer with no timeout, keeping two listeners on the socket until it comes.
+    // 7.1.1 waits for the phone's answer with no timeout, keeping two listeners on the socket until it comes.
     it('stops asking while five requests are unanswered, and asks again once one is answered', async () => {
       const saved = process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
       process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';

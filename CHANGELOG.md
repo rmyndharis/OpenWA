@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Baileys engine: `@whiskeysockets/baileys` 7.0.2 to 7.1.1 (`libsignal` 7.0.0). `scripts/patch-baileys-appstate.js` is retired as upstream 7.1.x bounds `resyncAppState` retries internally, `scripts/patch-baileys-pairing.js` targets `onConnectionEnd(..., 'local')`, bounded socket queries map Baileys `waitForMessage` `408` timeouts to retryable `EngineTransportError` (`503`), and `@newsletter` edit/delete `428` connection-closed errors after socket write map to `EngineTransportError` (`503`).
 - Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.0.2 and `libsignal` 6.0.0 to 6.0.1. The media stream and media signal patches are removed, as the library carries both fixes.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
 

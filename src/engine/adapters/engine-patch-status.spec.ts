@@ -161,13 +161,13 @@ describe('unappliedPatchesMessage', () => {
   });
 
   it('offers the reinstall only for the cause it fixes, and says a refused shape needs more', () => {
-    const message = unappliedPatchesMessage('baileys', ['patch-baileys-appstate']);
+    const message = unappliedPatchesMessage('baileys', ['patch-baileys-pairing']);
 
     expect(message).toMatch(/When it ran with --ignore-scripts, apply them with[\s\S]*?reinstall with `npm install`/);
     expect(message).toMatch(/refused a source shape[^.]*is not fixed by either/);
   });
 
   it('names the Baileys package for the baileys family', () => {
-    expect(unappliedPatchesMessage('baileys', ['patch-baileys-appstate'])).toContain('@whiskeysockets/baileys');
+    expect(unappliedPatchesMessage('baileys', ['patch-baileys-pairing'])).toContain('@whiskeysockets/baileys');
   });
 });

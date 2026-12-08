@@ -5,9 +5,10 @@ import { EngineTransportError } from '../../common/errors/engine-transport.error
 /**
  * A deadline OpenWA owns, for Baileys calls whose outcome cannot be read from their return value.
  *
- * Baileys' `query()` catches its own `defaultQueryTimeoutMs` and RESOLVES `undefined` rather than
- * throwing (Socket/socket.js: "Catch timeout and return undefined instead of throwing"). Callers
- * downstream of that split two ways:
+ * Since Baileys 7.1, `waitForMessage` throws `Boom(408, { data: { msgId, timeoutMs } })` at its
+ * `defaultQueryTimeoutMs` (60 s) instead of resolving `undefined`, which is still past our 30 s
+ * `BAILEYS_QUERY_BUDGET_MS` and `session.proxyTimeoutMs` (and, if reached via a shorter query timeout,
+ * would escape as an unclassified 500 if left raw). Callers downstream split two ways:
  *
  *  - those that can still tell the cases apart from the value (`onWhatsApp` resolves `undefined` where
  *    a real answer is an array, an invite-code read an absent code). They check the value, and are
@@ -39,15 +40,26 @@ export async function withQueryDeadline<T>(work: Promise<T>, timeoutMs: number, 
       }),
     ]);
   } catch (error) {
-    // The connection closed under the call: a query still waiting rejects with the bare WebSocket close code
-    // (Baileys hands the `close` event's argument to reject), and a write on a socket that is no longer open
-    // throws Baileys' Boom('Connection Closed', 428), which carries no data. Neither has a WA code a caller can
-    // classify, so both would reach the client as a 500. A WhatsApp answer carries its code or GraphQL error as data.
+    // Two transport timeouts can arrive here without a server refusal code:
+    //  1. The connection closed under the call: a bare WebSocket close code (from `reject`), or a write on a
+    //     closed socket (`Boom('Connection Closed', 428)` with null `data`).
+    //  2. Baileys 7.1 `waitForMessage` query timeout (`Boom(408, { data: { msgId, timeoutMs } })`) when the
+    //     library's clock fires before ours (e.g. a shorter caller timeout). Kept distinct from `promiseTimeout`
+    //     socket-write timeouts (`data: { stack }`), which stay unmapped because their frame may be on the wire.
     const boom = error as { isBoom?: unknown; data?: unknown; output?: { statusCode?: unknown } } | null;
     if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === 428 && !boom.data)) {
       throw new EngineTransportError(
         `The connection to WhatsApp closed${typeof error === 'number' ? ` (code ${error})` : ''} before it answered`,
       );
+    }
+    if (
+      boom?.isBoom === true &&
+      boom.output?.statusCode === 408 &&
+      typeof boom.data === 'object' &&
+      boom.data !== null &&
+      'msgId' in boom.data
+    ) {
+      throw new EngineTransportError(detail);
     }
     throw error;
   } finally {
