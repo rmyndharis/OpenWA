@@ -1,5 +1,6 @@
 /**
- * rc14 backports of WhiskeySockets/Baileys #2749 and #2765, with four adaptations.
+ * Backports of WhiskeySockets/Baileys #2749 and #2765, written for rc14 and still absent from 7.0.2,
+ * with four adaptations.
  * Pre-login notifications have no creds.me; ACKs must still be sent. When WA
  * retires unpaired registration material, rotate only its advertisement secret,
  * persist it through creds.update and re-render the current QR without spending

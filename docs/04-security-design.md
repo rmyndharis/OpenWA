@@ -941,9 +941,13 @@ updates:
         update-types:
           - minor
           - patch
+        exclude-patterns:
+          - '@whiskeysockets/baileys'
       major:
         update-types:
           - major
+        exclude-patterns:
+          - '@whiskeysockets/baileys'
     labels:
       - dependencies
     ignore:
@@ -967,7 +971,9 @@ Majors arrive as their own grouped PR, separate from the minor/patch group. Six 
 major line (TypeScript 7, better-sqlite3 14, puppeteer 26, audio-decode 3, @types/node 23 and later,
 NestJS 12) and one freezes the line in use (tar-stream from 3.2.1); puppeteer stays on the 25.x line
 it shares with whatsapp-web.js. Each ignore's reason and lift condition is the comment above it in
-`.github/dependabot.yml`.
+`.github/dependabot.yml`. Baileys is excluded from both groups and arrives as its own PR: its pin is
+exact and the image build patches its source, so a version change has to move the patchers and
+`docs/29-engine-capability-matrix.md` with it, and would otherwise hold a whole group back.
 
 ### Security Scanning in CI
 

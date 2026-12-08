@@ -26,22 +26,18 @@
  *   8. `node scripts/patch-baileys-appstate.js --best-effort` when present, the app-state resync
  *      bound, gated the same way.
  *   9. `node scripts/patch-baileys-newsletter-create.js --best-effort` when present, the
- *      newsletter-create parse fix. Steps 8-14 are the Baileys patches. Every patcher runs whenever
+ *      newsletter-create parse fix. Steps 8-12 are the Baileys patches. Every patcher runs whenever
  *      its script is present, whatever ENGINE_TYPE is set to.
  *  10. `node scripts/patch-baileys-pairing.js --best-effort` when present, preserving pre-login
  *      notification ACKs and refreshing pairing credentials. A partial patch remains fatal.
- *  11. `node scripts/patch-baileys-media-stream.js --best-effort` when present, so an abandoned
- *      inbound media download cannot crash the process.
- *  12. `node scripts/patch-baileys-media-signal.js --best-effort` when present, forwarding
- *      `options.signal` into `getHttpStream`'s `fetch()` call so aborted downloads cancel promptly.
- *  13. `node scripts/patch-baileys-status-ack.js --best-effort` when present, decoding and
+ *  11. `node scripts/patch-baileys-status-ack.js --best-effort` when present, decoding and
  *      acknowledging the top-level `<status>` stanza, so its status is delivered and the server stops
  *      ending the stream over it.
- *  14. `node scripts/patch-baileys-event-buffer.js --best-effort` when present, so the library's
+ *  12. `node scripts/patch-baileys-event-buffer.js --best-effort` when present, so the library's
  *      event buffer keeps every group update, history sync lid to phone pair and RSVP it holds.
- *  15. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
+ *  13. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
- *  16. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
+ *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
@@ -164,24 +160,6 @@ function planSteps(root, env = process.env) {
       name: 'Baileys pairing refresh (scripts/patch-baileys-pairing.js --best-effort)',
       command: process.execPath,
       args: [baileysPairingPatcher, '--best-effort'],
-      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
-    });
-  }
-  const baileysMediaStreamPatcher = path.join(root, 'scripts', 'patch-baileys-media-stream.js');
-  if (fs.existsSync(baileysMediaStreamPatcher)) {
-    steps.push({
-      name: 'Baileys media download stream fix (scripts/patch-baileys-media-stream.js --best-effort)',
-      command: process.execPath,
-      args: [baileysMediaStreamPatcher, '--best-effort'],
-      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
-    });
-  }
-  const baileysMediaSignalPatcher = path.join(root, 'scripts', 'patch-baileys-media-signal.js');
-  if (fs.existsSync(baileysMediaSignalPatcher)) {
-    steps.push({
-      name: 'Baileys media download AbortSignal forwarding (scripts/patch-baileys-media-signal.js --best-effort)',
-      command: process.execPath,
-      args: [baileysMediaSignalPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

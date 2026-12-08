@@ -647,6 +647,10 @@ export class BaileysLifecycle {
         // Backed by the same messageStore used for reply/forward/react/delete-by-id. Baileys relays the
         // answer to key.remoteJid, and a retry receipt names its message by id alone, so a stored message
         // from a provably different chat is refused: a forged receipt must not pull it into this one.
+        // Baileys asks for a retried message as the account's own (key.fromMe) and sends what this returns
+        // again under the account's identity, so such a lookup is answered only with a message the account
+        // sent. A vote or an RSVP names a poll or an event of another author with fromMe false, and is
+        // still read.
         getMessage: async key => {
           if (!key.id) {
             return undefined;
@@ -661,6 +665,9 @@ export class BaileysLifecycle {
           if (!stored) {
             // Not written yet, its copy kept: what the library could not read for it is kept as for a failed read.
             if (this.host.isStoredCopyKept?.(key.id)) this.host.noteUnreadStoredMessage?.(key);
+            return undefined;
+          }
+          if (key.fromMe && stored.key.fromMe !== true) {
             return undefined;
           }
           // An RSVP to an event this account posted in a 1:1 chat names the event by its key as the guest

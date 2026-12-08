@@ -11,8 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
 
+### Changed
+
+- Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.0.2 and `libsignal` 6.0.0 to 6.0.1. The media stream and media signal patches are removed, as the library carries both fixes.
+- Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
+
 ### Security
 
+- Baileys: a Signal session opened, closed or pruned is no longer printed to the process output.
+- Baileys: a retry receipt is answered only with a message the account sent.
+- Baileys: the server's certificate is verified in the Noise handshake.
+- Baileys: a downloaded media file is checked against its MAC and fetched from WhatsApp media hosts only, redirects included; a file that fails the check or is cut short is not delivered with its message.
+- Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
 - Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
 
 ## [0.36.0] - 2026-12-08

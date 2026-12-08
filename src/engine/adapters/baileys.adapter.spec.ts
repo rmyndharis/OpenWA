@@ -484,12 +484,12 @@ describe('BaileysAdapter lifecycle & status', () => {
     }
   });
 
-  it('refuses a retry from another phone number chat for a message received under a lid with its sender phone', async () => {
+  it('refuses a lookup from another phone number chat for a message received under a lid with its sender phone', async () => {
     await newAdapter().initialize(noopCallbacks({}));
     // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
     const makeWASocket = jest.requireMock('@whiskeysockets/baileys').default as jest.Mock;
     const [[{ getMessage }]] = makeWASocket.mock.calls as Array<
-      [{ getMessage: (key: { remoteJid?: string; id?: string }) => Promise<unknown> }]
+      [{ getMessage: (key: { remoteJid?: string; id?: string; fromMe?: boolean }) => Promise<unknown> }]
     >;
     const content = { conversation: 'private' };
     fakeStore.getMessage.mockResolvedValue({
@@ -497,8 +497,56 @@ describe('BaileysAdapter lifecycle & status', () => {
       message: content,
     });
 
-    await expect(getMessage({ remoteJid: '628555@s.whatsapp.net', id: 'M2' })).resolves.toBeUndefined();
-    await expect(getMessage({ remoteJid: '628444@s.whatsapp.net', id: 'M2' })).resolves.toBe(content);
+    // A poll or an event somebody else posted, named by a vote or an RSVP: read from its own chat only.
+    await expect(getMessage({ remoteJid: '628555@s.whatsapp.net', fromMe: false, id: 'M2' })).resolves.toBeUndefined();
+    await expect(getMessage({ remoteJid: '628444@s.whatsapp.net', fromMe: false, id: 'M2' })).resolves.toBe(content);
+  });
+
+  it('never answers a retry with a message the account received, even from its own chat', async () => {
+    await newAdapter().initialize(noopCallbacks({}));
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-member-access
+    const makeWASocket = jest.requireMock('@whiskeysockets/baileys').default as jest.Mock;
+    const [[{ getMessage }]] = makeWASocket.mock.calls as Array<
+      [
+        {
+          getMessage: (key: {
+            remoteJid?: string;
+            id?: string;
+            fromMe?: boolean;
+            participant?: string;
+          }) => Promise<unknown>;
+        },
+      ]
+    >;
+    const content = { conversation: 'what a member wrote' };
+    const group = '120363000@g.us';
+    const author = '628111@s.whatsapp.net';
+    const received = { key: { remoteJid: group, participant: author, fromMe: false, id: 'M3' }, message: content };
+
+    // Baileys asks for a retried message as the account's own (fromMe), with the requester as participant.
+    fakeStore.getMessage.mockResolvedValue(received);
+    await expect(
+      getMessage({ remoteJid: group, fromMe: true, id: 'M3', participant: '628222@s.whatsapp.net' }),
+    ).resolves.toBeUndefined();
+    await expect(
+      getMessage({ remoteJid: group, fromMe: true, id: 'M3', participant: author }),
+    ).resolves.toBeUndefined();
+    fakeStore.getMessage.mockResolvedValue({
+      key: { remoteJid: author, fromMe: false, id: 'M4' },
+      message: content,
+    });
+    await expect(
+      getMessage({ remoteJid: author, fromMe: true, id: 'M4', participant: author }),
+    ).resolves.toBeUndefined();
+
+    // The same message is still read for a vote or an RSVP that names it as somebody else's.
+    fakeStore.getMessage.mockResolvedValue(received);
+    await expect(getMessage({ remoteJid: group, fromMe: false, id: 'M3', participant: author })).resolves.toBe(content);
+    // And the account's own message still answers its retry.
+    fakeStore.getMessage.mockResolvedValue({ key: { remoteJid: group, fromMe: true, id: 'M5' }, message: content });
+    await expect(
+      getMessage({ remoteJid: group, fromMe: true, id: 'M5', participant: '628222@s.whatsapp.net' }),
+    ).resolves.toBe(content);
   });
 
   it("answers a retry by phone number for a phone-typed own message stored with the account's number beside the lid", async () => {

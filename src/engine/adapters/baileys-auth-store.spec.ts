@@ -168,6 +168,16 @@ describe('useAtomicMultiFileAuthState', () => {
     expect(fs.existsSync(path.join(dir, 'session-123-4@s.whatsapp.net.json'))).toBe(false);
   });
 
+  it('maps a backslash in a key id like a slash', async () => {
+    const { state } = await load();
+    const id = 'g\\..\\..\\up::1';
+
+    await state.keys.set({ 'sender-key': { [id]: Buffer.from('k') } });
+
+    expect(fs.readdirSync(dir)).toContain('sender-key-g__..__..__up--1.json');
+    expect(await state.keys.get('sender-key', [id])).toEqual({ [id]: Buffer.from('k') });
+  });
+
   it('reads an unparseable key file as absent', async () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'pre-key-1.json'), '{');
