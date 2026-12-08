@@ -6,14 +6,26 @@ updates:
       interval: weekly
       day: monday
     open-pull-requests-limit: 5
+    # Baileys stays out of both groups, so it arrives as its own pull request. The pin is exact,
+    # and the production image applies source patchers that each refuse a library shape they do
+    # not know (Dockerfile, scripts/patch-baileys-*.js), so a version change also changes the
+    # patchers and docs/29, and CI fails until they move with it. Inside a group that failure
+    # holds every other update back: #2253 proposed 7.0.1 beside ten others, Test failed on the
+    # docs/29 version line, and Build and Docker Build, where the status-ack patcher refuses that
+    # version, were skipped. A red run on the Baileys pull request is intended: edit the patchers
+    # and docs/29 on that branch.
     groups:
       minor-and-patch:
         update-types:
           - minor
           - patch
+        exclude-patterns:
+          - "@whiskeysockets/baileys"
       major:
         update-types:
           - major
+        exclude-patterns:
+          - "@whiskeysockets/baileys"
     labels:
       - dependencies
     ignore:
