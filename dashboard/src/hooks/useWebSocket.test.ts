@@ -758,3 +758,31 @@ test('one join and two later failures of three sends in flight are reported once
   }
   assert.deepEqual(outcomes, expected);
 });
+
+test('a chat.update frame reaches the page with the state it names, and one without that state is dropped', () => {
+  holdConnect();
+  const updates: unknown[] = [];
+  const events = { onChatUpdate: (event: unknown) => updates.push(event) };
+  rtl.renderHook(() => useWebSocket(events));
+  const socket = lastSocket();
+  assert.ok(socket, 'expected the hook to open a socket');
+  rtl.act(() => socket.receive('connect'));
+  const push = (data: Record<string, unknown>) =>
+    rtl.act(() =>
+      socket.receive('message', {
+        type: 'event',
+        timestamp: '2026-12-08T00:00:00.000Z',
+        payload: { event: 'chat.update', sessionId: 's1', data },
+      }),
+    );
+
+  push({ chatId: '15550001111@c.us', muted: true, muteExpiration: 0, archived: false });
+  push({ chatId: '15550001111@c.us', muted: false, muteExpiration: 'soon', archived: true });
+  push({ chatId: '15550001111@c.us', muted: 'yes', archived: false });
+  push({ chatId: '', muted: false, archived: false });
+  push({ muted: false, archived: false });
+  assert.deepEqual(updates, [
+    { sessionId: 's1', chatId: '15550001111@c.us', muted: true, muteExpiration: 0, archived: false },
+    { sessionId: 's1', chatId: '15550001111@c.us', muted: false, muteExpiration: undefined, archived: true },
+  ]);
+});
