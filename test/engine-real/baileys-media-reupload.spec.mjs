@@ -11,7 +11,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createHmac, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 process.env.MEDIA_DOWNLOAD_ENABLED = 'true';
@@ -26,12 +26,20 @@ const OLD_PATH = '/v/t62.7118-24/old.enc';
 const NEW_PATH = '/v/t62.7118-24/new.enc';
 const silent = { log() {}, debug() {}, verbose() {}, warn() {}, error() {} };
 
-test('media whose address expired is uploaded again by the phone and downloaded from the new address', async t => {
-  const photo = Buffer.from('the photo bytes');
+const photo = Buffer.from('the photo bytes');
+
+/**
+ * An image message at the old address, mapped by the adapter while fetch answers 410 for that address and
+ * `served(file)` for the new one. A media file is the ciphertext followed by the first ten bytes of
+ * HMAC-SHA256(macKey, iv + ciphertext), which the library checks before it hands the file over.
+ */
+async function download(t, served = file => file) {
   const mediaKey = randomBytes(32);
-  const { iv, cipherKey } = await lib.getMediaKeys(mediaKey, 'image');
+  const { iv, cipherKey, macKey } = await lib.getMediaKeys(mediaKey, 'image');
   const cipher = createCipheriv('aes-256-cbc', cipherKey, iv);
-  const encrypted = Buffer.concat([cipher.update(photo), cipher.final()]);
+  const ciphertext = Buffer.concat([cipher.update(photo), cipher.final()]);
+  const mac = createHmac('sha256', macKey).update(iv).update(ciphertext).digest().subarray(0, 10);
+  const encrypted = served(Buffer.concat([ciphertext, mac]));
 
   const fetched = [];
   const realFetch = globalThis.fetch;
@@ -79,8 +87,28 @@ test('media whose address expired is uploaded again by the phone and downloaded 
   });
 
   const incoming = await events.mapMessage(message, 'imageMessage');
+  return { incoming, fetched, uploadRequests };
+}
+
+test('media whose address expired is uploaded again by the phone and downloaded from the new address', async t => {
+  const { incoming, fetched, uploadRequests } = await download(t);
 
   assert.equal(uploadRequests, 1);
   assert.deepEqual(fetched, [OLD_PATH, NEW_PATH]);
   assert.equal(incoming.media?.data, photo.toString('base64'));
 });
+
+// The media host is not trusted with the content: a file it changed, or cut short, is not the sender's.
+for (const [what, served] of [
+  ['whose bytes the host changed', file => Buffer.concat([Buffer.from([file[0] ^ 1]), file.subarray(1)])],
+  ['the host cut short', file => file.subarray(0, file.length - 10)],
+]) {
+  test(`a media file ${what} fails its check and is not delivered`, async t => {
+    const { incoming, fetched } = await download(t, served);
+
+    assert.deepEqual(fetched, [OLD_PATH, NEW_PATH]);
+    // The message still arrives, naming media it could not carry.
+    assert.equal(incoming.media.omitted, true);
+    assert.equal(incoming.media.data, undefined);
+  });
+}

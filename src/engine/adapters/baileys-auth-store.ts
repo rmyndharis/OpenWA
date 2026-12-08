@@ -60,7 +60,8 @@ export async function useAtomicMultiFileAuthState(
   logger: Pick<ReturnType<typeof createLogger>, 'warn' | 'error'>,
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void> }> {
   const { BufferJSON, proto, initAuthCreds } = lib;
-  const filePath = (file: string): string => path.join(folder, file.replace(/\//g, '__').replace(/:/g, '-'));
+  // A backslash separates path parts on Windows, as a slash does everywhere.
+  const filePath = (file: string): string => path.join(folder, file.replace(/[/\\]/g, '__').replace(/:/g, '-'));
 
   const writeData = (data: unknown, file: string): Promise<void> => {
     const target = filePath(file);

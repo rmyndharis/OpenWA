@@ -167,10 +167,11 @@ export function keyChatIds(key: {
 
 /**
  * Whether the media node Baileys' downloadMediaMessage would fetch is served from WhatsApp's media
- * hosts. Baileys builds the address from the message as the sender composed it (`url`, or
- * `https://<host of url>` + `directPath`) and fetches it with no host check of its own, so anything
- * outside https://*.whatsapp.net on the default port is refused here. The node and the address are
- * resolved exactly as rc14's downloadMediaMessage and downloadContentFromMessage resolve them.
+ * hosts. The address comes from the message as the sender composed it (`url`, or
+ * `https://<host of url>` + `directPath`), so anything outside https://*.whatsapp.net on the default
+ * port is refused here, before a fetch or a re-upload request is made for it. Baileys checks the host
+ * itself since 7.0.2 and takes a `directPath` under a `url` it does not trust to its default host;
+ * this check stays in front of it and refuses that message too.
  */
 export function isWhatsAppMediaSource(
   b: Pick<typeof BaileysLib, 'extractMessageContent' | 'getContentType'>,
@@ -1272,7 +1273,12 @@ export class BaileysEvents {
             // decryptedResponses).
             const decrypted = msg.key.id ? this.decryptedResponses.get(msg.key.id) : undefined;
             if (msg.key.id) this.decryptedResponses.delete(msg.key.id);
-            if (decrypted !== 'announced') this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
+            const kept = decrypted !== 'announced' && this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
+            // An event's creator names it as their own in the RSVP they send. The library asks the store for it that
+            // way and is refused a message the account received (see getMessage in baileys-lifecycle), so it is read here.
+            if (!kept && decrypted === undefined && eventKey?.fromMe) {
+              await this.readKeptEventResponse(b, msg, normalizedRoot, opts);
+            }
           }
         }
         this.host.logger.debug('Dropping a message that carries no content of its own', {
@@ -3270,7 +3276,7 @@ export class BaileysEvents {
     // Hold the stream handle in the outer scope so the timeout can destroy it. A genuine
     // download/read error still rejects (propagating to the caller's catch as before).
     let stream: (AsyncIterable<Buffer> & { destroy?: () => void }) | undefined;
-    // AbortController cancels the underlying HTTP fetch (via patch-baileys-media-signal) and any
+    // AbortController cancels the underlying HTTP fetch (Baileys passes `options.signal` to it) and any
     // pending reuploadRequest when the deadline fires, the byte cap trips, or reading stops early.
     const abort = new AbortController();
     const abortReason = (): Error =>
