@@ -80,7 +80,7 @@ jobs:
           fi
           echo "Tag $REF_NAME matches package.json $PKG_VERSION"
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           # '22' resolves to the latest 22.x. No registry-url/NODE_AUTH_TOKEN: nothing here publishes.
           node-version: '22'
@@ -128,7 +128,7 @@ jobs:
       # no project install: this job only uploads the tarball the build job produced and tested.
       id-token: write
     steps:
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           # Trusted publishing needs Node >= 22.14.0; '22' resolves to the latest 22.x, which is well
           # past that.
