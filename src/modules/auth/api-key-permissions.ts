@@ -192,7 +192,7 @@ export function eventCapabilities(event: string): readonly ApiKeyCapability[] {
   if (event.startsWith('group.')) return [ApiKeyCapability.GROUPS_READ];
   if (event.startsWith('call.')) return [ApiKeyCapability.CALLS_MANAGE];
   if (event === 'status.received') return [ApiKeyCapability.STATUS_READ];
-  if (event === 'presence.update') return [ApiKeyCapability.CHATS_READ];
+  if (event === 'presence.update' || event === 'chat.update') return [ApiKeyCapability.CHATS_READ];
   return [];
 }
 

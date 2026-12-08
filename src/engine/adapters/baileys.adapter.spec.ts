@@ -14,7 +14,7 @@ import { MessageProjector } from '../../modules/session/message-projector.servic
 import { SessionLidResolver } from '../../modules/session/session-lid-resolver.service';
 import { ChatScopeService } from '../../modules/auth/chat-scope.service';
 import { ChatState } from './baileys-chat-state.entity';
-import { ChatStateStoreService } from './baileys-chat-state-store.service';
+import { ChatStateStoreService, type ChatStateValue } from './baileys-chat-state-store.service';
 
 jest.mock('../../common/media/load-remote-media', () => ({
   ...jest.requireActual<object>('../../common/media/load-remote-media'),
@@ -15479,4 +15479,130 @@ describe('BaileysAdapter and a phone id with the .0 agent suffix', () => {
       expect(fakeSock.readMessages).toHaveBeenCalledWith([{ remoteJid: jid, fromMe: false, id: 'S1' }]);
     },
   );
+});
+
+// History brings the state the account already had: kept, never announced. A live update, the replay of a change
+// made while the session was away included, is announced once.
+describe('BaileysAdapter chat.update', () => {
+  beforeEach(() => {
+    fakeSock.user = { id: '628999:1@s.whatsapp.net', name: 'Me' };
+    fakeSock.resetEmitter();
+    jest.clearAllMocks();
+  });
+
+  const chatStates = () => {
+    const rows = new Map<string, ChatStateValue>();
+    const write = (chatId: string, patch: Partial<ChatStateValue>): Promise<void> => {
+      rows.set(chatId, { muteEndTime: null, archived: false, pinned: false, ...rows.get(chatId), ...patch });
+      return Promise.resolve();
+    };
+    return {
+      rows,
+      get: (_sessionId: string, chatId: string) => rows.get(chatId),
+      chatIds: () => [...rows.keys()],
+      remember: (_sessionId: string, chatId: string, patch: Partial<ChatStateValue>) => write(chatId, patch),
+      fold: (_sessionId: string, chatId: string, _twins: string[], patch: Partial<ChatStateValue>) =>
+        write(chatId, patch),
+      reload: () => Promise.resolve(),
+      clearSession: () => Promise.resolve(),
+      forget: () => Promise.resolve(),
+      refreshSession: () => Promise.resolve(),
+    };
+  };
+
+  const ready = async () => {
+    const states = chatStates();
+    const onChatUpdate = jest.fn();
+    const adapter = new BaileysAdapter({
+      sessionId: 'sess-1',
+      dbSessionId: 'db-uuid-1',
+      authDir: './data/baileys',
+      messageStore: fakeStore,
+      chatStateStore: states,
+    });
+    await adapter.initialize({ onChatUpdate });
+    fakeSock.fire('connection.update', { connection: 'open' });
+    return { adapter, states, onChatUpdate };
+  };
+  const settled = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+  };
+
+  it('keeps the state of a history chunk without announcing it, and announces the next live change', async () => {
+    const { states, onChatUpdate } = await ready();
+
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [{ id: '628111@s.whatsapp.net', name: 'Alice', archived: true, muteEndTime: -1 }],
+      messages: [],
+    });
+    await settled();
+    expect(states.rows.get('628111@s.whatsapp.net')).toMatchObject({ archived: true, muteEndTime: -1 });
+    expect(onChatUpdate).not.toHaveBeenCalled();
+
+    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', archived: false }]);
+    await settled();
+    expect(onChatUpdate.mock.calls).toEqual([
+      [{ chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: false }],
+    ]);
+  });
+
+  it('keeps a history chunk held for the messages of its flush quiet too', async () => {
+    const { states, onChatUpdate } = await ready();
+    const baileys = jest.requireMock<Record<string, jest.Mock>>('@whiskeysockets/baileys');
+    baileys.getContentType.mockImplementation(realGetContentType);
+    const pin = {
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'PIN' },
+      message: { pinInChatMessage: {} },
+    };
+
+    // A count of two that ends in a message of no content of its own is held until its flush has been seen.
+    fakeSock.fire('messaging-history.set', {
+      contacts: [],
+      chats: [{ id: '628111@s.whatsapp.net', archived: true, unreadCount: 2, messages: [{ message: pin }] }],
+      messages: [],
+    });
+    await settled();
+    expect(states.rows.get('628111@s.whatsapp.net')).toMatchObject({ archived: true });
+    expect(onChatUpdate).not.toHaveBeenCalled();
+
+    // The same route announces a live upsert.
+    fakeSock.fire('chats.upsert', [
+      { id: '120363@g.us', name: 'Team', archived: true, unreadCount: 2, messages: [{ message: pin }] },
+    ]);
+    await settled();
+    expect(onChatUpdate.mock.calls).toEqual([[{ chatId: '120363@g.us', muted: false, archived: true }]]);
+  });
+
+  it('announces a live change made while the session was away once, and its replay again not at all', async () => {
+    const { onChatUpdate } = await ready();
+    const end = Date.now() + 3_600_000;
+
+    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', muteEndTime: end }]);
+    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', muteEndTime: end }]);
+    await settled();
+
+    expect(onChatUpdate.mock.calls).toEqual([
+      [{ chatId: '628111@c.us', muted: true, muteExpiration: end, archived: false }],
+    ]);
+  });
+
+  it('logs a consumer that throws and keeps applying the chat updates', async () => {
+    const { adapter, onChatUpdate } = await ready();
+    onChatUpdate.mockImplementation(() => {
+      throw new Error('consumer down');
+    });
+    const warn = jest.spyOn((adapter as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger, 'warn');
+
+    fakeSock.fire('chats.update', [{ id: '628111@s.whatsapp.net', archived: true }]);
+    await settled();
+
+    expect(onChatUpdate).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      'chat.update consumer failed',
+      expect.objectContaining({ chatId: '628111@c.us' }),
+    );
+    await expect(adapter.getChats()).resolves.toEqual([expect.objectContaining({ id: '628111@c.us', archived: true })]);
+  });
 });

@@ -303,6 +303,21 @@ describe('Idempotency Utils', () => {
       expect(generateIdempotencyKey('presence.update', other, at)).not.toBe(a);
     });
 
+    it('keys chat.update on the chat and its state, salted per occurrence', () => {
+      const at = '2026-07-20T00:00:00.000Z';
+      const data = { sessionId: 'A', chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: false };
+      const key = generateIdempotencyKey('chat.update', data, at);
+      expect(key).toMatch(/^chat_A_628111@c\.us_[0-9a-f]{12}_2026-07-20T00:00:00\.000Z$/);
+      // Retries of one dispatch reuse its occurrence, so they keep the key.
+      expect(generateIdempotencyKey('chat.update', { ...data }, at)).toBe(key);
+      // Mute, unmute, mute again repeats the payload: each occurrence is news.
+      expect(generateIdempotencyKey('chat.update', data, '2026-07-20T00:05:00.000Z')).not.toBe(key);
+      // Two changes of one chat in the same dispatch instant still differ by the state they report.
+      expect(generateIdempotencyKey('chat.update', { ...data, archived: true }, at)).not.toBe(key);
+      expect(generateIdempotencyKey('chat.update', { ...data, muteExpiration: 1786000000000 }, at)).not.toBe(key);
+      expect(generateIdempotencyKey('chat.update', { ...data, chatId: '628222@c.us' }, at)).not.toBe(key);
+    });
+
     it('keys event.response on the session + RSVP id (unique per answer, no occurrence salt needed)', () => {
       const at = '2026-07-20T00:00:00.000Z';
       const data = { sessionId: 'A', eventMessageId: 'EVT1', responseMessageId: 'RSVP1', response: 'going' };

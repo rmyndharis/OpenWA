@@ -134,6 +134,18 @@ describe('Webhook controllers (secret leak + read authz)', () => {
     expect(service.create).not.toHaveBeenCalled();
   });
 
+  it('refuses a chat.update webhook for a key blocked from reading chats', async () => {
+    const key = {
+      id: 'key-1',
+      deniedPermissions: [ApiKeyCapability.CHATS_READ],
+    } as unknown as ApiKey;
+
+    await expect(
+      controller.create('sess-1', { url: 'https://example.com/webhook', events: ['chat.update'] }, key),
+    ).rejects.toThrow('chats:read');
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
   it('refuses a wildcard webhook when any included event is blocked', async () => {
     const key = {
       id: 'key-1',

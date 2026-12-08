@@ -819,6 +819,20 @@ export interface PollVoteEvent {
 }
 
 /**
+ * A chat's mute and archive state after one of them changed, from the phone, another client or this API.
+ * Always both flags in full, with the same meaning as on {@link ChatSummary}, so a consumer replaces what it
+ * holds for the chat rather than merging a partial update.
+ */
+export interface ChatUpdateEvent {
+  /** Neutral id of the chat. */
+  chatId: string;
+  muted: boolean;
+  /** Epoch MILLISECONDS the mute ends, `0` for a mute with no end; absent when not muted. */
+  muteExpiration?: number;
+  archived: boolean;
+}
+
+/**
  * A group membership or metadata change, mapped at the adapter boundary to this neutral
  * shape so consumers never see engine-specific payloads:
  *  - whatsapp-web.js: `group_join` / `group_leave` / `group_update` /
@@ -1176,6 +1190,11 @@ export interface EngineEventCallbacks {
    * Baileys requires the poll creation message (and its secret) to remain in the session message store.
    */
   onPollVote?: (event: PollVoteEvent) => void;
+  /**
+   * Fired when a chat's mute or archive state changes (consumers emit `chat.update`). Not fired for the
+   * state a history sync or a pairing brings in. Baileys does not fire it when a timed mute runs out.
+   */
+  onChatUpdate?: (event: ChatUpdateEvent) => void;
   /**
    * Fired on group membership changes (join/leave), group metadata updates
    * (subject/description/announce/locked), and pending join requests. The `kind` selects the

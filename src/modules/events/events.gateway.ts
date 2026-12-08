@@ -111,6 +111,7 @@ const CHAT_EVENTS = new Set([
   'presence.update',
   'event.response',
   'poll.vote',
+  'chat.update',
 ]);
 
 /**
@@ -1528,6 +1529,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   /** Emit a voter's new selection on a poll. Payload mirrors the `poll.vote` webhook. */
   emitPollVote(sessionId: string, data: Record<string, unknown>) {
     this.emitToRooms(sessionId, 'poll.vote', data);
+  }
+
+  /** Emit a chat's mute and archive state after either changed. Payload mirrors the `chat.update` webhook. */
+  emitChatUpdate(sessionId: string, data: Record<string, unknown>) {
+    this.emitToRooms(sessionId, 'chat.update', data);
   }
 
   /**

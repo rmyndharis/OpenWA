@@ -726,6 +726,7 @@
       "presence.update": "Cuando un chat suscrito se conecta, escribe o se desconecta",
       "event.response": "Cuando un invitado responde a un evento de WhatsApp (asistirá, no asistirá, quizás) (solo Baileys)",
       "poll.vote": "Cuando alguien marca o desmarca opciones de una encuesta",
+      "chat.update": "Cuando un chat se silencia, se deja de silenciar, se archiva o se desarchiva",
       "group.join": "Cuando participantes se unen a un grupo o son añadidos",
       "group.leave": "Cuando participantes salen de un grupo o son eliminados",
       "group.update": "Cuando cambian el nombre, la descripción o los ajustes de un grupo",

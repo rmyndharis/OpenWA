@@ -62,6 +62,7 @@ import { WwebjsStatus } from './wwebjs-status';
 import { WwebjsChats } from './wwebjs-chats';
 import { WwebjsCatalog } from './wwebjs-catalog';
 import { registerWwebjsGroupEvents } from './wwebjs-group-events';
+import { registerWwebjsChatEvents } from './wwebjs-chat-events';
 import { WwebjsOnboardingWatcher } from './wwebjs-onboarding';
 import { WwebjsLifecycle } from './wwebjs-lifecycle';
 import { WwebjsReadyReconcile } from './wwebjs-reconcile';
@@ -541,6 +542,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   private attachDomainEvents(client: Client): void {
     registerWwebjsMessageEvents(client, this.host);
     registerWwebjsGroupEvents(client, this.host);
+    registerWwebjsChatEvents(client, this.host);
     client.on('call', call => this.calls.handleIncomingCall(call));
   }
 

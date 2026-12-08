@@ -222,6 +222,21 @@ function revoke(id: string, chatId: string, sessionId = SESSION_1.id, revokedId 
   });
 }
 
+/** Delivers a chat's mute and archive state as the gateway pushes it after a change made anywhere. */
+function chatUpdate(
+  chatId: string,
+  state: { muted: boolean; muteExpiration?: number; archived: boolean },
+  sessionId = SESSION_1.id,
+): void {
+  rtl.act(() => {
+    lastSocket()?.receive('message', {
+      type: 'event',
+      timestamp: new Date().toISOString(),
+      payload: { event: 'chat.update', sessionId, data: { chatId, ...state } },
+    });
+  });
+}
+
 // Timers of exactly `ms` are held back, to be fired by hand; every other timer keeps the real clock.
 function holdTimers(t: TestContext, ms: number): Array<() => void> {
   const fire: Array<() => void> = [];
@@ -1062,4 +1077,69 @@ test('a change answered while the next session loads, with the rows left on scre
   );
   nextList.land(json([CAROL_ELSEWHERE]));
   await screen.findByText('Carol at work', { selector: '.chat-item-name' });
+});
+
+test('a chat muted, archived or unmuted elsewhere decides the next alert at once, with no reload', async () => {
+  let loads1 = 0;
+  let loads2 = 0;
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    return Promise.resolve(json([ALICE, CAROL, MUTED]));
+  };
+  chatLists['session-2'] = () => {
+    loads2 += 1;
+    return Promise.resolve(json([CAROL_ELSEWHERE]));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-1","session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'chat.update')));
+  assert.ok(joinedFor(SESSION_1.id, 'chat.update'), 'the session on screen does not follow its chats');
+  await rtl.waitFor(() => assert.equal(loads2, 1));
+  await settled();
+  const onScreenLoads = loads1;
+
+  // Off screen: muted on the phone, then unmuted.
+  chatUpdate(CAROL_ELSEWHERE.id, { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'muted elsewhere' }, SESSION_2.id);
+  await settled();
+  assert.equal(shown.length, 0);
+  chatUpdate(CAROL_ELSEWHERE.id, { muted: false, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'unmuted elsewhere' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+
+  // On screen: Carol archived elsewhere, and Dave, muted in the list, unmuted.
+  chatUpdate(CAROL.id, { muted: false, archived: true });
+  chatUpdate(MUTED.id, { muted: false, archived: false });
+  deliver(CAROL.id, { body: 'archived elsewhere' });
+  deliver(MUTED.id, { body: 'unmuted on the phone' });
+  await rtl.waitFor(() => assert.equal(shown.length, 2));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['unmuted elsewhere', 'unmuted on the phone'],
+  );
+  assert.equal(loads2, 1, 'the list of the session off screen was loaded again');
+  assert.equal(loads1, onScreenLoads, 'the list on screen was loaded again');
+});
+
+test('a change to a chat the list holds under no such id has the list loaded again before the next message', async () => {
+  let loads2 = 0;
+  let rows2: Chat[] = [CAROL_ELSEWHERE];
+  chatLists['session-2'] = () => {
+    loads2 += 1;
+    return Promise.resolve(json(rows2));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(loads2, 1));
+  await settled();
+  // The list holds the chat under its phone number; the change names it by another id.
+  rows2 = [{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }];
+  chatUpdate('99990002222@lid', { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'muted under another id' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(loads2, 2));
+  await settled();
+  assert.equal(shown.length, 0);
 });
