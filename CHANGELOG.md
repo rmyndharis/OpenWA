@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
+
 ## [0.36.0] - 2026-12-08
 
 ### Upgrade notes (behavior changes)

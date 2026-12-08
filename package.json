@@ -549,6 +549,7 @@
     "js-yaml": "^5.4.1",
     "fast-uri": "^3.1.8",
     "multer": "2.5.0",
+    "unzipper": "^0.12.5",
     "better-sqlite3": "$better-sqlite3",
     "socket.io": "$socket.io",
     "typeorm": {
