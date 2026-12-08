@@ -61,7 +61,7 @@ import {
   type ChatMessageView,
   type MessageMedia,
 } from '../utils/chatMessages';
-import { useWebSocket } from '../hooks/useWebSocket';
+import { useWebSocket, type ChatUpdateEvent } from '../hooks/useWebSocket';
 import { useMessageAlerts } from '../hooks/useMessageAlerts';
 import {
   CHAT_FLAGS_CHANNEL,
@@ -163,8 +163,9 @@ const LID_LOOKUP_GAP_MS = 1000;
 const BACKGROUND_RELOAD_DEADLINE_MS = 120_000;
 // How long an alert for a chat its list does not have yet waits for that list to be reloaded.
 const ALERT_LIST_WAIT_MS = 8_000;
-// How long a chat list is trusted for an alert's mute and archive: a change made on the phone, through the API or by
-// another browser reaches the page by no event, so an older list is loaded again before a message is judged by it.
+// How long a chat list is trusted for an alert's mute and archive. A change made on the phone, through the API or by
+// another browser arrives as `chat.update`; an older list is still loaded again before a message is judged by it, for
+// a change missed while the connection was down.
 const ALERT_LIST_MAX_AGE_MS = 60_000;
 // The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
 const SESSION_EVENTS = [
@@ -175,8 +176,9 @@ const SESSION_EVENTS = [
   'message.revoked',
   'message.edited',
   'status.received',
+  'chat.update',
 ];
-const ALERT_EVENTS = ['message.received', 'message.revoked'];
+const ALERT_EVENTS = ['message.received', 'message.revoked', 'chat.update'];
 
 // The image the media viewer shows: its key in the thread, and when its row was made (see `lightbox` below).
 type ViewedImage = { key: string; createdAt: string };
@@ -705,6 +707,25 @@ export function Chats() {
     const held = patchedRowsRef.current.get(chatId);
     patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: { ...held?.patch, ...patch } });
   }, []);
+  // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
+  const applyChatPatch = useCallback(
+    (sessionId: string, chatId: string, patch: Partial<Chat>) => {
+      if (sessionId !== selectedSessionRef.current) {
+        const lists = chatsBySessionRef.current;
+        const list = lists.get(sessionId);
+        if (list)
+          lists.set(
+            sessionId,
+            list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
+          );
+        return;
+      }
+      rememberPatch(chatId, patch);
+      setChats(prev => prev.map(c => (c.id === chatId ? { ...c, ...patch } : c)));
+      setActiveChat(prev => (prev?.id === chatId ? { ...prev, ...patch } : prev));
+    },
+    [rememberPatch],
+  );
   // A chat the page deleted, with the newest request number out then. A list asked for at or before that still
   // holds the chat and would bring it back; one asked for after it is as good as the engine's own answer.
   const deletedRowsRef = useRef(new Map<string, number>());
@@ -1461,6 +1482,20 @@ export function Chats() {
     [showWarningToast, t],
   );
 
+  // A chat muted, unmuted, archived or unarchived anywhere changes the list that holds it at once. A list that holds no
+  // chat under that id is loaded again before a message is judged by it.
+  const handleChatUpdate = useCallback(
+    ({ sessionId, chatId, muted, muteExpiration, archived }: ChatUpdateEvent) => {
+      const list =
+        sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
+          ? chatsRef.current
+          : chatsBySessionRef.current.get(sessionId);
+      if (!list?.some(chat => chat.id === chatId)) listLoadedAtRef.current.delete(sessionId);
+      applyChatPatch(sessionId, chatId, { muted, muteExpiration, archived });
+    },
+    [applyChatPatch],
+  );
+
   // The events object must be referentially stable: useWebSocket re-registers its socket handler
   // on every identity change, so an inline literal would tear down and re-attach per render.
   const wsEvents = useMemo(
@@ -1473,6 +1508,7 @@ export function Chats() {
       onMessageRevoked: handleIncomingMessageRevoked,
       onMessageEdited: handleIncomingMessageEdited,
       onStatusReceived: handleStatusReceived,
+      onChatUpdate: handleChatUpdate,
     }),
     [
       handleSessionStatus,
@@ -1483,6 +1519,7 @@ export function Chats() {
       handleIncomingMessageRevoked,
       handleIncomingMessageEdited,
       handleStatusReceived,
+      handleChatUpdate,
     ],
   );
   const { isConnected, connectionFailed, reconnect, subscribe, unsubscribe, rejoins } = useWebSocket(wsEvents);
@@ -2249,24 +2286,6 @@ export function Chats() {
 
   // A change to a chat reaches the rows on screen when its session is selected, else the list kept for that session's
   // alerts: a mute or archive that answers after a switch must still silence the chat.
-  const applyChatPatch = useCallback(
-    (sessionId: string, chatId: string, patch: Partial<Chat>) => {
-      if (sessionId !== selectedSessionRef.current) {
-        const lists = chatsBySessionRef.current;
-        const list = lists.get(sessionId);
-        if (list)
-          lists.set(
-            sessionId,
-            list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
-          );
-        return;
-      }
-      rememberPatch(chatId, patch);
-      setChats(prev => prev.map(c => (c.id === chatId ? { ...c, ...patch } : c)));
-      setActiveChat(prev => (prev?.id === chatId ? { ...prev, ...patch } : prev));
-    },
-    [rememberPatch],
-  );
   // Mute and archive decide the alerts of every tab of this browser, so a change made here is told to the others, and
   // one made in another reaches this tab's lists.
   const chatFlagsRef = useRef<BroadcastChannel | null>(null);

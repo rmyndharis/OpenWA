@@ -29,6 +29,7 @@ const (
 	EventPresenceUpdate       WebhookEvent = "presence.update"
 	EventEventResponse        WebhookEvent = "event.response"
 	EventPollVote             WebhookEvent = "poll.vote"
+	EventChatUpdate           WebhookEvent = "chat.update"
 	EventCallAccepted         WebhookEvent = "call.accepted"
 	EventCallRejected         WebhookEvent = "call.rejected"
 	EventCallMissed           WebhookEvent = "call.missed"

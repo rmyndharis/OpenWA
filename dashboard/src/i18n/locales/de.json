@@ -720,6 +720,7 @@
       "presence.update": "Wenn ein abonnierter Chat online geht, tippt oder offline geht",
       "event.response": "Wenn ein Gast auf eine WhatsApp-Veranstaltung antwortet (Zusage, Absage, Vielleicht) (nur Baileys)",
       "poll.vote": "Wenn jemand bei einer Umfrage Optionen auswählt oder abwählt",
+      "chat.update": "Wenn ein Chat stummgeschaltet oder archiviert wird oder dies aufgehoben wird",
       "group.join": "Wenn Teilnehmer einer Gruppe beitreten oder hinzugefügt werden",
       "group.leave": "Wenn Teilnehmer eine Gruppe verlassen oder entfernt werden",
       "group.update": "Wenn sich Name, Beschreibung oder Einstellungen einer Gruppe ändern",

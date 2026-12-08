@@ -20970,7 +20970,7 @@
               "session.status"
             ],
             "minItems": 1,
-            "maxItems": 27,
+            "maxItems": 28,
             "items": {
               "type": "string",
               "enum": [
@@ -20992,6 +20992,7 @@
                 "presence.update",
                 "event.response",
                 "poll.vote",
+                "chat.update",
                 "group.join",
                 "group.leave",
                 "group.update",
@@ -21091,6 +21092,7 @@
                 "presence.update",
                 "event.response",
                 "poll.vote",
+                "chat.update",
                 "group.join",
                 "group.leave",
                 "group.update",
@@ -21172,7 +21174,7 @@
             "type": "array",
             "description": "Event types to subscribe to. '*' subscribes to all events except `message.receipt`, which must be named explicitly.",
             "minItems": 1,
-            "maxItems": 27,
+            "maxItems": 28,
             "items": {
               "type": "string",
               "enum": [
@@ -21194,6 +21196,7 @@
                 "presence.update",
                 "event.response",
                 "poll.vote",
+                "chat.update",
                 "group.join",
                 "group.leave",
                 "group.update",

@@ -513,6 +513,7 @@ CREATE TABLE webhooks (
   "presence.update",
   "event.response",
   "poll.vote",
+  "chat.update",
   "group.join",
   "group.leave",
   "group.update",

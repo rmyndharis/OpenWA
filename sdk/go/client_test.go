@@ -1382,6 +1382,7 @@ func TestWebhookEventWireValues(t *testing.T) {
 		EventPresenceUpdate:       "presence.update",
 		EventEventResponse:        "event.response",
 		EventPollVote:             "poll.vote",
+		EventChatUpdate:           "chat.update",
 		EventCallAccepted:         "call.accepted",
 		EventCallRejected:         "call.rejected",
 		EventCallMissed:           "call.missed",

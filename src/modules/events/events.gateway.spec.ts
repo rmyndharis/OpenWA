@@ -267,6 +267,30 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
     expect(sessionRoomJoins(sock)).not.toContain(buildRoomName('sess-1', '*'));
   });
 
+  it('keeps chat updates from a key blocked from chats:read, named or through the wildcard', async () => {
+    authService.validateApiKey.mockResolvedValue({
+      id: 'k1',
+      name: 'k',
+      role: 'operator',
+      allowedSessions: null,
+      deniedPermissions: [ApiKeyCapability.CHATS_READ],
+    });
+    const sock = makeSocket({ apiKey: 'good' });
+    await gateway.handleConnection(asSocket(sock));
+
+    const named = (await gateway.handleMessage(
+      asSocket(sock),
+      subscribeMsg('sess-1', ['chat.update']),
+    )) as WSErrorResponse;
+    expect(named.code).toBe('FORBIDDEN_EVENTS');
+
+    const all = (await gateway.handleMessage(asSocket(sock), subscribeMsg('sess-1', ['*']))) as WSSubscribedResponse;
+    expect(all.type).toBe('subscribed');
+    expect(all.events).toContain('message.received');
+    expect(all.events).not.toContain('chat.update');
+    expect(sessionRoomJoins(sock)).not.toContain(buildRoomName('sess-1', 'chat.update'));
+  });
+
   it('allows subscribe when the key still re-validates', async () => {
     authService.validateApiKey.mockResolvedValue({ name: 'k', allowedSessions: null });
     const sock = makeSocket({ apiKey: 'good' });

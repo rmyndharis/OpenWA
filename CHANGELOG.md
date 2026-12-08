@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
 - WebSocket: `unsubscribe` takes an optional `events` list and then leaves only the rooms of those events.
+- Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines; the JavaScript, Python, Go and Java SDKs list the event name.
 
 ### Changed
 
@@ -21,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Baileys: an RSVP from the event's own poster, the account's answer from its phone included, is reported as `event.response`; it was dropped in a 1:1 chat, and in a group when the RSVP did not name its poster.
+- Baileys: the mute, archive and pin a newly linked account syncs for a chat its recent history does not carry are kept, and the chat is listed with them.
+- Baileys: a chat's mute, archive or pin change made while linking still synced is applied at once, not held until the chat's history arrives.
+- Baileys: a chunk of a full history sync no longer overwrites a chat's newer mute, archive or pin.
 
 ### Security
 

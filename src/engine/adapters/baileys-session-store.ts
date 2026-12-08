@@ -1,8 +1,13 @@
 import type { Chat, Contact as BaileysContact, WAMessage, WAMessageKey } from '@whiskeysockets/baileys';
-import { ChatSummary, Contact, MessageType } from '../interfaces/whatsapp-engine.interface';
+import { ChatSummary, ChatUpdateEvent, Contact, MessageType } from '../interfaces/whatsapp-engine.interface';
 import { chatKind, parseWaId, toNeutralJid as canonicalizeWaId, userPart } from '../identity/wa-id';
 import type { LidMappingStore } from '../identity/lid-mapping-store.service';
-import { mergeTwinStates, type ChatStateStore, type ChatStateValue } from './baileys-chat-state-store.service';
+import {
+  mergeTwinStates,
+  type ChatStateField,
+  type ChatStateStore,
+  type ChatStateValue,
+} from './baileys-chat-state-store.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { baileysChatJid, baileysMessageText, droppedMessageTime } from './baileys-message-mapper';
 import type { StoredChatPreview } from './baileys-stored-chat-previews.service';
@@ -29,6 +34,17 @@ export const SESSION_STORE_MAP_CAP_DEFAULT = 5000;
  * the buffer held has arrived by then. A note nothing consumed lapses with it.
  */
 const READ_ECHO_WINDOW_MS = 35_000;
+
+/**
+ * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
+ * timed mute that has run out read as no mute, which holds no row (see persistChatState).
+ */
+function asFirstSyncState(update: Partial<Chat>, muted: boolean): Partial<Chat> {
+  const plain: Partial<Chat> & { conditional?: unknown } = { ...update };
+  delete plain.conditional;
+  if (Object.hasOwn(plain, 'muteEndTime') && !muted) plain.muteEndTime = null;
+  return plain;
+}
 
 /**
  * Whether a chat update is the pair Baileys writes for a message when the account unarchives on a new message
@@ -258,6 +274,20 @@ function mergeContactTwins(a: ContactTwin, b: ContactTwin): ContactTwin {
  */
 type StoredChat = Chat & { markCovered?: boolean };
 
+/**
+ * The part of a chat's persisted state a `chat.update` reports, with the state fields some write has carried: a history
+ * chunk tells the state at pairing, so it fills only the others (see persistChatState).
+ */
+type ReportedState = Pick<ChatStateValue, 'muteEndTime' | 'archived'> & { observed: readonly ChatStateField[] };
+
+const NO_REPORTED_STATE: ReportedState = { muteEndTime: null, archived: false, observed: [] };
+/** A deleted chat's state, which the reset writes in full. */
+const DELETED_STATE: ReportedState = {
+  muteEndTime: null,
+  archived: false,
+  observed: ['muteEndTime', 'archived', 'pinned'],
+};
+
 export class BaileysSessionStore {
   private readonly contacts: LruMap<string, BaileysContact>;
   private readonly chats: LruMap<string, StoredChat>;
@@ -309,6 +339,14 @@ export class BaileysSessionStore {
    * the write was keyed to, with the time (epoch ms) until which that replay is awaited. See {@link expectReadEcho}.
    */
   private readonly readEchoes: LruMap<string, number>;
+  /**
+   * Each chat's mute and archive as its last change left them, by state key, set when the change arrives: the
+   * chat-state store writes on its own queue, so a second change before the first landed would otherwise be compared
+   * with the state from before both.
+   */
+  private readonly reportedStates: LruMap<string, ReportedState>;
+  /** When WhatsApp linked this device, epoch ms (see {@link setLinkedAt}). */
+  private linkedAt?: number;
 
   /**
    * @param lidStore       optional persisted, cross-session lid->phone table that backs resolution beyond
@@ -317,11 +355,13 @@ export class BaileysSessionStore {
    * @param chatStateStore optional persisted per-session mute/archive/pin, so those chat fields survive a
    *                       reconnect Baileys cannot resync (it only re-emits mutations newer than the
    *                       persisted app-state version, never an already-applied one).
+   * @param onChatUpdate   told a chat's mute and archive state once a live change of either is written.
    */
   constructor(
     private readonly lidStore?: LidMappingStore,
     private readonly sessionId?: string,
     private readonly chatStateStore?: ChatStateStore,
+    private readonly onChatUpdate?: (event: ChatUpdateEvent) => void,
   ) {
     // Mirrors LidMappingStoreService: a finite default, 0 opts back into unbounded, garbage falls back.
     const maxEntries = resolveNonNegativeIntEnv(
@@ -343,6 +383,7 @@ export class BaileysSessionStore {
     this.deletionMarks = new LruMap(maxEntries);
     this.heldChatUpdates = new LruMap(maxEntries);
     this.readEchoes = new LruMap(maxEntries);
+    this.reportedStates = new LruMap(maxEntries);
   }
 
   upsertContacts(records: Partial<BaileysContact>[] = []): void {
@@ -441,7 +482,12 @@ export class BaileysSessionStore {
     }
   }
 
-  upsertChats(records: Partial<Chat>[] = []): void {
+  /**
+   * `history`: the records come from a history sync, whose mute and archive are kept but not reported as changes. So
+   * is a first-sync update the event buffer released without its chat (scripts/patch-baileys-event-buffer.js), which
+   * still carries Baileys' `conditional`: the account's state when it was linked, which lists no chat either.
+   */
+  upsertChats(records: Partial<Chat>[] = [], history = false): void {
     // A phone's twins come from a walk of every lid mapping, and a history chunk or an app-state sync can carry thousands
     // of chats with a timer or a state alone: their twins read one index of the mappings, built once for the batch (the
     // loop adds none).
@@ -458,7 +504,10 @@ export class BaileysSessionStore {
       }
     }
     for (const record of records) {
-      const r = this.withoutStaleTimer(record, lidIndex);
+      const firstSync = typeof (record as { conditional?: unknown }).conditional === 'function';
+      const plain = firstSync ? asFirstSyncState(record, this.isMuted(record.muteEndTime)) : record;
+      const r = this.withoutStaleTimer(plain, lidIndex);
+      const source = history ? 'history' : firstSync ? 'firstSync' : 'live';
       if (!r.id) {
         continue;
       }
@@ -495,9 +544,11 @@ export class BaileysSessionStore {
         !dated.messages?.length &&
         Object.keys(dated).some(field => field !== 'id' && field !== 'conditional');
       if (namesNoChat) lidIndex ??= this.lidKeysByPhone();
-      const key = namesNoChat ? (this.listedTwin(r.id, lidIndex) ?? (unarchivesOnly(dated) ? undefined : r.id)) : r.id;
+      const key = namesNoChat
+        ? (this.listedTwin(r.id, lidIndex) ?? (firstSync || unarchivesOnly(dated) ? undefined : r.id))
+        : r.id;
       if (!key) {
-        this.persistChatState(r.id, dated, lidIndex);
+        this.persistChatState(r.id, dated, lidIndex, source);
         continue;
       }
       const existing: StoredChat = this.chats.get(key) ?? { id: key };
@@ -511,7 +562,7 @@ export class BaileysSessionStore {
         ? (applied.unreadCount ?? 0) > 0 && ((existing.unreadCount ?? 0) < 0 || existing.markCovered === true)
         : existing.markCovered;
       this.chats.set(key, { ...existing, ...applied, id: key, ...(markCovered === undefined ? {} : { markCovered }) });
-      this.persistChatState(r.id, applied, lidIndex);
+      this.persistChatState(r.id, applied, lidIndex, source);
       this.applyChatTimer(r.id, applied, lidIndex);
     }
   }
@@ -638,6 +689,7 @@ export class BaileysSessionStore {
    */
   removeChats(ids: string[] = []): void {
     const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
+    const listed = new Set([...keys].filter(key => this.chats.has(key)));
     for (const key of keys) {
       this.chats.delete(key);
       this.lastMessages.delete(key);
@@ -651,6 +703,15 @@ export class BaileysSessionStore {
         const key = this.stateKey(id);
         twinsOf.set(key, new Set([...(twinsOf.get(key) ?? []), ...this.chatTwins(id)]));
       }
+      // A muted or archived chat reads as neither once deleted (the reset below), which a client holding it is told,
+      // under each spelling it was listed under, else its state key, as a chat listed by its persisted state is.
+      const cleared = [...twinsOf].flatMap(([key, twins]) => {
+        const before = this.reportedState(key, [...twins]);
+        if (!before.archived && !this.isMuted(before.muteEndTime)) return [];
+        const spellings = [...new Set([key, ...twins])].filter(k => listed.has(k));
+        return spellings.length ? spellings : [key];
+      });
+      const clearedIds = [...new Set(cleared.map(k => this.toNeutralJid(k)))];
       const at = Date.now();
       // One mark per chat, so a message re-creating one chat of the event leaves the others deleted. Entries
       // whose spellings meet are one chat, named by its lid and its phone before the two resolve alike.
@@ -663,8 +724,25 @@ export class BaileysSessionStore {
         for (const [k, m] of marks) if (met.has(m)) spellings.add(k);
         for (const k of spellings) marks.set(k, mark);
       }
-      for (const [k, mark] of marks) this.deletionMarks.set(k, mark);
-      void this.markDeleted(this.chatStateStore, this.sessionId, ids, keys, twinsOf, at);
+      for (const [k, mark] of marks) {
+        this.deletionMarks.set(k, mark);
+        // The persisted state is reset below, so a change once a message re-creates the chat starts from none.
+        this.reportedStates.set(k, DELETED_STATE);
+      }
+      const written = this.markDeleted(this.chatStateStore, this.sessionId, ids, keys, twinsOf, at);
+      const onChatUpdate = this.onChatUpdate;
+      if (!onChatUpdate || !clearedIds.length) {
+        void written;
+        return;
+      }
+      const report = () => {
+        for (const chatId of clearedIds) onChatUpdate({ chatId, muted: false, archived: false });
+      };
+      // Reported once the reset lands, like a change; a failed reset still surfaces as it did.
+      void written.then(report, (error: unknown) => {
+        report();
+        throw error;
+      });
     }
   }
 
@@ -1522,28 +1600,112 @@ export class BaileysSessionStore {
    * `proto.Conversation` instances, whose prototype defaults all three fields to null, so the `in`
    * operator would read every history chunk as a reset to unpinned, unarchived and unmuted. A no-op
    * when this session has no store wired (unit tests, wwjs).
+   *
+   * A mute or archive a live change brings (`source`) is reported once its write lands, so a listing read on the event
+   * already shows it (see {@link reportChatUpdate}). A history chunk is not reported, and tells the state at pairing,
+   * older than any app-state action, so it fills only the fields no write since then has carried (see
+   * {@link setLinkedAt}). A first-sync update is the account's state when it was linked, neither reported nor creating
+   * a row to hold a default: one per chat the account ever muted, pinned or archived would list them all.
    */
-  private persistChatState(id: string, r: Partial<Chat>, lidIndex?: Map<string, string[]>): void {
+  private persistChatState(
+    id: string,
+    r: Partial<Chat>,
+    lidIndex?: Map<string, string[]>,
+    source: 'live' | 'history' | 'firstSync' = 'live',
+  ): void {
     if (!this.chatStateStore || !this.sessionId) return;
     const patch: Partial<ChatStateValue> = {};
     if (Object.hasOwn(r, 'muteEndTime')) patch.muteEndTime = this.normalizeMuteEndTime(r.muteEndTime);
     if (Object.hasOwn(r, 'archived')) patch.archived = Boolean(r.archived);
     if (Object.hasOwn(r, 'pinned')) patch.pinned = Boolean(r.pinned);
-    if (Object.keys(patch).length) {
-      // A row still filed under a lid twin is folded onto the state key here, on a real change, never
-      // on a read: the store picks the newest row from the table, so a twin the cache happens to hold
-      // cannot overwrite a newer row it does not.
-      const key = this.stateKey(id);
-      const twins = this.stateTwins([id], key, lidIndex);
-      // Only an app-state action (the update holds the state fields alone) may create a row to hold a
-      // default, like an unpin that must outweigh a pin on a twin row. A message carries `archived:
-      // false` when the account unarchives on new messages, and a history chat carries its other fields
-      // too; a default in either creating a row would leave one row per chat ever messaged.
-      const create = Object.keys(r).every(f => f === 'id' || f === 'conditional' || Object.hasOwn(patch, f));
-      void (twins.length
-        ? this.chatStateStore.fold(this.sessionId, key, twins, patch, create)
-        : this.chatStateStore.remember(this.sessionId, key, patch, create));
+    if (!Object.keys(patch).length) return;
+    // A row still filed under a lid twin is folded onto the state key here, on a real change, never
+    // on a read: the store picks the newest row from the table, so a twin the cache happens to hold
+    // cannot overwrite a newer row it does not.
+    const key = this.stateKey(id);
+    const twins = this.stateTwins([id], key, lidIndex);
+    // Only an app-state action (the update holds the state fields alone) may create a row to hold a
+    // default, like an unpin that must outweigh a pin on a twin row. A message carries `archived:
+    // false` when the account unarchives on new messages, and a history chat carries its other fields
+    // too; a default in either creating a row would leave one row per chat ever messaged.
+    const create =
+      source !== 'firstSync' && Object.keys(r).every(f => f === 'id' || f === 'conditional' || Object.hasOwn(patch, f));
+    const before = this.reportedState(key, twins);
+    if (source === 'history') for (const field of before.observed) delete patch[field];
+    if (!Object.keys(patch).length) return;
+    const after: ReportedState = {
+      muteEndTime: Object.hasOwn(patch, 'muteEndTime') ? (patch.muteEndTime ?? null) : before.muteEndTime,
+      archived: patch.archived ?? before.archived,
+      observed: [...new Set([...before.observed, ...(Object.keys(patch) as ChatStateField[])])],
+    };
+    this.reportedStates.set(key, after);
+    for (const twin of twins) this.reportedStates.delete(twin);
+    const written = twins.length
+      ? this.chatStateStore.fold(this.sessionId, key, twins, patch, create)
+      : this.chatStateStore.remember(this.sessionId, key, patch, create);
+    if (source === 'live') this.reportChatUpdate(this.reportedIds(id, key, twins), before, after, written);
+  }
+
+  /**
+   * The ids a chat's report names: each spelling the chat is listed under, as its listing row and its messages name
+   * it, else the spelling the update named.
+   */
+  private reportedIds(id: string, key: string, twins: string[]): string[] {
+    const listed = [...new Set([id, key, ...twins])].filter(k => this.chats.has(k));
+    return [...new Set((listed.length ? listed : [key]).map(k => this.toNeutralJid(k)))];
+  }
+
+  /**
+   * The mute and archive a chat's last change left, under its state key or a twin, else as its persisted rows hold
+   * them, merged as a listing reads them, else none.
+   */
+  private reportedState(key: string, twins: string[]): ReportedState {
+    for (const k of [key, ...twins]) {
+      const reported = this.reportedStates.get(k);
+      if (reported) return reported;
     }
+    const store = this.chatStateStore;
+    const sid = this.sessionId;
+    const rows = store && sid ? [key, ...twins].flatMap(k => store.get(sid, k) ?? []) : [];
+    const persisted = mergeTwinStates(rows);
+    if (!persisted) return NO_REPORTED_STATE;
+    // A row written before this device was linked holds what an earlier link saw: this link's history is newer.
+    const at = this.linkedAt;
+    const seen = at === undefined ? persisted : mergeTwinStates(rows.filter(r => (r.updatedAt ?? at) >= at));
+    return { muteEndTime: persisted.muteEndTime, archived: persisted.archived, observed: seen?.observed ?? [] };
+  }
+
+  /**
+   * When WhatsApp linked this device, epoch ms, read from the credentials once the socket opens. A chat state persisted
+   * before it was written by an earlier link of the session (its credentials lost and the account linked again), so
+   * this link's history sync may tell it.
+   */
+  setLinkedAt(at: number | undefined): void {
+    this.linkedAt = at;
+  }
+
+  /**
+   * Hands on the chat's state once `written` settles, when the change shows in the listing's fields: a timed mute that
+   * has run out reads unmuted, so replacing it with an unmute changes nothing a client sees. A failed write is
+   * reported too: the chat record already carries the change, and the listing falls back to it.
+   */
+  private reportChatUpdate(ids: string[], before: ReportedState, after: ReportedState, written: Promise<void>): void {
+    const onChatUpdate = this.onChatUpdate;
+    if (!onChatUpdate) return;
+    const muted = this.isMuted(after.muteEndTime);
+    const muteExpiration = this.muteExpirationMs(after.muteEndTime);
+    if (
+      muted === this.isMuted(before.muteEndTime) &&
+      muteExpiration === this.muteExpirationMs(before.muteEndTime) &&
+      after.archived === before.archived
+    ) {
+      return;
+    }
+    const state = { muted, ...(muteExpiration === undefined ? {} : { muteExpiration }), archived: after.archived };
+    const report = () => {
+      for (const chatId of ids) onChatUpdate({ chatId, ...state });
+    };
+    void written.then(report, report);
   }
 
   /**

@@ -42,6 +42,8 @@ public enum WebhookEvent {
     EVENT_RESPONSE,
     @SerializedName("poll.vote")
     POLL_VOTE,
+    @SerializedName("chat.update")
+    CHAT_UPDATE,
     @SerializedName("call.accepted")
     CALL_ACCEPTED,
     @SerializedName("call.rejected")

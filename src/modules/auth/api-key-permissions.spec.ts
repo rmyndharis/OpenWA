@@ -2,8 +2,10 @@ import {
   API_KEY_CAPABILITIES,
   ApiKeyCapability,
   apiKeyDeniedCapabilities,
+  eventCapabilities,
   hasBlockedCapabilities,
   isCapabilityDenied,
+  isEventDenied,
   normalizeDeniedCapabilities,
 } from './api-key-permissions';
 
@@ -62,5 +64,13 @@ describe('blocklist predicates', () => {
     expect(hasBlockedCapabilities(key)).toBe(true);
     expect(isCapabilityDenied(key, ApiKeyCapability.MESSAGES_READ)).toBe(true);
     expect(isCapabilityDenied(key, ApiKeyCapability.MESSAGES_SEND)).toBe(false);
+  });
+});
+
+describe('event capabilities', () => {
+  it('reads a chat update as chat-list data, like presence', () => {
+    expect(eventCapabilities('chat.update')).toEqual([ApiKeyCapability.CHATS_READ]);
+    expect(isEventDenied({ deniedPermissions: [ApiKeyCapability.CHATS_READ] }, 'chat.update')).toBe(true);
+    expect(isEventDenied({ deniedPermissions: [ApiKeyCapability.MESSAGES_READ] }, 'chat.update')).toBe(false);
   });
 });
