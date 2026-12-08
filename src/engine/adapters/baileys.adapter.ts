@@ -296,6 +296,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       upsertContacts: records => this.sessionStore.upsertContacts(records),
       upsertChats: (records, history?: boolean) => this.sessionStore.upsertChats(records, history),
       removeChats: ids => this.sessionStore.removeChats(ids),
+      setLinkedAt: at => this.sessionStore.setLinkedAt(at),
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),
       getOnHistoryMessages: () => this.callbacks.onHistoryMessages,

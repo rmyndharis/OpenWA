@@ -235,6 +235,24 @@ export function createKeyCache(ttlMs: number = SIGNAL_KEY_CACHE_TTL_MS, now: () 
   };
 }
 
+/**
+ * When WhatsApp linked this device, epoch ms: the timestamp (seconds) of the device identity the pairing stored in the
+ * credentials, so a later start reads the same. Undefined when they hold none or it cannot be read.
+ */
+function deviceLinkedAt(
+  lib: typeof BaileysLib | undefined,
+  account: { details?: Uint8Array | null } | null | undefined,
+): number | undefined {
+  if (!lib || !account?.details) return undefined;
+  try {
+    // A Long, which reads as its digits.
+    const seconds = Number(lib.proto.ADVDeviceIdentity.decode(account.details).timestamp);
+    return seconds > 0 ? seconds * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What the close branch reports about one socket; `loggingIn` is false for a registration. */
 const newSocketProgress = (loggingIn: boolean) => ({
   startedAt: Date.now(),
@@ -280,6 +298,8 @@ export interface BaileysLifecycleHost {
   upsertChats: BaileysSessionStore['upsertChats'];
   /** Drop chats the socket reports deleted (chats.delete). */
   removeChats: BaileysSessionStore['removeChats'];
+  /** Tell the session store when WhatsApp linked this device (each open). */
+  setLinkedAt?: BaileysSessionStore['setLinkedAt'];
   /** End the wait for the replay of a chat's mark-read write: a count the filter took out was that replay. */
   endReadEcho?: BaileysSessionStore['endReadEcho'];
   /** Forget the replays the session awaits of its own mark-read writes: the socket that held them is replaced. */
@@ -418,6 +438,18 @@ export class BaileysLifecycle {
   }
 
   private detachSocketListeners(sock: WASocket | null | undefined, keep: readonly string[] = []): void {
+    // The first-sync chat updates the buffer still holds reach the store before nothing listens: a stop or a handover
+    // ends the socket unheard, so the close that releases them otherwise (scripts/patch-baileys-event-buffer.js) is not.
+    // Not on a refused link, the one detach that keeps listeners (to follow its unlink): nothing of its account is kept.
+    try {
+      if (!keep.length) {
+        (sock?.ev as { releaseFirstSyncChatUpdates?: () => void } | undefined)?.releaseFirstSyncChatUpdates?.();
+      }
+    } catch (error) {
+      this.host.logger.warn('Could not keep the chat states of the first sync', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     for (const event of SOCKET_EVENTS) {
       if (keep.includes(event)) continue;
       try {
@@ -1170,6 +1202,7 @@ export class BaileysLifecycle {
       if (me?.id && me.lid) {
         this.host.addLidMappings([{ lid: `${userPart(me.lid)}@lid`, pn: `${userPart(me.id)}@s.whatsapp.net` }]);
       }
+      this.host.setLinkedAt?.(deviceLinkedAt(this.loadedLib, this.sock?.authState?.creds?.account));
       // The reconnect counter is not reset here: a connection that drops seconds after the handshake
       // would otherwise redial at attempt 1 forever. The close branch resets it once more than the
       // stability window passes between drops.

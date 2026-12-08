@@ -2887,6 +2887,82 @@ describe('BaileysSessionStore chat updates (chat.update)', () => {
     expect(events).toEqual([{ chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: false }]);
   });
 
+  it('lets a history chunk fill only the state no app-state action carried, as it tells the state at pairing', async () => {
+    const s = newStore();
+    s.upsertChats([firstSync({ id: PHONE, muteEndTime: -1 })]);
+    s.upsertChats([{ id: PHONE, pinned: 2 }]);
+    s.upsertChats([{ id: PHONE, pinned: null }]);
+    await flush();
+    events.length = 0;
+    // The chat's chunk comes late, from before the unpin, and with the mute the phone held when the history was cut.
+    s.upsertChats([historyChat({ muteEndTime: null, pinned: 1, archived: true, conversationTimestamp: 100 })], true);
+    await flush();
+    expect(events).toEqual([]);
+    expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1, pinned: false, archived: true });
+    expect(s.listChats()).toEqual([
+      expect.objectContaining({ id: '628111@c.us', muted: true, pinned: false, archived: true }),
+    ]);
+    // The next change is told over what the chat now holds.
+    s.upsertChats([{ id: PHONE, muteEndTime: null }]);
+    await flush();
+    expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: true }]);
+  });
+
+  it('keeps a persisted state over a history chunk after a restart, and fills what it never saw', async () => {
+    newStore().upsertChats([{ id: PHONE, archived: false }]);
+    await flush();
+    const restarted = newStore();
+    restarted.upsertChats([historyChat({ archived: true, muteEndTime: -1, conversationTimestamp: 100 })], true);
+    await flush();
+    expect(events).toEqual([]);
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, muteEndTime: -1 });
+  });
+
+  it("lets the history of a later link tell the state an earlier link left, never this link's own", async () => {
+    newStore().upsertChats([{ id: PHONE, archived: false }]);
+    await flush();
+    const writtenAt = fake.get(SID, PHONE)!.updatedAt!;
+    // The same link, restarted: what it wrote is newer than its history.
+    const restarted = newStore();
+    restarted.setLinkedAt(writtenAt - 1);
+    restarted.upsertChats([historyChat({ archived: true, conversationTimestamp: 100 })], true);
+    await flush();
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: false });
+    // Linked again once its credentials were lost: the new link's history is newer than what the old one wrote.
+    const relinked = newStore();
+    relinked.setLinkedAt(writtenAt + 1);
+    relinked.upsertChats([historyChat({ archived: true, conversationTimestamp: 100 })], true);
+    await flush();
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
+    expect(events).toEqual([]);
+  });
+
+  it('counts, of a chat kept under two spellings, only what this link wrote against its history', async () => {
+    const K = (chatId: string) => `${SID}\u0000${chatId}`;
+    fake.rows.set(K(LID), {
+      muteEndTime: null,
+      archived: true,
+      pinned: false,
+      updatedAt: 1000,
+      observed: ['archived'],
+    });
+    fake.rows.set(K(PHONE), {
+      muteEndTime: null,
+      archived: false,
+      pinned: true,
+      updatedAt: 3000,
+      observed: ['pinned'],
+    });
+    const s = newStore();
+    s.addLidMappings([{ lid: LID, pn: PHONE }]);
+    s.setLinkedAt(2000);
+    s.upsertChats([historyChat({ archived: false, pinned: false, conversationTimestamp: 100 })], true);
+    await flush();
+    // The archive came from the earlier link and yields to this link's history; the pin is this link's own.
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, pinned: true });
+    expect(fake.get(SID, LID)).toBeUndefined();
+  });
+
   it('compares a change with the one before it while the store has not yet written that one', async () => {
     const held = new HeldChatStateStore();
     const listed: Array<boolean | undefined> = [];
@@ -2995,6 +3071,70 @@ describe('BaileysSessionStore chat updates (chat.update)', () => {
     s.upsertChats([{ id: PHONE, muteEndTime: -1 }]);
     await flush();
     expect(events).toEqual([{ chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: false }]);
+  });
+
+  // A first-sync update the event buffer released without its chat still carries Baileys' condition.
+  const firstSync = (update: NonNullable<Parameters<BaileysSessionStore['upsertChats']>[0]>[number]) =>
+    Object.assign({ ...update }, { conditional: () => undefined });
+
+  it('keeps first-sync state released without its chat quietly, listing a chat only for a state it shows', async () => {
+    const s = newStore();
+    const GROUP = '120363@g.us';
+    const GONE = '628444@s.whatsapp.net';
+    const OLD = '628555@s.whatsapp.net';
+    s.upsertChats([
+      firstSync({ id: PHONE, archived: true }),
+      firstSync({ id: GROUP, muteEndTime: -1 }),
+      // Defaults and a timed mute that has run out hold nothing: no row, no listing.
+      firstSync({ id: GONE, archived: false }),
+      firstSync({ id: GONE, muteEndTime: null }),
+      firstSync({ id: GONE, pinned: null }),
+      firstSync({ id: OLD, muteEndTime: Date.now() - 60_000 }),
+    ]);
+    await flush();
+    expect(events).toEqual([]);
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
+    expect(fake.get(SID, GROUP)).toMatchObject({ muteEndTime: -1 });
+    expect(fake.get(SID, GONE)).toBeUndefined();
+    expect(fake.get(SID, OLD)).toBeUndefined();
+    const listed = (store: BaileysSessionStore) =>
+      store
+        .listChats()
+        .map(c => [c.id, c.muted, c.archived])
+        .sort();
+    // Listed as a chat with a persisted state is, and so after a restart.
+    expect(listed(s)).toEqual([
+      ['120363@g.us', true, false],
+      ['628111@c.us', false, true],
+    ]);
+    expect(listed(newStore())).toEqual(listed(s));
+    // The chat's next change is told over that state.
+    s.upsertChats([{ id: PHONE, muteEndTime: -1 }]);
+    await flush();
+    expect(events).toEqual([{ chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: true }]);
+  });
+
+  it('applies first-sync state to the chat listed under it or its other spelling, quietly', async () => {
+    const s = newStore();
+    s.addLidMappings([{ lid: LID, pn: PHONE }]);
+    s.upsertChats([{ id: LID, name: 'Alice', conversationTimestamp: 100 }]);
+    s.upsertChats([firstSync({ id: PHONE, muteEndTime: -1 }), firstSync({ id: LID, archived: true })]);
+    await flush();
+    expect(events).toEqual([]);
+    expect(s.listChats()).toEqual([expect.objectContaining({ id: '484848@lid', muted: true, archived: true })]);
+    expect(s.listChats()[0]).not.toHaveProperty('conditional');
+  });
+
+  it('reports a deleted chat listed only by its persisted state under the id the listing gave it', async () => {
+    newStore().upsertChats([{ id: PHONE, muteEndTime: -1 }]);
+    await flush();
+    events.length = 0;
+    const restarted = newStore();
+    restarted.addLidMappings([{ lid: LID, pn: PHONE }]);
+    expect(restarted.listChats().map(c => c.id)).toEqual(['628111@c.us']);
+    restarted.removeChats([LID]);
+    await flush();
+    expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: false }]);
   });
 
   it('reports a group by its own id', async () => {
