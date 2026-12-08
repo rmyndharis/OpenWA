@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.1.1 and `libsignal` 6.0.0 to 7.0.0; the media stream, media signal and app-state patches are removed, as the library carries those fixes. Thanks @Purushotham-Prajapati-24.
+- Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.1.1 and `libsignal` 6.0.0 to 7.0.0; the media stream, media signal and app-state patches are removed, as the library carries those fixes ([#2251](https://github.com/rmyndharis/OpenWA/issues/2251)). Thanks @ulises2k and @Purushotham-Prajapati-24.
 - Baileys: a send whose recipient lookup WhatsApp never answers fails with `503` after a minute, with nothing sent and a keyed send's `Idempotency-Key` freed.
 - Baileys: editing or deleting a channel message waits for WhatsApp's acknowledgement, answering `403` when WhatsApp refuses it and `503` when none arrives within a minute; deleting a post the gateway holds no server id of, such as one made before this version, answers `503` without sending anything.
 - Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
@@ -51,13 +51,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys: a Signal session opened, closed or pruned is no longer printed to the process output.
 - Baileys: a retry receipt is answered only with a message the account sent.
-- Baileys: the server's certificate is verified in the Noise handshake.
+- Baileys: the Noise handshake checks that the server's certificate is for the key the server presents.
 - Baileys: a downloaded media file is checked against its MAC and fetched from WhatsApp media hosts only, redirects included; a file that fails the check or is cut short is not delivered with its message.
 - Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
 - Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
 - Image: Node.js 22.23.5 to 22.24.0, a security release for the `http`, `http2`, `https`, `tls`, `crypto` and `permission` modules.
 - Image: patch npm's bundled Undici to 6.29.2 in the production image and the JavaScript SDK publishing toolchain, closing four advisories in its 6.29.1 copy, three of them high-severity (GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc, GHSA-5p8q-mfqp-v63m); npm is not on the request path.
 - Image: CVE-2026-140118 and CVE-2026-140119 (`tar` 7.5.22) in the npm CLI's own bundle are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
+
+### Dependencies
+
+- Update `undici` to 8.14.1 in the gateway, closing the 13 advisories published for 8.13.1 on 2026-12-04, seven of them high-severity; it ships in the runtime tree.
+- Update `@aws-sdk/client-s3` to 3.1185.0, `bullmq` to 6.7.12, `ioredis` to 6.1.1, `sharp` to 0.35.6 and `typeorm` to 1.1.4 in the gateway.
+- Update `i18next` to 27.2.11, `lucide-react` to 1.88.0, `@tanstack/react-query` to 5.108.6 and `recharts` to 3.11.3 in the dashboard bundle.
+- Update `vite` to 8.4.1 and `@vitejs/plugin-react` to 6.3.1 in the dashboard, `concurrently` to 10.1.0 in the gateway, and `eslint` to 10.16.0, `globals` to 17.15.0 and `prettier` to 3.10.2 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.6.2 and `guzzlehttp/psr7` to 3.6.1 in the PHP SDK lockfile; this touches development and test setups only.
+- Update the pinned digest of the `tecnativa/docker-socket-proxy` 3.4 image in the bundled Compose file.
 
 ## [0.36.0] - 2026-12-08
 
