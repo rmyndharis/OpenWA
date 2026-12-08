@@ -58,7 +58,13 @@ import {
   provesNothingSent,
 } from '../../common/errors/engine-not-sent.error';
 import { canBePhoneNumber, isIndividualWid, parseWaId, phoneDigits, userPart } from '../identity/wa-id';
-import { BAILEYS_QUERY_BUDGET_MS, confirmedWrite, guardLookup, withQueryDeadline } from './baileys-query-deadline';
+import {
+  BAILEYS_QUERY_BUDGET_MS,
+  confirmedWrite,
+  guardLookup,
+  isUnansweredQuery,
+  withQueryDeadline,
+} from './baileys-query-deadline';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 
@@ -384,14 +390,52 @@ export const CONNECTION_LOST_DURING_MESSAGE_CHANGE =
  * encoding anything, and a query still pending when the WebSocket closes rejects with the bare close
  * code. Either way nothing reached WhatsApp, so it is EngineNotSentError, which a retry may repeat.
  * Every other failure is returned untouched: a write the socket itself failed may have left.
+ *
+ *
+ * So is a query WhatsApp never answered (isUnansweredQuery): every query a send makes is one of those awaited before
+ * the stanza is written, so the lookup of the recipient's devices, keys or group members failed and nothing went out.
  */
 export function mapSendRefusal(error: unknown): unknown {
+  if (isUnansweredQuery(error)) {
+    return new EngineNotSentError('WhatsApp did not answer a lookup of the recipient the send depends on');
+  }
   const code = refusedStatusCode(error);
   if (code === 429) return new EngineThrottledError('WhatsApp rate-limited the send (code 429)');
   if (code === 408) return new EngineTransportError('WhatsApp timed out a query the send depends on (code 408)');
   const boom = error as { isBoom?: unknown; output?: { statusCode?: unknown } } | null;
   if (typeof error === 'number' || (boom?.isBoom === true && boom.output?.statusCode === CONNECTION_CLOSED)) {
     return new EngineNotSentError('The WhatsApp connection closed before the message was sent');
+  }
+  return error;
+}
+
+/** Baileys' message for a channel acknowledgement that carried an error: the Boom's status is WhatsApp's code. */
+const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
+
+/**
+ * The failure of a channel message edit or delete. Since Baileys 7.1 one waits for WhatsApp's acknowledgement AFTER
+ * writing the change (`newsletterMutation`), so a connection that closed and an acknowledgement that never came prove
+ * nothing either way. What the acknowledgement says is WhatsApp's verdict, and a refused change was not applied.
+ * Baileys also turns a change away unwritten, with a 409 of its own, while an earlier change of the same message
+ * still waits for its acknowledgement.
+ */
+export function mapChannelChangeFailure(error: unknown): unknown {
+  if (isUnansweredQuery(error)) return mapSendRefusal(error);
+  const boom = error as { isBoom?: unknown; message?: unknown; output?: { statusCode?: unknown } } | null;
+  const status = boom?.isBoom === true ? boom.output?.statusCode : undefined;
+  const rejected = boom?.message === CHANNEL_CHANGE_REJECTED && typeof status === 'number';
+  if (status === 409 && !rejected) {
+    return new EngineNotSentError(
+      'An earlier change of this channel message is still waiting for WhatsApp to confirm it',
+    );
+  }
+  const code = refusedStatusCode(error) ?? (rejected ? status : undefined);
+  if (code === 429) return new EngineThrottledError('WhatsApp rate-limited the channel message change (code 429)');
+  if (code !== undefined && code !== 408 && (rejected || (code >= 400 && code < 500))) {
+    return new EngineRefusedError(`WhatsApp refused the channel message change (code ${code})`);
+  }
+  if (typeof error === 'number' || status === CONNECTION_CLOSED || status === 408 || code === 408) {
+    return new EngineTransportError('WhatsApp did not confirm the channel message change, which may have been applied');
   }
   return error;
 }
@@ -711,9 +755,8 @@ export class BaileysMessaging {
       ),
       'The number check',
     );
-    // onWhatsApp has no else branch after `if (results)`, so it resolves undefined when the usync
-    // query goes unanswered — and Baileys' query() swallows its own timeout rather than throwing.
-    // An empty ARRAY is a real answer; undefined is the absence of one, and coalescing the two
+    // onWhatsApp has no else branch after `if (results)`, so it resolves undefined for a usync answer
+    // that is not a result. An empty ARRAY is a real answer; undefined is the absence of one, and coalescing the two
     // turns "we never heard back" into "this number is not on WhatsApp", which the caller then
     // acts on. The two are distinguishable here, so they are distinguished.
     if (results === undefined) {
@@ -748,10 +791,8 @@ export class BaileysMessaging {
    * failure surfaces instead of leaving the account silently online (#871).
    *
    * Baileys resolves this call without sending anything when `creds.me.name` is unset (it logs
-   * "no name present, ignoring presence update request" and returns). It reads the live credentials,
-   * so this does too: `sock.user` is a copy of creds.me made when the socket was built, and a newly
-   * linked account's name syncs after that. Refusing here keeps PUT /presence from reporting success
-   * for an update that never left.
+   * "no name present, ignoring presence update request" and returns). Reading the live credentials
+   * keeps PUT /presence from reporting success for an update that never left.
    */
   async setOnlinePresence(available: boolean): Promise<void> {
     this.host.ensureReady();
@@ -1619,7 +1660,9 @@ export class BaileysMessaging {
                   : CONNECTION_LOST_DURING_SEND_MESSAGE,
               ),
             );
-      throw mapSendRefusal(error);
+      throw jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message)
+        ? mapChannelChangeFailure(error)
+        : mapSendRefusal(error);
     }
     // Mutations are announced by their library echo; no local callback replaces it.
     if (!('react' in message || 'delete' in message || 'edit' in message)) this.host.rememberOwnSend(sent?.key?.id);

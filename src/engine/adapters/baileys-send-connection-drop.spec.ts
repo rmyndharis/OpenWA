@@ -1,5 +1,9 @@
 import { Boom } from '@hapi/boom';
 import type { WASocket } from '@whiskeysockets/baileys';
+import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
+import { EngineRefusedError } from '../../common/errors/engine-refused.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
 import { BaileysStatus } from './baileys-status';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
@@ -17,7 +21,7 @@ import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/
  * bare close code the WebSocket emitted (Socket/socket.js, sendRawMessage and waitForMessage).
  */
 describe('Baileys send on a connection that closed before the message was written', () => {
-  function messaging(failure: unknown) {
+  function messaging(failure: unknown, hostOverrides: Partial<BaileysMessagingHost> = {}) {
     const sock = {
       ws: { isOpen: false },
       sendMessage: jest.fn().mockRejectedValue(failure),
@@ -47,6 +51,7 @@ describe('Baileys send on a connection that closed before the message was writte
       recordLidMapping: jest.fn(),
       getOnMessageCreate: () => undefined,
       mapMessage: jest.fn(),
+      ...hostOverrides,
     } as unknown as BaileysMessagingHost;
     return { delegate: new BaileysMessaging(host), sock };
   }
@@ -70,6 +75,28 @@ describe('Baileys send on a connection that closed before the message was writte
     expect(countsTowardSendBreaker(error)).toBe(false);
   });
 
+  // Baileys 7.1 rejects a query WhatsApp never answered with a 408 naming it. Every query a send makes comes before the
+  // stanza, so that lookup failing sent nothing; on 7.0.2 the device lookup fell through and the send went ahead.
+  const unanswered = () =>
+    new Boom('Timed out waiting for response to query 1.2-3', {
+      statusCode: 408,
+      data: { msgId: '1.2-3', timeoutMs: 60_000 },
+    });
+
+  it('reports a recipient lookup WhatsApp never answered as a send that handed nothing to WhatsApp', async () => {
+    const { delegate } = messaging(unanswered());
+
+    const error: unknown = await delegate.sendTextMessage('207948726362210@lid', 'hello').then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(error).toBeInstanceOf(EngineNotSentError);
+    expect(sendFailureProvesNothingSent(error)).toBe(true);
+    expect(sentNothing(error)).toBe(true);
+    expect(countsTowardSendBreaker(error)).toBe(false);
+  });
+
   // A write the socket itself failed, or one that timed out, may have left: those keep an unknown outcome.
   it.each([
     ['a write the WebSocket failed', new Error('WebSocket is not open: readyState 2 (CLOSING)')],
@@ -87,9 +114,12 @@ describe('Baileys send on a connection that closed before the message was writte
     expect(sendFailureProvesNothingSent(error)).toBe(false);
   });
 
-  it('reports a status post cut off by the closed connection as one that posted nothing', async () => {
+  it.each([
+    ['cut off by the closed connection', new Boom('Connection Closed', { statusCode: 428 })],
+    ['whose recipient lookup WhatsApp never answered', unanswered()],
+  ])('reports a status post %s as one that posted nothing', async (_label, failure) => {
     const sock = {
-      sendMessage: jest.fn().mockRejectedValue(new Boom('Connection Closed', { statusCode: 428 })),
+      sendMessage: jest.fn().mockRejectedValue(failure),
     } as unknown as WASocket;
     const status = new BaileysStatus({
       sessionProxyUrl: () => undefined,
@@ -109,5 +139,104 @@ describe('Baileys send on a connection that closed before the message was writte
 
     expect(sentNothing(error)).toBe(true);
     expect(countsTowardSendBreaker(error)).toBe(false);
+  });
+
+  it('does not claim nothing was sent when a channel edit or delete drops on 428 after sendNode', async () => {
+    const failure = new Boom('Connection Closed', { statusCode: 428 });
+    const { delegate } = messaging(failure, {
+      loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
+    });
+    jest.spyOn(delegate as unknown as { requireStored: () => Promise<unknown> }, 'requireStored').mockResolvedValue({
+      key: { id: 'M1', remoteJid: '120363@newsletter', fromMe: true },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1,
+    });
+    jest
+      .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
+      .mockResolvedValue(undefined);
+
+    const editErr: unknown = await delegate.editMessage('120363@newsletter', 'M1', 'updated').then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    expect(editErr).toBeInstanceOf(EngineTransportError);
+    expect(sentNothing(editErr)).toBe(false);
+
+    const delErr: unknown = await delegate.deleteMessage('120363@newsletter', 'M1', true).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+    expect(delErr).toBeInstanceOf(EngineTransportError);
+    expect(sentNothing(delErr)).toBe(false);
+  });
+
+  // Since Baileys 7.1 a channel edit or delete waits for WhatsApp's acknowledgement after the write.
+  const rejected = (code: number) => new Boom('Server rejected the message', { statusCode: code });
+  it.each<[string, unknown, new (...args: never[]) => Error, boolean]>([
+    ['a lookup WhatsApp never answered', unanswered(), EngineNotSentError, true],
+    [
+      'Baileys turning it away while an earlier change awaits its acknowledgement',
+      new Boom('A channel operation is already awaiting acknowledgement for this message', { statusCode: 409 }),
+      EngineNotSentError,
+      true,
+    ],
+    ['an acknowledgement refusing it', rejected(479), EngineRefusedError, true],
+    ['an acknowledgement refusing it with a 409 of WhatsApp', rejected(409), EngineRefusedError, true],
+    ['an acknowledgement with an error code that is not a number', rejected(502), EngineRefusedError, true],
+    ['an acknowledgement carrying an error node', new Boom('not-acceptable', { data: 406 }), EngineRefusedError, true],
+    ['an acknowledgement rate-limiting it', rejected(429), EngineThrottledError, true],
+    [
+      'an acknowledgement that never came',
+      new Boom('Timed Out', { statusCode: 408, data: { stack: 'at x' } }),
+      EngineTransportError,
+      false,
+    ],
+    [
+      'an acknowledgement given up on',
+      new Boom('Timed out waiting for a channel acknowledgement', { statusCode: 408 }),
+      EngineTransportError,
+      false,
+    ],
+  ])('maps a channel message change failing on %s', async (_label, failure, expected, nothingSent) => {
+    const { delegate } = messaging(failure, {
+      loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
+    });
+    jest.spyOn(delegate as unknown as { requireStored: () => Promise<unknown> }, 'requireStored').mockResolvedValue({
+      key: { id: 'M1', remoteJid: '120363@newsletter', fromMe: true },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1,
+    });
+    jest
+      .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
+      .mockResolvedValue(undefined);
+
+    for (const change of [
+      () => delegate.editMessage('120363@newsletter', 'M1', 'updated'),
+      () => delegate.deleteMessage('120363@newsletter', 'M1', true),
+    ]) {
+      const error: unknown = await change().then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      expect(error).toBeInstanceOf(expected);
+      expect(sentNothing(error)).toBe(nothingSent);
+    }
+  });
+
+  it('leaves a channel message change failure it cannot read as it is', async () => {
+    const failure = new Error('something else');
+    const { delegate } = messaging(failure, {
+      loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
+    });
+    jest.spyOn(delegate as unknown as { requireStored: () => Promise<unknown> }, 'requireStored').mockResolvedValue({
+      key: { id: 'M1', remoteJid: '120363@newsletter', fromMe: true },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1,
+    });
+    jest
+      .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
+      .mockResolvedValue(undefined);
+
+    await expect(delegate.editMessage('120363@newsletter', 'M1', 'updated')).rejects.toBe(failure);
   });
 });

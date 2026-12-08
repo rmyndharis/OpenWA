@@ -437,7 +437,7 @@ export class BaileysContacts {
       ),
       'The LID lookup',
     );
-    // Baileys resolves undefined, not an error, when its own timeout passes: no answer is not "no LID".
+    // Baileys resolves undefined for an answer that is not a result: no answer is not "no LID".
     if (result === undefined) throw new EngineTransportError('WhatsApp did not answer the LID lookup');
     return lidOfPhone(result, phone);
   }

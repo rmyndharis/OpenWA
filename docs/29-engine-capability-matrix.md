@@ -1,9 +1,9 @@
 # 29 - Engine Capability Matrix
 
 Three-way comparison of every capability: the **Baileys library** (`@whiskeysockets/baileys`
-7.0.2), the **whatsapp-web.js library** (1.34.8), and what **OpenWA actually exposes** through
+7.1.1), the **whatsapp-web.js library** (1.34.8), and what **OpenWA actually exposes** through
 its adapter layer and REST API — including which "supported" cells only work because OpenWA patches
-the installed library. Coverage is total: all 117 `IWhatsAppEngine` methods (29.4), **all 152
+the installed library. Coverage is total: all 117 `IWhatsAppEngine` methods (29.4), **all 160
 Baileys + 81 whatsapp-web.js library methods** (29.5), all 34 + 31 library events (29.5.4), and all
 14 install-time patches (29.3). If it exists upstream or in OpenWA, it has a row here.
 
@@ -54,7 +54,7 @@ flowchart LR
         SVC --> STORE["OpenWA-side stores"]
     end
     WA --> WLIB["whatsapp-web.js 1.34.8<br/>+ 9 OpenWA patches"]
-    BA --> BLIB["@whiskeysockets/baileys 7.0.2<br/>+ 5 OpenWA patches"]
+    BA --> BLIB["@whiskeysockets/baileys 7.1.1<br/>+ 5 OpenWA patches"]
     WLIB --> WEB["WhatsApp Web<br/>headless Chromium"]
     BLIB --> WAS["WhatsApp servers<br/>browser-free socket"]
     WA -.->|"not-available"| E["EngineNotSupportedError<br/>HTTP 501"]
@@ -153,7 +153,6 @@ reaching READY is not evidence that every patch landed. See docs/12 for the oper
 | 🔧²  | `scripts/patch-wwebjs-status.js`             | whatsapp-web.js injected status send               | Two independent breakages in current WhatsApp Web builds: (1) the `canCheckStatusRankingPosterGating()` helper is gone and its call threw before any status send — now called when present, `false` (pre-gating meaning) when not; (2) `sendStatusMediaMsgAction` changed signature from positional `(msg, mediaUpdate)` to a single options object — adopted from upstream PR #201816. The two edits of the media repair are all-or-nothing.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | exact-shape match; unknown shape fails the build.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 🔧³  | `scripts/patch-wwebjs-newsletter-preview.js` | whatsapp-web.js `Injected/Utils.js`                | Link-preview generation omitted the destination chat, so WhatsApp Web could not select the newsletter preview transport: `getLinkPreview(link)` → `getLinkPreview(link, chat)`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | exact-shape match; unknown shape fails the build.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | 🔧⁴  | `scripts/patch-wwebjs-ready-sync.js`         | whatsapp-web.js readiness pipeline                 | A partial `attachEventListeners` failure is swallowed (message bridge dead while sends still work). Adds an `eventsAttached` completion marker, reset whenever a page without the helpers starts attaching so it describes the page now loaded. The earlier race, a warm profile reaching `hasSynced=true` before the edge listener attached, is closed upstream since 1.34.8, which fires the handler once on the level itself.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | exact-shape, one group all-or-nothing; unknown shape fails the build.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 🔧⁵  | `scripts/patch-baileys-appstate.js`          | Baileys `lib/Socket/chats.js`                      | `resyncAppState`'s `while (collectionsToHandle.size)` loop: `query()` resolves `undefined` on its own 60s timeout, decoding to `{}`, and every loop exit — including the library's own attempts guard — lives inside `for (const key in decoded)`, which never runs on an empty decode. The loop would burn one 60s query per pass for the life of the socket (~1000 wasted queries/day). The patch adds the missing exit: empty decode → `break`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | exact-shape match; remove once upstream bounds the loop.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 🔧⁶  | `scripts/patch-baileys-newsletter-create.js` | Baileys `lib/Socket/newsletter.js`                 | `parseNewsletterCreateResponse` reads `thread.picture.id` eagerly, but `newsletterCreate` sends only `{ name, description }` — there is no picture parameter anywhere in the chain — so `thread.picture` is null on EVERY create and the parse threw for all of them. WhatsApp creates the newsletter server-side BEFORE the response is parsed, so each call returned 500 while leaving a real channel behind, and `createChannel` is non-idempotent, so a client retrying a 5xx leaked one orphan per attempt (confirmed on the test account). `description` has the same defect whenever the caller omits one. The patch reads every nested field defensively so the response's `id` — the only place the new channel's id appears — always survives.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | exact-shape match; remove once upstream tolerates a pictureless newsletter.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | 🔧¹² | `scripts/patch-baileys-pairing.js`           | Baileys `lib/Socket/socket.js`, `messages-recv.js` | Send notification ACKs before login. Rotate retired registration secrets, persist them and refresh the current QR without consuming another reference.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | Rc14 backport with four adaptations: once `creds.me` is set the QR timer stops, which upstream keeps running; a new pair-device flow clears the timer of the one before it; the secret is not rotated while the socket is closed; and the ACK takes #2749's bare `creds.me?.id` where #2765 refuses to ack a message node before `creds.me` is set; remove once an upstream release includes both fixes. Upstream's timer then ends a pairing wait again when the QR refs run out, which can come before the 5 minutes OpenWA waits for a requested code.                                       |
 | 🔧⁷  | `scripts/patch-wwebjs-participant-arity.js`  | whatsapp-web.js `GroupChat.js`                     | `removeParticipants`/`promoteParticipants`/`demoteParticipants` resolve each requested id against the group's own member collection and drop what they cannot find, then resolve `{status: 200}` for the batch. Dropping EVERY id left the WA Web request builder an empty repeated field, whose arity assertion threw — the caller saw an unnamed `500` on removal. Promote and demote have no such assertion, so they answered `200` claiming success for people WhatsApp never touched. The patch keeps the resolved array with its holes, skips the call when nothing resolved, and returns `matched` (one boolean per REQUESTED id) so the adapter can report a per-participant outcome instead of inventing one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | exact-shape match; remove once upstream reports which participants it acted on.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -164,32 +163,33 @@ reaching READY is not evidence that every patch landed. See docs/12 for the oper
 | 🔧¹⁶ | `scripts/patch-baileys-event-buffer.js`      | Baileys `lib/Utils/event-buffer.js`                | While its event buffer is on (from a linked account's connect until the offline marker or 30 seconds, and around every node the socket processes), Baileys folds what is emitted into one batch per flush, and three of its merges lose data. `groups.update` keeps only the first update of a group, so a second change in the window (a rename and a new description saved together, every change replayed after downtime) and a change after a `groupFetchAllParticipating` snapshot never produce `group.update`. `messaging-history.set` drops `lidPnMappings`, so a sync emitted while buffering loses its lid to phone pairs. `messages.update` merges with `Object.assign`, so of several answers to one event only the last reaches `event.response`. And the chat updates a pairing's app-state sync emits wait for their chat's history chunk, so a chat no chunk carries never has its mute, archive or pin delivered (lost on a restart), a second such update of a chat overwrites the first, and a live change of the chat waits behind it. The patch keeps the updates of a group as an ordered list, concatenates the pairs into the consolidated history set and concatenates the RSVPs of a message; every other field keeps the library's merge. It keeps a pairing's chat updates apart, settled by their chat's chunk as before, and releases those left once no chunk is due (the recent history complete or paused, a close, a stop, or ahead of a live change of the chat), still marked, so the adapter keeps them without a `chat.update`. The upstream main branch still loses all four. | exact-shape, in two parts with a marker each (five sites for the first three fixes, six for the fourth), each all-or-nothing; unknown shape fails the build. A part the library carries itself (a `groups.update` case without the first-wins guard, and a buffer that handles `lidPnMappings` and `eventResponses`; a buffer with no conditional chat updates) is left alone, and `isApplied()` reads it as applied. One that carries only some of the first three fails the build, which is the signal to retire that part. A buffer patched before the fourth existed gets the fourth alone. |
 | 🔧¹⁸ | `scripts/patch-wwebjs-login-route.js`        | whatsapp-web.js `Client.js`                        | WhatsApp Web sends a signed-out browser to `/login/`. There `require('WAWebSocketModel')` answers `null`, and a require made while the page boots can throw; the library polls it, puppeteer stops a poll whose predicate throws, and no QR or pairing code is ever issued, so the start fails as `auth timeout`. On `/login/` each call made before the app loads reads `WAWebBackendEventBus` instead, the boot wait survives a `require` that throws, and every other page makes the upstream calls. The upstream repair (whatsapp-web.js#201990) is not in a release yet.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | 🔧¹⁹ | `scripts/patch-wwebjs-chat-removed.js`       | whatsapp-web.js `Client.js`                        | WhatsApp Web removes a deleted chat from its Chat collection, and whatsapp-web.js hands the removed model over for `chat_removed`. Its handler then looked the chat up again by id: the page function found no chat there any more and called `findOrCreateLatestChat`, which created it again, so every chat deleted on the phone or through the API came back as an empty chat with no timestamp that `getChats` lists. The handler now builds the chat from the model it was handed.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 🔧²⁰ | `scripts/patch-baileys-ciphertext-retry.js`  | Baileys `lib/Utils/process-message.js`             | `processMessage` marks a message processed by id and sender before it does any work, and skips that pair for ten minutes. A message that fails to decrypt is handed to it too, as a CIPHERTEXT stub, while the socket asks the sender for it again, so the copy that then decrypts was skipped: what `processMessage` derives from a message (an RSVP's `eventResponses`, the chat's unread count and unarchive, a disappearing-messages change) never happened for it. A stub no longer takes the mark.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
 ### 29.3.2 Which matrix rows depend on which patch
 
 This is the patch visibility the matrix cells refer to. Every patch is engine-specific (9 on wwjs,
-5 on Baileys), and **no row carries a row-level patch mark on both engines**. The column-wide
-patch 🔧⁵ underwrites every baileys cell, while whatsapp-web.js 1.34.8 ships upstream #201832
-natively so wwjs carries no column-wide patch. "Patch-dependent" below means a patch
+5 on Baileys), and **no row carries a row-level patch mark on both engines**. Whatsapp-web.js 1.34.8
+ships upstream #201832 natively and Baileys 7.1.1 bounds `resyncAppState` retries upstream, so
+neither engine carries a column-wide patch. "Patch-dependent" below means a patch
 this row needs specifically, which is usually marked in the row and, for the one that covers a whole
 class of rows (🔧¹⁰) and for 🔧¹³, stated in the table instead.
 
-| Patch                       | Matrix rows that depend on it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 🔧² status-send repair      | `postTextStatus`, `postImageStatus`, `postVideoStatus`, `postVoiceStatus` — **wwjs cells only**. Stock 1.34.8 throws before any status send on current WhatsApp Web builds. These four rows are ✅ on both engines, but the wwjs side works only because of this patch.                                                                                                                                                                                                                                                                                            |
-| 🔧³ newsletter link preview | `sendTextMessage` (and any send carrying a link preview) **to a channel JID** on wwjs. Row-marked on `sendTextMessage` as the common case.                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 🔧⁴ ready-sync              | `initialize` on wwjs (the bridge-attached marker the readiness probe reads). Row-marked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| 🔧⁵ app-state resync bound  | No single row — keeps the Baileys socket's app-state resync from spinning (~1000 wasted 60s queries/day). Connection health under **every baileys cell**; the baileys column header carries `🔧⁵`.                                                                                                                                                                                                                                                                                                                                                                 |
-| 🔧⁶ newsletter-create parse | `createChannel` on **baileys** — without it the call always answers 500 and leaks the channel it just created. Row-marked.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| 🔧⁷ participant arity       | `removeParticipants`, `promoteParticipants`, `demoteParticipants` on **wwjs**. Without it a request naming only non-members throws an arity assertion on removal, and promote/demote answer `200` for people WhatsApp never touched; the patch returns one boolean per REQUESTED id so the adapter reports a real per-participant outcome. Row-marked.                                                                                                                                                                                                             |
-| 🔧¹⁰ media send repair      | Every **wwjs** media send built by `processMediaData`: `sendImageMessage`, `sendVideoMessage`, `sendAudioMessage` (voice notes included, through `ptt`), `sendDocumentMessage` and the media status posts. A sticker is built by `processStickerData`, which returns a new object rather than the media model. On the WhatsApp Web builds from 2026-09-17 the library's own id is clobbered by the media model and every such send answers a bare `500`, while text sends keep working. Not row-marked: it covers a whole class of rows rather than one.           |
-| 🔧¹¹ send error capture     | No row. Every **wwjs** send that fails in the page reports what the page threw instead of `t: t`, but no cell's outcome depends on it: a send that works without the patch works the same way with it.                                                                                                                                                                                                                                                                                                                                                             |
-| 🔧¹² pairing refresh        | No row. Baileys linking by QR or pairing code: notification ACKs go out before login, retired registration secrets rotate and the current QR re-renders without spending a ref. Once a pairing code was requested (`creds.me` set) the QR timer stops, so running out of refs no longer ends that socket, as it does upstream. OpenWA ends it instead 5 minutes after the latest pairing request, and the session registers again with a new QR.                                                                                                                   |
-| 🔧¹³ Puppeteer teardown     | `logout` and `destroy` on **wwjs**. Puppeteer 25 removed `isConnected()`, which stock 1.34.8 calls in both: without the patch `destroy()` never closes Chromium, so the browser leaks, and `logout()` throws before the auth strategy removes the session's auth directory. Not row-marked; recorded here.                                                                                                                                                                                                                                                         |
-| 🔧¹⁵ status stanza ack      | No row. Every **baileys** session on an account that WhatsApp delivers contact statuses to as `<status>` stanzas. Without it the library's own handler answers such a stanza with a receipt and no ack, and one it cannot decrypt with an error ack; whether WhatsApp still ends the stream about 50 minutes later with `Stream Errored (ack)`, as it did while the library had no handler, is not verified, so the patch keeps the one plain ack OpenWA has sent since 0.30.2. No cell's outcome changes. A status that fails to decrypt is dropped, not retried. |
-| 🔧¹⁶ event buffer merges    | No row. Every **baileys** `group.update`, `event.response` and history sync: without it a second change of a group in one buffer window, a change after a group snapshot, every answer to one event but the last, and the lid to phone pairs of a sync emitted while buffering are lost. No cell's outcome changes.                                                                                                                                                                                                                                                |
-| 🔧¹⁸ signed-out login page  | `initialize` and `requestPairingCode` on **wwjs**, for a session not linked yet: without it WhatsApp Web's `/login/` page hands out neither a QR nor a pairing code. A linked session stays on the app page and runs the upstream calls. Row-marked.                                                                                                                                                                                                                                                                                                               |
-| 🔧¹⁹ deleted chat           | `deleteChat` and `getChats` on **wwjs**: without it a chat deleted on the phone or through the API comes back as an empty chat that `getChats` lists, and `chat.update` cannot report the deletion of a muted or archived chat. Not row-marked; recorded here.                                                                                                                                                                                                                                                                                                     |
+| Patch                           | Matrix rows that depend on it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 🔧² status-send repair          | `postTextStatus`, `postImageStatus`, `postVideoStatus`, `postVoiceStatus` — **wwjs cells only**. Stock 1.34.8 throws before any status send on current WhatsApp Web builds. These four rows are ✅ on both engines, but the wwjs side works only because of this patch.                                                                                                                                                                                                                                                                                            |
+| 🔧³ newsletter link preview     | `sendTextMessage` (and any send carrying a link preview) **to a channel JID** on wwjs. Row-marked on `sendTextMessage` as the common case.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| 🔧⁴ ready-sync                  | `initialize` on wwjs (the bridge-attached marker the readiness probe reads). Row-marked.                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 🔧⁶ newsletter-create parse     | `createChannel` on **baileys** — without it the call always answers 500 and leaks the channel it just created. Row-marked.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| 🔧⁷ participant arity           | `removeParticipants`, `promoteParticipants`, `demoteParticipants` on **wwjs**. Without it a request naming only non-members throws an arity assertion on removal, and promote/demote answer `200` for people WhatsApp never touched; the patch returns one boolean per REQUESTED id so the adapter reports a real per-participant outcome. Row-marked.                                                                                                                                                                                                             |
+| 🔧¹⁰ media send repair          | Every **wwjs** media send built by `processMediaData`: `sendImageMessage`, `sendVideoMessage`, `sendAudioMessage` (voice notes included, through `ptt`), `sendDocumentMessage` and the media status posts. A sticker is built by `processStickerData`, which returns a new object rather than the media model. On the WhatsApp Web builds from 2026-09-17 the library's own id is clobbered by the media model and every such send answers a bare `500`, while text sends keep working. Not row-marked: it covers a whole class of rows rather than one.           |
+| 🔧¹¹ send error capture         | No row. Every **wwjs** send that fails in the page reports what the page threw instead of `t: t`, but no cell's outcome depends on it: a send that works without the patch works the same way with it.                                                                                                                                                                                                                                                                                                                                                             |
+| 🔧¹² pairing refresh            | No row. Baileys linking by QR or pairing code: notification ACKs go out before login, retired registration secrets rotate and the current QR re-renders without spending a ref. Once a pairing code was requested (`creds.me` set) the QR timer stops, so running out of refs no longer ends that socket, as it does upstream. OpenWA ends it instead 5 minutes after the latest pairing request, and the session registers again with a new QR.                                                                                                                   |
+| 🔧¹³ Puppeteer teardown         | `logout` and `destroy` on **wwjs**. Puppeteer 25 removed `isConnected()`, which stock 1.34.8 calls in both: without the patch `destroy()` never closes Chromium, so the browser leaks, and `logout()` throws before the auth strategy removes the session's auth directory. Not row-marked; recorded here.                                                                                                                                                                                                                                                         |
+| 🔧¹⁵ status stanza ack          | No row. Every **baileys** session on an account that WhatsApp delivers contact statuses to as `<status>` stanzas. Without it the library's own handler answers such a stanza with a receipt and no ack, and one it cannot decrypt with an error ack; whether WhatsApp still ends the stream about 50 minutes later with `Stream Errored (ack)`, as it did while the library had no handler, is not verified, so the patch keeps the one plain ack OpenWA has sent since 0.30.2. No cell's outcome changes. A status that fails to decrypt is dropped, not retried. |
+| 🔧¹⁶ event buffer merges        | No row. Every **baileys** `group.update`, `event.response` and history sync: without it a second change of a group in one buffer window, a change after a group snapshot, every answer to one event but the last, and the lid to phone pairs of a sync emitted while buffering are lost. No cell's outcome changes.                                                                                                                                                                                                                                                |
+| 🔧¹⁸ signed-out login page      | `initialize` and `requestPairingCode` on **wwjs**, for a session not linked yet: without it WhatsApp Web's `/login/` page hands out neither a QR nor a pairing code. A linked session stays on the app page and runs the upstream calls. Row-marked.                                                                                                                                                                                                                                                                                                               |
+| 🔧¹⁹ deleted chat               | `deleteChat` and `getChats` on **wwjs**: without it a chat deleted on the phone or through the API comes back as an empty chat that `getChats` lists, and `chat.update` cannot report the deletion of a muted or archived chat. Not row-marked; recorded here.                                                                                                                                                                                                                                                                                                     |
+| 🔧²⁰ retried message processing | No row. Every **baileys** message that decrypts only after a CIPHERTEXT stub, which WhatsApp delivers again once the socket asks: without it the message still reaches `message.received`, but an RSVP in it is never reported as `event.response`, and its chat's unread count, unarchive (`chat.update`) and disappearing-messages setting do not change. No cell's outcome changes.                                                                                                                                                                             |
 
 Rows that are ✅ on **both** engines where one side is patch-dependent: `initialize` (🔧⁴ and 🔧¹⁸ wwjs),
 `requestPairingCode` (🔧¹⁸ wwjs),
@@ -200,8 +200,7 @@ Rows that are ✅ on **both** engines where one side is patch-dependent: `initia
 (🔧¹⁰ wwjs). The last three carry no mark in the rows themselves and are recorded in the table above instead: 🔧¹⁰
 because it covers a whole class of rows rather than one, 🔧¹³ simply because its row was never marked, and 🔧¹⁹
 because the rows' outcome on a chat that was never deleted does not depend on it.
-Everything else that is ✅-both
-carries no patch dependency of its own on wwjs and rests on the column-wide 🔧⁵ on Baileys.
+Everything else that is ✅-both carries no row-level patch dependency on either engine.
 
 ### 29.3.3 Why no patch surfaces `transferChannelOwnership`'s swallowed reason
 
@@ -230,23 +229,22 @@ adapter and involves no library change.
 ## 29.4 Full capability matrix: the OpenWA contract view (117 methods)
 
 Legend recap: **✅** supported · **✅🔧ⁿ** supported via OpenWA patch `🔧ⁿ` (29.3) ·
-**❌ gap** adapter-gap · **❌ lib** library-limitation. Column headers carry the engine-wide
-patch dependency (🔧⁵ app-state bound on Baileys). The **OpenWA REST** column reads from the caller's side: ✅ works whatever engine the
+**❌ gap** adapter-gap · **❌ lib** library-limitation. The **OpenWA REST** column reads from the caller's side: ✅ works whatever engine the
 session runs; ⚠️ depends on the session engine; ❌ 501 on both.
 
 ### 29.4.1 Session & connection
 
-| Method               | Baileys adapter 🔧⁵ | wwjs adapter  | OpenWA REST |
-| -------------------- | ------------------- | ------------- | ----------- |
-| `initialize`         | ✅                  | ✅🔧⁴🔧¹⁸     | ✅          |
-| `disconnect`         | ✅                  | ✅            | ✅          |
-| `logout`             | ✅                  | ✅            | ✅          |
-| `destroy`            | ✅                  | ✅            | ✅          |
-| `forceDestroy`       | ✅                  | ✅            | ✅          |
-| `getQRCode`          | ✅                  | ✅            | ✅          |
-| `requestPairingCode` | ✅                  | ✅🔧¹⁸        | ✅          |
-| `getStatus`          | ✅                  | ✅            | ✅          |
-| `probeLiveness`      | ✅ local            | ✅ round trip | ⚙️ internal |
+| Method               | Baileys adapter | wwjs adapter  | OpenWA REST |
+| -------------------- | --------------- | ------------- | ----------- |
+| `initialize`         | ✅              | ✅🔧⁴🔧¹⁸     | ✅          |
+| `disconnect`         | ✅              | ✅            | ✅          |
+| `logout`             | ✅              | ✅            | ✅          |
+| `destroy`            | ✅              | ✅            | ✅          |
+| `forceDestroy`       | ✅              | ✅            | ✅          |
+| `getQRCode`          | ✅              | ✅            | ✅          |
+| `requestPairingCode` | ✅              | ✅🔧¹⁸        | ✅          |
+| `getStatus`          | ✅              | ✅            | ✅          |
+| `probeLiveness`      | ✅ local        | ✅ round trip | ⚙️ internal |
 
 `probeLiveness` is the one optional member of `IWhatsAppEngine`, and the two adapters answer it to
 different depths — which is what the optional marker exists to allow. wwjs races a real
@@ -264,129 +262,129 @@ can stop reaching the gateway until the session is restarted.
 
 ### 29.4.2 Sending messages
 
-| Method                | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| --------------------- | ------------------- | ------------ | --------------- |
-| `sendTextMessage`     | ✅                  | ✅🔧³        | ✅              |
-| `sendImageMessage`    | ✅                  | ✅           | ✅              |
-| `sendVideoMessage`    | ✅                  | ✅           | ✅              |
-| `sendAudioMessage`    | ✅                  | ✅           | ✅              |
-| `sendDocumentMessage` | ✅                  | ✅           | ✅              |
-| `sendStickerMessage`  | ✅                  | ✅           | ✅              |
-| `sendAlbumMessage`    | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `sendContactMessage`  | ✅                  | ✅           | ✅              |
-| `sendLocationMessage` | ✅                  | ✅           | ✅              |
-| `sendPollMessage`     | ✅                  | ✅           | ✅              |
-| `sendProduct`         | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `sendCatalog`         | ❌ lib              | ❌ lib       | ❌ not exposed  |
-| `replyToMessage`      | ✅                  | ✅           | ✅              |
-| `forwardMessage`      | ✅                  | ✅           | ✅              |
-| `sendChatState`       | ✅                  | ✅           | ✅              |
-| `sendSeen`            | ✅                  | ✅           | ✅              |
+| Method                | Baileys adapter | wwjs adapter | OpenWA REST     |
+| --------------------- | --------------- | ------------ | --------------- |
+| `sendTextMessage`     | ✅              | ✅🔧³        | ✅              |
+| `sendImageMessage`    | ✅              | ✅           | ✅              |
+| `sendVideoMessage`    | ✅              | ✅           | ✅              |
+| `sendAudioMessage`    | ✅              | ✅           | ✅              |
+| `sendDocumentMessage` | ✅              | ✅           | ✅              |
+| `sendStickerMessage`  | ✅              | ✅           | ✅              |
+| `sendAlbumMessage`    | ✅              | ❌ lib       | ⚠️ baileys only |
+| `sendContactMessage`  | ✅              | ✅           | ✅              |
+| `sendLocationMessage` | ✅              | ✅           | ✅              |
+| `sendPollMessage`     | ✅              | ✅           | ✅              |
+| `sendProduct`         | ✅              | ❌ lib       | ⚠️ baileys only |
+| `sendCatalog`         | ❌ lib          | ❌ lib       | ❌ not exposed  |
+| `replyToMessage`      | ✅              | ✅           | ✅              |
+| `forwardMessage`      | ✅              | ✅           | ✅              |
+| `sendChatState`       | ✅              | ✅           | ✅              |
+| `sendSeen`            | ✅              | ✅           | ✅              |
 
 ### 29.4.3 Message management
 
-| Method                | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| --------------------- | ------------------- | ------------ | --------------- |
-| `editMessage`         | ✅                  | ✅           | ✅              |
-| `deleteMessage`       | ✅                  | ✅           | ✅              |
-| `reactToMessage`      | ✅                  | ✅           | ✅              |
-| `starMessage`         | ✅                  | ✅           | ✅              |
-| `pinMessage`          | ✅                  | ✅           | ✅              |
-| `unpinMessage`        | ✅                  | ✅           | ✅              |
-| `getMessageReactions` | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `getMessageReceipts`  | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `votePoll`            | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `clickButton`         | ✅                  | ❌ lib       | ⚠️ Baileys only |
+| Method                | Baileys adapter | wwjs adapter | OpenWA REST     |
+| --------------------- | --------------- | ------------ | --------------- |
+| `editMessage`         | ✅              | ✅           | ✅              |
+| `deleteMessage`       | ✅              | ✅           | ✅              |
+| `reactToMessage`      | ✅              | ✅           | ✅              |
+| `starMessage`         | ✅              | ✅           | ✅              |
+| `pinMessage`          | ✅              | ✅           | ✅              |
+| `unpinMessage`        | ✅              | ✅           | ✅              |
+| `getMessageReactions` | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `getMessageReceipts`  | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `votePoll`            | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `clickButton`         | ✅              | ❌ lib       | ⚠️ Baileys only |
 
 ### 29.4.4 Chats
 
-| Method              | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST  |
-| ------------------- | ------------------- | ------------ | ------------ |
-| `getChats`          | ✅                  | ✅           | ✅           |
-| `getChatHistory`    | ❌ lib              | ✅           | ⚠️ wwjs only |
-| `archiveChat`       | ✅                  | ✅           | ✅           |
-| `clearChatMessages` | ✅                  | ✅           | ✅           |
-| `deleteChat`        | ✅                  | ✅           | ✅           |
-| `markUnread`        | ✅                  | ✅           | ✅           |
-| `muteChat`          | ✅                  | ✅           | ✅           |
-| `pinChat`           | ✅                  | ✅           | ✅           |
+| Method              | Baileys adapter | wwjs adapter | OpenWA REST  |
+| ------------------- | --------------- | ------------ | ------------ |
+| `getChats`          | ✅              | ✅           | ✅           |
+| `getChatHistory`    | ❌ lib          | ✅           | ⚠️ wwjs only |
+| `archiveChat`       | ✅              | ✅           | ✅           |
+| `clearChatMessages` | ✅              | ✅           | ✅           |
+| `deleteChat`        | ✅              | ✅           | ✅           |
+| `markUnread`        | ✅              | ✅           | ✅           |
+| `muteChat`          | ✅              | ✅           | ✅           |
+| `pinChat`           | ✅              | ✅           | ✅           |
 
 `getChats` fills `ChatSummary.phone`, the number a privacy-id chat maps to, on Baileys only. whatsapp-web.js lists none, and neither does its `getChatsByLabel`. Both whatsapp-web.js reads list a chat the page gives no title under its own id as `name`, which for a chat held under a privacy id is `<digits>@lid`, where Baileys lists `""`; a `name` equal to the id is no name.
 
 ### 29.4.5 Contacts
 
-| Method                | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST |
-| --------------------- | ------------------- | ------------ | ----------- |
-| `getContacts`         | ✅                  | ✅           | ✅          |
-| `getContactById`      | ✅                  | ✅           | ✅          |
-| `upsertContact`       | ✅                  | ✅           | ✅          |
-| `deleteContact`       | ✅                  | ✅           | ✅          |
-| `blockContact`        | ✅                  | ✅           | ✅          |
-| `unblockContact`      | ✅                  | ✅           | ✅          |
-| `getBlockedContacts`  | ✅                  | ✅           | ✅          |
-| `checkNumberExists`   | ✅                  | ✅           | ⚙️ internal |
-| `getNumberId`         | ✅                  | ✅           | ✅          |
-| `getPhoneNumber`      | ✅                  | ✅           | ⚙️ internal |
-| `getPushName`         | ✅                  | ✅           | ⚙️ internal |
-| `resolveContactPhone` | ✅                  | ✅           | ✅          |
-| `getContactLid`       | ✅                  | ✅           | ✅          |
-| `getProfilePicture`   | ✅                  | ✅           | ✅          |
+| Method                | Baileys adapter | wwjs adapter | OpenWA REST |
+| --------------------- | --------------- | ------------ | ----------- |
+| `getContacts`         | ✅              | ✅           | ✅          |
+| `getContactById`      | ✅              | ✅           | ✅          |
+| `upsertContact`       | ✅              | ✅           | ✅          |
+| `deleteContact`       | ✅              | ✅           | ✅          |
+| `blockContact`        | ✅              | ✅           | ✅          |
+| `unblockContact`      | ✅              | ✅           | ✅          |
+| `getBlockedContacts`  | ✅              | ✅           | ✅          |
+| `checkNumberExists`   | ✅              | ✅           | ⚙️ internal |
+| `getNumberId`         | ✅              | ✅           | ✅          |
+| `getPhoneNumber`      | ✅              | ✅           | ⚙️ internal |
+| `getPushName`         | ✅              | ✅           | ⚙️ internal |
+| `resolveContactPhone` | ✅              | ✅           | ✅          |
+| `getContactLid`       | ✅              | ✅           | ✅          |
+| `getProfilePicture`   | ✅              | ✅           | ✅          |
 
 ### 29.4.6 Groups
 
-| Method                           | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| -------------------------------- | ------------------- | ------------ | --------------- |
-| `createGroup`                    | ✅                  | ✅           | ✅              |
-| `getGroups`                      | ✅                  | ✅           | ✅              |
-| `getGroupInfo`                   | ✅                  | ✅           | ✅              |
-| `addParticipants`                | ✅                  | ✅           | ✅              |
-| `removeParticipants`             | ✅                  | ✅🔧⁷        | ✅              |
-| `promoteParticipants`            | ✅                  | ✅🔧⁷        | ✅              |
-| `demoteParticipants`             | ✅                  | ✅🔧⁷        | ✅              |
-| `approveGroupMembershipRequests` | ✅                  | ✅           | ✅              |
-| `rejectGroupMembershipRequests`  | ✅                  | ✅           | ✅              |
-| `getGroupMembershipRequests`     | ✅                  | ✅           | ✅              |
-| `leaveGroup`                     | ✅                  | ✅           | ✅              |
-| `getGroupInviteCode`             | ✅                  | ✅           | ✅              |
-| `joinGroupViaInviteCode`         | ✅                  | ✅           | ✅              |
-| `revokeGroupInviteCode`          | ✅                  | ✅           | ✅              |
-| `getGroupJoinInfo`               | ✅                  | ✅           | ✅              |
-| `setGroupSubject`                | ✅                  | ✅           | ✅              |
-| `setGroupDescription`            | ✅                  | ✅           | ✅              |
-| `setGroupPicture`                | ✅                  | ✅           | ✅              |
-| `deleteGroupPicture`             | ✅                  | ✅           | ✅              |
-| `setGroupMessagesAdminsOnly`     | ✅                  | ✅           | ✅              |
-| `setGroupInfoAdminsOnly`         | ✅                  | ✅           | ✅              |
-| `setGroupMemberAddMode`          | ✅                  | ✅           | ✅              |
-| `setGroupEphemeral`              | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `setGroupMemberLabel`            | ✅                  | ❌ lib       | ⚠️ baileys only |
+| Method                           | Baileys adapter | wwjs adapter | OpenWA REST     |
+| -------------------------------- | --------------- | ------------ | --------------- |
+| `createGroup`                    | ✅              | ✅           | ✅              |
+| `getGroups`                      | ✅              | ✅           | ✅              |
+| `getGroupInfo`                   | ✅              | ✅           | ✅              |
+| `addParticipants`                | ✅              | ✅           | ✅              |
+| `removeParticipants`             | ✅              | ✅🔧⁷        | ✅              |
+| `promoteParticipants`            | ✅              | ✅🔧⁷        | ✅              |
+| `demoteParticipants`             | ✅              | ✅🔧⁷        | ✅              |
+| `approveGroupMembershipRequests` | ✅              | ✅           | ✅              |
+| `rejectGroupMembershipRequests`  | ✅              | ✅           | ✅              |
+| `getGroupMembershipRequests`     | ✅              | ✅           | ✅              |
+| `leaveGroup`                     | ✅              | ✅           | ✅              |
+| `getGroupInviteCode`             | ✅              | ✅           | ✅              |
+| `joinGroupViaInviteCode`         | ✅              | ✅           | ✅              |
+| `revokeGroupInviteCode`          | ✅              | ✅           | ✅              |
+| `getGroupJoinInfo`               | ✅              | ✅           | ✅              |
+| `setGroupSubject`                | ✅              | ✅           | ✅              |
+| `setGroupDescription`            | ✅              | ✅           | ✅              |
+| `setGroupPicture`                | ✅              | ✅           | ✅              |
+| `deleteGroupPicture`             | ✅              | ✅           | ✅              |
+| `setGroupMessagesAdminsOnly`     | ✅              | ✅           | ✅              |
+| `setGroupInfoAdminsOnly`         | ✅              | ✅           | ✅              |
+| `setGroupMemberAddMode`          | ✅              | ✅           | ✅              |
+| `setGroupEphemeral`              | ✅              | ❌ lib       | ⚠️ baileys only |
+| `setGroupMemberLabel`            | ✅              | ❌ lib       | ⚠️ baileys only |
 
 ### 29.4.7 Channels
 
-| Method                     | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| -------------------------- | ------------------- | ------------ | --------------- |
-| `createChannel`            | ✅🔧⁶               | ✅           | ✅              |
-| `deleteChannel`            | ✅                  | ✅           | ✅              |
-| `muteChannel`              | ✅                  | ✅           | ✅              |
-| `demoteChannelAdmin`       | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `transferChannelOwnership` | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `getChannelById`           | ✅                  | ✅           | ✅              |
-| `getChannelMessages`       | ❌ gap              | ✅           | ⚠️ wwjs only    |
-| `getSubscribedChannels`    | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `subscribeToChannel`       | ✅                  | ❌ gap       | ⚠️ baileys only |
-| `unsubscribeFromChannel`   | ✅                  | ✅           | ✅              |
+| Method                     | Baileys adapter | wwjs adapter | OpenWA REST     |
+| -------------------------- | --------------- | ------------ | --------------- |
+| `createChannel`            | ✅🔧⁶           | ✅           | ✅              |
+| `deleteChannel`            | ✅              | ✅           | ✅              |
+| `muteChannel`              | ✅              | ✅           | ✅              |
+| `demoteChannelAdmin`       | ✅              | ❌ lib       | ⚠️ baileys only |
+| `transferChannelOwnership` | ✅              | ❌ lib       | ⚠️ baileys only |
+| `getChannelById`           | ✅              | ✅           | ✅              |
+| `getChannelMessages`       | ❌ gap          | ✅           | ⚠️ wwjs only    |
+| `getSubscribedChannels`    | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `subscribeToChannel`       | ✅              | ❌ gap       | ⚠️ baileys only |
+| `unsubscribeFromChannel`   | ✅              | ✅           | ✅              |
 
 ### 29.4.8 Status / stories
 
-| Method               | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST  |
-| -------------------- | ------------------- | ------------ | ------------ |
-| `postTextStatus`     | ✅                  | ✅🔧²        | ✅           |
-| `postImageStatus`    | ✅                  | ✅🔧²        | ✅           |
-| `postVideoStatus`    | ✅                  | ✅🔧²        | ✅           |
-| `postVoiceStatus`    | ✅                  | ✅🔧²        | ✅           |
-| `deleteStatus`       | ✅                  | ✅           | ✅           |
-| `getContactStatus`   | ❌ lib              | ✅           | ✅ (store) ‡ |
-| `getContactStatuses` | ❌ lib              | ✅           | ✅ (store) ‡ |
+| Method               | Baileys adapter | wwjs adapter | OpenWA REST  |
+| -------------------- | --------------- | ------------ | ------------ |
+| `postTextStatus`     | ✅              | ✅🔧²        | ✅           |
+| `postImageStatus`    | ✅              | ✅🔧²        | ✅           |
+| `postVideoStatus`    | ✅              | ✅🔧²        | ✅           |
+| `postVoiceStatus`    | ✅              | ✅🔧²        | ✅           |
+| `deleteStatus`       | ✅              | ✅           | ✅           |
+| `getContactStatus`   | ❌ lib          | ✅           | ✅ (store) ‡ |
+| `getContactStatuses` | ❌ lib          | ✅           | ✅ (store) ‡ |
 
 ‡ Status **reads** are served from `StatusStoreService` (fed by inbound status ingestion on both
 engines), not by calling the engine — so the REST API is engine-neutral here even though the
@@ -395,42 +393,42 @@ answers 501.
 
 ### 29.4.9 Labels (WA Business)
 
-| Method                | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| --------------------- | ------------------- | ------------ | --------------- |
-| `getLabels`           | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `getLabelById`        | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `getChatLabels`       | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `getChatsByLabel`     | ❌ lib              | ✅           | ⚠️ wwjs only    |
-| `addLabelToChat`      | ✅                  | ✅           | ✅              |
-| `removeLabelFromChat` | ✅                  | ✅           | ✅              |
-| `upsertLabel`         | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `deleteLabel`         | ✅                  | ❌ lib       | ⚠️ baileys only |
+| Method                | Baileys adapter | wwjs adapter | OpenWA REST     |
+| --------------------- | --------------- | ------------ | --------------- |
+| `getLabels`           | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `getLabelById`        | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `getChatLabels`       | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `getChatsByLabel`     | ❌ lib          | ✅           | ⚠️ wwjs only    |
+| `addLabelToChat`      | ✅              | ✅           | ✅              |
+| `removeLabelFromChat` | ✅              | ✅           | ✅              |
+| `upsertLabel`         | ✅              | ❌ lib       | ⚠️ baileys only |
+| `deleteLabel`         | ✅              | ❌ lib       | ⚠️ baileys only |
 
 ### 29.4.10 Catalog & products (WA Business)
 
-| Method        | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| ------------- | ------------------- | ------------ | --------------- |
-| `getCatalog`  | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `getProducts` | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `getProduct`  | ✅                  | ❌ lib       | ⚠️ baileys only |
+| Method        | Baileys adapter | wwjs adapter | OpenWA REST     |
+| ------------- | --------------- | ------------ | --------------- |
+| `getCatalog`  | ✅              | ❌ lib       | ⚠️ baileys only |
+| `getProducts` | ✅              | ❌ lib       | ⚠️ baileys only |
+| `getProduct`  | ✅              | ❌ lib       | ⚠️ baileys only |
 
 ### 29.4.11 Own profile & presence
 
-| Method                 | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST |
-| ---------------------- | ------------------- | ------------ | ----------- |
-| `setProfileName`       | ✅                  | ✅           | ✅          |
-| `setProfilePicture`    | ✅                  | ✅           | ✅          |
-| `deleteProfilePicture` | ✅                  | ✅           | ✅          |
-| `setProfileStatus`     | ✅                  | ✅           | ✅          |
-| `setOnlinePresence`    | ✅                  | ✅           | ✅          |
+| Method                 | Baileys adapter | wwjs adapter | OpenWA REST |
+| ---------------------- | --------------- | ------------ | ----------- |
+| `setProfileName`       | ✅              | ✅           | ✅          |
+| `setProfilePicture`    | ✅              | ✅           | ✅          |
+| `deleteProfilePicture` | ✅              | ✅           | ✅          |
+| `setProfileStatus`     | ✅              | ✅           | ✅          |
+| `setOnlinePresence`    | ✅              | ✅           | ✅          |
 
 ### 29.4.12 Presence & calls
 
-| Method                | Baileys adapter 🔧⁵ | wwjs adapter | OpenWA REST     |
-| --------------------- | ------------------- | ------------ | --------------- |
-| `subscribeToPresence` | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `rejectCall`          | ✅                  | ❌ lib       | ⚠️ baileys only |
-| `createCallLink`      | ✅                  | ✅           | ✅              |
+| Method                | Baileys adapter | wwjs adapter | OpenWA REST     |
+| --------------------- | --------------- | ------------ | --------------- |
+| `subscribeToPresence` | ✅              | ❌ lib       | ⚠️ baileys only |
+| `rejectCall`          | ✅              | ❌ lib       | ⚠️ baileys only |
+| `createCallLink`      | ✅              | ✅           | ✅              |
 
 **Totals:** 117 methods → 234 adapter cells: **205 ✅, 29 ❌** (2 adapter-gaps, 27
 library-limitations, 0 uncertain) across 28 methods. From the REST caller's side: **91** methods
@@ -441,7 +439,7 @@ internal and have no route.
 
 ## 29.5 Full engine method inventory — every library method, mapped to OpenWA
 
-This is the backlog view: **all 152 Baileys socket methods and all 81 whatsapp-web.js Client
+This is the backlog view: **all 160 Baileys socket methods and all 81 whatsapp-web.js Client
 methods**, each marked with where OpenWA uses it. The symbol list itself is gated:
 `check-upstream-surface.mjs` extracts the installed libraries' public surface and fails on any
 drift from `scripts/upstream-surface.snapshot.json`, so a library bump forces a review of this
@@ -465,13 +463,16 @@ Exposure column values:
   through an adapter page function that sends the same request in the page, so that the status WhatsApp gave decides
   the answer. 29.8 counts these rows apart from the real capabilities that are missing.
 
-### 29.5.1 Baileys — 152 socket methods
+### 29.5.1 Baileys — 160 socket methods
 
-**Messaging & media** (19)
+**Messaging & media** (22)
 
 | Library method                 | OpenWA exposure                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `downloadContentFromMessage`   | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `downloadMediaMessage`         | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `getMediaHost`                 | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `getMediaUrl`                  | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `readMessages`                 | ✅ `sendSeen`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `refreshMediaConn`             | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `relayMessage`                 | 🔩 plumbing                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -644,7 +645,7 @@ with zero OpenWA surface. Baileys-only; whatsapp-web.js has no community API at 
 | `updateProfileStatus`    | ✅ `setProfileStatus`                                                                                  |
 | `updateServerTimeOffset` | 🔩 plumbing                                                                                            |
 
-**Socket, session & plumbing** (21)
+**Socket, session & plumbing** (26)
 
 | Library method                    | OpenWA exposure                                                                                                                                                             |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -652,14 +653,19 @@ with zero OpenWA surface. Baileys-only; whatsapp-web.js has no community API at 
 | `assertSessions`                  | 🔩 plumbing                                                                                                                                                                 |
 | `chatModify`                      | ✅ `sendSeen` (`markRead: true`), `markUnread`, `clearChatMessages`, `archiveChat`, `muteChat`, `pinChat`, `deleteChat`, `deleteMessage`, `starMessage`                     |
 | `cleanDirtyBits`                  | 🔩 plumbing                                                                                                                                                                 |
+| `connect`                         | 🔩 plumbing                                                                                                                                                                 |
 | `createParticipantNodes`          | 🔩 plumbing                                                                                                                                                                 |
+| `destroy`                         | 🔩 plumbing                                                                                                                                                                 |
 | `digestKeyBundle`                 | 🔩 plumbing                                                                                                                                                                 |
+| `disconnect`                      | 🔩 plumbing                                                                                                                                                                 |
 | `end`                             | ⚙️ internal wiring (socket teardown)                                                                                                                                        |
 | `generateMessageTag`              | 🔩 plumbing                                                                                                                                                                 |
+| `getStatus`                       | 🔩 plumbing                                                                                                                                                                 |
 | `logout`                          | ❌ **not exposed** — deliberately bypassed: it resolves on a socket write flush, not an IQ ack, so the unlink uses a raw `remove-companion-device` IQ via `query()` instead |
 | `onUnexpectedError`               | 🔩 plumbing                                                                                                                                                                 |
 | `profilePictureUrl`               | ✅ `getProfilePicture`                                                                                                                                                      |
 | `query`                           | ⚙️ internal transport (deadline-bounded iq queries inside read methods)                                                                                                     |
+| `registerConnectionEndHandler`    | 🔩 plumbing                                                                                                                                                                 |
 | `registerSocketEndHandler`        | 🔩 plumbing                                                                                                                                                                 |
 | `rejectCall`                      | ✅ `rejectCall`                                                                                                                                                             |
 | `requestPairingCode`              | ✅ `requestPairingCode`                                                                                                                                                     |
@@ -1188,7 +1194,10 @@ adapter boundary — none silently stubs.
   (`message.edit()` resolves `null`; a pin the page's sender does not take is refused the same way) and raises a `403`; Baileys
   sends the edit or pin as an ordinary protocol message and is never told the outcome. So a pin
   refused because the account is not a group admin answers `403` on whatsapp-web.js and `200` on
-  Baileys.
+  Baileys. The exception is a channel message: Baileys waits for WhatsApp to acknowledge its edit or
+  deletion, answers `403` when WhatsApp refuses it, and `503` when no acknowledgement arrives within a
+  minute (the change may have been applied) or while an earlier change of that message still awaits one
+  (nothing was sent).
 - **`starMessage` refusals (wwjs).** whatsapp-web.js's `Message.star()` and `unstar()` resolve with
   nothing, and do nothing when WhatsApp Web will not star the message (`canStarMsg()`), so the call
   resolves without effect and the route answers `200` with `{ success: true }`: a refused star cannot be
@@ -1389,14 +1398,14 @@ adapter sources — re-derive the same way when anything changes:
 - Of the 205 ✅ cells, **10 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`), 3 × 🔧⁷ participant arity) and one baileys cell
-  does (1 × 🔧⁶ newsletter-create parse); the whole wwjs column additionally
-  depends on 🔧¹, the whole Baileys column on 🔧⁵ — so every row rests on a patch on each side,
-  even though no row carries a row-level mark on both.
+  does (1 × 🔧⁶ newsletter-create parse); neither column carries a column-wide patch, and three
+  cross-cutting Baileys patches (🔧¹² pairing refresh, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges)
+  apply across sessions rather than to single interface rows.
 - REST caller's view: **91** engine-neutral (89 + 2 store-backed status reads), **15** Baileys-only,
   **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 91
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
-- Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **152**
-  socket methods — 50 wired into interface methods, 5 internal wiring, 29 plumbing, **68 ❌ not
+- Full engine inventory (29.5), split by the exposure legend rather than lumped: Baileys **160**
+  socket methods — 50 wired into interface methods, 5 internal wiring, 37 plumbing, **68 ❌ not
   exposed** (incl. the whole 23-method community cluster); wwjs **81** Client methods: 37 wired,
   4 internal wiring, 1 class plumbing, **39 ❌ not exposed** (25 real capabilities, 6 served in-page
   by an adapter page function, and 8 session/transport settings that are not WhatsApp capabilities).

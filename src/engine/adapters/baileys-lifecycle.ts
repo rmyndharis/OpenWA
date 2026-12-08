@@ -197,10 +197,9 @@ export interface KeyCache extends CacheStore {
 }
 
 /**
- * The cache behind `makeCacheableSignalKeyStore`, one for each socket. Without one, Baileys builds a NodeCache whose
- * interval timer only its own close() clears, and nothing here can reach it, so every connect, reconnect and session
- * start left a cache and a ten-minute timer alive for the life of the process. This one holds no timer: an entry
- * expires when it is read or when another is written, and the cache is garbage once the socket that holds it is.
+ * The cache behind `makeCacheableSignalKeyStore`, one for each socket. Earlier Baileys releases built a NodeCache
+ * whose internal interval timer only close() cleared; this timer-free cache also avoids per-entry purge timers and
+ * expires entries on reads/writes, becoming garbage once the socket that holds it is collected.
  */
 export function createKeyCache(ttlMs: number = SIGNAL_KEY_CACHE_TTL_MS, now: () => number = Date.now): KeyCache {
   const entries = new Map<string, { value: unknown; expiresAt: number }>();
@@ -493,8 +492,8 @@ export class BaileysLifecycle {
       }
     }
 
-    // An install that skipped a Baileys patch fails later with errors that name no cause: an
-    // app-state resync that never terminates, a newsletter create that cannot parse its reply.
+    // An install that skipped a Baileys patch fails later with errors that name no cause, such as a
+    // newsletter create that cannot parse its reply.
     // Say so here instead, while the operator is still looking at the startup logs.
     const unapplied = unappliedPatches('baileys');
     if (unapplied.length) {
@@ -1192,7 +1191,7 @@ export class BaileysLifecycle {
       this.cancelPairingWindow();
       this.qrCode = null;
       this.phoneNumber = this.host.extractPhone(this.sock?.user?.id);
-      // The live credentials: sock.user is the copy of creds.me made when the socket was built.
+      // Read directly from creds.me so mocked and older sockets work the same way.
       this.pushName = this.sock?.authState?.creds?.me?.name ?? null;
       // The account's own lid<->phone pair. Baileys stores it in its own mapping without emitting
       // lid-mapping.update, and an account whose only traffic is API sends never sees it on a message
@@ -1449,6 +1448,7 @@ export class BaileysLifecycle {
         this.status === EngineStatus.READY ||
         this.status === EngineStatus.FAILED ||
         this.status === EngineStatus.DISCONNECTED ||
+        // A live read of creds.me, which an accepted link or a pairing-code request sets mid-render.
         sock.user?.id
       ) {
         return;
@@ -1529,8 +1529,8 @@ export class BaileysLifecycle {
       // at all when creds.me is unset, so a resolved promise proves nothing about the unlink. Use
       // the public query() surface against the pinned `remove-companion-device` node instead.
       const b = await this.loadLib();
-      // The live credentials, not sock.user: that is a copy of creds.me made when the socket was built, still
-      // unset on a socket that has just paired and is waiting for its restart.
+      // The live credentials, read directly; `creds.account` is checked below, since a pairing-code request sets
+      // `creds.me` early.
       const jid = sourceSock.authState?.creds?.me?.id;
       // creds.me alone names no device: a pairing-code request writes it before the code is entered, and only
       // a completed link writes creds.account, which every linked session holds (Baileys attaches it to

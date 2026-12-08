@@ -207,14 +207,14 @@ export function isWhatsAppMediaSource(
 }
 
 /**
- * Re-upload requests one socket may leave unanswered. Baileys 7.0.2 waits for the phone's answer with no timeout
+ * Re-upload requests one socket may leave unanswered. Baileys 7.1.1 waits for the phone's answer with no timeout
  * and keeps two listeners on the socket's emitter until it comes or the connection closes; Node warns at eleven.
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
 /**
  * Whether a media fetch failed because its address expired: the host answers 404 or 410 and the
- * sender's phone has to upload the file again. In 7.0.2 downloadMediaMessage retries only an error with
+ * sender's phone has to upload the file again. In 7.1.1 downloadMediaMessage retries only an error with
  * a numeric `status`, but its own fetch throws a Boom that keeps the status in `output.statusCode`.
  */
 function isExpiredMediaAddress(error: unknown): boolean {
@@ -830,6 +830,9 @@ export class BaileysEvents {
       if (!rawMsg.message || !rawMsg.key?.remoteJid) {
         continue; // protocol/empty messages carry no neutral content
       }
+      // Baileys 7.1 upserts a comment again once it decrypted it, under the same id and marked with the message it
+      // comments on. The encrypted copy is dropped as non-content (BAILEYS_NON_CONTENT_TYPES), and so is this one.
+      if (rawMsg.commentMetadata) continue;
       const msg = this.withOwnStatusDirection(rawMsg);
       // A receipt that arrives while this message's own upsert is still in Baileys' event buffer is merged
       // into the upsert and raised as no message-receipt.update, which the echo skip below would then drop
@@ -2546,7 +2549,7 @@ export class BaileysEvents {
    * messages this account sent are reported, and only for those two chat kinds whichever way the list
    * reached this handler; receipts from the account's own linked devices are dropped. The event
    * buffer can merge several receipts of one participant into one entry, so each timestamp the entry
-   * carries becomes its own event. 7.0.2 files a `played` receipt under `readTimestamp`, so on that
+   * carries becomes its own event. 7.1.1 files a `played` receipt under `readTimestamp`, so on that
    * version a voice note that was played reports `read`. A group message's receipts also feed
    * {@link GroupAckAggregator}, which reports the `delivered` and `read` acks Baileys raises for no group message.
    */
@@ -2894,7 +2897,7 @@ export class BaileysEvents {
   /**
    * Baileys `group.join-request`: someone asked to join a group the account admins (join-approval
    * on). Only action 'created' maps to the neutral join_request kind — the wwebjs event has no
-   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: 7.0.2
+   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: 7.1.1
    * emits this event only from the NON_ADMIN_ADD stub (172); the direct self-request stub (144) is
    * unhandled with an upstream TODO (Utils/process-message.js), so an invite-link self-request
    * may produce no event on this engine — the REST list endpoint still sees it. The pn twins are

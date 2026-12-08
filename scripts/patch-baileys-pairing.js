@@ -1,5 +1,5 @@
 /**
- * Backports of WhiskeySockets/Baileys #2749 and #2765, written for rc14 and still absent from 7.0.2,
+ * Backports of WhiskeySockets/Baileys #2749 and #2765, written for rc14 and still absent from 7.1.1,
  * with four adaptations.
  * Pre-login notifications have no creds.me; ACKs must still be sent. When WA
  * retires unpaired registration material, rotate only its advertisement secret,
@@ -46,7 +46,7 @@ const QR_FIND = String.raw`    // QR gen
             }
             const refNode = refNodes.shift();
             if (!refNode) {
-                void end(new Boom('QR refs attempts ended', { statusCode: DisconnectReason.timedOut }));
+                void onConnectionEnd(new Boom('QR refs attempts ended', { statusCode: DisconnectReason.timedOut }), 'local');
                 return;
             }
             const ref = refNode.content.toString('utf-8');
@@ -79,7 +79,7 @@ const QR_REPLACE = String.raw`    // OpenWA: Baileys #2765 companion registratio
             if (!ws.isOpen || creds.me) return;
             const refNode = refNodes.shift();
             if (!refNode) {
-                void end(new Boom('QR refs attempts ended', {statusCode: DisconnectReason.timedOut}));
+                void onConnectionEnd(new Boom('QR refs attempts ended', {statusCode: DisconnectReason.timedOut}), 'local');
                 return;
             }
             currentRef = refNode.content.toString('utf-8');

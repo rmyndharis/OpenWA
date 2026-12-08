@@ -42,11 +42,12 @@ updates:
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
       # better-sqlite3 v13 is now the SHIPPED line (manifest ^13, and the package.json override
-      # `better-sqlite3: $better-sqlite3` forces TypeORM's optional ^12 peer onto the root version,
-      # so npm ci resolves clean), and the release boot smoke proves the 13.x prebuild loads on
-      # both architectures in the toolchain-less node:22-slim image. The original three grounds
-      # for freezing v13 (TypeORM peer cap, linux-arm64 prebuild vs bookworm glibc, node-gyp install
-      # step) were all resolved in adopting it, so this ignore no longer describes the tree: pinned
+      # `better-sqlite3: $better-sqlite3` forces TypeORM's optional ^12 peer and Baileys' optional
+      # `^11.0.0 || ^12.11.1` peer onto the root version, so npm ci resolves clean), and the release
+      # boot smoke proves the 13.x prebuild loads on both architectures in the toolchain-less
+      # node:22-slim image. The original three grounds for freezing v13 (TypeORM peer cap,
+      # linux-arm64 prebuild vs bookworm glibc, node-gyp install step) were all resolved in adopting
+      # it, so this ignore no longer describes the tree: pinned
       # at >=13.0.0 it only blocked patch/minor PRs on the line the manifest itself ships.
       # A 13.x bump now flows: PR CI proves x64, and an arm64 prebuild regression fails the release
       # boot smoke visibly rather than silently. v14 re-opens every unknown (peer range, prebuild
@@ -59,7 +60,7 @@ updates:
       # engine smoke tests before adopting the next major.
       - dependency-name: "puppeteer"
         versions: [">=26.0.0"]
-      # audio-decode v3 collides with Baileys: every release so far (through 7.0.2) declares
+      # audio-decode v3 collides with Baileys: every release so far (through 7.1.1) declares
       # `peerOptional audio-decode@"^2.1.3"`, so the bump fails `npm ci` with ERESOLVE before any
       # CI job runs. The pairing is load-bearing, not incidental — Baileys uses audio-decode to
       # draw voice-note amplitude bars, and src/engine/adapters/baileys-voice-waveform.spec.ts

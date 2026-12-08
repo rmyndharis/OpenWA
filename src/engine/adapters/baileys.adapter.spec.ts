@@ -2366,7 +2366,7 @@ describe('BaileysAdapter passkey request while linking', () => {
     attrs: { from: 's.whatsapp.net', type, id: 'fixture-1' },
     content: child ? [{ tag: child }] : [],
   });
-  // Every name Baileys 7.0.2 dispatches a received frame under (lib/Socket/socket.js,
+  // Every name Baileys 7.1.1 dispatches a received frame under (lib/Socket/socket.js,
   // handleFrame), copied because the library is mocked here: a listener registered under a name
   // the library never emits would pass a test that emitted that name itself.
   const deliver = (frame: Frame): void => {
@@ -3374,6 +3374,28 @@ describe('BaileysAdapter inbound fan-out', () => {
         expect.any(String),
         expect.objectContaining({ msgId: 'VOTE', contentType: 'pollUpdateMessage' }),
       );
+    });
+
+    it('live: drops a comment Baileys upserts again once it decrypted it', async () => {
+      const onMessage = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onMessage });
+      const text = (id: string) => ({
+        key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+        message: { conversation: 'a comment' },
+        messageTimestamp: 1700000060,
+      });
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [{ ...text('COMMENT'), commentMetadata: { commentParentKey: { id: 'M1' } } }, text('PLAIN')],
+      });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'PLAIN' }));
+      const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string } }]>;
+      expect(stored.map(([, m]) => m.key.id)).toEqual(['PLAIN']);
     });
 
     it('history sync: keeps only the real message', async () => {

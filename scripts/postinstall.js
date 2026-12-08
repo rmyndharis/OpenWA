@@ -1,7 +1,7 @@
 /**
  * Post-install hook (npm `postinstall`).
  *
- * Fourteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
+ * Thirteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
  * piece is missing (the Docker builder stage copies package*.json long before any source):
  *
  *   1. `npm ci` inside dashboard/ when dashboard/ exists: the dashboard carries its own lockfile and
@@ -23,18 +23,18 @@
  *      model's private id from the outgoing message so media sends work again, gated the same way.
  *   7. `node scripts/patch-wwebjs-send-error.js --best-effort` when present, making a failed send
  *      report what the page threw instead of `t: t`, gated the same way.
- *   8. `node scripts/patch-baileys-appstate.js --best-effort` when present, the app-state resync
- *      bound, gated the same way.
- *   9. `node scripts/patch-baileys-newsletter-create.js --best-effort` when present, the
+ *   8. `node scripts/patch-baileys-newsletter-create.js --best-effort` when present, the
  *      newsletter-create parse fix. Steps 8-12 are the Baileys patches. Every patcher runs whenever
  *      its script is present, whatever ENGINE_TYPE is set to.
- *  10. `node scripts/patch-baileys-pairing.js --best-effort` when present, preserving pre-login
+ *   9. `node scripts/patch-baileys-pairing.js --best-effort` when present, preserving pre-login
  *      notification ACKs and refreshing pairing credentials. A partial patch remains fatal.
- *  11. `node scripts/patch-baileys-status-ack.js --best-effort` when present, decoding and
+ *  10. `node scripts/patch-baileys-status-ack.js --best-effort` when present, decoding and
  *      acknowledging the top-level `<status>` stanza, so its status is delivered and the server stops
  *      ending the stream over it.
- *  12. `node scripts/patch-baileys-event-buffer.js --best-effort` when present, so the library's
+ *  11. `node scripts/patch-baileys-event-buffer.js --best-effort` when present, so the library's
  *      event buffer keeps every group update, history sync lid to phone pair and RSVP it holds.
+ *  12. `node scripts/patch-baileys-ciphertext-retry.js --best-effort` when present, so a message that
+ *      decrypts only after its CIPHERTEXT stub is processed rather than skipped as a repeat.
  *  13. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
  *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
@@ -138,15 +138,6 @@ function planSteps(root, env = process.env) {
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }
-  const baileysAppStatePatcher = path.join(root, 'scripts', 'patch-baileys-appstate.js');
-  if (fs.existsSync(baileysAppStatePatcher)) {
-    steps.push({
-      name: 'Baileys app-state resync bound (scripts/patch-baileys-appstate.js --best-effort)',
-      command: process.execPath,
-      args: [baileysAppStatePatcher, '--best-effort'],
-      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
-    });
-  }
   const baileysNewsletterPatcher = path.join(root, 'scripts', 'patch-baileys-newsletter-create.js');
   if (fs.existsSync(baileysNewsletterPatcher)) {
     steps.push({
@@ -180,6 +171,15 @@ function planSteps(root, env = process.env) {
       name: 'Baileys event buffer merges (scripts/patch-baileys-event-buffer.js --best-effort)',
       command: process.execPath,
       args: [baileysEventBufferPatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const baileysCiphertextRetryPatcher = path.join(root, 'scripts', 'patch-baileys-ciphertext-retry.js');
+  if (fs.existsSync(baileysCiphertextRetryPatcher)) {
+    steps.push({
+      name: 'Baileys retried message processing (scripts/patch-baileys-ciphertext-retry.js --best-effort)',
+      command: process.execPath,
+      args: [baileysCiphertextRetryPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

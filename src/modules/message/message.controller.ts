@@ -78,6 +78,7 @@ import {
   QUOTED_MESSAGE_NOT_FOUND_404,
   RECIPIENT_UNREACHABLE_400,
   SEND_503,
+  CHANNEL_CHANGE_503,
 } from '../../common/openapi/engine-status-responses';
 import { IdempotentSend } from './idempotency/idempotent-send.decorator';
 
@@ -916,12 +917,18 @@ export class MessageController {
     description: 'Session not active or invalid request',
   })
   @ApiResponse({
+    status: 403,
+    description:
+      "On Baileys, WhatsApp refused the deletion of a channel message, which waits for WhatsApp's acknowledgement.",
+  })
+  @ApiResponse({
     status: 503,
     description:
       SEND_503 +
       ' ' +
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
-      'the gateway stopped waiting for a confirmation that never came.',
+      'the gateway stopped waiting for a confirmation that never came. ' +
+      CHANNEL_CHANGE_503,
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })
@@ -1099,7 +1106,9 @@ export class MessageController {
     description:
       'The engine refused the edit. Both engines refuse a message the account did not send and one with no ' +
       'text or caption to edit (a location, sticker, poll, contact card or audio); whatsapp-web.js reads the ' +
-      'refusal from the page. Past its own guards the Baileys engine has no acceptance signal and answers 200.',
+      'refusal from the page. Past its own guards the Baileys engine has no acceptance signal for a chat ' +
+      "message and answers 200, while it waits for WhatsApp's acknowledgement of a channel message edit and " +
+      'answers 403 when WhatsApp refuses it.',
   })
   @ApiResponse({ status: 404, description: 'Message not found' })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
@@ -1110,7 +1119,8 @@ export class MessageController {
       ' ' +
       'The whatsapp-web.js page connection died mid-request, or WhatsApp Web did not answer within the ' +
       'request budget. The change may or may not have been applied; ' +
-      'repeating the request is safe, since it converges on the same state.',
+      'repeating the request is safe, since it converges on the same state. ' +
+      CHANNEL_CHANGE_503,
   })
   async edit(@Param('sessionId') sessionId: string, @Body() dto: EditMessageDto): Promise<MessageResponseDto> {
     return this.messageService.editMessage(sessionId, dto);

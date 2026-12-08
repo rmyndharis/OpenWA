@@ -48,7 +48,7 @@
  * library that carries only some of the first three fails, as an unknown shape. A buffer patched before
  * the fourth fix existed gets the fourth alone.
  *
- * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.0.2 still loses all four.
+ * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.1.1 still loses all four.
  */
 'use strict';
 

@@ -1898,6 +1898,7 @@ describe('what is no message of its own', () => {
 
 describe('the associations a Baileys message names', () => {
   // proto.MessageAssociation.AssociationType, by value: the library is mocked under jest (see the first test).
+  // Since Baileys 7.1, the generated protobuf bindings live in `protococktail` (WAProto/index.d.ts re-exports it).
   const AssociationType = { UNKNOWN: 0, MEDIA_ALBUM: 1, HD_VIDEO_DUAL_UPLOAD: 5, HD_IMAGE_DUAL_UPLOAD: 10 };
   const association = (associationType: number, id = 'PARENT') => ({
     messageContextInfo: { messageAssociation: { associationType, parentMessageKey: { id } } },
@@ -1923,10 +1924,9 @@ describe('the associations a Baileys message names', () => {
     });
 
   it("uses the values the installed library's proto declares", () => {
-    const types = readFileSync(
-      join(__dirname, '../../../node_modules/@whiskeysockets/baileys/WAProto/index.d.ts'),
-      'utf8',
-    ).match(/enum AssociationType \{[^}]*\}/)?.[0];
+    const types = readFileSync(join(__dirname, '../../../node_modules/protococktail/index.d.ts'), 'utf8').match(
+      /enum AssociationType \{[^}]*\}/,
+    )?.[0];
 
     for (const [name, value] of Object.entries(AssociationType)) {
       expect(types).toMatch(new RegExp(String.raw`\b${name} = ${value},`));
