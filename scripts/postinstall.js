@@ -24,7 +24,7 @@
  *   7. `node scripts/patch-wwebjs-send-error.js --best-effort` when present, making a failed send
  *      report what the page threw instead of `t: t`, gated the same way.
  *   8. `node scripts/patch-baileys-newsletter-create.js --best-effort` when present, the
- *      newsletter-create parse fix. Steps 8-12 are the Baileys patches. Every patcher runs whenever
+ *      newsletter-create parse fix. Steps 8-13 are the Baileys patches. Every patcher runs whenever
  *      its script is present, whatever ENGINE_TYPE is set to.
  *   9. `node scripts/patch-baileys-pairing.js --best-effort` when present, preserving pre-login
  *      notification ACKs and refreshing pairing credentials. A partial patch remains fatal.
@@ -35,11 +35,13 @@
  *      event buffer keeps every group update, history sync lid to phone pair and RSVP it holds.
  *  12. `node scripts/patch-baileys-ciphertext-retry.js --best-effort` when present, so a message that
  *      decrypts only after its CIPHERTEXT stub is processed rather than skipped as a repeat.
- *  13. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
+ *  13. `node scripts/patch-baileys-sync-actions.js --best-effort` when present, so every chat action of the
+ *      app-state sync, a deletion included, reaches the adapter with its date.
+ *  14. `node scripts/patch-wwebjs-puppeteer.js` when present. Browser teardown must use the
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
- *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
+ *  15. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
- *  15. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
+ *  16. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
  *      reported without whatsapp-web.js creating it again, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
@@ -180,6 +182,15 @@ function planSteps(root, env = process.env) {
       name: 'Baileys retried message processing (scripts/patch-baileys-ciphertext-retry.js --best-effort)',
       command: process.execPath,
       args: [baileysCiphertextRetryPatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const baileysSyncActionsPatcher = path.join(root, 'scripts', 'patch-baileys-sync-actions.js');
+  if (fs.existsSync(baileysSyncActionsPatcher)) {
+    steps.push({
+      name: 'Baileys app-state sync actions (scripts/patch-baileys-sync-actions.js --best-effort)',
+      command: process.execPath,
+      args: [baileysSyncActionsPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

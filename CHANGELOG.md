@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: editing or deleting a channel message waits for WhatsApp's acknowledgement, answering `403` when WhatsApp refuses it and `503` when none arrives within a minute.
 - Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
+- Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
 
 ### Fixed
 
@@ -28,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a chat's mute, archive or pin change made while linking still synced is applied at once, not held until the chat's history arrives.
 - Baileys: a chunk of a full history sync no longer overwrites a chat's newer mute, archive or pin.
 - whatsapp-web.js: a chat deleted on the phone or through the API no longer comes back as an empty chat in the chat list.
+- Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again.
+- Baileys: a chat deletion is dated by the newest message it removed, so a message sent after it re-creates the chat however late it arrives.
 
 ### Security
 

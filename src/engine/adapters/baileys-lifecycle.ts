@@ -125,6 +125,15 @@ const SOCKET_EVENTS = [
   'presence.update',
 ] as const;
 
+/** The events scripts/patch-baileys-sync-actions.js adds to the socket's emitter, which Baileys' types do not name. */
+const SYNC_ACTION_EVENTS = ['openwa.sync-action', 'openwa.sync-actions.done'] as const;
+
+/** The socket's emitter, as seen for the events Baileys' types do not name. */
+type UntypedEmitter = {
+  on(event: string, listener: (arg: never) => void): unknown;
+  removeAllListeners(event: string): unknown;
+};
+
 /**
  * HttpsProxyAgent whose proxy socket cannot outlive the request that asked for it. The library awaits
  * the CONNECT reply with no abort hook or timeout, so a proxy that accepts TCP and never answers kept
@@ -297,6 +306,12 @@ export interface BaileysLifecycleHost {
   upsertChats: BaileysSessionStore['upsertChats'];
   /** Drop chats the socket reports deleted (chats.delete). */
   removeChats: BaileysSessionStore['removeChats'];
+  /** Take in an action of the app-state sync, as the patched library reports it (openwa.sync-action). */
+  noteSyncAction?: BaileysSessionStore['noteSyncAction'];
+  /** Apply the deletions of the app-state sync after a link (openwa.sync-actions.done). */
+  settleSyncedDeletions?: BaileysSessionStore['settleSyncedDeletions'];
+  /** The socket of the app-state actions is gone: settle (unless refused) or drop what they left pending. */
+  endSyncActions?: BaileysSessionStore['endSyncActions'];
   /** Tell the session store when WhatsApp linked this device (each open). */
   setLinkedAt?: BaileysSessionStore['setLinkedAt'];
   /** End the wait for the replay of a chat's mark-read write: a count the filter took out was that replay. */
@@ -444,15 +459,18 @@ export class BaileysLifecycle {
       if (!keep.length) {
         (sock?.ev as { releaseFirstSyncChatUpdates?: () => void } | undefined)?.releaseFirstSyncChatUpdates?.();
       }
+      // Likewise the deletions of a link's app-state sync still running, whose end goes unheard; the dates of
+      // deletions the socket's buffer held go with it.
+      this.host.endSyncActions?.(!keep.length);
     } catch (error) {
       this.host.logger.warn('Could not keep the chat states of the first sync', {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    for (const event of SOCKET_EVENTS) {
+    for (const event of [...SOCKET_EVENTS, ...SYNC_ACTION_EVENTS]) {
       if (keep.includes(event)) continue;
       try {
-        sock?.ev?.removeAllListeners?.(event);
+        (sock?.ev as UntypedEmitter | undefined)?.removeAllListeners?.(event);
       } catch {
         // Safe no-op for already-closed or minimal stub sockets.
       }
@@ -867,6 +885,14 @@ export class BaileysLifecycle {
           });
           this.host.removeChats(ids);
         });
+        // A deletion the app state reports carries the newest message it covered (scripts/patch-baileys-sync-actions.js).
+        // Unbuffered, so it is in before the chats.delete of the same sync; one of the sync after a link has none, and
+        // is applied when its resync ends.
+        const syncActions = sock.ev as unknown as UntypedEmitter;
+        syncActions.on('openwa.sync-action', (action: Parameters<BaileysSessionStore['noteSyncAction']>[0]) =>
+          this.host.noteSyncAction?.(action),
+        );
+        syncActions.on('openwa.sync-actions.done', () => this.host.settleSyncedDeletions?.());
         // The same events keep the group metadata cache honest: a membership change, a (re)join, a settings
         // change or a whole-metadata snapshot drops that group, so the next send reads it again.
         sock.ev.on('group-participants.update', event => {
