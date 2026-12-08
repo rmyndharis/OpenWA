@@ -23,11 +23,16 @@ type Lib = Awaited<ReturnType<BaileysEventsHost['loadLib']>>;
 const normalizeMessageContent = (content: unknown): unknown => content;
 const getContentType = (content: Record<string, unknown> | undefined): string | undefined =>
   Object.keys(content ?? {}).find(k => k === 'conversation' || k.endsWith('Message'));
-const decryptEventResponse = jest.fn((_enc: unknown, ctx: { eventMsgId: string }) => ({
-  response: 1,
-  timestampMs: 1_786_000_000_500,
-  eventMsgId: ctx.eventMsgId,
-}));
+// An RSVP reads only with the creator and responder it was sealed for, as AES-GCM authenticates both (see sealRsvp).
+const decryptEventResponse = jest.fn(
+  (enc: { encPayload: Uint8Array }, ctx: { eventMsgId: string; eventCreatorJid: string; responderJid: string }) => {
+    const sealed = JSON.parse(Buffer.from(enc.encPayload).toString()) as { creator: string; responder: string };
+    if (sealed.creator !== ctx.eventCreatorJid || sealed.responder !== ctx.responderJid) {
+      throw new Error('Unsupported state or unable to authenticate data');
+    }
+    return { response: 1, timestampMs: 1_786_000_000_500, eventMsgId: ctx.eventMsgId };
+  },
+);
 const lib = {
   normalizeMessageContent,
   extractMessageContent: normalizeMessageContent,
@@ -35,8 +40,13 @@ const lib = {
   BufferJSON,
   decryptEventResponse,
   jidNormalizedUser: (jid: string) => jid.replace(/:\d+@/, '@'),
-  getKeyAuthor: (key: { fromMe?: boolean; participant?: string; remoteJid?: string } | undefined, meId = 'me') =>
-    (key?.fromMe ? meId : key?.participant || key?.remoteJid) || '',
+  // As 7.0.2 has it: a key's other addressing form, when it carries one, comes first.
+  getKeyAuthor: (
+    key:
+      | { fromMe?: boolean; participant?: string; participantAlt?: string; remoteJid?: string; remoteJidAlt?: string }
+      | undefined,
+    meId = 'me',
+  ) => (key?.fromMe ? meId : key?.participantAlt || key?.remoteJidAlt || key?.participant || key?.remoteJid) || '',
   isLidUser: (jid: string | undefined) => !!jid?.endsWith('@lid'),
   proto: {
     Message: {
@@ -53,6 +63,15 @@ const lib = {
 
 const group = '120363000000000001@g.us';
 const author = '39900313301142@lid';
+const authorPhone = '6281111111111@s.whatsapp.net';
+// This account, by phone number and by lid, and a contact it chats with one to one.
+const self = '6280000000000@s.whatsapp.net';
+const selfLid = '39900313300000@lid';
+const contact = '39900313302222@lid';
+const contactPhone = '6282222222222@s.whatsapp.net';
+// A contact whose lid the session cannot map to its phone number.
+const unmapped = '39900313303333@lid';
+const unmappedPhone = '6283333333333@s.whatsapp.net';
 const secret = Buffer.alloc(32, 0x42);
 const unavailable = () => Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' });
 
@@ -133,17 +152,29 @@ const reaction = (): WAMessage => ({
   },
 });
 
-const rsvp = (): WAMessage => ({
-  key: { id: 'RSVP-A', remoteJid: group, participant: author, fromMe: false },
+/** The payload of an RSVP sealed for an event creator and a responder: the pair itself, which the mock checks. */
+const sealRsvp = (creator: string, responder: string) => Buffer.from(JSON.stringify({ creator, responder }));
+
+/** An RSVP sent under `key`, naming its event by `eventKey` as its sender sees it. */
+const rsvpOf = (key: WAMessage['key'], eventKey: WAMessage['key'], creator: string, responder: string): WAMessage => ({
+  key,
   messageTimestamp: 1_786_000_300,
   message: {
     encEventResponseMessage: {
-      eventCreationMessageKey: { id: 'ORIG1', remoteJid: group, participant: author, fromMe: false },
-      encPayload: Buffer.alloc(20, 1),
+      eventCreationMessageKey: eventKey,
+      encPayload: sealRsvp(creator, responder),
       encIv: Buffer.alloc(12, 2),
     },
   },
 });
+
+const rsvp = (): WAMessage =>
+  rsvpOf(
+    { id: 'RSVP-A', remoteJid: group, participant: author, fromMe: false },
+    { id: 'ORIG1', remoteJid: group, participant: author, fromMe: false },
+    authorPhone,
+    author,
+  );
 
 function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
   const stored = {
@@ -159,6 +190,28 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
       messageContextInfo: { messageSecret: secret.toString('base64') },
     },
   } as unknown as WAMessage;
+  // Events: one a contact posted in the 1:1 chat, two this account posted, in the group and in that chat, and three the
+  // unmapped contact posted, filed under both of its forms or under its lid alone.
+  const event = (key: WAMessage['key']) =>
+    ({
+      key,
+      messageTimestamp: 1_786_000_020,
+      message: { eventMessage: { name: 'Dinner' }, messageContextInfo: { messageSecret: secret.toString('base64') } },
+    }) as unknown as WAMessage;
+  const posted: Record<string, WAMessage> = {
+    EVENT1: event({ id: 'EVENT1', remoteJid: contact, fromMe: false }),
+    OWN1: event({ id: 'OWN1', remoteJid: group, fromMe: true }),
+    OWN2: event({ id: 'OWN2', remoteJid: contact, fromMe: true }),
+    EVENT2: event({
+      id: 'EVENT2',
+      remoteJid: group,
+      participant: unmappedPhone,
+      participantAlt: unmapped,
+      fromMe: false,
+    }),
+    EVENT3: event({ id: 'EVENT3', remoteJid: group, participant: unmapped, fromMe: false }),
+    EVENT4: event({ id: 'EVENT4', remoteJid: unmappedPhone, remoteJidAlt: unmapped, fromMe: false }),
+  };
   // How many times the account was unlinked.
   let unlinks = 0;
   // The next store read waits until the case releases it.
@@ -174,10 +227,12 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
   const kept: Array<{ msg: WAMessage; targetId?: string; handed: boolean }> = [];
   // The changes of the stored copy the session keeps, refused by the store.
   const storedChanges: Array<{ messageId: string; changeId: string; change: StoredChange }> = [];
-  // The library maps the event creator's lid to the phone number the RSVP is sealed with.
+  // The library maps the event creator's lid to the phone number the RSVP is sealed with, and a lid it does not know
+  // to nothing.
+  const phones: Record<string, string> = { [author]: authorPhone, [selfLid]: self, [contact]: contactPhone };
   const socket = {
     user: { id: '6280000000000:1@s.whatsapp.net' },
-    signalRepository: { lidMapping: { getPNForLID: () => Promise.resolve('6281111111111@s.whatsapp.net') } },
+    signalRepository: { lidMapping: { getPNForLID: (lid: string) => Promise.resolve(phones[lid] ?? null) } },
   } as unknown as WASocket;
   const logger = createLogger('BaileysUnreadableTargetSpec');
   const debug = jest.spyOn(logger, 'debug');
@@ -199,7 +254,7 @@ function setup({ copyKept = false }: { copyKept?: boolean } = {}) {
     getStoredMessage: (id: string) => {
       const answer = (): Promise<WAMessage | null> => {
         if (store === 'fails') return Promise.reject(unavailable());
-        return Promise.resolve(store === 'answers' ? ({ ORIG1: stored, POLL1: poll }[id] ?? null) : null);
+        return Promise.resolve(store === 'answers' ? ({ ORIG1: stored, POLL1: poll, ...posted }[id] ?? null) : null);
       };
       if (!holding) return answer();
       const { reached, released } = holding;
@@ -405,11 +460,11 @@ describe('an encrypted change whose target the store cannot read', () => {
 
     expect(run.responded).toEqual(['RSVP-A going']);
     expect(decryptEventResponse).toHaveBeenCalledWith(
-      { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      { encPayload: sealRsvp(authorPhone, author), encIv: Buffer.alloc(12, 2) },
       expect.objectContaining({
         eventMsgId: 'ORIG1',
         eventEncKey: secret,
-        eventCreatorJid: '6281111111111@s.whatsapp.net',
+        eventCreatorJid: authorPhone,
         responderJid: author,
       }),
     );
@@ -470,11 +525,11 @@ describe('an encrypted change whose target the store cannot read', () => {
     expect(run.responded).toEqual(['RSVP-A going']);
     expect(run.kept).toEqual([]);
     expect(decryptEventResponse).toHaveBeenLastCalledWith(
-      { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      { encPayload: sealRsvp(authorPhone, author), encIv: Buffer.alloc(12, 2) },
       expect.objectContaining({
         eventMsgId: 'ORIG1',
         eventEncKey: secret,
-        eventCreatorJid: '6281111111111@s.whatsapp.net',
+        eventCreatorJid: authorPhone,
         responderJid: author,
       }),
     );
@@ -489,6 +544,175 @@ describe('an encrypted change whose target the store cannot read', () => {
     for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
 
     expect(run.kept).toEqual([]);
+  });
+});
+
+/**
+ * An RSVP names its event by the key its sender sees, and a sender who posted the event calls it fromMe. Such a key
+ * names the sender's chat (the other party, or the group), never the sender, so it does not tell who created the event.
+ */
+describe("an RSVP whose key calls its event the sender's own", () => {
+  /** Whether the upsert of `id` was handled to its end: kept, read or dropped. */
+  const handled = (run: ReturnType<typeof setup>, id: string): boolean =>
+    run.debug.mock.calls.some(([, fields]) => {
+      const f = fields as { action?: string; msgId?: string } | undefined;
+      return f?.action === 'baileys_drop_non_content' && f.msgId === id;
+    });
+  const creatorsTried = (): unknown[] => decryptEventResponse.mock.calls.map(([, ctx]) => ctx.eventCreatorJid);
+
+  beforeEach(() => decryptEventResponse.mockClear());
+
+  const oneToOne = [
+    { id: 'RSVP-B', remoteJid: contact, fromMe: false },
+    { id: 'EVENT1', remoteJid: selfLid, fromMe: true },
+    contactPhone,
+    contact,
+  ] as const;
+  const inGroup = [
+    { id: 'RSVP-C', remoteJid: group, participant: author, fromMe: false },
+    { id: 'ORIG1', remoteJid: group, fromMe: true },
+    authorPhone,
+    author,
+  ] as const;
+  it.each([
+    ['in a 1:1 chat, its key naming this account', 'live', ...oneToOne],
+    ['in a 1:1 chat, its key naming this account', 'handed back', ...oneToOne],
+    ['in a group, its key naming the group and no participant', 'live', ...inGroup],
+    ['in a group, its key naming the group and no participant', 'handed back', ...inGroup],
+  ] as const)(
+    "reads a contact's answer to the contact's own event %s by the stored event's author (%s)",
+    async (_l, mode, key, eventKey, creator, responder) => {
+      const run = setup();
+      const message = rsvpOf(key, eventKey, creator, responder);
+      // Handed back: kept because the library's read of the event failed, and read once the store answers.
+      const kept = mode === 'handed back';
+      if (kept) run.events.noteUnreadStoredMessage(message.message!.encEventResponseMessage!.eventCreationMessageKey!);
+
+      run.upsert(message);
+      if (kept) {
+        await until(() => run.kept.length === 1, 'the RSVP to be kept');
+        await run.handBack();
+      } else await until(() => handled(run, key.id), 'the RSVP to be handled');
+
+      expect(creatorsTried()).toEqual([creator]);
+      expect(run.responded).toEqual([`${key.id} going`]);
+    },
+  );
+
+  it.each([
+    [
+      'in a 1:1 chat, its key naming the other party',
+      { id: 'RSVP-E', remoteJid: contact, fromMe: true },
+      { id: 'OWN2', remoteJid: contact, fromMe: true },
+    ],
+    [
+      'in a group, its key naming the group and no participant',
+      { id: 'RSVP-G', remoteJid: group, fromMe: true },
+      { id: 'OWN1', remoteJid: group, fromMe: true },
+    ],
+  ])("reads the account's own answer to its own event %s, which the library cannot read", async (_l, key, eventKey) => {
+    const run = setup();
+    // Sent from the account's phone. The library takes that key's chat for the creator, so it reads nothing.
+    run.upsert(rsvpOf(key, eventKey, self, self));
+    await until(() => handled(run, key.id), 'the RSVP to be handled');
+
+    expect(creatorsTried()).toEqual([self]);
+    expect(run.responded).toEqual([`${key.id} going`]);
+  });
+
+  const fromUnmapped = (id: string) => ({
+    id,
+    remoteJid: group,
+    participant: unmappedPhone,
+    participantAlt: unmapped,
+    fromMe: false,
+  });
+  it.each([
+    [
+      'names its poster by phone number, the stored event by both forms',
+      fromUnmapped('RSVP-H'),
+      { id: 'EVENT2', remoteJid: group, participant: unmappedPhone, fromMe: true },
+    ],
+    [
+      'names its poster by phone number, the stored event by lid alone',
+      fromUnmapped('RSVP-I'),
+      { id: 'EVENT3', remoteJid: group, participant: unmappedPhone, fromMe: true },
+    ],
+    [
+      'names the group and no participant, the stored event by both forms',
+      fromUnmapped('RSVP-J'),
+      { id: 'EVENT2', remoteJid: group, fromMe: true },
+    ],
+    [
+      'names this account in a 1:1 chat, the stored event by both forms',
+      { id: 'RSVP-K', remoteJid: unmappedPhone, remoteJidAlt: unmapped, fromMe: false },
+      { id: 'EVENT4', remoteJid: self, fromMe: true },
+    ],
+  ])(
+    "reads a contact's answer to the contact's own event whose key %s, the contact's lid mapping to nothing",
+    async (_l, key, eventKey) => {
+      const run = setup();
+      // Sealed for the poster by phone number and for the responder as the library names the RSVP's author.
+      run.upsert(rsvpOf(key, eventKey, unmappedPhone, unmapped));
+      await until(() => handled(run, key.id), 'the RSVP to be handled');
+
+      expect(run.responded).toEqual([`${key.id} going`]);
+    },
+  );
+
+  it.each([['its message first'], ['the update first']])(
+    "leaves to the library an answer to the account's own event whose key names the account, %s",
+    async order => {
+      const run = setup();
+      const key = { id: 'RSVP-D', remoteJid: group, fromMe: true };
+      const eventKey = { id: 'OWN1', remoteJid: group, participant: self, fromMe: true };
+      const message = rsvpOf(key, eventKey, self, self);
+      // The library reads the account's own event with that key and decrypts the RSVP itself. A flush of its event
+      // buffer can hand the RSVP's message over before the update that carries the answer.
+      const update = () =>
+        run.events.handleMessagesUpdate([
+          {
+            key: eventKey,
+            update: {
+              eventResponses: [
+                {
+                  eventResponseMessageKey: key,
+                  senderTimestampMs: 1_786_000_000_500,
+                  response: { response: 1, timestampMs: 1_786_000_000_500 },
+                },
+              ],
+            },
+          },
+        ]);
+
+      if (order === 'the update first') update();
+      run.upsert(message);
+      await until(() => handled(run, key.id), 'the RSVP to be handled');
+      if (order === 'its message first') update();
+      await until(() => run.responded.length > 0, 'the answer');
+      for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+
+      expect(run.responded).toEqual(['RSVP-D going']);
+      expect(decryptEventResponse).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still reads, once handed back, a guest's answer to the account's own event kept for a failed read", async () => {
+    const run = setup();
+    const message = rsvpOf(
+      { id: 'RSVP-F', remoteJid: group, participant: author, fromMe: false },
+      { id: 'OWN1', remoteJid: group, participant: selfLid, fromMe: false },
+      self,
+      author,
+    );
+    run.events.noteUnreadStoredMessage(message.message!.encEventResponseMessage!.eventCreationMessageKey!);
+
+    run.upsert(message);
+    await until(() => run.kept.length === 1, 'the RSVP to be kept');
+    await run.handBack();
+
+    expect(creatorsTried()).toEqual([self]);
+    expect(run.responded).toEqual(['RSVP-F going']);
   });
 });
 

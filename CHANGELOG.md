@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.0.2 and `libsignal` 6.0.0 to 6.0.1. The media stream and media signal patches are removed, as the library carries both fixes.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
 
+### Fixed
+
+- Baileys: an RSVP from the event's own poster, the account's answer from its phone included, is reported as `event.response`; it was dropped in a 1:1 chat, and in a group when the RSVP did not name its poster.
+
 ### Security
 
 - Baileys: a Signal session opened, closed or pruned is no longer printed to the process output.
