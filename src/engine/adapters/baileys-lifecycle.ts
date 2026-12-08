@@ -492,8 +492,8 @@ export class BaileysLifecycle {
       }
     }
 
-    // An install that skipped a Baileys patch fails later with errors that name no cause: an
-    // app-state resync that never terminates, a newsletter create that cannot parse its reply.
+    // An install that skipped a Baileys patch fails later with errors that name no cause, such as a
+    // newsletter create that cannot parse its reply.
     // Say so here instead, while the operator is still looking at the startup logs.
     const unapplied = unappliedPatches('baileys');
     if (unapplied.length) {
@@ -1448,6 +1448,7 @@ export class BaileysLifecycle {
         this.status === EngineStatus.READY ||
         this.status === EngineStatus.FAILED ||
         this.status === EngineStatus.DISCONNECTED ||
+        // A live read of creds.me, which an accepted link or a pairing-code request sets mid-render.
         sock.user?.id
       ) {
         return;
@@ -1528,8 +1529,8 @@ export class BaileysLifecycle {
       // at all when creds.me is unset, so a resolved promise proves nothing about the unlink. Use
       // the public query() surface against the pinned `remove-companion-device` node instead.
       const b = await this.loadLib();
-      // Read live credentials directly (and check `creds.account`, since pairing-code requests set `creds.me` early).
-      // unset on a socket that has just paired and is waiting for its restart.
+      // The live credentials, read directly; `creds.account` is checked below, since a pairing-code request sets
+      // `creds.me` early.
       const jid = sourceSock.authState?.creds?.me?.id;
       // creds.me alone names no device: a pairing-code request writes it before the code is entered, and only
       // a completed link writes creds.account, which every linked session holds (Baileys attaches it to
