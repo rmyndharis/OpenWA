@@ -34,6 +34,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 /** Regression lock for the terminal-status decision (cancel-clobber + stopOnError overwrite bugs). */
 describe('resolveFinalBatchStatus', () => {
@@ -634,6 +635,22 @@ describe('BulkMessageService.processBatch', () => {
     const img = (partial.messages![0].content as { image?: { base64?: unknown; mimetype?: string } }).image;
     expect(img?.base64).toBeUndefined();
     expect(img?.mimetype).toBe('image/png');
+    expect(inFlightMarkers().get('b1')).toBe(false);
+  });
+
+  // A read ahead on the reader thread runs after any already under way there, for as long as their rows take.
+  it('fails an in-flight batch on shutdown without waiting for the reader thread', async () => {
+    const warm = jest.spyOn(offThreadReads, 'warmFind').mockReturnValue(new Promise<void>(() => undefined));
+    repo.findOne.mockResolvedValueOnce(makeBatch(1));
+    inFlightMarkers().set('b1', true);
+    repo.update.mockResolvedValueOnce({ affected: 1 });
+
+    let ended = false;
+    void service.onModuleDestroy().then(() => (ended = true));
+    for (let turn = 0; turn < 20 && !ended; turn++) await new Promise(resolve => setImmediate(resolve));
+    warm.mockRestore();
+
+    expect(ended).toBe(true);
     expect(inFlightMarkers().get('b1')).toBe(false);
   });
 

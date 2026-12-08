@@ -137,7 +137,7 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     const opts = buildPostgresDataSourceOptions({}) as PgOpts;
     expect(opts.schema).toBe('public');
     expect(opts.extra?.options).toBeUndefined();
-    expect(await connectStatements(opts)).toEqual(["SET TIME ZONE 'UTC'"]);
+    expect(await connectStatements(opts)).toEqual(["SET TIME ZONE 'UTC'; SET datestyle = 'ISO'"]);
   });
 
   it('passes schema through and sets the search_path on connect for a non-public schema', async () => {
@@ -145,7 +145,7 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     expect(opts.schema).toBe('openwa');
     expect(opts.extra?.options).toBeUndefined();
     expect(await connectStatements(opts)).toEqual([
-      "SET TIME ZONE 'UTC'; SELECT set_config('search_path', 'openwa,public', false)",
+      "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'; SELECT set_config('search_path', 'openwa,public', false)",
     ]);
   });
 

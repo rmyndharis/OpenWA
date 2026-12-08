@@ -124,7 +124,7 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
         name: string | null;
       }
     > = await (offThreadFile(connection)
-      ? queryOffThread(connection, sql, params)
+      ? queryOffThread(connection, sql, params, 'previews')
       : this.repo.manager.query(sql, params));
     return rows.map(row => ({
       chatId: row.chatId,

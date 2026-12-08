@@ -63,7 +63,7 @@ describe('ChannelService', () => {
 
     await call(makeService({ [method]: engineCall }));
 
-    expect(engineCall.mock.calls.map(([id]) => id)).toEqual(['120363401234567890@newsletter']);
+    expect(engineCall.mock.calls.map(([id]) => id)).toStrictEqual(['120363401234567890@newsletter']);
   });
 
   it('forwards an optional message limit to the engine', async () => {

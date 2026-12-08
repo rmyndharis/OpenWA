@@ -40,17 +40,19 @@ const parseNaiveTimestamp = pgTypes.getTypeParser(TIMESTAMP_OID, 'text') as (val
 const parseZonedTimestamp = pgTypes.getTypeParser(TIMESTAMPTZ_OID, 'text') as (value: string) => unknown;
 
 /**
- * `YYYY-MM-DD HH:MM:SS[.ffffff]`, the only shape these columns hold. `infinity`, `-infinity` and a BC
- * date reach the stock parser instead of having a zone appended to text it would not parse.
+ * `YYYY-MM-DD HH:MM:SS[.ffffff]`, with the longer year PostgreSQL prints past 9999 and the ` BC` it prints
+ * before year 1: the shapes these columns hold. `infinity` and `-infinity` reach the stock parser, which
+ * reads neither in a zone.
  */
-const NAIVE_TIMESTAMP = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/;
+const NAIVE_TIMESTAMP = /^(\d{4,}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?)( BC)?$/;
 
 /**
  * Read a naive timestamp as UTC, by handing it to the driver's own zoned parser with an explicit `+00`
- * rather than re-implementing date parsing here.
+ * rather than re-implementing date parsing here. The zone goes before the era, where PostgreSQL prints it.
  */
 export function parseTimestampAsUtc(value: string): unknown {
-  return NAIVE_TIMESTAMP.test(value) ? parseZonedTimestamp(`${value}+00`) : parseNaiveTimestamp(value);
+  const naive = NAIVE_TIMESTAMP.exec(value);
+  return naive ? parseZonedTimestamp(`${naive[1]}+00${naive[2] ?? ''}`) : parseNaiveTimestamp(value);
 }
 
 /**
@@ -70,7 +72,12 @@ export const utcTimestampTypes = {
   },
 };
 
-const SET_SESSION_UTC = "SET TIME ZONE 'UTC'";
+/**
+ * The zone, and with it the output style the timestamp parsers read. A server, database or role may default
+ * to another style (German, SQL, Postgres), which prints text none of them takes: every timestamp would read
+ * as null.
+ */
+const SET_SESSION_UTC = "SET TIME ZONE 'UTC'; SET datestyle = 'ISO'";
 /** The pin's budget when no connect timeout is configured, or when it is 0 (the pool's timer off). */
 const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000;
 

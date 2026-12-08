@@ -6,6 +6,7 @@ import {
   resolvePendingMessageReaperOptions,
 } from './pending-message-reaper.service';
 import { HookManager } from '../../core/hooks';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 const OPTS: PendingMessageReaperOptions = { intervalMs: 600_000, graceMs: 3_600_000, batchSize: 50 };
 
@@ -226,6 +227,24 @@ describe('PendingMessageReaperService.sweep', () => {
     for (const id of ids.slice(1)) expect((await stored(id)).status).toBe(MessageStatus.PENDING);
     // A stopped reaper starts no further pass.
     expect(await service.sweep(OPTS)).toEqual({ scanned: 0, reaped: 0, failed: 0 });
+  });
+
+  // The read ahead runs on a reader thread for as long as the rows take: a stop meanwhile must not be followed by the
+  // read of those rows on the main thread, inside the shutdown that waits for the pass.
+  it('reads no rows once a stop lands while they are read ahead', async () => {
+    const id = await insertMessage({ createdAt: hoursAgo(4) });
+    let destroyed: Promise<void> | undefined;
+    jest.spyOn(offThreadReads, 'warmFind').mockImplementationOnce(async () => {
+      destroyed = service.onModuleDestroy();
+      await new Promise(resolve => setImmediate(resolve));
+    });
+    const find = jest.spyOn(messages, 'find');
+
+    expect(await service.sweep(OPTS)).toEqual({ scanned: 0, reaped: 0, failed: 0 });
+    await destroyed;
+
+    expect(find).not.toHaveBeenCalled();
+    expect((await stored(id)).status).toBe(MessageStatus.PENDING);
   });
 });
 

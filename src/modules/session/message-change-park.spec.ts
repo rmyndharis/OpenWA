@@ -527,6 +527,7 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
 
     // The budget is shared with the announcements the database refused: each edit keeps its message.edited event too,
     // kept once its webhook lookup failed, after every change was kept.
+    // Sixty-five megabytes of bodies, stored, kept and measured: it takes as long as the machine is busy.
     it('gives up on the oldest kept records once their shared byte budget is spent, and logs each as lost', async () => {
       const body = 'x'.repeat(1024 * 1024);
       const count = Math.ceil(RECOVERY_MAX_BYTES / body.length) + 1;
@@ -549,7 +550,7 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
         losses.slice(lostIds.length).map(() => 'message.edited'),
       );
       expect(await rowOf(ids[0])).toMatchObject({ body: 'first text' });
-    });
+    }, 30_000);
 
     it('gives up after three tries on a change the database refuses, without holding back the others', async () => {
       await storeRow('N-1');

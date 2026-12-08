@@ -1444,4 +1444,67 @@ describe('SessionOwnershipService', () => {
       expect(renewADone).toBe(true);
     });
   });
+
+  describe('a release a restore held off', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    // While the database refuses what is kept of the session, each try of it costs statements: they come further apart.
+    it('tries what is kept of the session further apart while the database refuses it, then hands the claim back', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      await owner.claim(session.id);
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      jest
+        .spyOn(owner as unknown as { shareRestore: () => Promise<boolean> }, 'shareRestore')
+        .mockResolvedValueOnce(false);
+      const start = Date.now();
+      const tries: number[] = [];
+      let landed = false;
+      const settle = (): Promise<boolean> => {
+        tries.push(Date.now() - start);
+        return landed ? Promise.resolve(true) : Promise.reject(new Error('Connection terminated unexpectedly'));
+      };
+
+      await owner.release(session.id, () => true, { settle });
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(tries).toEqual([500, 1500, 3500, 7500]);
+      expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
+
+      landed = true;
+      await jest.advanceTimersByTimeAsync(6_000);
+      expect(tries).toEqual([500, 1500, 3500, 7500, 15_500]);
+      // The release waits a turn of the event loop for no transaction to be open (awaitNoOpenTransaction).
+      let row = await sessions.findOneByOrFail({ id: session.id });
+      for (let turn = 0; turn < 20 && row.nodeId !== null; turn++) {
+        await new Promise(resolve => setImmediate(resolve));
+        row = await sessions.findOneByOrFail({ id: session.id });
+      }
+      expect(row).toMatchObject({ nodeId: null });
+    });
+
+    // A write put off, as behind a live write of its column, asked the database nothing: it is looked at as often.
+    it('looks at what is kept of the session as often while it is only put off', async () => {
+      const session = await seed();
+      const owner = service('node-a');
+      await owner.claim(session.id);
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      jest
+        .spyOn(owner as unknown as { shareRestore: () => Promise<boolean> }, 'shareRestore')
+        .mockResolvedValueOnce(false);
+      const start = Date.now();
+      const tries: number[] = [];
+      const settle = (): Promise<boolean> => {
+        tries.push(Date.now() - start);
+        return Promise.resolve(false);
+      };
+
+      await owner.release(session.id, () => true, { settle });
+      await jest.advanceTimersByTimeAsync(2_000);
+      expect(tries).toEqual([500, 1000, 1500, 2000]);
+      expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
+    });
+  });
 });

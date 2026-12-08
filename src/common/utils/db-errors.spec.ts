@@ -116,6 +116,8 @@ describe('isTransientDbError', () => {
     ['a Postgres too-many-connections', qfe('sorry, too many clients already', '53300')],
     // Aborted so the transaction it ran against could go on: PostgreSQL's documentation says to try it again.
     ['a Postgres deadlock', qfe('deadlock detected', '40P01')],
+    // Canceled on the statement timeout, as a wait for a lock a data import holds is: it changed nothing.
+    ['a Postgres canceled statement', qfe('canceling statement due to statement timeout', '57014')],
     ["pg-pool's connection timeout", new Error('timeout exceeded when trying to connect')],
     ['a dropped connection', new Error('Connection terminated unexpectedly')],
   ])('is true for %s', (_label, err) => {

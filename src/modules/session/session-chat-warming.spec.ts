@@ -53,12 +53,14 @@ describe('the rows a chat read or purge touches', () => {
     expect(events[0]).toMatchObject({ op: 'drain' });
   });
 
+  // Only the newest one, as the lookup reads: a read ahead of the whole chat walks every row it keeps.
   it('are read ahead when the newest message of the chat is looked up', async () => {
     const engine = { getPhoneNumber: () => '15559990000' } as unknown as IWhatsAppEngine;
 
     const events = await ofMessages(() => service.storedLastMessage('s1', GROUP, engine)());
 
     expect(events[0]).toMatchObject({ op: 'drain' });
+    expect(events[0].sql).toMatch(/ LIMIT 1$/);
   });
 
   it('are read ahead of the id read and of each delete of a purge', async () => {

@@ -102,7 +102,7 @@ test('all request shapes send cookie credentials and X-Requested-With without an
 
 // Each response shape the client reads, so the session check covers every path into the failure handler.
 const shapes = [
-  ['JSON', () => sessionApi.list()],
+  ['JSON', () => sessionApi.get('s1')],
   ['text', () => pluginsApi.getConfigUi('p1')],
   ['blob', () => sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1')],
 ] as const;
@@ -224,7 +224,7 @@ test('a 401 for a request sent without a session while none is stored stays sile
 test('a late 401 for a request sent while signed out keeps the session signed in since', stale, async () => {
   sessionStorage.removeItem('openwa_api_key_id');
   const pending = deferAnswers(401, 'API key is required');
-  const result = sessionApi.list();
+  const result = sessionApi.get('s1');
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(pending.sent, [{ credentials: 'include', csrf: 'OpenWA-Dashboard', apiKeyHeader: null }]);
   sessionStorage.setItem('openwa_api_key_id', 'key-actor-2');
@@ -353,6 +353,122 @@ test('the contact list rejects instead of returning a partial list when a later 
   );
 });
 
+// The session, group and webhook routes answer at most 1000 rows, the first 1000 when no window is named.
+const pagedLists = [
+  ['session list', '/api/sessions', () => sessionApi.list()],
+  ['group list', '/api/sessions/s1/groups', () => sessionApi.getGroups('s1')],
+  ['webhook list', '/api/webhooks', async () => (await import('./api.ts')).webhookApi.listAll()],
+] as const;
+
+for (const [name, path, read] of pagedLists) {
+  for (const size of [3, 1000, 2500]) {
+    test(`the ${name} of ${size} rows is read whole, its first page as the plain path`, async () => {
+      const requested: string[] = [];
+      globalThis.fetch = ((input: RequestInfo | URL) => {
+        const sent = String(input).replace(/^https?:\/\/[^/]+/, '');
+        requested.push(sent);
+        const offset = Number(new URL(sent, 'http://x').searchParams.get('offset'));
+        const rows = Array.from({ length: Math.max(0, Math.min(1000, size - offset)) }, (_, i) => ({
+          id: `row-${offset + i}`,
+        }));
+        return Promise.resolve(
+          new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+        );
+      }) as typeof fetch;
+
+      const rows = await read();
+
+      assert.equal(rows.length, size);
+      assert.equal(rows.at(-1)?.id, `row-${size - 1}`);
+      // Each page after the first starts 100 rows back, and the last one is short.
+      const later = size < 1000 ? 0 : Math.floor((size - 1000) / 900) + 1;
+      assert.deepEqual(requested, [
+        path,
+        ...Array.from({ length: later }, (_, i) => `${path}?limit=1000&offset=${(i + 1) * 900}`),
+      ]);
+    });
+  }
+}
+
+test('a session created while the list is read is listed once', async () => {
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input), 'http://x').searchParams.get('offset'));
+    // The new session, listed first, moves the first page's last row onto the second page.
+    const rows =
+      offset === 0 ? Array.from({ length: 1000 }, (_, i) => ({ id: `s${i}` })) : [{ id: 's999' }, { id: 's1000' }];
+    return Promise.resolve(
+      new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+
+  const ids = (await sessionApi.list()).map(session => session.id);
+
+  assert.equal(ids.length, 1001);
+  assert.equal(new Set(ids).size, 1001);
+  assert.equal(ids.at(-1), 's1000');
+});
+
+// The cap counts each row once: a page of rows already read brings nothing, which ends the walk.
+test('a page that brings no row not read yet ends the session list read', async () => {
+  let requests = 0;
+  globalThis.fetch = (() => {
+    requests++;
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ id: `s${i}` }));
+    return Promise.resolve(
+      new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+
+  const ids = (await sessionApi.list()).map(session => session.id);
+
+  assert.equal(ids.length, 1000);
+  assert.equal(requests, 2);
+});
+
+test('a session deleted while the list is read leaves no later session out', async () => {
+  let sessions = Array.from({ length: 1500 }, (_, i) => ({ id: `s${i}` }));
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const query = new URL(String(input), 'http://x').searchParams;
+    const offset = Number(query.get('offset') ?? 0);
+    const rows = sessions.slice(offset, offset + 1000);
+    // Deleted once the first page is read: every later session moves a place up, s1000 onto that page's last place.
+    if (!query.has('offset')) sessions = sessions.slice(1);
+    return Promise.resolve(
+      new Response(JSON.stringify(rows), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+
+  const ids = (await sessionApi.list()).map(session => session.id);
+
+  assert.equal(new Set(ids).size, ids.length);
+  assert.deepEqual(
+    ids,
+    Array.from({ length: 1500 }, (_, i) => `s${i}`),
+  );
+});
+
+test('the session list rejects instead of returning a partial list when a later page stays throttled', async () => {
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    if (String(input).includes('offset=')) {
+      return Promise.resolve(
+        new Response(JSON.stringify({ statusCode: 429, message: 'Too Many Requests' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    const sessions = Array.from({ length: 1000 }, (_, i) => ({ id: `s${i}` }));
+    return Promise.resolve(
+      new Response(JSON.stringify(sessions), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    );
+  }) as typeof fetch;
+
+  await assert.rejects(
+    sessionApi.list(),
+    (err: Error & { status?: number }) => err.status === 429 && err.message === 'Too Many Requests',
+  );
+});
+
 function chatResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
 }
@@ -460,8 +576,10 @@ test('dynamic path segments and stats period are URL-encoded across every API gr
         .replace(/^https?:\/\/[^/]+/, '')
         .replace(/^\/api/, ''),
     );
+    // The group list is read page by page, so it needs a list back.
+    const body = String(input).endsWith('/groups') ? [] : {};
     return Promise.resolve(
-      new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } }),
     );
   }) as typeof fetch;
 
