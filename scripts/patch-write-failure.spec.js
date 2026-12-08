@@ -67,6 +67,11 @@ const finds = edits => edits.map(edit => edit.find).join('\n');
 const PATCHERS = [
   ['patch-baileys-newsletter-create.js', '@whiskeysockets/baileys/lib/Socket/newsletter.js', m => m.PARSE_FIND],
   [
+    'patch-baileys-ciphertext-retry.js',
+    '@whiskeysockets/baileys/lib/Utils/process-message.js',
+    m => m.IMPORT + m.ANCHOR,
+  ],
+  [
     'patch-baileys-status-ack.js',
     '@whiskeysockets/baileys/lib/Socket/messages-recv.js',
     m => [m.MAP_FIND, m.HANDLER_FIND].join('\n'),
