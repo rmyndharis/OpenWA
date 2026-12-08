@@ -453,6 +453,33 @@ describe('an encrypted change whose target the store cannot read', () => {
     }
   });
 
+  it("reads an RSVP by the event's own creator, whose key names the event as the asker's own", async () => {
+    const run = setup();
+    // An RSVP naming the event as somebody else's is the library's to read: nothing is read for it here.
+    run.upsert(rsvp());
+    for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
+    expect(run.responded).toEqual([]);
+
+    // The creator answers their own event, so the key calls it fromMe. The library asks the store for it that way
+    // and is refused a message the account received (see getMessage in baileys-lifecycle), so it reads nothing.
+    const message = rsvp();
+    message.message!.encEventResponseMessage!.eventCreationMessageKey!.fromMe = true;
+    run.upsert(message);
+    await until(() => run.responded.length === 1, 'the RSVP to be read');
+
+    expect(run.responded).toEqual(['RSVP-A going']);
+    expect(run.kept).toEqual([]);
+    expect(decryptEventResponse).toHaveBeenLastCalledWith(
+      { encPayload: Buffer.alloc(20, 1), encIv: Buffer.alloc(12, 2) },
+      expect.objectContaining({
+        eventMsgId: 'ORIG1',
+        eventEncKey: secret,
+        eventCreatorJid: '6281111111111@s.whatsapp.net',
+        responderJid: author,
+      }),
+    );
+  });
+
   it('keeps nothing of an RSVP the library read, though a read of its event failed before', async () => {
     const run = setup();
     // A read of the same event failed before (a retry receipt), with a key of its own.

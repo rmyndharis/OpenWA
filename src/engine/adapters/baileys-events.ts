@@ -1273,7 +1273,12 @@ export class BaileysEvents {
             // decryptedResponses).
             const decrypted = msg.key.id ? this.decryptedResponses.get(msg.key.id) : undefined;
             if (msg.key.id) this.decryptedResponses.delete(msg.key.id);
-            if (decrypted !== 'announced') this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
+            const kept = decrypted !== 'announced' && this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
+            // An event's creator names it as their own in the RSVP they send. The library asks the store for it that
+            // way and is refused a message the account received (see getMessage in baileys-lifecycle), so it is read here.
+            if (!kept && decrypted === undefined && eventKey?.fromMe) {
+              await this.readKeptEventResponse(b, msg, normalizedRoot, opts);
+            }
           }
         }
         this.host.logger.debug('Dropping a message that carries no content of its own', {
