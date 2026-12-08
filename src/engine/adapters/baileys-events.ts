@@ -207,14 +207,14 @@ export function isWhatsAppMediaSource(
 }
 
 /**
- * Re-upload requests one socket may leave unanswered. rc14 waits for the phone's answer with no timeout and
- * keeps two listeners on the socket's emitter until it comes or the connection closes; Node warns at eleven.
+ * Re-upload requests one socket may leave unanswered. Baileys 7.0.2 waits for the phone's answer with no timeout
+ * and keeps two listeners on the socket's emitter until it comes or the connection closes; Node warns at eleven.
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
 /**
  * Whether a media fetch failed because its address expired: the host answers 404 or 410 and the
- * sender's phone has to upload the file again. rc14's downloadMediaMessage retries only an error with
+ * sender's phone has to upload the file again. In 7.0.2 downloadMediaMessage retries only an error with
  * a numeric `status`, but its own fetch throws a Boom that keeps the status in `output.statusCode`.
  */
 function isExpiredMediaAddress(error: unknown): boolean {
@@ -1275,7 +1275,8 @@ export class BaileysEvents {
             if (msg.key.id) this.decryptedResponses.delete(msg.key.id);
             const kept = decrypted !== 'announced' && this.keptBehind(msg, eventKey?.id, opts, decrypted === 'held');
             // An event's creator names it as their own in the RSVP they send. The library asks the store for it that
-            // way and is refused a message the account received (see getMessage in baileys-lifecycle), so it is read here.
+            // way and is refused a message the account received (see getMessage in baileys-lifecycle), and takes the
+            // creator from that key, so it is read here (see readKeptEventResponse).
             if (!kept && decrypted === undefined && eventKey?.fromMe) {
               await this.readKeptEventResponse(b, msg, normalizedRoot, opts);
             }
@@ -2545,7 +2546,7 @@ export class BaileysEvents {
    * messages this account sent are reported, and only for those two chat kinds whichever way the list
    * reached this handler; receipts from the account's own linked devices are dropped. The event
    * buffer can merge several receipts of one participant into one entry, so each timestamp the entry
-   * carries becomes its own event. rc14 files a `played` receipt under `readTimestamp`, so on that
+   * carries becomes its own event. 7.0.2 files a `played` receipt under `readTimestamp`, so on that
    * version a voice note that was played reports `read`. A group message's receipts also feed
    * {@link GroupAckAggregator}, which reports the `delivered` and `read` acks Baileys raises for no group message.
    */
@@ -2625,11 +2626,12 @@ export class BaileysEvents {
   }
 
   /**
-   * An RSVP kept because the library could not read the event it answers (see noteUnreadStoredMessage), handed back:
-   * decrypted here with the event's stored secret as the library would have (the creator by phone number, the
-   * responder by the key's author), then reported as an RSVP the library decrypted is (emitEventResponse). A store
-   * that still fails hands its failure back; an event it does not hold, or a response that does not read, is dropped
-   * as the library drops it.
+   * An RSVP kept because the library could not read the event it answers (see noteUnreadStoredMessage), handed back,
+   * or one whose key calls the event its sender's own: decrypted here with the event's stored secret, the creator by
+   * phone number and the responder by the key's author as the library derives them, save that the creator of an event
+   * its sender calls its own is looked for in the stored event's author too. Then reported as an RSVP the library
+   * decrypted is (emitEventResponse). A store that still fails hands its failure back; an event it does not hold, or a
+   * response that does not read, is dropped as the library drops it.
    */
   private async readKeptEventResponse(
     b: typeof BaileysLib,
@@ -2662,19 +2664,39 @@ export class BaileysEvents {
     }
     try {
       const me = b.jidNormalizedUser(meId);
-      const creator = eventKey.participant || eventKey.remoteJid || '';
-      const creatorPn = b.isLidUser(creator)
-        ? ((await socket?.signalRepository?.lidMapping?.getPNForLID(creator)) ?? creator)
-        : creator;
-      const eventCreatorJid = b.getKeyAuthor(
-        { remoteJid: b.jidNormalizedUser(creatorPn), fromMe: me === creatorPn },
-        me,
-      );
+      const author = async (jid: string): Promise<string> => {
+        const pn = b.isLidUser(jid) ? ((await socket?.signalRepository?.lidMapping?.getPNForLID(jid)) ?? jid) : jid;
+        return b.getKeyAuthor({ remoteJid: b.jidNormalizedUser(pn), fromMe: me === pn }, me);
+      };
+      // The creator as the library derives it, from the key as the RSVP's sender sees it.
+      const named = await author(eventKey.participant || eventKey.remoteJid || '');
+      // Live, the library reads an event the account posted, and decrypts the RSVP itself when that key yields the
+      // account.
+      if (!opts.redelivery && stored.key.fromMe === true && named === me) return;
+      // A key its sender calls fromMe names the creator only by a participant, and its remoteJid is the other party or
+      // the group: the stored event's author is tried first, in each form it is known by.
+      const creators = eventKey.fromMe
+        ? new Set([
+            ...(await Promise.all(this.decryptionSenderForms(stored.key, this.ownBareJids()).map(author))),
+            named,
+          ])
+        : [named];
       const responderJid = b.getKeyAuthor(msg.key, me);
-      const response = b.decryptEventResponse(
-        { encPayload, encIv },
-        { eventEncKey, eventCreatorJid, eventMsgId: eventKey.id, responderJid },
-      );
+      let response: ReturnType<typeof b.decryptEventResponse> | undefined;
+      let failure: unknown;
+      for (const eventCreatorJid of creators) {
+        try {
+          response = b.decryptEventResponse(
+            { encPayload, encIv },
+            { eventEncKey, eventCreatorJid, eventMsgId: eventKey.id, responderJid },
+          );
+          break;
+        } catch (error) {
+          // Not this creator: AES-GCM authentication did not verify.
+          failure = error;
+        }
+      }
+      if (!response) throw failure;
       await this.emitEventResponse(
         eventKey,
         { eventResponseMessageKey: msg.key, senderTimestampMs: response.timestampMs, response },
@@ -2872,7 +2894,7 @@ export class BaileysEvents {
   /**
    * Baileys `group.join-request`: someone asked to join a group the account admins (join-approval
    * on). Only action 'created' maps to the neutral join_request kind — the wwebjs event has no
-   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: rc14
+   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: 7.0.2
    * emits this event only from the NON_ADMIN_ADD stub (172); the direct self-request stub (144) is
    * unhandled with an upstream TODO (Utils/process-message.js), so an invite-link self-request
    * may produce no event on this engine — the REST list endpoint still sees it. The pn twins are
