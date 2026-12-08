@@ -39,6 +39,8 @@
  *      connected getter required by Puppeteer 25; an unknown source shape aborts the install.
  *  14. `node scripts/patch-wwebjs-login-route.js --best-effort` when present, so a session not linked
  *      yet still gets a QR or pairing code on WhatsApp Web's /login/ page, gated the same way.
+ *  15. `node scripts/patch-wwebjs-chat-removed.js --best-effort` when present, so a deleted chat is
+ *      reported without whatsapp-web.js creating it again, gated the same way.
  *
  * Structured with pure planning + injectable spawn, so the spec (scripts/postinstall.spec.js,
  * node:test) exercises every branch without a real npm run.
@@ -196,6 +198,15 @@ function planSteps(root, env = process.env) {
       name: 'whatsapp-web.js /login/ route handling (scripts/patch-wwebjs-login-route.js --best-effort)',
       command: process.execPath,
       args: [loginRoutePatcher, '--best-effort'],
+      options: { stdio: 'inherit', cwd: root, env: cleanEnv },
+    });
+  }
+  const chatRemovedPatcher = path.join(root, 'scripts', 'patch-wwebjs-chat-removed.js');
+  if (fs.existsSync(chatRemovedPatcher)) {
+    steps.push({
+      name: 'whatsapp-web.js removed chat report (scripts/patch-wwebjs-chat-removed.js --best-effort)',
+      command: process.execPath,
+      args: [chatRemovedPatcher, '--best-effort'],
       options: { stdio: 'inherit', cwd: root, env: cleanEnv },
     });
   }

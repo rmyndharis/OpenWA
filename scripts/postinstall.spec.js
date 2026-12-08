@@ -38,6 +38,7 @@ const EXPECTED_PATCHER_ORDER = [
   'patch-baileys-ciphertext-retry.js',
   'patch-wwebjs-puppeteer.js',
   'patch-wwebjs-login-route.js',
+  'patch-wwebjs-chat-removed.js',
 ];
 
 /** Bare temp dir optionally holding a dashboard/ and/or the patch scripts. */
