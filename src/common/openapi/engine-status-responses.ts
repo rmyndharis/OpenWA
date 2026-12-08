@@ -124,6 +124,12 @@ const SEND_REFUSAL_503 =
  */
 export const SEND_503 = `${RECIPIENT_LOOKUP_503} ${SEND_REFUSAL_503}`;
 
+/** A channel message edit or deletion on Baileys, which waits for WhatsApp's acknowledgement (mapChannelChangeFailure). */
+export const CHANNEL_CHANGE_503 =
+  "On Baileys, a channel message change waits for WhatsApp's acknowledgement and also answers 503 when none " +
+  'arrives within a minute (the change may have been applied) or while an earlier change of that message still ' +
+  'awaits one, up to two minutes after it was sent (nothing was sent).';
+
 /**
  * The same refusals on a Baileys status post. It has no recipient to look up and takes no idempotency key,
  * so the text names the post only.

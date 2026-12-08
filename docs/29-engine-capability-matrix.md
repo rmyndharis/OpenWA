@@ -1189,7 +1189,10 @@ adapter boundary — none silently stubs.
   (`message.edit()` resolves `null`; a pin the page's sender does not take is refused the same way) and raises a `403`; Baileys
   sends the edit or pin as an ordinary protocol message and is never told the outcome. So a pin
   refused because the account is not a group admin answers `403` on whatsapp-web.js and `200` on
-  Baileys.
+  Baileys. The exception is a channel message: Baileys waits for WhatsApp to acknowledge its edit or
+  deletion, answers `403` when WhatsApp refuses it, and `503` when no acknowledgement arrives within a
+  minute (the change may have been applied) or while an earlier change of that message still awaits one
+  (nothing was sent).
 - **`starMessage` refusals (wwjs).** whatsapp-web.js's `Message.star()` and `unstar()` resolve with
   nothing, and do nothing when WhatsApp Web will not star the message (`canStarMsg()`), so the call
   resolves without effect and the route answers `200` with `{ success: true }`: a refused star cannot be
@@ -1390,9 +1393,9 @@ adapter sources — re-derive the same way when anything changes:
 - Of the 205 ✅ cells, **10 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`), 3 × 🔧⁷ participant arity) and one baileys cell
-  does (1 × 🔧⁶ newsletter-create parse); the whole wwjs column additionally
-  depends on 🔧¹, while three cross-cutting Baileys patches (🔧¹² pairing refresh, 🔧¹⁵ status
-  stanza ack, 🔧¹⁶ event buffer merges) apply across sessions rather than to single interface rows.
+  does (1 × 🔧⁶ newsletter-create parse); neither column carries a column-wide patch, and three
+  cross-cutting Baileys patches (🔧¹² pairing refresh, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges)
+  apply across sessions rather than to single interface rows.
 - REST caller's view: **91** engine-neutral (89 + 2 store-backed status reads), **15** Baileys-only,
   **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 91
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
