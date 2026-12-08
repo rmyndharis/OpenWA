@@ -5,6 +5,7 @@ import {
   MESSAGE_ALERTS_KEY,
   alertTag,
   attendedLockName,
+  canPlayAlertTone,
   claimAlert,
   holdLock,
   isLockHeld,
@@ -64,19 +65,24 @@ export function useMessageAlerts(
   const stateRef = useRef(state);
   const sessionIdRef = useRef(sessionId);
   const seen = useRef(new Set<string>());
+  // Messages deleted for everyone, so one deleted before its alert went out never goes out.
+  const withdrawn = useRef(new Set<string>());
   const shown = useRef(new Map<string, Notification>());
   const onOpenRef = useRef<typeof onOpen | null>(onOpen);
+  // An alert still waiting (for a chat list, a lock or a claim) when the page is left is dropped.
+  const mounted = useRef(true);
   useLayoutEffect(() => {
     stateRef.current = state;
     sessionIdRef.current = sessionId;
     onOpenRef.current = onOpen;
   });
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       onOpenRef.current = null;
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Turned on or off in another tab of this browser: this one follows.
   useEffect(() => {
@@ -116,6 +122,22 @@ export function useMessageAlerts(
       release?.();
     };
   }, [sessionId, openChatId]);
+
+  // A browser lets a page play sound only once it has been used (Safari only from a press itself), so a page with
+  // alerts on that no press here turned on (kept from an earlier visit, or turned on in another tab) starts its audio
+  // from the first press or key. pointerup, not pointerdown: a touch counts as a use only once it ends.
+  const anyOn = state.size > 0;
+  useEffect(() => {
+    if (!anyOn) return;
+    const prime = () => primeAlertTone();
+    const options = { capture: true, passive: true };
+    window.addEventListener('pointerup', prime, options);
+    window.addEventListener('keydown', prime, options);
+    return () => {
+      window.removeEventListener('pointerup', prime, options);
+      window.removeEventListener('keydown', prime, options);
+    };
+  }, [anyOn]);
 
   const isEnabled = useCallback((id: string) => stateRef.current.has(id), []);
   const enabled = state.has(sessionId);
@@ -158,9 +180,10 @@ export function useMessageAlerts(
   }, [info, warning, t]);
 
   const alert = useCallback(({ sessionId: messageSessionId, messageId, chatId, title, body }: MessageAlert) => {
-    if (!stateRef.current.has(messageSessionId)) return;
     // A message whose id could not be read has no key to tell a repeat or another tab's copy by, so it is not held to one.
     const key = messageId ? messageKey(messageSessionId, messageId) : '';
+    const stillDue = () => mounted.current && stateRef.current.has(messageSessionId) && !withdrawn.current.has(key);
+    if (!stillDue()) return;
     if (key) {
       if (seen.current.has(key)) return;
       seen.current.add(key);
@@ -168,12 +191,24 @@ export function useMessageAlerts(
     }
     void (async () => {
       if (await isLockHeld(attendedLockName(messageSessionId, chatId))) return;
-      if (key && !(await claimAlert(`openwa-message-alert:${key}`))) return;
-      if (!stateRef.current.has(messageSessionId)) return;
-      playAlertTone();
-      if (notificationSupport() !== 'granted') return;
+      const notify = !key || (await claimAlert(`openwa-message-alert:${key}`));
+      if (!stillDue()) return;
+      // The tone is claimed on its own, among the tabs that can play it: the tab that shows the notification may be one
+      // the browser keeps silent.
+      if (canPlayAlertTone() && (!key || (await claimAlert(`openwa-message-tone:${key}`))) && stillDue()) {
+        playAlertTone();
+      }
+      if (!notify || !stillDue() || notificationSupport() !== 'granted') return;
       try {
-        const notice = new window.Notification(title, { body, tag: alertTag(messageSessionId, chatId), dir: 'auto' });
+        // renotify: a later message of the chat replaces this notification and is announced again, where the browser
+        // supports it (Chromium); elsewhere it is replaced in place.
+        const options: NotificationOptions & { renotify?: boolean } = {
+          body,
+          tag: alertTag(messageSessionId, chatId),
+          dir: 'auto',
+          renotify: true,
+        };
+        const notice = new window.Notification(title, options);
         notice.onclick = () => {
           window.focus();
           notice.close();
@@ -193,6 +228,10 @@ export function useMessageAlerts(
     for (const id of messageIds) {
       if (!id) continue;
       const key = messageKey(messageSessionId, id);
+      withdrawn.current.add(key);
+      if (withdrawn.current.size > SEEN_MAX) {
+        withdrawn.current.delete(withdrawn.current.values().next().value as string);
+      }
       shown.current.get(key)?.close();
       shown.current.delete(key);
     }

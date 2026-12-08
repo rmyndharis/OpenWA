@@ -78,6 +78,8 @@ before(async () => {
 let client: QueryClient | undefined;
 
 after(async () => {
+  // The page holds a BroadcastChannel, which keeps Node running until the page is unmounted.
+  rtl.cleanup();
   resetSocketDouble();
   await client?.cancelQueries();
   client?.clear();

@@ -770,26 +770,39 @@ press says they need HTTPS or `localhost` and asks for nothing, and the tone, wh
 in any context, still sounds. The decision is `utils/messageAlerts.ts` (`shouldAlert`), fed from the
 page's `message.received` handler. Besides the session on screen, the page joins `message.received`
 and `message.revoked` of every other session that is on, for as long as the Chats page is open; only
-a change of that set joins or leaves a room. Mute, archive and title come from the session's chat
-list: the list on screen, the one last on screen for the session just left, or one the page loads
-for a session that alerts off screen. A message in a chat the list does not have yet waits, at most
-8 seconds, for the list to be reloaded, and is then judged by what the list holds. Not announced:
-the account's own messages (`fromMe`), a deleted message, a call entry (whatsapp-web.js reports a
-missed call as a message, Baileys does not), a status or channel post, one dated more than five
-minutes before the gateway relayed it (a catch-up after a gap; the gateway's time is used, so a
-browser clock that is off does not count), one in a chat the list shows as muted or archived, the
-chat shown with the focus in this tab or in another tab of the same browser profile, a session whose
-alerts are off, and a message id already announced. Edits, reactions, acks and history are other
-events and never alert. The notification is titled as the list titles the chat and shows the text
-(cut at 120 characters), or for media the message type, not the caption. It is tagged per session
-and chat, so a later one for the chat replaces it, and a message deleted for everyone closes it. A
+a change of that set joins or leaves a room, and leaving the screen of a session that is on leaves
+only the rooms of its other events (an `unsubscribe` that names `events`, see
+[06](./06-api-specification.md)), so no message falls in between. A chat-restricted key holds a room
+per allowed chat for each event, and a connection holds at most 4096 rooms: when a join is refused
+for that, a toast says once per connection that some live updates and alerts are missing. Mute,
+archive and title come from the session's chat list: the list on screen, the one last on screen for
+the session just left, or one the page loads for a session that alerts off screen. A message is
+judged at once only when the list has its chat and was loaded less than a minute before; otherwise
+it waits, at most 8 seconds, for the list to be reloaded, and is then judged by what the list holds.
+A mute or archive made on the page, also one answered after a switch to another session, changes
+that session's list at once and is passed to the profile's other dashboard tabs
+(`BroadcastChannel`); one made elsewhere (the phone, another browser, the API) is seen when the list
+is next reloaded, so for up to a minute it can go unseen. Not announced: the account's own messages
+(`fromMe`), a deleted message, a call entry (whatsapp-web.js reports a missed call as a message,
+Baileys does not), a status or channel post, one dated more than five minutes before the gateway
+relayed it (a catch-up after a gap; the gateway's time is used, so a browser clock that is off does
+not count), one in a chat the list shows as muted or archived, the chat shown with the focus in this
+tab or in another tab of the same browser profile, a session whose alerts are off, a message id
+already announced, one deleted for everyone before its alert went out, and any still waiting when
+the Chats page is left. Edits, reactions, acks and history are other events and never alert. The
+notification is titled as the list titles the chat and shows the text (cut at 120 characters as
+displayed, so an emoji is never split), or for media the message type, not the caption. It is tagged
+per session and chat, so a later one for the chat replaces it, and a message deleted for everyone
+closes it; `renotify` makes the replacement alert again, which only Chromium browsers support. A
 click focuses the window and opens the message the way a search result does, switching to its
 session when another is selected. The tone is two notes generated with Web Audio, so nothing is
-fetched and the gateway CSP needs no change; it stays silent until the browser lets the page play
-sound. Where the Web Locks API is available, one tab claims each message, so several open tabs alert
-once, and the tab showing a chat with the focus holds a shared lock on it, which the other tabs
-check before they alert. Chrome on Android shows no notification (it requires a service worker,
-which the dashboard does not register).
+fetched and the gateway CSP needs no change. A browser lets a page play sound only once it has been
+used: while any session is on, the page's first press or key press starts the tone's audio (Safari
+requires that to happen inside the gesture), and a tab never used does not try to sound. Where the
+Web Locks API is available, one tab claims each message's notification and one of the tabs that can
+play sound claims its tone, so several open tabs alert once, and the tab showing a chat with the
+focus holds a shared lock on it, which the other tabs check before they alert. Chrome on Android
+shows no notification (it requires a service worker, which the dashboard does not register).
 
 ## 17.7 Theme Configuration
 

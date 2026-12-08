@@ -7,6 +7,8 @@ import {
   alertContent,
   alertTag,
   attendedLockName,
+  canPlayAlertTone,
+  chatFlagsChange,
   claimAlert,
   holdLock,
   isChatMuted,
@@ -17,6 +19,7 @@ import {
   persistMessageAlertsState,
   playAlertTone,
   primeAlertTone,
+  readChatFlagsChange,
   readMessageAlertsState,
   resetAlertTone,
   shouldAlert,
@@ -120,6 +123,16 @@ test('a long text is cut', () => {
   assert.ok(body.endsWith('…'));
 });
 
+test('a text is counted and cut by what it shows, so an emoji at the cut stays whole', () => {
+  const cut = (text: string) => alertContent(message({ body: text }), chat(), label).body;
+  // A flag is two code points, four UTF-16 units; a family is five code points joined into one.
+  assert.equal(cut(`${'x'.repeat(118)}🇮🇩${'y'.repeat(10)}`), `${'x'.repeat(118)}🇮🇩…`);
+  assert.equal(cut(`${'x'.repeat(118)}👨‍👩‍👧${'y'.repeat(10)}`), `${'x'.repeat(118)}👨‍👩‍👧…`);
+  // A hundred and twenty characters on screen are not cut, however many UTF-16 units they take.
+  const fits = `${'x'.repeat(110)}${'😀'.repeat(10)}`;
+  assert.equal(cut(fits), fits);
+});
+
 test('a group post names its sender, isolated so a right-to-left name keeps its place', () => {
   const group = chat({ id: '1203630@g.us', name: 'Team', isGroup: true, kind: 'group' });
   const post = message({ chatId: group.id, contact: { pushName: 'דנה' } });
@@ -127,6 +140,28 @@ test('a group post names its sender, isolated so a right-to-left name keeps its 
   // A group the list does not hold yet is not titled by its sender.
   assert.notEqual(alertContent({ ...post, kind: 'group' }, undefined, label).title, 'דנה');
   assert.equal(alertContent({ ...post, contact: undefined }, group, label).body, 'hello');
+});
+
+test('only mute and archive are told to other tabs, and only well-formed changes are taken from them', () => {
+  assert.equal(chatFlagsChange('s', 'c', { pinned: true, unreadCount: 0 }), null);
+  assert.deepEqual(chatFlagsChange('s', 'c', { archived: true, pinned: true }), {
+    sessionId: 's',
+    chatId: 'c',
+    patch: { archived: true },
+  });
+  // An unmute clears the expiry, and says so.
+  const unmute = chatFlagsChange('s', 'c', { muted: false, muteExpiration: undefined });
+  assert.ok(unmute && 'muteExpiration' in unmute.patch);
+  assert.deepEqual(readChatFlagsChange(structuredClone(unmute)), unmute);
+  assert.deepEqual(readChatFlagsChange({ sessionId: 's', chatId: 'c', patch: { muted: true, muteExpiration: 0 } }), {
+    sessionId: 's',
+    chatId: 'c',
+    patch: { muted: true, muteExpiration: 0 },
+  });
+  for (const junk of [null, 'x', {}, { sessionId: 's', chatId: 1, patch: {} }, { sessionId: 's', chatId: 'c' }]) {
+    assert.equal(readChatFlagsChange(junk), null);
+  }
+  assert.equal(readChatFlagsChange({ sessionId: 's', chatId: 'c', patch: { muted: 'yes', pinned: true } }), null);
 });
 
 test('notifications of one chat share a tag, and other sessions or chats do not', () => {
@@ -345,6 +380,22 @@ test('the tone is two notes made with Web Audio, once for messages that arrive t
   playAlertTone(Date.now());
   assert.equal(FakeAudioContext.notes.length, 2, 'a second message in the same moment rang again');
   assert.equal(FakeAudioContext.made, 1);
+});
+
+test('a tab can ring once its audio runs or the page has been used; one never used does not try', async () => {
+  install('window', { AudioContext: FakeAudioContext });
+  install('navigator', {});
+  // A browser that does not say whether the page was used: the tab tries, as it always did.
+  assert.equal(canPlayAlertTone(), true);
+  install('navigator', { userActivation: { hasBeenActive: false } });
+  assert.equal(canPlayAlertTone(), false, 'a tab nobody has touched claimed the tone it cannot play');
+  install('navigator', { userActivation: { hasBeenActive: true } });
+  assert.equal(canPlayAlertTone(), true);
+  // Audio started by a press, even in a browser that forgets the press, plays.
+  install('navigator', { userActivation: { hasBeenActive: false } });
+  primeAlertTone();
+  await settle();
+  assert.equal(canPlayAlertTone(), true);
 });
 
 test('the tone is silent where the browser lets no sound play, and never rings late', async () => {

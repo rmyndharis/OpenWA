@@ -227,6 +227,7 @@
       "unsupported": "Browser ini tidak dapat menampilkan notifikasi, jadi hanya suara yang diputar.",
       "insecure": "Notifikasi browser memerlukan dasbor melalui HTTPS atau di localhost, jadi hanya suara yang diputar."
     },
+    "tooManySubscriptions": "Sebagian pembaruan langsung dan peringatan tidak sampai: daftar obrolan yang diizinkan untuk kunci ini terlalu panjang untuk satu koneksi. Persingkat daftarnya, atau matikan peringatan untuk sesi lain.",
     "clearSearch": "Hapus pencarian",
     "filters": {
       "label": "Filter obrolan",
