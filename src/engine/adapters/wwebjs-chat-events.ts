@@ -27,16 +27,19 @@ interface BridgePage {
 const exposedBridges = new WeakMap<BridgePage, Promise<void>>();
 
 /**
- * Chat mute and archive changes (consumers emit `chat.update`). An archive comes from the library's `chat_archived`.
- * A mute has no library event: a listener on WhatsApp Web's Mute collection, registered on every `ready` because a
- * re-inject loads a new document, hands each change to Node through {@link MUTE_BRIDGE_BINDING}. Registered on ready
- * rather than at inject, so the mute state the page loads before then is not reported as changes. Like
- * ./wwebjs-group-events, this file never touches connection-state or lifecycle latches.
+ * Chat mute and archive changes (consumers emit `chat.update`). An archive comes from the library's `chat_archived`,
+ * and a deletion of a muted or archived chat from `chat_removed`, whose chat scripts/patch-wwebjs-chat-removed.js
+ * builds from the removed model. A mute has no library event: a listener on WhatsApp Web's Mute collection,
+ * registered on every `ready` because a re-inject loads a new document, hands each change to Node through
+ * {@link MUTE_BRIDGE_BINDING}. Registered on ready rather than at inject, so the mute state the page loads before then
+ * is not reported as changes. Like ./wwebjs-group-events, this file never touches connection-state or lifecycle
+ * latches.
  */
 export function registerWwebjsChatEvents(client: Client, host: WwebjsChatEventsHost): void {
   client.on('chat_archived', (chat: Chat | undefined, currState: boolean, prevState: boolean) =>
     handleArchive(host, chat, currState, prevState),
   );
+  client.on('chat_removed', (chat: Chat | undefined) => handleRemoved(host, chat));
   client.on('ready', () => void installMuteBridge(client, host));
 }
 
@@ -123,6 +126,17 @@ function handleMuteChange(host: WwebjsChatEventsHost, change: unknown): void {
     });
   } catch (error) {
     host.logger.error('Error processing a mute change', String(error));
+  }
+}
+
+/** A deleted chat is neither muted nor archived: told when it was either, as the Baileys adapter tells it. */
+function handleRemoved(host: WwebjsChatEventsHost, chat: Chat | undefined) {
+  try {
+    const chatId = readWid(chat?.id);
+    if (!chat || !chatId || (!chat.isMuted && !chat.archived)) return;
+    host.getCallbacks().onChatUpdate?.({ chatId, muted: false, archived: false });
+  } catch (error) {
+    host.logger.error('Error processing a chat_removed event', String(error));
   }
 }
 

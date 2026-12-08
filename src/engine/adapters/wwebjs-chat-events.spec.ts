@@ -71,6 +71,40 @@ describe('whatsapp-web.js chat_archived (chat.update)', () => {
   });
 });
 
+describe('whatsapp-web.js chat_removed (chat.update)', () => {
+  it('reports a deleted chat that was muted or archived as neither', () => {
+    const { client, onChatUpdate } = setup();
+
+    client.emit('chat_removed', chat({ isMuted: true, muteExpiration: -1 }));
+    client.emit('chat_removed', chat({ archived: true }));
+
+    expect(onChatUpdate.mock.calls).toEqual([
+      [{ chatId: '628111@c.us', muted: false, archived: false }],
+      [{ chatId: '628111@c.us', muted: false, archived: false }],
+    ]);
+  });
+
+  it('reports nothing for a deleted chat that was neither, or one the library could not read', () => {
+    const { client, onChatUpdate } = setup();
+
+    client.emit('chat_removed', chat({ archived: false }));
+    client.emit('chat_removed', undefined);
+    client.emit('chat_removed', chat({ id: undefined, archived: true }));
+
+    expect(onChatUpdate).not.toHaveBeenCalled();
+  });
+
+  it('logs a consumer that throws rather than throwing into the client', () => {
+    const { client, logger, onChatUpdate } = setup();
+    onChatUpdate.mockImplementation(() => {
+      throw new Error('consumer down');
+    });
+
+    expect(() => client.emit('chat_removed', chat({ archived: true }))).not.toThrow();
+    expect(logger.error).toHaveBeenCalledWith('Error processing a chat_removed event', 'Error: consumer down');
+  });
+});
+
 describe('whatsapp-web.js mute bridge (chat.update)', () => {
   it('exposes the bridge once per page and registers the page listener on every ready', async () => {
     const { client, page } = setup();
