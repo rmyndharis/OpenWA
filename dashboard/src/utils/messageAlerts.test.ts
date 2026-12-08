@@ -6,10 +6,12 @@ import {
   MESSAGE_ALERTS_KEY,
   alertContent,
   alertTag,
+  attendedLockName,
   claimAlert,
+  holdLock,
   isChatMuted,
+  isLockHeld,
   notificationSupport,
-  isMessageAlertsEnabled,
   messageAlertsEnabledKey,
   nextMessageAlertsState,
   persistMessageAlertsState,
@@ -18,7 +20,7 @@ import {
   readMessageAlertsState,
   resetAlertTone,
   shouldAlert,
-  writeMessageAlerts,
+  waitAtMost,
   type AlertMessage,
 } from './messageAlerts.ts';
 
@@ -65,6 +67,12 @@ test('a deleted message, a status and a channel post are not announced', () => {
   assert.equal(shouldAlert(message({ kind: 'status' }), idle), false);
   assert.equal(shouldAlert(message({ chatId: 'status@broadcast' }), idle), false);
   assert.equal(shouldAlert(message({ kind: 'channel', chatId: '1@newsletter' }), idle), false);
+});
+
+test('a call entry and an archived chat are not announced', () => {
+  // whatsapp-web.js reports a missed call as a message of type call, and Baileys does not, so neither rings.
+  assert.equal(shouldAlert(message({ type: 'call', body: '' }), idle), false);
+  assert.equal(shouldAlert(message(), { ...idle, chat: chat({ archived: true }) }), false);
 });
 
 test('a message delivered late, as in a catch-up after a gap, is not announced', () => {
@@ -132,59 +140,36 @@ function install(key: string, value: unknown): void {
   Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
 }
 
-test('the choice is kept per session in this browser, and a previous global on is every session on', () => {
+test('the choice is kept per session in this browser', () => {
   const store = new Map<string, string>();
   install('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
     setItem: (k: string, v: string) => store.set(k, v),
     removeItem: (k: string) => store.delete(k),
   });
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  writeMessageAlerts('s1', true, ['s1', 's2']);
+  const read = () => [...readMessageAlertsState()].sort();
+  assert.deepEqual(read(), []);
+  persistMessageAlertsState(nextMessageAlertsState(readMessageAlertsState(), 's1', true));
   assert.equal(store.get(MESSAGE_ALERTS_KEY), '["s1"]');
-  assert.equal(isMessageAlertsEnabled('s1'), true);
-  assert.equal(isMessageAlertsEnabled('s2'), false);
-  writeMessageAlerts('s2', true, ['s1', 's2']);
-  assert.equal(isMessageAlertsEnabled('s2'), true);
-  writeMessageAlerts('s1', false, ['s1', 's2']);
+  persistMessageAlertsState(nextMessageAlertsState(readMessageAlertsState(), 's2', true));
+  assert.deepEqual(read(), ['s1', 's2']);
+  persistMessageAlertsState(nextMessageAlertsState(readMessageAlertsState(), 's1', false));
   assert.equal(store.get(MESSAGE_ALERTS_KEY), '["s2"]');
-  writeMessageAlerts('s2', false, ['s1', 's2']);
+  persistMessageAlertsState(nextMessageAlertsState(readMessageAlertsState(), 's2', false));
   assert.equal(store.has(MESSAGE_ALERTS_KEY), false);
 
-  // The previous global flag stays on for every session until a session is written.
-  store.set(MESSAGE_ALERTS_KEY, 'on');
-  assert.equal(isMessageAlertsEnabled('s1'), true);
-  assert.equal(isMessageAlertsEnabled('s3'), true);
-  assert.equal(messageAlertsEnabledKey(readMessageAlertsState()), '*');
-  writeMessageAlerts('s1', false, ['s1', 's2']);
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  assert.equal(isMessageAlertsEnabled('s2'), true);
-  assert.equal(isMessageAlertsEnabled('s3'), false, 'a session not listed at the write stayed on');
-  assert.equal(store.get(MESSAGE_ALERTS_KEY), '["s2"]');
+  // An empty id is never on, and the state it is given is not changed.
+  const state = new Set(['s1']);
+  assert.deepEqual([...nextMessageAlertsState(state, '', true)], ['s1']);
+  nextMessageAlertsState(state, 's2', true);
+  assert.deepEqual([...state], ['s1']);
+  assert.equal(messageAlertsEnabledKey(new Set(['b', 'a'])), messageAlertsEnabledKey(new Set(['a', 'b'])));
 
-  store.set(MESSAGE_ALERTS_KEY, 'on');
-  writeMessageAlerts('s1', true, ['s1', 's2']);
-  assert.deepEqual(JSON.parse(store.get(MESSAGE_ALERTS_KEY)!).sort(), ['s1', 's2']);
-
-  writeMessageAlerts('', true, ['s1']);
-  store.set(MESSAGE_ALERTS_KEY, 'true');
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  store.set(MESSAGE_ALERTS_KEY, '[1, "s1"]');
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  store.set(MESSAGE_ALERTS_KEY, '["s1", ""]');
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  store.set(MESSAGE_ALERTS_KEY, '{"s1":true}');
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-
-  const all = { kind: 'all' as const };
-  const only = nextMessageAlertsState(all, 's1', false, ['s1', 's2']);
-  assert.equal(isMessageAlertsEnabled('s2', only), true);
-  assert.equal(isMessageAlertsEnabled('s1', only), false);
-  assert.equal(isMessageAlertsEnabled('', all), false);
-  persistMessageAlertsState(all);
-  assert.equal(store.get(MESSAGE_ALERTS_KEY), 'on');
-  persistMessageAlertsState({ kind: 'ids', ids: new Set() });
-  assert.equal(store.has(MESSAGE_ALERTS_KEY), false);
+  // Anything but a list of session ids reads as none on.
+  for (const raw of ['on', 'true', '[1, "s1"]', '["s1", ""]', '{"s1":true}', '[']) {
+    store.set(MESSAGE_ALERTS_KEY, raw);
+    assert.deepEqual(read(), [], raw);
+  }
 
   // Storage the browser refuses counts as off and is not written.
   install('localStorage', {
@@ -195,8 +180,75 @@ test('the choice is kept per session in this browser, and a previous global on i
       throw new Error('denied');
     },
   });
-  assert.equal(isMessageAlertsEnabled('s1'), false);
-  assert.doesNotThrow(() => writeMessageAlerts('s1', true));
+  assert.deepEqual(read(), []);
+  assert.doesNotThrow(() => persistMessageAlertsState(new Set(['s1'])));
+});
+
+test('a wait for a chat list ends at its limit with nothing, and with the list when it lands first', async () => {
+  assert.deepEqual(await waitAtMost(Promise.resolve(['row']), 1_000), ['row']);
+  assert.equal(await waitAtMost(new Promise<string[]>(() => undefined), 5), undefined);
+});
+
+/** The Web Locks API as one browser has it, shared by the tabs of the test: request in both modes, and query. */
+function fakeLocks() {
+  const held: Array<{ name: string; mode: string }> = [];
+  return {
+    held,
+    locks: {
+      request: (name: string, options: { mode?: string }, callback: (lock: object) => Promise<void>) => {
+        const lock = { name, mode: options.mode ?? 'exclusive' };
+        held.push(lock);
+        return callback(lock).finally(() => held.splice(held.indexOf(lock), 1));
+      },
+      query: () => Promise.resolve({ held: held.slice(), pending: [] }),
+    },
+  };
+}
+
+test('a chat shown with the focus is held as a shared lock that other tabs can see, until it is released', async () => {
+  const { held, locks } = fakeLocks();
+  install('navigator', { locks });
+  const name = attendedLockName('s1', 'a@c.us');
+  assert.notEqual(name, attendedLockName('s2', 'a@c.us'));
+  const release = holdLock(name);
+  await settle();
+  assert.deepEqual(held, [{ name, mode: 'shared' }]);
+  assert.equal(await isLockHeld(name), true);
+  assert.equal(await isLockHeld(attendedLockName('s1', 'b@c.us')), false);
+  release();
+  await settle();
+  assert.deepEqual(held, []);
+  assert.equal(await isLockHeld(name), false);
+
+  // A release made before the browser grants the lock lets it go as soon as it is granted.
+  const late = fakeLocks();
+  let grant: () => void = () => undefined;
+  install('navigator', {
+    locks: {
+      ...late.locks,
+      request: (n: string, o: { mode?: string }, callback: (lock: object) => Promise<void>) =>
+        new Promise<void>(resolve => {
+          grant = () => resolve(late.locks.request(n, o, callback));
+        }),
+    },
+  });
+  holdLock(name)();
+  grant();
+  await settle();
+  assert.deepEqual(late.held, []);
+
+  // Without the API, or where it refuses, nothing is held and nothing reads as held.
+  install('navigator', {});
+  assert.doesNotThrow(() => holdLock(name)());
+  assert.equal(await isLockHeld(name), false);
+  install('navigator', {
+    locks: {
+      request: () => Promise.reject(new Error('SecurityError')),
+      query: () => Promise.reject(new Error('SecurityError')),
+    },
+  });
+  assert.doesNotThrow(() => holdLock(name)());
+  assert.equal(await isLockHeld(name), false);
 });
 
 test('notifications are told apart: plain http on a LAN address, no API, and the permission the site holds', () => {

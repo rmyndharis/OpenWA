@@ -14,75 +14,41 @@ import { chatTitle } from './formatPhone.ts';
 export const MESSAGE_ALERTS_KEY = 'openwa_message_alerts';
 
 /**
- * How alerts are stored in this browser: `all` is the previous global flag (`on`), meaning every session is on
- * until a session is written; otherwise only the ids in `ids` are on. Missing, unreadable or unexpected storage
- * counts as none on.
+ * The sessions alerts are on for in this browser, stored as a JSON array of their ids. Missing, unreadable or
+ * unexpected storage counts as none on.
  */
-export type MessageAlertsState = { kind: 'all' } | { kind: 'ids'; ids: Set<string> };
-
-function emptyAlertsState(): MessageAlertsState {
-  return { kind: 'ids', ids: new Set() };
-}
-
-/** Reads the stored choice. A value of `on` is the previous global flag and is treated as every session on. */
-export function readMessageAlertsState(): MessageAlertsState {
+export function readMessageAlertsState(): Set<string> {
   try {
     const raw = localStorage.getItem(MESSAGE_ALERTS_KEY);
-    if (raw === 'on') return { kind: 'all' };
-    if (!raw) return emptyAlertsState();
+    if (!raw) return new Set();
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.some(id => typeof id !== 'string' || id === '')) return emptyAlertsState();
-    return { kind: 'ids', ids: new Set(parsed) };
+    if (!Array.isArray(parsed) || parsed.some(id => typeof id !== 'string' || id === '')) return new Set();
+    return new Set(parsed as string[]);
   } catch {
-    return emptyAlertsState();
+    return new Set();
   }
 }
 
-/** Whether alerts are on for `sessionId` in this browser. An empty id is never on. */
-export function isMessageAlertsEnabled(
-  sessionId: string,
-  state: MessageAlertsState = readMessageAlertsState(),
-): boolean {
-  return sessionId !== '' && (state.kind === 'all' || state.ids.has(sessionId));
-}
-
-/**
- * The choice after turning `sessionId` on or off. `sessionIds` are the sessions the page can see: when the stored
- * value is still the previous global `on`, they become the ones that stay on, so a line turned off does not leave
- * the others on only in memory. A session not in that list at the moment of the write is then off. An empty id
- * leaves the choice as it was.
- */
-export function nextMessageAlertsState(
-  state: MessageAlertsState,
-  sessionId: string,
-  on: boolean,
-  sessionIds: readonly string[] = [],
-): MessageAlertsState {
-  if (!sessionId) return state;
-  const ids = new Set(state.kind === 'all' ? sessionIds.filter(id => id !== '') : state.ids);
-  if (state.kind === 'all' && !ids.has(sessionId)) ids.add(sessionId);
-  if (on) ids.add(sessionId);
+/** The choice after turning `sessionId` on or off, as a new set. An empty id is never on. */
+export function nextMessageAlertsState(state: ReadonlySet<string>, sessionId: string, on: boolean): Set<string> {
+  const ids = new Set(state);
+  if (on && sessionId) ids.add(sessionId);
   else ids.delete(sessionId);
-  return { kind: 'ids', ids };
+  return ids;
 }
 
 /** A stable key of which sessions are on, so a page effect can follow a change. */
-export function messageAlertsEnabledKey(state: MessageAlertsState): string {
-  return state.kind === 'all' ? '*' : [...state.ids].sort().join('\u0000');
+export function messageAlertsEnabledKey(state: ReadonlySet<string>): string {
+  return [...state].sort().join('\u0000');
 }
 
-export function persistMessageAlertsState(state: MessageAlertsState): void {
+export function persistMessageAlertsState(state: ReadonlySet<string>): void {
   try {
-    if (state.kind === 'all') localStorage.setItem(MESSAGE_ALERTS_KEY, 'on');
-    else if (state.ids.size === 0) localStorage.removeItem(MESSAGE_ALERTS_KEY);
-    else localStorage.setItem(MESSAGE_ALERTS_KEY, JSON.stringify([...state.ids]));
+    if (state.size === 0) localStorage.removeItem(MESSAGE_ALERTS_KEY);
+    else localStorage.setItem(MESSAGE_ALERTS_KEY, JSON.stringify([...state]));
   } catch {
     // Storage may be unavailable or full; the choice then lasts as long as the page.
   }
-}
-
-export function writeMessageAlerts(sessionId: string, on: boolean, sessionIds: readonly string[] = []): void {
-  persistMessageAlertsState(nextMessageAlertsState(readMessageAlertsState(), sessionId, on, sessionIds));
 }
 
 // A message older than this when it arrives was delivered late, as when a session catches up after a gap, and is not
@@ -110,18 +76,36 @@ export function isChatMuted(chat: Pick<Chat, 'muted' | 'muteExpiration'>, now: n
 
 /**
  * Whether an arriving message is announced. Not one the account sent (from this page, the phone or the API), a
- * deleted one, a status or channel post, one older than ALERT_MAX_AGE_MS, one in a muted chat (`chat` is the chat's
- * row in the list, when the list has one), or one in the chat on screen while the page is visible and has the focus.
+ * deleted one, a call entry, a status or channel post, one older than ALERT_MAX_AGE_MS at `now` (the gateway's time of
+ * the frame), one in a muted or archived chat (`chat` is the chat's row in the list, when the list has one), or one in
+ * the chat on screen while the page is visible and has the focus.
  */
 export function shouldAlert(
   msg: AlertMessage,
   { chat, openChatId, attended, now }: { chat?: Chat; openChatId?: string; attended: boolean; now: number },
 ): boolean {
-  if (msg.fromMe || msg.type === 'revoked') return false;
+  if (msg.fromMe || msg.type === 'revoked' || msg.type === 'call') return false;
   if (msg.kind === 'status' || msg.kind === 'channel' || msg.chatId === 'status@broadcast') return false;
   if (!Number.isFinite(msg.timestamp) || now - msg.timestamp * 1000 > ALERT_MAX_AGE_MS) return false;
-  if (chat && isChatMuted(chat, now)) return false;
+  if (chat && (chat.archived || isChatMuted(chat, now))) return false;
   return !(attended && openChatId === msg.chatId);
+}
+
+/** What `pending` settles with, or undefined once `ms` have passed without it. */
+export function waitAtMost<T>(pending: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise<T | undefined>(resolve => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    void pending.then(
+      value => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
 }
 
 // Longest text a notification shows of a message; the operating system cuts it shorter still.
@@ -184,6 +168,44 @@ export function claimAlert(name: string, holdMs: number = CLAIM_HOLD_MS): Promis
       })
       .catch(() => resolve(true));
   });
+}
+
+/** The lock a tab holds, shared, while it shows the chat with the focus: no other tab alerts for that chat then. */
+export const attendedLockName = (sessionId: string, chatId: string): string => `openwa-attended:${sessionId}:${chatId}`;
+
+/** Holds `name` as a shared Web Lock until the returned function is called. Nothing where the API is missing. */
+export function holdLock(name: string): () => void {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  let release: (() => void) | undefined;
+  let released = false;
+  locks
+    ?.request(
+      name,
+      { mode: 'shared' },
+      () =>
+        new Promise<void>(done => {
+          release = done;
+          // Let go at once when the release came before the browser granted the lock.
+          if (released) done();
+        }),
+    )
+    .catch(() => undefined);
+  return () => {
+    released = true;
+    release?.();
+  };
+}
+
+/** Whether a tab of this browser holds `name`. False where the Web Locks API is missing or refuses. */
+export async function isLockHeld(name: string): Promise<boolean> {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return false;
+  try {
+    const { held = [] } = await locks.query();
+    return held.some(lock => lock.name === name);
+  } catch {
+    return false;
+  }
 }
 
 let audio: AudioContext | null = null;
