@@ -227,6 +227,7 @@
       "unsupported": "This browser cannot show notifications, so only the sound plays.",
       "insecure": "Browser notifications need the dashboard over HTTPS or on localhost, so only the sound plays."
     },
+    "tooManySubscriptions": "Some live updates and alerts are missing: this key's chat allowlist is too long for one connection. Shorten the list, or turn off alerts for other sessions.",
     "clearSearch": "Clear search",
     "filters": {
       "label": "Filter chats",

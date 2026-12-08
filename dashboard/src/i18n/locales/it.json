@@ -232,6 +232,7 @@
       "unsupported": "Questo browser non può mostrare notifiche, quindi viene riprodotto solo il suono.",
       "insecure": "Le notifiche del browser richiedono la dashboard su HTTPS o su localhost, quindi viene riprodotto solo il suono."
     },
+    "tooManySubscriptions": "Mancano alcuni aggiornamenti in tempo reale e avvisi: l'elenco delle chat consentite di questa chiave è troppo lungo per una sola connessione. Accorcia l'elenco o disattiva gli avvisi delle altre sessioni.",
     "clearSearch": "Cancella ricerca",
     "filters": {
       "label": "Filtra chat",

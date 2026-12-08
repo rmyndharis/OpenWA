@@ -364,6 +364,35 @@ test('a waiting retry of one subscription outlasts a new subscribe of other even
   assert.equal(subscribeFrames(socket).length, 4, 'a retry of a session left went out');
 });
 
+test('leaving some events of a session names them, and drops only the waiting retries that name one of them', () => {
+  holdConnect();
+  const { result } = rtl.renderHook(() => useWebSocket());
+  const socket = lastSocket();
+  assert.ok(socket, 'expected the hook to open a socket');
+  rtl.act(() => socket.receive('connect'));
+  mock.timers.enable({ apis: ['setTimeout'] });
+
+  result.current.subscribe('s1', SESSION_FEED);
+  result.current.subscribe('s1', MESSAGE_FEED);
+  rtl.act(() => {
+    for (const frame of subscribeFrames(socket)) {
+      socket.receive('message', { type: 'error', code: 'INTERNAL_ERROR', requestId: frame.requestId });
+    }
+  });
+  result.current.unsubscribe('s1', ['message.sent']);
+  assert.deepEqual(
+    socket.emitted.map(frame => withoutRequestId(frame.args[0])).filter(frame => frame.type === 'unsubscribe'),
+    [{ type: 'unsubscribe', sessionId: 's1', events: ['message.sent'] }],
+  );
+  rtl.act(() => mock.timers.tick(60_000));
+  assert.deepEqual(
+    subscribeFrames(socket)
+      .slice(2)
+      .map(frame => frame.events?.join(',')),
+    [SESSION_FEED.join(',')],
+  );
+});
+
 // The gateway meters every frame of a key, across all of its sockets, at 120 at once and then 60 a second. A frame
 // over that is answered RATE_LIMITED, dropped and the socket kept: it joined nothing, like INTERNAL_ERROR.
 test('a subscribe answered RATE_LIMITED is sent again after a pause, a retried one too', () => {

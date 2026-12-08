@@ -227,6 +227,7 @@
       "unsupported": "此瀏覽器無法顯示通知，因此只會播放提示音。",
       "insecure": "瀏覽器通知需要透過 HTTPS 或在 localhost 上開啟控制面板，因此只會播放提示音。"
     },
+    "tooManySubscriptions": "部分即時更新和提示缺失：此金鑰允許的聊天清單對單一連線來說過長。請縮短清單，或關閉其他工作階段的提示。",
     "clearSearch": "清除搜尋",
     "filters": {
       "label": "篩選聊天",

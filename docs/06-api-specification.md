@@ -7653,12 +7653,12 @@ All client commands are sent on the Socket.IO event named **`message`** using a 
 { type, sessionId, events, requestId }
 ```
 
-| Field       | Type                                     | Applies to             | Description                                                                                                                              |
-| ----------- | ---------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `type`      | `"subscribe" \| "unsubscribe" \| "ping"` | all                    | Command discriminator.                                                                                                                   |
-| `sessionId` | string                                   | subscribe, unsubscribe | A session id, or `"*"` for all sessions.                                                                                                 |
-| `events`    | string[]                                 | subscribe              | Event names to subscribe to, or `["*"]` for all.                                                                                         |
-| `requestId` | string (optional)                        | all                    | Echoed back on the matching server reply for correlation. At most 128 characters; any other value is dropped and the reply carries none. |
+| Field       | Type                                     | Applies to             | Description                                                                                                                                                                                                                                                                                              |
+| ----------- | ---------------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`      | `"subscribe" \| "unsubscribe" \| "ping"` | all                    | Command discriminator.                                                                                                                                                                                                                                                                                   |
+| `sessionId` | string                                   | subscribe, unsubscribe | A session id, or `"*"` for all sessions.                                                                                                                                                                                                                                                                 |
+| `events`    | string[]                                 | subscribe, unsubscribe | Event names to subscribe to, or `["*"]` for all. Optional on `unsubscribe`: it then leaves only the rooms of these events, so a client can give up part of a session without a moment in which it holds none of it; a `"*"` subscription is left only by an unsubscribe without `events`, or with `"*"`. |
+| `requestId` | string (optional)                        | all                    | Echoed back on the matching server reply for correlation. At most 128 characters; any other value is dropped and the reply carries none.                                                                                                                                                                 |
 
 A `ping` carries only `{ type: "ping", requestId? }`.
 
@@ -7686,6 +7686,8 @@ Command acknowledgements are **flat** and include an ISO-8601 `timestamp`:
   "timestamp": "2026-06-25T10:00:01.000Z"
 }
 ```
+
+An `unsubscribe` that named `events` is answered with the events it left, as `"events": ["message.ack"]`.
 
 ```json
 { "type": "pong", "requestId": "r3", "timestamp": "2026-06-25T10:00:02.000Z" }

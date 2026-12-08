@@ -74,10 +74,12 @@ class FakeNotification {
 }
 
 class FakeAudioContext {
+  static resumes = 0;
   state = 'suspended';
   currentTime = 0;
   destination = {};
   resume(): Promise<void> {
+    FakeAudioContext.resumes += 1;
     this.state = 'running';
     return Promise.resolve();
   }
@@ -99,6 +101,8 @@ const defaultChatLists = (): Record<string, () => Promise<Response>> => ({
   'session-2': () => Promise.resolve(json([CAROL_ELSEWHERE])),
 });
 let chatLists = defaultChatLists();
+// Answers for other paths a test drives (a row action), by exact path.
+let routes: Record<string, () => Promise<Response>> = {};
 
 let rtl: typeof import('@testing-library/react');
 let Chats: (typeof import('./Chats.tsx'))['Chats'];
@@ -119,6 +123,7 @@ before(async () => {
   globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
+    if (routes[path]) return routes[path]();
     if (path === '/api/sessions') return Promise.resolve(json([SESSION_1, SESSION_2]));
     const list = /^\/api\/sessions\/([^/]+)\/chats\?/.exec(path);
     if (list) return chatLists[list[1]]?.() ?? Promise.resolve(json([]));
@@ -158,8 +163,11 @@ afterEach(async () => {
   answer = 'granted';
   pageHasFocus = true;
   chatLists = defaultChatLists();
+  routes = {};
   window.sessionStorage.removeItem('openwa_denied_permissions');
   delete (navigator as { locks?: unknown }).locks;
+  delete (navigator as { userActivation?: unknown }).userActivation;
+  FakeAudioContext.resumes = 0;
   resetAlertTone();
 });
 
@@ -308,6 +316,8 @@ test('alerts are off until the header button turns them on, which is when permis
   assert.equal(notice.options.body, 'lunch at one?');
   assert.equal(notice.options.tag, `openwa:${SESSION_1.id}:${CAROL.id}`);
   assert.equal(notice.options.dir, 'auto');
+  // A later message of the chat replaces this one and is announced again, not swapped in silently.
+  assert.equal((notice.options as { renotify?: boolean }).renotify, true);
   assert.ok(notes.length > 0, 'no tone was played');
 
   // Turned off again: nothing more, and the choice is forgotten.
@@ -371,12 +381,15 @@ test('the bell is for the session on screen, and an enabled session still alerts
   await switchTo(container, /Second/, 'Carol at work');
   assert.equal(alertsButton().getAttribute('aria-pressed'), 'false');
 
-  // The session left gives up its rooms, then is joined again for its alerts.
-  const first = frames(before).filter(frame => frame.sessionId === SESSION_1.id);
-  const left = first.findIndex(frame => frame.type === 'unsubscribe');
-  const rejoined = first.findIndex(frame => frame.type === 'subscribe' && frame.events?.includes('message.received'));
-  assert.ok(left !== -1, 'the session left kept its rooms');
-  assert.ok(rejoined > left, 'the session left with alerts on was not joined again for message.received');
+  // The session left gives up only the rooms its alerts do not use: leaving them all would miss its new messages until
+  // it was joined again.
+  const left = frames(before).filter(frame => frame.sessionId === SESSION_1.id && frame.type === 'unsubscribe');
+  assert.equal(left.length, 1, 'the session left kept every room');
+  assert.deepEqual(
+    [...(left[0].events ?? [])].sort(),
+    ['message.ack', 'message.edited', 'message.reaction', 'message.sent', 'status.received'],
+    'the session left with alerts on gave up the rooms of its alerts',
+  );
 
   deliver(CAROL.id, { body: 'still watching the first line' }, SESSION_1.id);
   const [notice] = await settled();
@@ -519,9 +532,9 @@ test('a key that follows each session on its own keeps the status feed of a sess
   await switchTo(container, /Main/, 'Alice');
   await settled();
   const second = () => frames(start).filter(frame => frame.sessionId === SESSION_2.id);
-  // Every time the second session's rooms are left (the switch away from it), its status feed is joined again after.
+  // Every time all of the second session's rooms are left, its status feed is joined again after.
   second().forEach((frame, i) => {
-    if (frame.type !== 'unsubscribe') return;
+    if (frame.type !== 'unsubscribe' || frame.events) return;
     assert.ok(
       second()
         .slice(i + 1)
@@ -529,8 +542,11 @@ test('a key that follows each session on its own keeps the status feed of a sess
       'leaving the session dropped its status feed',
     );
   });
-  const unsubscribes = second().filter(frame => frame.type === 'unsubscribe').length;
-  assert.equal(unsubscribes, 1, 'a session that stayed on was left for the bell or a switch it was not part of');
+  const unsubscribes = second().filter(frame => frame.type === 'unsubscribe');
+  assert.equal(unsubscribes.length, 1, 'a session that stayed on was left for the bell or a switch it was not part of');
+  // The switch away from it gave up only rooms its alerts do not use, and kept its status feed.
+  assert.ok(unsubscribes[0].events && !unsubscribes[0].events.includes('message.received'));
+  assert.ok(!unsubscribes[0].events.includes('session.status'));
 
   // Turned off in another tab, it is left, and its status feed joined again.
   const offAt = emittedCount();
@@ -741,4 +757,309 @@ test('turning alerts on in another tab turns them on here', async () => {
     );
   });
   assert.equal(alertsButton().getAttribute('aria-pressed'), 'true');
+});
+
+/** A response the test lets land when it chooses. */
+function heldBack(): { promise: Promise<Response>; land: (response: Response) => void } {
+  let land: (response: Response) => void = () => undefined;
+  const promise = new Promise<Response>(resolve => {
+    land = resolve;
+  });
+  return { promise, land };
+}
+
+const TOO_MANY =
+  "Some live updates and alerts are missing: this key's chat allowlist is too long for one connection. Shorten the list, or turn off alerts for other sessions.";
+
+test('a message deleted for everyone before its alert goes out is not announced', async () => {
+  // Off screen, a chat the list lacks waits for the list to load; a deletion meanwhile must not ring with its text.
+  const NEWCOMER = '15550004444@c.us';
+  const walk = heldBack();
+  let calls = 0;
+  chatLists['session-2'] = () => (++calls === 1 ? Promise.resolve(json([CAROL_ELSEWHERE])) : walk.promise);
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.revoked')));
+  await settled();
+  const id = deliver(NEWCOMER, { body: 'sent to the wrong chat' }, SESSION_2.id);
+  revoke(id, NEWCOMER, SESSION_2.id);
+  walk.land(json([CAROL_ELSEWHERE]));
+  await settled();
+  await settled();
+  assert.equal(shown.length, 0, 'a message deleted while it waited for the list was announced');
+  assert.equal(notes.length, 0);
+
+  // Deleted while this tab claims it from the others' copies: the same.
+  installLocks();
+  const next = deliver(CAROL.id, { body: 'also a mistake' }, SESSION_2.id);
+  revoke(next, CAROL.id, SESSION_2.id);
+  await settled();
+  assert.equal(shown.length, 0, 'a message deleted during the claim was announced');
+  assert.equal(notes.length, 0);
+});
+
+test('a tab that lost the notification to another still rings, and one nobody has used leaves the tone to another', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const held = installLocks();
+  await renderChats();
+  // Another tab showed the notification, and may not be allowed to play sound: this one rings.
+  held.push({ name: `openwa-message-alert:${SESSION_1.id}\u0000wamid.taken`, mode: 'exclusive' });
+  deliver(CAROL.id, { id: 'wamid.taken' });
+  await settled();
+  assert.equal(shown.length, 0, 'two tabs showed the notification');
+  assert.ok(notes.length > 0, 'the tone went with the notification to a tab that may not play it');
+
+  // This tab, untouched since it loaded, cannot play sound: it shows the notification and leaves the tone free.
+  notes.length = 0;
+  resetAlertTone();
+  Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { hasBeenActive: false } });
+  deliver(ALICE.id, { id: 'wamid.quiet' });
+  await settled();
+  assert.equal(shown.length, 1);
+  assert.equal(notes.length, 0);
+  assert.ok(
+    !held.some(lock => lock.name === `openwa-message-tone:${SESSION_1.id}\u0000wamid.quiet`),
+    'a tab that cannot ring took the tone from the others',
+  );
+});
+
+test('a page whose alerts are on without a press here lets the tone play from the first press or key', async () => {
+  await renderChats();
+  rtl.fireEvent.pointerUp(document.body);
+  assert.equal(FakeAudioContext.resumes, 0, 'audio was started with every alert off');
+  // Turned on in another tab, or kept from an earlier visit: no press here started the audio.
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  rtl.act(() => {
+    window.dispatchEvent(
+      new window.StorageEvent('storage', { key: 'openwa_message_alerts', newValue: '["session-1"]' }),
+    );
+  });
+  rtl.fireEvent.pointerUp(document.body);
+  assert.equal(FakeAudioContext.resumes, 1, 'a press did not start the audio');
+  rtl.fireEvent.keyDown(document.body, { key: 'a' });
+  assert.equal(FakeAudioContext.resumes, 1, 'audio already playing was started again');
+});
+
+test('a key whose chat allowlist is too long for one connection is told so, once', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  await renderChats();
+  const refuse = () =>
+    rtl.act(() =>
+      lastSocket()?.receive('message', {
+        type: 'error',
+        code: 'TOO_MANY_SUBSCRIPTIONS',
+        message: 'A connection may hold at most 4096 subscriptions; unsubscribe first',
+      }),
+    );
+  refuse();
+  await rtl.screen.findByText(TOO_MANY);
+  refuse();
+  await settled();
+  assert.equal(rtl.screen.getAllByText(TOO_MANY).length, 1);
+});
+
+test('an alert still waiting when the page is left is dropped', async () => {
+  const walk = heldBack();
+  let calls = 0;
+  chatLists['session-2'] = () => (++calls === 1 ? Promise.resolve(json([CAROL_ELSEWHERE])) : walk.promise);
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  await settled();
+  deliver('15550004444@c.us', { body: 'after you left' }, SESSION_2.id);
+  rtl.cleanup();
+  walk.land(json([CAROL_ELSEWHERE]));
+  await settled();
+  await settled();
+  assert.equal(shown.length, 0, 'a message rang after the page was left');
+  assert.equal(notes.length, 0);
+});
+
+test('a chat the list on screen lacks rings as soon as the reload for it fails', async t => {
+  let failing = false;
+  chatLists['session-1'] = () =>
+    Promise.resolve(failing ? json({ message: 'engine busy' }, 500) : json([ALICE, CAROL, MUTED]));
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  failing = true;
+  const waits = holdTimers(t, 8_000);
+  deliver('15550004444@c.us', { body: 'new here' });
+  await rtl.waitFor(() => assert.equal(shown.length, 1, 'the alert waited out its limit for a reload that failed'), {
+    timeout: 3_000,
+  });
+  t.mock.restoreAll();
+  assert.equal(waits.length, 1);
+});
+
+test('a chat archived in a session left before the archive answered stays silent there', async () => {
+  const archive = heldBack();
+  routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => archive.promise;
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const container = await renderChats();
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol' }));
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
+  await switchTo(container, /Second/, 'Carol at work');
+  archive.land(json({ success: true }));
+  await settled();
+  deliver(CAROL.id, { body: 'archived over there' }, SESSION_1.id);
+  deliver(ALICE.id, { body: 'not archived' }, SESSION_1.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['not archived'],
+  );
+});
+
+test('a list loaded for a session alerting off screen before a visit does not undo what the visit changed', async () => {
+  const walk = heldBack();
+  let calls = 0;
+  chatLists['session-2'] = () => (++calls === 1 ? walk.promise : Promise.resolve(json([CAROL_ELSEWHERE])));
+  routes[`/api/sessions/${SESSION_2.id}/chats/archive`] = () => Promise.resolve(json({ success: true }));
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  const container = await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  await switchTo(container, /Second/, 'Carol at work');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol at work' }));
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
+  await rtl.screen.findByText('Chat archived');
+  await switchTo(container, /Main/, 'Alice');
+  walk.land(json([CAROL_ELSEWHERE]));
+  await settled();
+  deliver(CAROL.id, { body: 'archived on the visit' }, SESSION_2.id);
+  await settled();
+  await settled();
+  assert.equal(shown.length, 0, 'a list loaded before the visit brought the archived chat back');
+});
+
+test('a chat archived or muted in another tab of this browser stays silent here, and a change here is told to them', async () => {
+  routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => Promise.resolve(json({ success: true }));
+  window.localStorage.setItem('openwa_message_alerts', '["session-1","session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  await settled();
+  const channel = new BroadcastChannel('openwa-chat-flags');
+  const heard: unknown[] = [];
+  channel.onmessage = event => heard.push(event.data);
+  try {
+    channel.postMessage({ sessionId: SESSION_2.id, chatId: CAROL.id, patch: { muted: true, muteExpiration: 0 } });
+    channel.postMessage({ sessionId: SESSION_1.id, chatId: MUTED.id, patch: { muted: false } });
+    await settled();
+    deliver(CAROL.id, { body: 'muted in the other tab' }, SESSION_2.id);
+    deliver(MUTED.id, { body: 'unmuted in the other tab' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1));
+    await settled();
+    assert.deepEqual(
+      shown.map(notice => notice.options.body),
+      ['unmuted in the other tab'],
+    );
+
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Alice' }));
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
+    await rtl.waitFor(() => assert.equal(heard.length, 1));
+    assert.deepEqual(heard[0], { sessionId: SESSION_1.id, chatId: ALICE.id, patch: { archived: true } });
+  } finally {
+    channel.close();
+  }
+});
+
+test('a chat list older than a minute is loaded again before a message is judged by it', async () => {
+  let rows1: Chat[] = [ALICE, CAROL, MUTED];
+  let rows2: Chat[] = [CAROL_ELSEWHERE];
+  let loads1 = 0;
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    return Promise.resolve(json(rows1));
+  };
+  chatLists['session-2'] = () => Promise.resolve(json(rows2));
+  window.localStorage.setItem('openwa_message_alerts', '["session-1","session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  await settled();
+  // A list loaded just now is trusted.
+  const before = loads1;
+  deliver(ALICE.id, { body: 'fresh list' });
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  assert.equal(loads1, before, 'a list loaded just now was loaded again');
+  shown.length = 0;
+
+  // Archived and muted on the phone, which tells the page nothing, a minute ago.
+  rows1 = [ALICE, { ...CAROL, archived: true }, MUTED];
+  rows2 = [{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }];
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + 61_000;
+  try {
+    deliver(CAROL.id, { body: 'archived on the phone' });
+    deliver(CAROL.id, { body: 'muted on the phone' }, SESSION_2.id);
+    deliver(ALICE.id, { body: 'still on' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1));
+    await settled();
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['still on'],
+  );
+});
+
+test('after a reconnect a session alerting off screen is joined again', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  rtl.act(() => lastSocket()?.receive('disconnect', 'transport close'));
+  const start = emittedCount();
+  rtl.act(() => lastSocket()?.receive('connect'));
+  await rtl.waitFor(() =>
+    assert.ok(
+      frames(start).some(
+        frame =>
+          frame.type === 'subscribe' && frame.sessionId === SESSION_2.id && frame.events?.includes('message.received'),
+      ),
+      'a session alerting off screen was not joined again after a reconnect',
+    ),
+  );
+  deliver(CAROL.id, { body: 'after the gap' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+});
+
+test('a change answered while the next session loads, with the rows left on screen, is kept for the session left', async () => {
+  const archive = heldBack();
+  const nextList = heldBack();
+  routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => archive.promise;
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const container = await renderChats();
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol' }));
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
+  chatLists['session-2'] = () => nextList.promise;
+  const { within, fireEvent, screen } = rtl;
+  fireEvent.click(container.querySelector('.session-switcher-btn') as HTMLElement);
+  fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Second/ }));
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_1.id, 'message.received')));
+  archive.land(json({ success: true }));
+  await settled();
+  // The page still holds the first session's rows; a frame of the session picked changes them, and that change must not
+  // hand them over as the first session's list again.
+  deliver(ALICE.id, { body: 'to the session picked' }, SESSION_2.id);
+  await settled();
+  deliver(CAROL.id, { body: 'archived while the next list loaded' }, SESSION_1.id);
+  deliver(ALICE.id, { body: 'not archived' }, SESSION_1.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['not archived'],
+  );
+  nextList.land(json([CAROL_ELSEWHERE]));
+  await screen.findByText('Carol at work', { selector: '.chat-item-name' });
 });

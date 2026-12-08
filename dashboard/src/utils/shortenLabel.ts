@@ -3,7 +3,7 @@
 const segmenter =
   typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
 
-function graphemes(text: string): string[] {
+export function graphemes(text: string): string[] {
   return segmenter ? Array.from(segmenter.segment(text), part => part.segment) : Array.from(text);
 }
 

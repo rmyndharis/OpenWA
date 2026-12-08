@@ -10,6 +10,7 @@
  */
 import type { Chat, ChatKind } from '../services/api';
 import { chatTitle } from './formatPhone.ts';
+import { graphemes } from './shortenLabel.ts';
 
 export const MESSAGE_ALERTS_KEY = 'openwa_message_alerts';
 
@@ -91,6 +92,41 @@ export function shouldAlert(
   return !(attended && openChatId === msg.chatId);
 }
 
+/** The channel the tabs of this browser tell each other of a chat's new mute or archive on. */
+export const CHAT_FLAGS_CHANNEL = 'openwa-chat-flags';
+
+/** A change to the mute or archive of one chat, which decides its alerts in every tab. */
+export interface ChatFlagsChange {
+  sessionId: string;
+  chatId: string;
+  patch: Partial<Pick<Chat, 'muted' | 'muteExpiration' | 'archived'>>;
+}
+
+/** The mute and archive in a change to a chat, or null when it changes neither. */
+export function chatFlagsChange(sessionId: string, chatId: string, patch: Partial<Chat>): ChatFlagsChange | null {
+  const flags: ChatFlagsChange['patch'] = {};
+  if ('muted' in patch) flags.muted = patch.muted;
+  if ('muteExpiration' in patch) flags.muteExpiration = patch.muteExpiration;
+  if ('archived' in patch) flags.archived = patch.archived;
+  return Object.keys(flags).length > 0 ? { sessionId, chatId, patch: flags } : null;
+}
+
+/** A change another tab told, or null for anything else; a field of another type is dropped. */
+export function readChatFlagsChange(data: unknown): ChatFlagsChange | null {
+  if (!data || typeof data !== 'object') return null;
+  const { sessionId, chatId, patch } = data as Record<string, unknown>;
+  if (typeof sessionId !== 'string' || typeof chatId !== 'string' || !patch || typeof patch !== 'object') return null;
+  const { muted, muteExpiration, archived } = patch as Record<string, unknown>;
+  const kept: Partial<Chat> = {};
+  if (typeof muted === 'boolean') kept.muted = muted;
+  // An unmute clears the expiry, which arrives as the field set to undefined.
+  if (typeof muteExpiration === 'number' || (muteExpiration === undefined && 'muteExpiration' in patch)) {
+    kept.muteExpiration = muteExpiration;
+  }
+  if (typeof archived === 'boolean') kept.archived = archived;
+  return chatFlagsChange(sessionId, chatId, kept);
+}
+
 /** What `pending` settles with, or undefined once `ms` have passed without it. */
 export function waitAtMost<T>(pending: Promise<T>, ms: number): Promise<T | undefined> {
   return new Promise<T | undefined>(resolve => {
@@ -108,7 +144,7 @@ export function waitAtMost<T>(pending: Promise<T>, ms: number): Promise<T | unde
   });
 }
 
-// Longest text a notification shows of a message; the operating system cuts it shorter still.
+// Longest text a notification shows of a message, in characters as shown; the operating system cuts it shorter still.
 const PREVIEW_MAX = 120;
 
 /**
@@ -126,9 +162,13 @@ export function alertContent(
   const sender = msg.contact?.pushName?.trim() || msg.contact?.name?.trim() || '';
   const title = chat ? chatTitle(chat) : (!group && sender) || chatTitle({ id: msg.chatId });
   const text = msg.type === 'text' ? (msg.body ?? '').trim() : '';
+  const shown = graphemes(text);
   const preview = text
-    ? text.length > PREVIEW_MAX
-      ? `${text.slice(0, PREVIEW_MAX - 1).trimEnd()}…`
+    ? shown.length > PREVIEW_MAX
+      ? `${shown
+          .slice(0, PREVIEW_MAX - 1)
+          .join('')
+          .trimEnd()}…`
       : text
     : typeLabel(msg.type === 'text' ? 'unknown' : msg.type);
   return { title, body: group && sender ? `\u2068${sender}\u2069: ${preview}` : preview };
@@ -226,13 +266,24 @@ function audioContext(): AudioContext | null {
 }
 
 /**
- * Lets the tone play: called from the press that turns alerts on. A browser keeps audio silent until the page has
- * been interacted with, and a context started from a press is allowed to play.
+ * Lets the tone play: called from a press, the one that turns alerts on or any press or key in a page with alerts on.
+ * A browser keeps audio silent until the page has been interacted with, and a context started from a press is allowed
+ * to play.
  */
 export function primeAlertTone(): void {
-  void audioContext()
-    ?.resume()
-    .catch(() => undefined);
+  const context = audioContext();
+  if (context && context.state !== 'running') void context.resume().catch(() => undefined);
+}
+
+/**
+ * Whether this tab can ring: its audio runs, or the page has been used, which lets it start. A tab nobody has touched
+ * since it loaded (one restored in the background) stays silent, so it leaves the tone to a tab that can play it. A
+ * browser that does not report use is let try.
+ */
+export function canPlayAlertTone(): boolean {
+  if (audio?.state === 'running') return true;
+  const activation = typeof navigator === 'undefined' ? undefined : navigator.userActivation;
+  return activation ? activation.hasBeenActive : true;
 }
 
 /**

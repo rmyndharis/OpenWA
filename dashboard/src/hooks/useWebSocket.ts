@@ -243,16 +243,20 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     [sendSubscribe],
   );
 
-  const unsubscribe = useCallback((sessionId: string) => {
+  // Leaves every room of the session, or with `eventsList` only the rooms of those events. A subscribe of the session
+  // still waiting or out is dropped when it names any of them: the gateway leaves its rooms of those events out, and a
+  // retry would join them again.
+  const unsubscribe = useCallback((sessionId: string, eventsList?: string[]) => {
+    const overlaps = (subscribed: string[]) => !eventsList || subscribed.some(event => eventsList.includes(event));
     for (const retries of [retryQueue.current, retryDue.current]) {
       for (const [key, queued] of retries) {
-        if (queued.sessionId !== sessionId) continue;
+        if (queued.sessionId !== sessionId || !overlaps(queued.events)) continue;
         retries.delete(key);
         retryGaps.current.add(key);
       }
     }
     for (const [requestId, pending] of pendingSubscribes.current) {
-      if (pending.sessionId !== sessionId) continue;
+      if (pending.sessionId !== sessionId || !overlaps(pending.events)) continue;
       pendingSubscribes.current.delete(requestId);
       // The gateway cancels a subscribe an unsubscribe overtakes, so a retry in flight never joined either.
       if (pending.retried) retryGaps.current.add(subscriptionKey(pending));
@@ -261,6 +265,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       socketRef.current.emit('message', {
         type: 'unsubscribe',
         sessionId,
+        ...(eventsList ? { events: eventsList } : {}),
       });
     }
   }, []);

@@ -265,7 +265,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   private readonly chatIdsMemo = new Map<string, { ids: Promise<string[] | undefined>; expiresAt: number }>();
   // Subscribes still re-validating their key. An unsubscribe answered meanwhile cancels the ones it covers, so
   // they cannot join rooms after the client was told they were left.
-  private readonly pendingSubscriptions = new WeakMap<Socket, Set<{ sessionId: string; cancelled: boolean }>>();
+  // `left`: events an unsubscribe named while the subscribe was being checked, which it then does not join.
+  private readonly pendingSubscriptions = new WeakMap<
+    Socket,
+    Set<{ sessionId: string; cancelled: boolean; left: Set<string> }>
+  >();
   private authzSweepTimer?: ReturnType<typeof setInterval>;
   private unsubscribeMappingLearned?: () => void;
 
@@ -934,7 +938,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     const rawApiKey = (client.data as { rawApiKey?: string }).rawApiKey;
     const browserSessionId = (client.data as { browserSessionId?: string }).browserSessionId;
     const clientIp = this.resolveClientIp(client);
-    const subscription = { sessionId, cancelled: false };
+    const subscription = { sessionId, cancelled: false, left: new Set<string>() };
     let pending = this.pendingSubscriptions.get(client);
     if (!pending) {
       pending = new Set();
@@ -1068,11 +1072,16 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     if (permittedEvents.length === 0) {
       return this.createError('FORBIDDEN_EVENTS', 'API key permissions do not allow any requested events', requestId);
     }
+    // An unsubscribe that named events while this subscribe was being checked came after it: those are not joined.
+    const joining = permittedEvents.filter(event => !subscription.left.has(event));
+    if (joining.length === 0) {
+      return this.createError('SUBSCRIPTION_CANCELLED', 'Subscription was cancelled', requestId);
+    }
     const chats = chatRestricted ? [...this.chatScope.scopeFor(subscriberKey)!.allowed] : undefined;
     // A socket holds every room it asks for, so events x chats rooms that exceed the cap can never fit.
     // Refused here, before the names are built: a large allowlist made each refused frame cost real time.
     // No amount of unsubscribing makes that fit, so the reply names the cost per event, not the generic text.
-    if (chats && permittedEvents.length * chats.length > MAX_ROOMS_PER_SOCKET) {
+    if (chats && joining.length * chats.length > MAX_ROOMS_PER_SOCKET) {
       // Fewer events help only while one event fits: a list stored before allowedChats was bounded may not.
       const fewer = wildcardCarriesBlocked ? 'name fewer events' : 'name fewer events or use "*"';
       const remedy = chats.length <= MAX_ROOMS_PER_SOCKET ? fewer : 'shorten the allowlist';
@@ -1082,7 +1091,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
         requestId,
       );
     }
-    const rooms = permittedEvents.flatMap(event =>
+    const rooms = joining.flatMap(event =>
       chats ? chats.map(chatId => chatRoom(sessionId, event, chatId)) : [buildRoomName(sessionId, event)],
     );
     if (rooms.length === 0) {
@@ -1112,7 +1121,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     return {
       type: 'subscribed',
       sessionId,
-      events: permittedEvents,
+      events: joining,
       requestId,
       timestamp: new Date().toISOString(),
     };
@@ -1139,18 +1148,39 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       return this.createError('INVALID_SESSION', 'sessionId must be "*" or a session id', requestId);
     }
 
-    for (const subscription of this.pendingSubscriptions.get(client) ?? []) {
-      if (sessionId === '*' || subscription.sessionId === sessionId) subscription.cancelled = true;
+    // Named events leave only their rooms, so a client can give up part of a session without a moment in which it holds
+    // none of it. None named, or '*', leaves every room of the session; a '*' room is left only then.
+    let leaving: Set<string> | undefined;
+    if (message.events !== undefined) {
+      if (!Array.isArray(message.events) || message.events.length === 0) {
+        return this.createError('INVALID_EVENTS', 'events must be a non-empty array when given', requestId);
+      }
+      const named = message.events.filter(
+        e => e === '*' || SUBSCRIBABLE_EVENTS.includes(e as (typeof SUBSCRIBABLE_EVENTS)[number]),
+      );
+      if (named.length === 0) {
+        return this.createError(
+          'INVALID_EVENTS',
+          `No valid events. Valid: ${SUBSCRIBABLE_EVENTS.join(', ')}, *`,
+          requestId,
+        );
+      }
+      if (!named.includes('*')) leaving = new Set(named);
     }
 
-    // Leave all rooms for this session
-    const clientRooms = Array.from(client.rooms);
-    const sessionPrefix = `session:${sessionId}:`;
+    for (const subscription of this.pendingSubscriptions.get(client) ?? []) {
+      if (sessionId !== '*' && subscription.sessionId !== sessionId) continue;
+      if (!leaving) subscription.cancelled = true;
+      else for (const event of leaving) subscription.left.add(event);
+    }
 
-    for (const room of clientRooms) {
-      if (room.startsWith(sessionPrefix) || (sessionId === '*' && room.startsWith('session:'))) {
-        void client.leave(room);
-      }
+    // Rooms are `session:<id>:<event>`, and `session:<id>:<event>:chat:<chat>` for a chat-restricted key; a session id
+    // holds no colon.
+    const sessionPrefix = `session:${sessionId}:`;
+    for (const room of Array.from(client.rooms)) {
+      if (!room.startsWith(sessionPrefix) && !(sessionId === '*' && room.startsWith('session:'))) continue;
+      if (leaving && !leaving.has(room.split(':')[2])) continue;
+      void client.leave(room);
     }
 
     this.logger.debug(`Client ${client.id} unsubscribed from session: ${sessionId}`);
@@ -1158,6 +1188,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     return {
       type: 'unsubscribed',
       sessionId,
+      ...(leaving ? { events: [...leaving] } : {}),
       requestId,
       timestamp: new Date().toISOString(),
     };

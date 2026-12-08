@@ -227,6 +227,7 @@
       "unsupported": "此浏览器无法显示通知，因此只会播放提示音。",
       "insecure": "浏览器通知需要通过 HTTPS 或在 localhost 上打开仪表盘，因此只会播放提示音。"
     },
+    "tooManySubscriptions": "部分实时更新和提醒缺失：此密钥允许的聊天列表对单个连接来说过长。请缩短列表，或关闭其他会话的提醒。",
     "clearSearch": "清除搜索",
     "filters": {
       "label": "筛选聊天",
