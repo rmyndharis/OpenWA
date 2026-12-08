@@ -19,15 +19,12 @@ let byType: Record<string, number> = {};
 before(async () => {
   const { installJsdomGlobals } = await import('../test-helpers/jsdom.ts');
   await installJsdomGlobals();
-  // jsdom lays nothing out, so report a real box or ResponsiveContainer never draws the chart.
+  // jsdom lays nothing out, so report a real box or ResponsiveContainer never draws the chart. recharts
+  // reads the size from the element itself and only needs ResizeObserver to exist.
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 400 });
+  Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 260 });
   (globalThis as Record<string, unknown>).ResizeObserver = class {
-    private readonly cb: ResizeObserverCallback;
-    constructor(cb: ResizeObserverCallback) {
-      this.cb = cb;
-    }
-    observe(target: Element): void {
-      this.cb([{ target, contentRect: { width: 400, height: 260 } } as ResizeObserverEntry], this as never);
-    }
+    observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
   };
