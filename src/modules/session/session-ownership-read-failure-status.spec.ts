@@ -24,6 +24,14 @@ const dropped = (): QueryFailedError =>
 /** A driver error for a statement the database rejected: a retry cannot succeed. */
 const rejected = (): QueryFailedError => new QueryFailedError('SELECT 1', [], new Error('no such column: missing'));
 
+/** A statement PostgreSQL canceled on its time limit, as one that waited for a lock: it changed nothing. */
+const canceled = (): QueryFailedError =>
+  new QueryFailedError(
+    'SELECT 1',
+    [],
+    Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
+  );
+
 function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: string } = {}) {
   const row = {
     id,
@@ -58,7 +66,6 @@ function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: 
     }),
     holdDelete: jest.fn(() => () => undefined),
     refuseDeleteDuringRestore: jest.fn(() => undefined),
-    restoreEnded: jest.fn(() => undefined),
     announceStatus: jest.fn(),
   };
   const ownership = {
@@ -157,27 +164,33 @@ describe('a lifecycle route whose ownership bookkeeping cannot reach the databas
     await expect(f.service.findOneForDelete(ID)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
-  it('says what did not happen, as a plain 503 that the boot loops do not take for a shutdown', async () => {
-    const start = fixture({ maxConcurrent: 1 });
-    start.repository.findOne.mockRejectedValueOnce(dropped());
-    const stop = fixture();
-    stop.ownership.isHeldByOtherNode.mockRejectedValueOnce(dropped());
-    const remove = fixture();
-    remove.ownership.isHeldByOtherNode.mockRejectedValueOnce(dropped());
+  it.each([
+    ['the database did not answer', dropped],
+    ['PostgreSQL canceled the read on its time limit', canceled],
+  ])(
+    'says what did not happen when %s, as a plain 503 that the boot loops do not take for a shutdown',
+    async (_, failure) => {
+      const start = fixture({ maxConcurrent: 1 });
+      start.repository.findOne.mockRejectedValueOnce(failure());
+      const stop = fixture();
+      stop.ownership.isHeldByOtherNode.mockRejectedValueOnce(failure());
+      const remove = fixture();
+      remove.ownership.isHeldByOtherNode.mockRejectedValueOnce(failure());
 
-    const errors = await Promise.all([
-      start.service.start(ID, { explicit: true }).catch((e: unknown) => e),
-      stop.service.stop(ID).catch((e: unknown) => e),
-      remove.service.delete(ID).catch((e: unknown) => e),
-    ]);
+      const errors = await Promise.all([
+        start.service.start(ID, { explicit: true }).catch((e: unknown) => e),
+        stop.service.stop(ID).catch((e: unknown) => e),
+        remove.service.delete(ID).catch((e: unknown) => e),
+      ]);
 
-    expect(errors.map(error => (error as Error).message)).toEqual([
-      expect.stringContaining('nothing was started'),
-      expect.stringContaining('nothing was stopped'),
-      expect.stringContaining('nothing was deleted'),
-    ]);
-    for (const error of errors) expect(error).not.toBeInstanceOf(ServerShuttingDownException);
-  });
+      expect(errors.map(error => (error as Error).message)).toEqual([
+        expect.stringContaining('nothing was started'),
+        expect.stringContaining('nothing was stopped'),
+        expect.stringContaining('nothing was deleted'),
+      ]);
+      for (const error of errors) expect(error).not.toBeInstanceOf(ServerShuttingDownException);
+    },
+  );
 
   it('stop() that fails its ownership read drops the stop mark and leaves no stop request behind', async () => {
     const f = fixture();

@@ -2,7 +2,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, LessThan, Repository } from 'typeorm';
 import { Message } from './entities/message.entity';
-import { BatchStatus, MessageBatch } from './entities/message-batch.entity';
+import { MessageBatch, TERMINAL_BATCH_STATUSES } from './entities/message-batch.entity';
 import { createLogger } from '../../common/services/logger.service';
 import { PRUNE_BATCH_SIZE, pruneInBatches } from '../../common/utils/batched-prune';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
@@ -21,9 +21,6 @@ const MAX_ROWS_PER_RUN = 200 * PRUNE_BATCH_SIZE;
  * than one run's worth of messages a day, or a first enable against a large backlog, never catches up.
  */
 const CAPPED_RUN_FOLLOW_UP_MS = 60_000;
-
-/** Batches in these states are finished; pending and processing ones are never pruned. */
-const TERMINAL_BATCH_STATUSES = [BatchStatus.COMPLETED, BatchStatus.CANCELLED, BatchStatus.FAILED];
 
 /**
  * The longest window, about a century. A cutoff far enough back is bound on SQLite as a truncated
@@ -125,6 +122,7 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
         repository: this.messages,
         where: { createdAt: LessThan(cutoff) },
         order: { createdAt: 'ASC' },
+        payload: 'metadata',
         maxRows: MAX_ROWS_PER_RUN,
         stopped: () => this.stopped,
       });
@@ -132,6 +130,7 @@ export class MessageRetentionService implements OnModuleInit, OnModuleDestroy {
       const batches = await pruneInBatches({
         repository: this.batches,
         where: { status: In(TERMINAL_BATCH_STATUSES), createdAt: LessThan(cutoff) },
+        payload: 'messages',
         maxRows: MAX_ROWS_PER_RUN,
         stopped: () => this.stopped,
       });

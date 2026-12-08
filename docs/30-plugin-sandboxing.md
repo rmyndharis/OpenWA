@@ -143,7 +143,7 @@ process can do to the host; it does not confine a plugin away from anything that
   - the data volume: the SQLite database, session auth state and `data/.env.generated`;
   - in the bundled compose stack, the `docker-proxy` sidecar at `tcp://docker-proxy:2375`, which can
     create a container with a host bind-mount (see
-    [SECURITY.md](../SECURITY.md#docker-socket-proxy--scope-and-residual-risk)). If you do not use the
+    [SECURITY.md](../SECURITY.md#docker-socket-proxy---scope-and-residual-risk)). If you do not use the
     built-in datastore orchestration, disable the proxy with the `docker-compose.override.yml` recipe
     in the `docker-proxy` comments of `docker-compose.yml`. The Helm chart ships no proxy.
 - **Plugins you do not fully trust** do not belong in the OpenWA process: run them in a separate

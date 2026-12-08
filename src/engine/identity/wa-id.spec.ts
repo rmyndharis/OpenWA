@@ -515,6 +515,26 @@ describe('wa-id', () => {
     ])('files a send to %j, which WhatsApp Web refuses as written, under %j', (chatId, filed) => {
       expect(sendChatId(chatId)).toBe(filed);
     });
+
+    // whatsapp-web.js files the chat once more before the page gets it, so the id a send was filed under stays as it is.
+    it.each([
+      '120363401234567890:5@G.US',
+      '484848484848.0:5@LID',
+      '6281234567890.0.0@c.us',
+      '6281234567890.0:5@S.WHATSAPP.NET',
+      '6281234567890:99@HOSTED',
+      '484848484848@HOSTED.LID',
+      '6281234567890:abc@c.us',
+      '6281234567890.1@c.us',
+      '120363401234567890:abc@NEWSLETTER',
+      '1700000000:5@broadcast',
+      'STATUS@BROADCAST',
+      '123456789:5@BOT',
+      '6281234567890-1600000000@g.us',
+      '6281234567890',
+    ])('files %j where it already filed it', chatId => {
+      expect(sendChatId(sendChatId(chatId))).toBe(sendChatId(chatId));
+    });
   });
 
   /**

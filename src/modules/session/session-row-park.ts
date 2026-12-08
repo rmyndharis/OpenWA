@@ -99,6 +99,10 @@ export class KeptRowWrite implements RecoveryRecord {
     return false;
   }
 
+  waiting(): boolean {
+    return this.rows.waiting(this);
+  }
+
   retry(): Promise<boolean> {
     return this.rows.apply(this);
   }
@@ -350,7 +354,8 @@ export class SessionRows {
 
   /**
    * Land what is kept of a session now, before this node hands its claim back: the writes kept under that claim land
-   * only while it stands. Answers whether nothing is left; while something is, the claim is not handed back.
+   * only while it stands. Answers whether nothing is left; while something is, as a write put off (see waiting), the
+   * claim is not handed back. Throws while the database refuses a write, as a try does.
    */
   async landKept(sessionId: string): Promise<boolean> {
     const queue = this.deps.queue;
@@ -359,13 +364,8 @@ export class SessionRows {
       [...queue.records('session')].filter(record => record.sessionId === sessionId) as Array<
         RecoveryRecord & { key: string }
       >;
-    for (const record of kept()) {
-      try {
-        if (await record.retry()) queue.settle('session', record.key);
-      } catch {
-        return false;
-      }
-    }
+    // Settled as the record tried: a newer write kept under its key meanwhile has yet to land.
+    for (const record of kept()) if (await queue.attempt(record)) queue.settle('session', record.key, record);
     return kept().length === 0;
   }
 
@@ -380,21 +380,31 @@ export class SessionRows {
     if (!queue) return;
     for (const record of [...queue.records('session')] as KeptRowWrite[]) {
       try {
-        if (await record.retry()) queue.settle('session', record.key);
+        if (await queue.attempt(record)) queue.settle('session', record.key, record);
       } catch (error) {
         if (isDatabaseUnavailable(error)) return;
       }
     }
   }
 
+  /** Whether a try of a kept write would ask the database nothing now: not one whose claim ended, which it lets go. */
+  waiting(record: KeptRowWrite): boolean {
+    if (record.claim && !record.claim()) return false;
+    // A restore holds the connection: issued now, the write would land on the row it puts back (see restored()). A
+    // live write of the column in flight: it may have landed already. Once the shutdown pass of the lane is over, what
+    // it left is the next start's to land.
+    return (
+      sharedConnectionHeld() !== undefined ||
+      this.writing.has(record.key) ||
+      this.deps.queue?.isDrained('session') === true
+    );
+  }
+
   /** One try of a kept write: true once it landed or a later write made it moot, and throws while the database refuses it. */
   async apply(record: KeptRowWrite): Promise<boolean> {
     // The claim it was written under ended: whatever was written since is newer.
     if (record.claim && !record.claim()) return true;
-    // A restore holds the connection: issued now, the write would land on the row it puts back (see restored()). A
-    // live write of the column in flight: it may have landed already. Once the shutdown pass of the lane is over, what
-    // it left is the next start's to land.
-    if (sharedConnectionHeld() || this.writing.has(record.key) || this.deps.queue?.isDrained('session')) return false;
+    if (this.waiting(record)) return false;
     const trying = this.land(record);
     const settled = trying.then(
       () => undefined,

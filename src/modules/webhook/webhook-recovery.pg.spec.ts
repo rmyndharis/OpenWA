@@ -15,6 +15,8 @@ import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.servic
 import type { StorageService } from '../../common/storage/storage.service';
 import { mergeSentMetadata, updateMessageMetadata } from '../message/message-metadata';
 import { PRUNE_BATCH_SIZE, PRUNE_READ_AHEAD_POSTGRES, pruneInBatches } from '../../common/utils/batched-prune';
+import { isCanceledStatement, isDatabaseError, isDeadlock, isTransientDbError } from '../../common/utils/db-errors';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 
 const describePostgres = process.env.DATABASE_TYPE === 'postgres' ? describe : describe.skip;
 
@@ -529,6 +531,63 @@ describePostgres('webhook and media recovery on PostgreSQL', () => {
       expect(removed).toBe(3);
       const left = (await outbox.find({ order: { idempotencyKey: 'ASC' } })).map(row => row.idempotencyKey);
       expect(left).toEqual(['failed-4', 'failed-5', 'held-1', 'held-2', 'held-3']);
+    });
+  });
+
+  // A request answers its 503 for these, and the recovery queue keeps the write it was making: read here from the errors
+  // PostgreSQL and its driver raise, through TypeORM, not from their codes alone.
+  describe('a statement PostgreSQL aborted or canceled', () => {
+    const settled = (work: Promise<unknown>): Promise<unknown> =>
+      work.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    const lock = 'UPDATE webhooks SET url = url WHERE id = $1';
+
+    it('reads a transaction aborted on a deadlock as one worth another try', async () => {
+      const other = await webhooks.save({ sessionId, url: input.url, events: ['message.received'], active: true });
+      const [one, two] = [ds.createQueryRunner(), second.createQueryRunner()];
+      await Promise.all([one.connect(), two.connect()]);
+      await Promise.all([one.startTransaction(), two.startTransaction()]);
+      const waits: Array<Promise<unknown>> = [];
+      try {
+        await one.query(lock, [input.webhookId]);
+        await two.query(lock, [other.id]);
+        waits.push(settled(one.query(lock, [other.id])), settled(two.query(lock, [input.webhookId])));
+        // One of the two is aborted, which lets its locks go: the other then goes through.
+        const errors = (await Promise.all(waits)).filter(outcome => outcome !== undefined);
+
+        expect(errors).toHaveLength(1);
+        const [error] = errors;
+        expect(isDeadlock(error)).toBe(true);
+        expect(isCanceledStatement(error)).toBe(false);
+        expect(isTransientDbError(error)).toBe(true);
+        expect(isDatabaseError(error)).toBe(true);
+        expect(isDatabaseUnavailable(error)).toBe(true);
+      } finally {
+        await Promise.all([one.rollbackTransaction(), two.rollbackTransaction()]);
+        await Promise.all(waits);
+        await Promise.all([one.release(), two.release()]);
+      }
+    }, 15000);
+
+    it('reads a statement canceled past its time limit, while it waited for a lock, as one that changed nothing', async () => {
+      const [holder, waiter] = [ds.createQueryRunner(), second.createQueryRunner()];
+      await Promise.all([holder.connect(), waiter.connect()]);
+      await Promise.all([holder.startTransaction(), waiter.startTransaction()]);
+      try {
+        await holder.query(lock, [input.webhookId]);
+        await waiter.query(`SET LOCAL statement_timeout = '200ms'`);
+        const error = await settled(waiter.query(lock, [input.webhookId]));
+
+        expect(isCanceledStatement(error)).toBe(true);
+        expect(isDeadlock(error)).toBe(false);
+        expect(isDatabaseError(error)).toBe(true);
+        expect(isDatabaseUnavailable(error)).toBe(true);
+      } finally {
+        await Promise.all([holder.rollbackTransaction(), waiter.rollbackTransaction()]);
+        await Promise.all([holder.release(), waiter.release()]);
+      }
     });
   });
 });

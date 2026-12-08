@@ -1565,7 +1565,10 @@ describe('MessageSendService', () => {
         quotedMessageId: 'wa-quoted-9',
       });
 
-      expect(repository.findOne).toHaveBeenCalledWith({ where: { sessionId: 'sess-1', waMessageId: 'wa-quoted-9' } });
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { sessionId: 'sess-1', waMessageId: 'wa-quoted-9' },
+        select: { id: true, body: true },
+      });
       expect(repository.create).toHaveBeenCalledWith(
         expect.objectContaining({
           metadata: expect.objectContaining({
@@ -1913,6 +1916,7 @@ describe('MessageSendService', () => {
       // into another session's outgoing row.
       expect(repository.findOne).toHaveBeenCalledWith({
         where: { sessionId: 'sess-1', chatId: In(['test@c.us', 'test@s.whatsapp.net']), waMessageId: 'PROMPT-1' },
+        select: { id: true, body: true },
       });
       expect(repository.create).toHaveBeenCalledWith(
         expect.objectContaining({

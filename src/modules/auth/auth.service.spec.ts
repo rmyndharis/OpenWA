@@ -21,6 +21,7 @@ import { ActiveKeyIndex } from './active-key-index';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { BrowserSession } from './entities/browser-session.entity';
 import { ApiKeyCapability } from './api-key-permissions';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX } from './dto';
 
 // Helpers
 const hashKey = (key: string) => createHash('sha256').update(key).digest('hex');
@@ -1261,6 +1262,50 @@ describe('AuthService', () => {
 
       expect(unlinkSpy).toHaveBeenCalled();
       expect(bannerText()).toContain('(check dashboard for keys)');
+    });
+
+    // A list stored before its limit keeps working; nothing else would tell the operator which key holds one.
+    it('names at startup each active key holding a list longer than a create or update takes', async () => {
+      const warn = jest
+        .spyOn((service as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      const list = (length: number) => Array.from({ length }, (_, index) => `e${index}`);
+      (repository.find as jest.Mock).mockResolvedValue([
+        createMockApiKey({
+          id: 'over',
+          name: 'crm-bot',
+          allowedIps: list(ALLOWED_IPS_MAX + 1),
+          allowedSessions: list(ALLOWED_SESSIONS_MAX + 2),
+          allowedChats: list(ALLOWED_CHATS_MAX),
+        }),
+        createMockApiKey({ id: 'within', allowedChats: list(ALLOWED_CHATS_MAX), allowedSessions: null }),
+      ]);
+
+      await service.onApplicationBootstrap();
+
+      expect(repository.find).toHaveBeenCalledWith(expect.objectContaining({ where: { isActive: true } }));
+      expect(warn.mock.calls.map(([, context]) => context)).toEqual([
+        expect.objectContaining({ keyId: 'over', field: 'allowedIps', entries: ALLOWED_IPS_MAX + 1 }),
+        expect.objectContaining({ keyId: 'over', field: 'allowedSessions', entries: ALLOWED_SESSIONS_MAX + 2 }),
+      ]);
+      // The key list in the dashboard shows names, not ids.
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([
+        expect.stringContaining('"crm-bot"'),
+        expect.stringContaining('"crm-bot"'),
+      ]);
+    });
+
+    it('starts though it cannot read the keys to check their lists, and says so', async () => {
+      const warn = jest
+        .spyOn((service as unknown as { logger: { warn: (...args: unknown[]) => void } }).logger, 'warn')
+        .mockImplementation(() => undefined);
+      (repository.find as jest.Mock).mockRejectedValue(new Error('connection lost'));
+
+      await expect(service.onApplicationBootstrap()).resolves.toBeUndefined();
+      expect(warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ error: 'connection lost', action: 'api_key_list_check_failed' }),
+      );
     });
 
     // /api/docs answers 404 whenever Swagger is off, which is the default under NODE_ENV=production.

@@ -1,6 +1,8 @@
 import { setImmediate, setTimeout } from 'timers/promises';
-import type { FindOptionsOrder, FindOptionsSelect, FindOptionsWhere, Repository } from 'typeorm';
+import { In } from 'typeorm';
+import type { FindManyOptions, FindOptionsOrder, FindOptionsSelect, FindOptionsWhere, Repository } from 'typeorm';
 import type { QueryDeepPartialEntity } from 'typeorm/query-builder/QueryPartialEntity';
+import { warmFind } from '../../database/off-thread-reads';
 
 /**
  * Rows one prune statement removes. Far below the bind-parameter limit of either dialect, and on SQLite, where a
@@ -23,6 +25,45 @@ export const PRUNE_READ_AHEAD_POSTGRES = 20;
  */
 export const PRUNE_PAUSE_MS_SQLITE = 5;
 
+/**
+ * The payload bytes one SQLite statement removes at most, from tables whose rows keep data inline. A statement reads
+ * every page of the rows it frees, on the event loop, so its time follows their bytes. A larger row goes alone.
+ */
+export const SQLITE_STATEMENT_PAYLOAD_BYTES = 4 * 1024 * 1024;
+
+/** `ids`, cut in order into runs one statement removes: on SQLite, bounded by the bytes their `column` holds. */
+export async function payloadRuns<T extends { id: string }>(
+  repository: Repository<T>,
+  column: string,
+  ids: string[],
+): Promise<string[][]> {
+  if (repository.manager?.connection.options.type !== 'better-sqlite3') return [ids];
+  // The size comes from each row's header: the payload itself is not read.
+  const sized = await repository
+    .createQueryBuilder('row')
+    .select('row.id', 'id')
+    .addSelect(`OCTET_LENGTH(row.${column})`, 'bytes')
+    .whereInIds(ids)
+    .getRawMany<{ id: string; bytes: number | null }>();
+  const sizes = new Map(sized.map(row => [row.id, Number(row.bytes) || 0]));
+  return cutRunsByBytes(ids.map(id => ({ id, bytes: sizes.get(id) ?? 0 })));
+}
+
+/** `rows`, cut in order into runs of at most SQLITE_STATEMENT_PAYLOAD_BYTES of payload each; a larger row goes alone. */
+export function cutRunsByBytes<T>(rows: Array<{ id: T; bytes: number }>): T[][] {
+  const runs: T[][] = [];
+  let held = 0;
+  for (const { id, bytes } of rows) {
+    if (runs.length === 0 || held + bytes > SQLITE_STATEMENT_PAYLOAD_BYTES) {
+      runs.push([]);
+      held = 0;
+    }
+    runs[runs.length - 1].push(id);
+    held += bytes;
+  }
+  return runs;
+}
+
 export interface PruneInBatchesOptions<T extends { id: string }> {
   repository: Repository<T>;
   /** The rows to remove or clear. An array is an OR of conditions. */
@@ -34,6 +75,8 @@ export interface PruneInBatchesOptions<T extends { id: string }> {
   order?: FindOptionsOrder<T>;
   /** Set these columns on the rows instead of deleting them. They must leave `where`, or the run never ends. */
   clear?: QueryDeepPartialEntity<T>;
+  /** The column whose data the rows keep inline: SQLite statements are also bounded by its bytes (see payloadRuns). */
+  payload?: keyof T & string;
   /** The most rows one run handles; the rest wait for the next run. */
   maxRows?: number;
   /** True once the owner is shutting down. It is read before every statement, and the run ends there. */
@@ -49,22 +92,32 @@ export interface PruneInBatchesOptions<T extends { id: string }> {
  * better-sqlite3 query resolves as a microtask, so the loop also gives up the event loop between statements.
  */
 export async function pruneInBatches<T extends { id: string }>(options: PruneInBatchesOptions<T>): Promise<number> {
-  const { repository, where, order, clear, stopped } = options;
+  const { repository, where, order, clear, payload, stopped } = options;
   const maxRows = options.maxRows ?? Number.POSITIVE_INFINITY;
   const postgres = repository.manager.connection.options.type === 'postgres';
   const window = postgres ? PRUNE_BATCH_SIZE * PRUNE_READ_AHEAD_POSTGRES : PRUNE_BATCH_SIZE;
   let handled = 0;
   while (handled < maxRows && !stopped?.()) {
     const take = Math.min(window, maxRows - handled);
-    const rows = await repository.find({ select: { id: true } as FindOptionsSelect<T>, where, order, take });
+    const read: FindManyOptions<T> = { select: { id: true } as FindOptionsSelect<T>, where, order, take };
+    // On a SQLite file a reader thread reads ahead of the statements here (see warmFind): they walk past inline data,
+    // which only a table with a payload column keeps.
+    if (payload) await warmFind(repository, read);
+    if (stopped?.()) return handled;
+    const rows = await repository.find(read);
     for (let from = 0; from < rows.length; from += PRUNE_BATCH_SIZE) {
       if (stopped?.()) return handled;
       const ids = rows.slice(from, from + PRUNE_BATCH_SIZE).map(row => row.id);
-      const result = clear ? await repository.update(ids, clear) : await repository.delete(ids);
-      handled += result.affected ?? 0;
-      // Nothing follows a short read once its rows are handled: no pause to wait out.
-      if (from + PRUNE_BATCH_SIZE < rows.length || rows.length === take) {
-        await (postgres ? setImmediate() : setTimeout(PRUNE_PAUSE_MS_SQLITE));
+      const runs = payload ? await payloadRuns(repository, payload, ids) : [ids];
+      for (const [index, run] of runs.entries()) {
+        if (payload) await warmFind(repository, { where: { id: In(run) } as FindOptionsWhere<T> });
+        if (stopped?.()) return handled;
+        const result = clear ? await repository.update(run, clear) : await repository.delete(run);
+        handled += result.affected ?? 0;
+        // Nothing follows a short read once its rows are handled: no pause to wait out.
+        if (index < runs.length - 1 || from + PRUNE_BATCH_SIZE < rows.length || rows.length === take) {
+          await (postgres ? setImmediate() : setTimeout(PRUNE_PAUSE_MS_SQLITE));
+        }
       }
     }
     if (rows.length < take) break;

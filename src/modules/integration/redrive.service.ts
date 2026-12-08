@@ -2,6 +2,7 @@ import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import { IsNull, Raw, Repository } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { IngressEvent } from './entities/ingress-event.entity';
 import { IngressEnqueueService } from './ingress-enqueue.service';
@@ -118,9 +119,12 @@ export class RedriveService implements OnModuleDestroy {
       let row: IntegrationDeliveryFailure | null;
       try {
         const scopes = free();
-        row = await this.repo.findOneBy(
-          Array.isArray(scopes) ? scopes.map(scope => ({ ...scope, id })) : { ...scopes, id },
-        );
+        const target = Array.isArray(scopes) ? scopes.map(scope => ({ ...scope, id })) : { ...scopes, id };
+        // A dead letter keeps the payload of its delivery inline, ahead of its state, and is days old: read first on a
+        // reader thread (see warmFind), not for the first time on the event loop.
+        await warmFind(this.repo, { where: target });
+        if (this.stop.signal.aborted) break;
+        row = await this.repo.findOneBy(target);
       } catch (rowError) {
         this.logger.error(
           'A dead letter could not be read and is skipped',

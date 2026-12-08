@@ -2,6 +2,7 @@ import { DatabaseError } from 'pg';
 import { type DataSource, QueryFailedError } from 'typeorm';
 import {
   isDatabaseError,
+  isDeadlock,
   isUniqueViolation,
   isMissingTableError,
   isTransientDbError,
@@ -113,6 +114,10 @@ describe('isTransientDbError', () => {
     ['a code-bearing SQLITE_LOCKED', driverErr('database table is locked', 'SQLITE_LOCKED')],
     ['a Postgres admin shutdown', { driverError: { code: '57P01' } }],
     ['a Postgres too-many-connections', qfe('sorry, too many clients already', '53300')],
+    // Aborted so the transaction it ran against could go on: PostgreSQL's documentation says to try it again.
+    ['a Postgres deadlock', qfe('deadlock detected', '40P01')],
+    // Canceled on the statement timeout, as a wait for a lock a data import holds is: it changed nothing.
+    ['a Postgres canceled statement', qfe('canceling statement due to statement timeout', '57014')],
     ["pg-pool's connection timeout", new Error('timeout exceeded when trying to connect')],
     ['a dropped connection', new Error('Connection terminated unexpectedly')],
   ])('is true for %s', (_label, err) => {
@@ -130,6 +135,26 @@ describe('isTransientDbError', () => {
     ['null', null],
   ])('is false for %s', (_label, err) => {
     expect(isTransientDbError(err)).toBe(false);
+  });
+});
+
+describe('isDeadlock', () => {
+  it('is true for a deadlock PostgreSQL detected, wrapped or not', () => {
+    expect(isDeadlock(qfe('deadlock detected', '40P01'))).toBe(true);
+    expect(isDeadlock({ driverError: { code: '40P01' } })).toBe(true);
+  });
+
+  it.each([
+    ['a canceled statement', '57014'],
+    // Nothing writes above READ COMMITTED, where only a write of a concurrently changed row raises one.
+    ['a serialization failure', '40001'],
+    ['a locked SQLite file', 'SQLITE_BUSY'],
+  ])('is false for %s', (_label, code) => {
+    expect(isDeadlock({ driverError: { code } })).toBe(false);
+  });
+
+  it('is false for nothing', () => {
+    expect(isDeadlock(null)).toBe(false);
   });
 });
 

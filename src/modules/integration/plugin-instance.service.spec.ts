@@ -1,12 +1,17 @@
-import { ServiceUnavailableException } from '@nestjs/common';
+import { Module, ServiceUnavailableException } from '@nestjs/common';
+import { Test, type TestingModule } from '@nestjs/testing';
+import { getRepositoryToken } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { FOREIGN_TRANSACTION_WAIT_MS } from '../../common/utils/shared-connection';
 import { PluginInstance } from './entities/plugin-instance.entity';
 import { ConversationMapping } from './entities/conversation-mapping.entity';
 import { ConversationMappingService } from './conversation-mapping.service';
 import { PluginInstanceService, InstanceExistsError } from './plugin-instance.service';
+import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AddIntegrationFabric1781900000000 } from '../../database/migrations/1781900000000-AddIntegrationFabric';
 import type { PluginConfigSchema } from '../../core/plugins/plugin.interfaces';
+import { Session, SessionStatus } from '../session/entities/session.entity';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 describe('PluginInstanceService', () => {
   let ds: DataSource;
@@ -308,6 +313,23 @@ describe('PluginInstanceService provisioning', () => {
     expect(await state('3@c.us')).toBe('human');
   });
 
+  it('takes an activation change across many sessions', async () => {
+    const count = 2000;
+    let reads = 0;
+    const counted = (sessions: string[]) =>
+      new Proxy(sessions, {
+        get: (target, key, receiver) => {
+          if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+          return Reflect.get(target, key, receiver) as unknown;
+        },
+      });
+    const sessions = Array.from({ length: count }, (_, index) => `sess-${index}`);
+
+    await service.releaseLeftTakeovers('chatwoot', counted(sessions), counted(sessions.slice(1)));
+
+    expect(reads).toBeLessThan(count * 10);
+  });
+
   it('update patches enabled/scope/config in one write; remove deletes', async () => {
     await service.create('chatwoot', 'acct1', { sessionScope: 'a' });
     const repo = ds.getRepository(PluginInstance);
@@ -320,9 +342,210 @@ describe('PluginInstanceService provisioning', () => {
     expect(patched?.sessionScope).toBe('b');
     expect(patched?.config).toEqual({ k: 1 });
     expect((await service.resolve('chatwoot', 'acct1'))?.enabled).toBe(false);
-    expect(await service.remove('chatwoot', 'acct1')).toBe(true);
+    expect(await service.remove('chatwoot', 'acct1')).toMatchObject({ id: 'chatwoot:acct1' });
     expect(await service.resolve('chatwoot', 'acct1')).toBeNull();
-    expect(await service.remove('chatwoot', 'acct1')).toBe(false);
+    expect(await service.remove('chatwoot', 'acct1')).toBeNull();
+  });
+
+  // An instance change whose binding the database could not serve is undone: the row goes back as the route read it.
+  describe('an instance change undone', () => {
+    const read = async () => (await service.resolve('chatwoot', 'back'))!;
+
+    it('writes an updated row back while it holds what the update wrote, and a deleted one while its id is free', async () => {
+      const created = await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      const kept = { enabled: true, sessionScope: 'a', config: { apiKey: 'KEY' }, secret: created.secret };
+
+      const written = (await service.update('chatwoot', 'back', { enabled: false, config: { apiKey: 'OTHER' } }))!;
+      await expect(service.restore(before, written)).resolves.toBe(true);
+      expect(await read()).toMatchObject(kept);
+
+      await service.remove('chatwoot', 'back');
+      await expect(service.restore(before)).resolves.toBe(true);
+      expect(await read()).toMatchObject(kept);
+    });
+
+    it('leaves a row another change wrote since, and one created again under the id', async () => {
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      const written = (await service.update('chatwoot', 'back', { config: { apiKey: 'OTHER' } }))!;
+      await service.update('chatwoot', 'back', { config: { apiKey: 'THIRD' } });
+
+      await expect(service.restore(before, written)).resolves.toBe(false);
+      expect((await read()).config).toStrictEqual({ apiKey: 'THIRD' });
+
+      await service.remove('chatwoot', 'back');
+      await service.create('chatwoot', 'back', { sessionScope: 'b', config: { apiKey: 'NEW' } });
+      await expect(service.restore(before)).resolves.toBe(false);
+      expect(await read()).toMatchObject({ sessionScope: 'b', config: { apiKey: 'NEW' } });
+    });
+
+    it('hands the row it read under its lock to an update caller, and restores nothing a guard refuses', async () => {
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      let locked: PluginInstance | undefined;
+      const written = (await service.update(
+        'chatwoot',
+        'back',
+        { config: { apiKey: 'OTHER' } },
+        undefined,
+        undefined,
+        undefined,
+        row => (locked = row),
+      ))!;
+      expect(locked?.config).toStrictEqual({ apiKey: 'KEY' });
+
+      // Asked in restore's own turn, as after a host of the plugin moved.
+      await expect(service.restore(locked!, written, () => false)).resolves.toBe(false);
+      expect((await read()).config).toStrictEqual({ apiKey: 'OTHER' });
+
+      // The row read under the lock saves as it was.
+      await expect(service.restore(locked!, written)).resolves.toBe(true);
+      expect(await read()).toMatchObject({ config: { apiKey: 'KEY' }, sessionScope: 'a', enabled: true });
+    });
+
+    // A strip queued ahead of the write back runs first: the guard sees the host it moved to.
+    it('asks the guard only once a strip queued ahead of the write back has run', async () => {
+      const manifest = {
+        net: { allowConfigHosts: ['baseUrl'] },
+        configSchema: {
+          type: 'object' as const,
+          properties: { baseUrl: { type: 'string' as const }, apiKey: { type: 'string' as const, secret: true } },
+        },
+      };
+      await service.create('chatwoot', 'back', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      const before = await read();
+      await service.remove('chatwoot', 'back');
+      const repo = ds.getRepository(PluginInstance);
+      const find = repo.find.bind(repo);
+      let release!: () => void;
+      let stripRead = false;
+      jest.spyOn(repo, 'find').mockImplementationOnce(async options => {
+        await new Promise<void>(resolve => (release = resolve));
+        const rows = await find(options);
+        stripRead = true;
+        return rows;
+      });
+      const strip = service.sanitizeForBaseRedirect(
+        'chatwoot',
+        { baseUrl: 'https://old.example' },
+        { baseUrl: 'https://new.example' },
+        manifest,
+      );
+      let seen: boolean | undefined;
+      const restoring = service.restore(before, undefined, () => ((seen = stripRead), true));
+      for (let turn = 0; turn < 20 && !release; turn++) await new Promise(resolve => setImmediate(resolve));
+      expect(seen).toBeUndefined();
+
+      release();
+      await strip;
+      await expect(restoring).resolves.toBe(true);
+      expect(seen).toBe(true);
+    });
+
+    // A create undone takes back its row only: a takeover filed under the id, as a plugin keying rows by session files
+    // one, is the session's and stays.
+    it('discards a created row and nothing else', async () => {
+      const created = await service.create('chatwoot', 'sess-1', {
+        sessionScope: 'sess-1',
+        config: { apiKey: 'KEY', nested: { list: [1, 2.5, 'x'], none: null } },
+      });
+      const mappings = ds.getRepository(ConversationMapping);
+      await mappings.save(
+        mappings.create({
+          sessionId: 'sess-1',
+          chatId: '1@c.us',
+          pluginId: 'chatwoot',
+          instanceId: 'sess-1',
+          providerConversationId: 'c1',
+          handoverState: 'human',
+        }),
+      );
+
+      await expect(service.discard(created)).resolves.toBe(true);
+
+      expect(await service.resolve('chatwoot', 'sess-1')).toBeNull();
+      // One another gateway deleted first is gone all the same.
+      await expect(service.discard(created)).resolves.toBe(true);
+      expect((await mappings.findOneByOrFail({ chatId: '1@c.us' })).handoverState).toBe('human');
+    });
+
+    // Another gateway deleted the row and created the id again, or changed it: that write is not the create's to undo.
+    it('discards nothing that another write put in place of the created row', async () => {
+      const created = await service.create('chatwoot', 'again', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      await service.remove('chatwoot', 'again');
+      await service.create('chatwoot', 'again', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+
+      await expect(service.discard(created)).resolves.toBe(false);
+      expect(await service.resolve('chatwoot', 'again')).not.toBeNull();
+
+      const replaced = (await service.resolve('chatwoot', 'again'))!;
+      await service.update('chatwoot', 'again', { config: { apiKey: 'OTHER' } });
+      await expect(service.discard(replaced)).resolves.toBe(false);
+      expect((await service.resolve('chatwoot', 'again'))?.config).toStrictEqual({ apiKey: 'OTHER' });
+    });
+
+    // A body that supplies its secret and token can create the same row again: only its write stamp tells it apart.
+    it('discards nothing created again with the same fields', async () => {
+      const body = { sessionScope: 'a', secret: 'client-secret-0123456789', verifyToken: 'token', config: { k: 1 } };
+      const repo = ds.getRepository(PluginInstance);
+      // SQLite stamps a write to the second: one a second later stands for another gateway's.
+      const later = (row: PluginInstance) =>
+        repo.update({ id: row.id }, { updatedAt: new Date(row.updatedAt.getTime() + 1000) });
+      const created = await service.create('chatwoot', 'same', body);
+      await service.remove('chatwoot', 'same');
+      await later(await service.create('chatwoot', 'same', body));
+
+      await expect(service.discard(created)).resolves.toBe(false);
+      expect(await service.resolve('chatwoot', 'same')).not.toBeNull();
+    });
+
+    // A data import can store a stamp no Date reads: the row reads as another write, not as an error.
+    it('answers false, not an error, for a row stamped with what no Date reads', async () => {
+      await service.create('chatwoot', 'odd-stamp', { sessionScope: 'a', config: { apiKey: 'KEY' } });
+      let locked: PluginInstance | undefined;
+      const written = (await service.update(
+        'chatwoot',
+        'odd-stamp',
+        { config: { apiKey: 'OTHER' } },
+        undefined,
+        undefined,
+        undefined,
+        row => (locked = row),
+      ))!;
+      await ds.query(`UPDATE "plugin_instances" SET "updatedAt" = 12345 WHERE "id" = ?`, [written.id]);
+
+      await expect(service.restore(locked!, written)).resolves.toBe(false);
+    });
+
+    // The JSON column keeps no -0 and stores Infinity as null: the row still reads as the one the create wrote.
+    it('discards a created row whose config the database stores in another form', async () => {
+      const created = await service.create('chatwoot', 'odd', {
+        sessionScope: 'a',
+        config: { zero: -0, huge: Number.POSITIVE_INFINITY },
+      });
+
+      await expect(service.discard(created)).resolves.toBe(true);
+      expect(await service.resolve('chatwoot', 'odd')).toBeNull();
+    });
+  });
+
+  // One row's write takes no transaction of its own (only a write of several rows does), so it answers no 503 here.
+  it('updates an instance beside a transaction that stays open without waiting for it', async () => {
+    await service.create('chatwoot', 'beside', { sessionScope: 'a' });
+    const other = ds.createQueryRunner();
+    await other.connect();
+    await other.startTransaction();
+    const start = Date.now();
+    let calls = 0;
+    const clock = jest.spyOn(Date, 'now').mockImplementation(() => start + FOREIGN_TRANSACTION_WAIT_MS * calls++);
+
+    try {
+      await expect(service.update('chatwoot', 'beside', { enabled: false })).resolves.toMatchObject({ enabled: false });
+    } finally {
+      clock.mockRestore();
+    }
+    await other.commitTransaction();
+    await other.release();
   });
 
   // On SQLite every caller shares one connection. A transaction begun in the same turn of the event loop as the
@@ -362,7 +585,7 @@ describe('PluginInstanceService provisioning', () => {
       for (let steps = 0; steps <= 40; steps += 1) {
         const instanceId = `acct-${steps}`;
         await provision(instanceId);
-        const remove = () => service.remove('chatwoot', instanceId);
+        const remove = () => service.remove('chatwoot', instanceId).then(Boolean);
         const [removed] =
           order === 'after'
             ? await Promise.all([settle(remove()), settle(after(steps, failing))])
@@ -376,8 +599,8 @@ describe('PluginInstanceService provisioning', () => {
         await provision(`first-${steps}`);
         await provision(`second-${steps}`);
         const removed = await Promise.all([
-          settle(service.remove('chatwoot', `first-${steps}`)),
-          settle(after(steps, () => service.remove('chatwoot', `second-${steps}`))),
+          settle(service.remove('chatwoot', `first-${steps}`).then(Boolean)),
+          settle(after(steps, () => service.remove('chatwoot', `second-${steps}`).then(Boolean))),
         ]);
         expect({ steps, removed, first: await left(`first-${steps}`), second: await left(`second-${steps}`) }).toEqual({
           steps,
@@ -494,7 +717,7 @@ describe('PluginInstanceService provisioning', () => {
     await expect(
       service.update('chatwoot', 'acct1', { enabled: false }, undefined, undefined, ['sess-1']),
     ).resolves.toBeNull();
-    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBe(false);
+    await expect(service.remove('chatwoot', 'acct1', ['sess-1'])).resolves.toBeNull();
 
     expect(await service.resolve('chatwoot', 'acct1')).toMatchObject({
       secret: created.secret,
@@ -585,6 +808,63 @@ describe('PluginInstanceService provisioning', () => {
       expect((await service.resolve('other-plugin', 'inst-other'))?.config).toEqual({
         apiKey: 'OTHER-PLUGIN-SECRET',
       });
+    });
+
+    // One transaction: a pass that fails part way leaves every row as it was, as the refused change answers.
+    it('strips the secrets of every inheriting row or of none', async () => {
+      for (const n of ['1', '2', '3']) {
+        await service.create('chatwoot', `inst-${n}`, { sessionScope: `sess-${n}`, config: { apiKey: n, label: n } });
+      }
+      const repo = ds.getRepository(PluginInstance);
+      let writes = 0;
+      // The second row's write fails; the others go through the manager of the repository written with, as update does.
+      jest.spyOn(repo, 'update').mockImplementation(function (this: typeof repo, criteria, patch) {
+        if (++writes === 2) return Promise.reject(Object.assign(new Error('disk I/O error'), { code: 'SQLITE_IOERR' }));
+        return this.manager.update(PluginInstance, criteria, patch);
+      });
+
+      await expect(
+        service.sanitizeForBaseRedirect(
+          'chatwoot',
+          { baseUrl: 'https://good.example' },
+          { baseUrl: 'https://attacker.example' },
+          manifest,
+          { retryOnFailure: false },
+        ),
+      ).rejects.toThrow('disk I/O error');
+
+      const rows = await repo.find({ where: { pluginId: 'chatwoot' }, order: { id: 'ASC' } });
+      expect(rows.map(row => row.config)).toStrictEqual(['1', '2', '3'].map(n => ({ apiKey: n, label: n })));
+    });
+
+    // Its writes run in a transaction of their own: beside another caller's on SQLite's one connection, they would nest.
+    it('refuses a pass with 503 and changes nothing while a transaction beside it stays open', async () => {
+      await service.create('chatwoot', 'held', { sessionScope: 'sess-A', config: { apiKey: 'KEPT' } });
+      const other = ds.createQueryRunner();
+      await other.connect();
+      await other.startTransaction();
+      const start = Date.now();
+      let calls = 0;
+      const clock = jest.spyOn(Date, 'now').mockImplementation(() => start + FOREIGN_TRANSACTION_WAIT_MS * calls++);
+
+      try {
+        await expect(
+          service.sanitizeForBaseRedirect(
+            'chatwoot',
+            { baseUrl: 'https://good.example' },
+            { baseUrl: 'https://attacker.example' },
+            manifest,
+            { retryOnFailure: false },
+          ),
+        ).rejects.toThrow(ServiceUnavailableException);
+      } finally {
+        clock.mockRestore();
+      }
+      await other.commitTransaction();
+      await other.release();
+
+      const row = await ds.getRepository(PluginInstance).findOneByOrFail({ id: 'chatwoot:held' });
+      expect(row.config).toStrictEqual({ apiKey: 'KEPT' });
     });
 
     // A data import replaces the rows a pass reads and then writes back by id, so it waits for a pass under way and
@@ -929,5 +1209,235 @@ describe('PluginInstanceService provisioning', () => {
       expect(readRow?.config).toEqual({ label: 'A' });
       updateSpy.mockRestore();
     });
+  });
+});
+
+// Which sessions a plugin runs on is each node's own: a session another node runs is judged there, by that node's
+// activation of the plugin. A restart or an activation change on one node must not hand back what a peer still serves.
+describe('PluginInstanceService, takeovers on sessions another node runs', () => {
+  let ds: DataSource;
+  let app: TestingModule;
+  let service: PluginInstanceService;
+  let held: Record<'peerLive' | 'ownLive' | 'peerLapsed' | 'free', Session>;
+  // The plugin as the loader holds it: its activation when a handback looks again.
+  let loaded: { activeSessions?: string[] } | undefined;
+  beforeEach(async () => {
+    loaded = { activeSessions: [] };
+    ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [PluginInstance, ConversationMapping, Session],
+      synchronize: true,
+    }).initialize();
+    const sessions = ds.getRepository(Session);
+    const mappings = ds.getRepository(ConversationMapping);
+    const lease = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const row = async (name: string, nodeId: string | null, leaseExpiresAt: Date | null) => {
+      const session = await sessions.save(
+        sessions.create({ name, status: SessionStatus.READY, config: {}, nodeId, leaseExpiresAt }),
+      );
+      await mappings.save(
+        mappings.create({
+          sessionId: session.id,
+          chatId: `${name}@c.us`,
+          pluginId: 'chatwoot',
+          instanceId: session.id,
+          providerConversationId: name,
+          handoverState: 'human',
+        }),
+      );
+      return session;
+    };
+    held = {
+      peerLive: await row('peer-live', 'node-b', lease(1)),
+      ownLive: await row('own-live', 'node-a', lease(1)),
+      peerLapsed: await row('peer-lapsed', 'node-b', lease(-1)),
+      free: await row('free', null, null),
+    };
+    const ownership = new SessionOwnershipService(sessions, {
+      get: (key: string) => (key === 'session.nodeId' ? 'node-a' : undefined),
+    } as never);
+    @Module({
+      providers: [
+        { provide: SessionOwnershipService, useValue: ownership },
+        { provide: PluginLoaderService, useValue: { getPlugin: () => loaded } },
+      ],
+      exports: [SessionOwnershipService, PluginLoaderService],
+    })
+    class Sessions {}
+    // As in the app, where the integration module does not import the session module.
+    @Module({
+      providers: [
+        PluginInstanceService,
+        { provide: getRepositoryToken(PluginInstance, 'data'), useValue: ds.getRepository(PluginInstance) },
+      ],
+    })
+    class Integration {}
+    app = await Test.createTestingModule({ imports: [Sessions, Integration] }).compile();
+    service = app.get(PluginInstanceService);
+  });
+  afterEach(async () => {
+    await app.close();
+    if (ds.isInitialized) await ds.destroy();
+    jest.useRealTimers();
+  });
+
+  const states = async () =>
+    Object.fromEntries(
+      await Promise.all(
+        Object.entries(held).map(
+          async ([name, session]) =>
+            [
+              name,
+              (await ds.getRepository(ConversationMapping).findOneByOrFail({ sessionId: session.id })).handoverState,
+            ] as const,
+        ),
+      ),
+    );
+
+  it.each([
+    ['the sessions it names', (all: string[]) => all],
+    ['every session', () => undefined],
+  ])(
+    'keeps the takeovers on a session another node holds on a live lease when the plugin leaves %s',
+    async (_, before) => {
+      await service.releaseLeftTakeovers('chatwoot', before(Object.values(held).map(session => session.id)), []);
+
+      expect(await states()).toStrictEqual({ peerLive: 'human', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
+    },
+  );
+
+  // A node that stopped without handing its sessions back holds them until its leases lapse: a lease later, the handback
+  // looks again at what other nodes held, by the plugin's activation then.
+  describe('a lease later', () => {
+    const leaseOf = (session: Session, minutes: number) =>
+      ds.getRepository(Session).update(session.id, { leaseExpiresAt: new Date(Date.now() + minutes * 60_000) });
+    /** Hand back with the plugin on no session, then let a lease and its margin pass. */
+    const handBackThenWait = async (meanwhile: () => Promise<unknown>) => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      await service.releaseLeftTakeovers('chatwoot', undefined, []);
+      expect((await states()).peerLive).toBe('human');
+      await meanwhile();
+      await jest.advanceTimersByTimeAsync(65_000);
+      for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('hands back the takeovers on a session whose node stopped and let its lease lapse', async () => {
+      await handBackThenWait(() => leaseOf(held.peerLive, -1));
+      expect(await states()).toStrictEqual({ peerLive: 'bot', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
+    });
+
+    it('leaves a node still holding its session on a live lease its takeovers', async () => {
+      await handBackThenWait(() => leaseOf(held.peerLive, 10));
+      expect((await states()).peerLive).toBe('human');
+      // Looked at once: a live node's sessions are not looked at again and again.
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it('judges by the activation then, so a session the plugin runs on again keeps its takeovers', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        loaded = { activeSessions: [held.peerLive.id] };
+      });
+      expect((await states()).peerLive).toBe('human');
+    });
+
+    it('leaves the takeovers of a plugin no longer loaded by then, as a start does', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        loaded = undefined;
+      });
+      expect((await states()).peerLive).toBe('human');
+    });
+
+    const turns = async () => {
+      for (let turn = 0; turn < 20; turn++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    it('waits while a data import restores the rows, and looks once the import lets it', async () => {
+      let release!: () => void;
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        release = await service.holdSanitization();
+      });
+      expect((await states()).peerLive).toBe('human');
+
+      release();
+      await turns();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    it('looks again a lease later when the database did not answer', async () => {
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        const down = Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' });
+        jest.spyOn(ds.getRepository(PluginInstance), 'findBy').mockRejectedValueOnce(down);
+      });
+      expect((await states()).peerLive).toBe('human');
+
+      await jest.advanceTimersByTimeAsync(65_000);
+      await turns();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    /** Hand back, let the lease lapse, and hold the second look on its read of the instances until the returned call. */
+    const heldLook = async (): Promise<() => void> => {
+      let finishRead!: () => void;
+      await handBackThenWait(async () => {
+        await leaseOf(held.peerLive, -1);
+        const repo = ds.getRepository(PluginInstance);
+        const findBy = repo.findBy.bind(repo);
+        jest.spyOn(repo, 'findBy').mockImplementationOnce(async where => {
+          await new Promise<void>(resolve => (finishRead = resolve));
+          return findBy(where);
+        });
+      });
+      return finishRead;
+    };
+
+    it('keeps a data import from restoring while a second look runs', async () => {
+      const finishRead = await heldLook();
+      let holding = false;
+      const hold = service.holdSanitization().then(release => ((holding = true), release));
+      await turns();
+      expect(holding).toBe(false);
+
+      finishRead();
+      (await hold)();
+      expect((await states()).peerLive).toBe('bot');
+    });
+
+    it('lets a stop wait for a second look that runs, and sets up none after it', async () => {
+      const finishRead = await heldLook();
+      let stopped = false;
+      const stop = service.onModuleDestroy().then(() => (stopped = true));
+      await turns();
+      expect(stopped).toBe(false);
+
+      finishRead();
+      await stop;
+      expect((await states()).peerLive).toBe('bot');
+      // Another node holds the session again: a handback now would set up a second look, but the module stopped.
+      await leaseOf(held.peerLive, 10);
+      await service.releaseLeftTakeovers('chatwoot', undefined, []);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+  });
+
+  // A module that wires no session claims, as one built for a test, knows of no session held elsewhere.
+  it('hands back the takeovers on every left session where no session claims are wired', async () => {
+    const alone = await Test.createTestingModule({
+      providers: [
+        PluginInstanceService,
+        { provide: getRepositoryToken(PluginInstance, 'data'), useValue: ds.getRepository(PluginInstance) },
+      ],
+    }).compile();
+    try {
+      await alone.get(PluginInstanceService).releaseLeftTakeovers('chatwoot', undefined, []);
+    } finally {
+      await alone.close();
+    }
+
+    expect(await states()).toStrictEqual({ peerLive: 'bot', ownLive: 'bot', peerLapsed: 'bot', free: 'bot' });
   });
 });

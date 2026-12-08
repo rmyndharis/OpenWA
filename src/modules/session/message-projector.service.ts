@@ -4,7 +4,8 @@ import { chatKind } from '../../engine/identity/wa-id';
 import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
+import { EntityManager, type FindOneOptions, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { QueryDeepPartialEntity } from 'typeorm';
 import { Session } from './entities/session.entity';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
@@ -567,6 +568,7 @@ export class MessageProjector {
   private parkSeq = 0;
   private readonly parkSteps: ParkedChangeSteps = {
     outbox: change => this.parkedOutboxSteps(change),
+    pending: change => this.rowPending(change.sessionId, change.waMessageId),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, () =>
         this.runSlots(change.sessionId, change.waMessageId, change.slots, {
@@ -687,7 +689,10 @@ export class MessageProjector {
     });
   }
 
-  /** Whether the row of a message is kept to be written (a send's SENT write, a received row), so a change waits for it. */
+  /**
+   * Whether the row of a message is kept to be written (a send's SENT write, a received row, a history batch holding it),
+   * so a change waits for it.
+   */
   private rowPending(sessionId: string, waMessageId: string): boolean {
     return (
       this.recovery.get('send', sendRerunKey(sessionId, waMessageId)) !== undefined ||
@@ -989,12 +994,14 @@ export class MessageProjector {
   }
 
   /**
-   * At shutdown, once the engines are gone: one bounded pass over the session rows and changes the database refused,
-   * then the loss of what is left is logged (`message_change_lost`), as nothing outlives the process.
+   * At shutdown, once the engines are gone: one bounded pass over the session rows, changes and chat removals the
+   * database refused. What is left stays in the journal for the next start, and the loss of what it does not hold is
+   * logged (`message_change_lost` for a change).
    */
   settleParkedChanges(budgetMs = PARKED_CHANGES_SHUTDOWN_PASS_MS): Promise<void> {
-    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain.
-    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'spelling']);
+    // The kept webhook dispatches get their own pass, in the delivery service's shutdown drain. A chat removal tried
+    // past this pass would count the database closing under it against itself.
+    return this.recovery.drain(budgetMs, ['session', 'send', 'receive', 'history', 'change', 'purge', 'spelling']);
   }
 
   /** The queue this process keeps what the database refused in, shared with the send path's SENT writes. */
@@ -2896,8 +2903,11 @@ export class MessageProjector {
         ? await this.mutationProjector.writeTarget(sessionId, waMessageId, judgeBy!, verdict)
         : { sessionId, waMessageId };
     if (!target) return;
-    const clear = (where: FindOptionsWhere<Message>) =>
-      this.messageRepository.update(slot.unrevokedOnly ? { ...where, type: Not('revoked') } : where, REVOKED_ROW_PATCH);
+    const clear = async (where: FindOptionsWhere<Message>) => {
+      await warmFind(this.messageRepository, { where });
+      const unrevoked = slot.unrevokedOnly ? { ...where, type: Not('revoked') } : where;
+      return this.messageRepository.update(unrevoked, REVOKED_ROW_PATCH);
+    };
     let result = await clear(target);
     // A row stored since the last judge that the condition did not take is judged as a read judges it, and cleared by
     // its key: the condition cannot name a lid the lid store refuses only because its bound forgot a failed write of it.
@@ -3536,10 +3546,12 @@ export class MessageProjector {
     inFlight?: InFlightEntry,
   ): Promise<'absent' | 'stored' | 'foreign'> {
     try {
-      const row = await this.messageRepository.findOne({
+      const options: FindOneOptions<Message> = {
         where: { sessionId: id, waMessageId: messageId },
         select: { chatId: true, direction: true, author: true, engineRef: true },
-      });
+      };
+      await warmFind(this.messageRepository, options);
+      const row = await this.messageRepository.findOne(options);
       const ref = row ?? (this.inboundInFlight.get(`${id}:${messageId}`) ?? inFlight)?.ref;
       if (!ref) return 'absent';
       const foreign = await receiptTargetsForeignRowPersisted(
@@ -3591,15 +3603,18 @@ export class MessageProjector {
    * same-id row in another session. The In() guard makes the UPDATE forward-only (a late/out-of-order
    * ack can't downgrade) and idempotent on retry.
    */
-  private advanceAck(
+  private async advanceAck(
     id: string,
     messageId: string,
     messageStatus: MessageStatus,
     target: FindOptionsWhere<Message> = { sessionId: id, waMessageId: messageId },
   ): Promise<number> {
-    return this.messageRepository
-      .update({ ...target, status: In(ackStatusTransitionFrom(messageStatus)) }, { status: messageStatus })
-      .then(result => result.affected ?? 0);
+    await warmFind(this.messageRepository, { where: target });
+    const result = await this.messageRepository.update(
+      { ...target, status: In(ackStatusTransitionFrom(messageStatus)) },
+      { status: messageStatus },
+    );
+    return result.affected ?? 0;
   }
 
   /** Engine callback body, lifted out of initializeEngine so the wiring table stays readable. */

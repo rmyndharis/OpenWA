@@ -10,7 +10,6 @@ import {
   Post,
   Query,
   Res,
-  ServiceUnavailableException,
   StreamableFile,
 } from '@nestjs/common';
 import type { Response } from 'express';
@@ -80,7 +79,7 @@ export class InfraDataController {
   @ApiResponse({
     status: 503,
     description:
-      'Refused with code EXPORT_TIMED_OUT: the export had not sent its first byte 60 minutes after the request. Back the database up with scripts/backup.sh instead. Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.',
+      'Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.',
   })
   @ApiResponse({
     status: 507,
@@ -105,16 +104,11 @@ export class InfraDataController {
     // its reads, and once the body exists its destruction returns a generator parked at a piece.
     const stop = new AbortController();
     let readerIdle: NodeJS.Timeout | undefined;
+    // The export has sent its first byte long before (a space while it prepares), so this cuts the connection.
     const deadline = setTimeout(
       () =>
         stop.abort(
-          new ServiceUnavailableException({
-            statusCode: 503,
-            error: 'Service Unavailable',
-            message:
-              'The export did not finish within 60 minutes. Back the database up with scripts/backup.sh instead.',
-            code: 'EXPORT_TIMED_OUT',
-          }),
+          new Error('The export did not finish within 60 minutes; back the database up with scripts/backup.sh'),
         ),
       EXPORT_MAX_DURATION_MS,
     ).unref();
@@ -191,7 +185,7 @@ export class InfraDataController {
   @ApiResponse({
     status: 409,
     description:
-      'Refused, with the reason in `code`. IMPORT_ALREADY_RUNNING: another import is running — wait for it. EXPORT_IN_PROGRESS: a data export is running; wait for it. IMPORT_NESTED_TRANSACTION: another database transaction holds this connection, so a restore could not be made durable — retry with nothing else in flight. IMPORT_SESSION_DELETE_RUNNING: on PostgreSQL, a session is being deleted, or a delete or another restore held the database past the lock wait; retry once it has ended. Either of these two raised once orphan engines were stopped names them (`stoppedOrphanEngines`, `failedOrphanEngines`). IMPORT_WOULD_ORPHAN_ENGINES: sessions the backup would remove are running, starting or waiting to relaunch here — retry with stopOrphans=true to stop them in-request, or force=true to proceed and restart after. Only the last of these is retryable with stopOrphans; the others leave nothing to decide',
+      'Refused, with the reason in `code`. IMPORT_ALREADY_RUNNING: another import is running — wait for it. EXPORT_IN_PROGRESS: a data export is running; wait for it. IMPORT_NESTED_TRANSACTION: another database transaction holds this connection, so a restore could not be made durable — retry with nothing else in flight. IMPORT_SESSION_DELETE_RUNNING: on PostgreSQL, a session is being deleted, or a delete, a takeover or another restore held the database past the lock wait; retry once it has ended. Either of these two raised once orphan engines were stopped names them (`stoppedOrphanEngines`, `failedOrphanEngines`) and, in `notices`, any start or relaunch the stop cancelled. IMPORT_WOULD_ORPHAN_ENGINES: sessions the backup would remove are running, starting or waiting to relaunch here — retry with stopOrphans=true to stop them in-request, or force=true to proceed and restart after. Only the last of these is retryable with stopOrphans; the others leave nothing to decide',
   })
   @ApiResponse({
     status: 413,

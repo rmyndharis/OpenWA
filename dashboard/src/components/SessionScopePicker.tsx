@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Session } from '../services/api';
-import { sessionPickerStartsExpanded, sessionScopeRows } from '../utils/sessionScope';
+import { sessionIdLabel, sessionPickerStartsExpanded, sessionScopeRows } from '../utils/sessionScope';
 
 interface SessionScopePickerProps {
   sessions: Session[];
@@ -72,7 +72,7 @@ export function SessionScopePicker({ sessions, selectedIds, onChange, disabled }
                     <span className="session-scope-meta">
                       {/* No live session behind the id: show it raw rather than hide it, which is
                           the only way an operator can drop a deleted session from the allowlist. */}
-                      <span className="session-scope-name">{session ? session.name : id}</span>
+                      <span className="session-scope-name">{sessionIdLabel(id, session?.name)}</span>
                       {session?.phone ? <span className="session-scope-phone">{session.phone}</span> : null}
                     </span>
                   </label>

@@ -10,6 +10,7 @@ import { MAX_TIMER_MS } from '../../config/configuration';
 import { resolveSessionScope } from '../../common/security/session-scope';
 import { createLogger } from '../../common/services/logger.service';
 import { WILDCARD_EXCLUDED_EVENTS } from '../../common/utils/wildcard-events';
+import { warmQuery } from '../../database/off-thread-reads';
 
 /** Rows replayed per call when the caller names no limit, and the most one call will take. */
 export const DEFAULT_WEBHOOK_REDRIVE_LIMIT = 100;
@@ -234,6 +235,7 @@ export class WebhookRedriveService implements OnModuleDestroy {
     }
     try {
       const payload = await this.readPayload(row.id);
+      if (payload === undefined) return;
       if (payload === null) {
         // The row was removed, or lost its copy, between the batch and this replay.
         result.skipped++;
@@ -266,14 +268,20 @@ export class WebhookRedriveService implements OnModuleDestroy {
     }
   }
 
-  /** The stored event data of one row, or null when the row or its copy is gone. `payload` is select: false. */
-  private async readPayload(id: string): Promise<Record<string, unknown> | null> {
-    const row = await this.failureRepository
+  /**
+   * The stored event data of one row, or null when the row or its copy is gone, or undefined once shutdown began while it
+   * was read ahead: the row is then left as one the batch had not reached. `payload` is select: false.
+   */
+  private async readPayload(id: string): Promise<Record<string, unknown> | null | undefined> {
+    const query = this.failureRepository
       .createQueryBuilder('failure')
       .select('failure.id')
       .addSelect('failure.payload')
-      .where('failure.id = :id', { id })
-      .getOne();
+      .where('failure.id = :id', { id });
+    // A kept copy can be hours old and carry media inline: on a reader thread first (see warmQuery).
+    await warmQuery(query);
+    if (this.stop.signal.aborted) return undefined;
+    const row = await query.getOne();
     return row?.payload ?? null;
   }
 

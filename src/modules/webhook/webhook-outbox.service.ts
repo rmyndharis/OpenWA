@@ -11,6 +11,7 @@ import { RECOVERY_MAX_BYTES } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { startGuardedInterval } from '../../common/utils/guarded-interval';
 import { isTransientDbError, isUniqueViolation } from '../../common/utils/db-errors';
+import { warmFind, warmQuery } from '../../database/off-thread-reads';
 
 const DEFAULT_OUTBOX_RETENTION_DAYS = 7;
 const DEFAULT_OUTBOX_PRUNE_MAX_ROWS = 100_000;
@@ -26,6 +27,9 @@ const OUTBOX_PRUNE_SHUTDOWN_WAIT_MS = SHUTDOWN_MAINTENANCE_WAIT_MS;
  * variables per query, safely below SQLite's 999 bind limit and PostgreSQL's 65535 limit.
  */
 export const OUTBOX_OPEN_BATCH_CHUNK_SIZE = 90;
+
+/** Delivery keys per engine-report lookup: each adds a term to one condition, which SQLite nests at most 1000 deep. */
+const ENGINE_REF_LOOKUP_CHUNK = 400;
 
 /**
  * How long a stranded delivery whose stored payload cannot be read is left out of the page reads, as the ingress sweep
@@ -438,6 +442,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       const settledDeleted = await pruneInBatches({
         repository: this.outbox,
         where: { ...settled, engineRef: IsNull() },
+        payload: 'payload',
         maxRows,
         stopped: () => this.stopped,
       });
@@ -457,6 +462,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
                   `NOT EXISTS (SELECT 1 FROM "webhook_delivery_failures" "kept" WHERE "kept"."idempotencyKey" = ${key} AND "kept"."payload" IS NOT NULL)`,
               ),
             },
+            payload: 'payload',
             maxRows: remaining,
             stopped: () => this.stopped,
           })
@@ -472,6 +478,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
       const legacyDeleted = await pruneInBatches({
         repository: this.outbox,
         where: { state: IsNull(), createdAt: LessThan(cutoff) },
+        payload: 'payload',
         maxRows: remaining,
         stopped: () => this.stopped,
       });
@@ -719,15 +726,18 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     shouldApply?: MessageCopyPredicate,
   ): Promise<void> {
     if (typeof this.outbox.createQueryBuilder !== 'function') return;
-    const rows = await this.outbox
+    const query = this.outbox
       .createQueryBuilder('o')
       .where('o.sessionId = :sessionId', { sessionId })
       .andWhere('o.event IN (:...events)', { events: MESSAGE_CHANGE_EVENTS })
+      // Before the state, as findPendingForMessage tests it.
+      .andWhere("o.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern: messageEditKeys(sessionId, waMessageId) })
       .andWhere('o.state IN (:...states)', { states: OPEN_STATES })
       .andWhere('o.payload IS NOT NULL')
-      .andWhere("o.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern: messageEditKeys(sessionId, waMessageId) })
-      .addSelect('o.engineRef')
-      .getMany();
+      .addSelect('o.engineRef');
+    // The session's rows are walked through its index: on a reader thread first (see warmQuery).
+    await warmQuery(query);
+    const rows = await query.getMany();
     const matching: string[] = [];
     for (const row of rows) {
       if (row.payload?.messageId !== waMessageId) continue;
@@ -770,7 +780,6 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
-  /** Find still-open message outbox rows whose idempotencyKey matches `msg_<session>_<waId>_<webhookId>`. */
   /**
    * What the engine reported of the message each delivery key carries, where a handler filed it elsewhere, for the
    * copies a failed delivery keeps. The outbox row stays while such a copy does (see pruneSettled).
@@ -779,36 +788,44 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     webhookKeys: ReadonlyArray<{ webhookId: string; idempotencyKey: string }>,
   ): Promise<Map<string, MessageEngineRef>> {
     const refs = new Map<string, MessageEngineRef>();
-    if (webhookKeys.length === 0) return refs;
-    const rows = await this.outbox.find({
-      select: { webhookId: true, idempotencyKey: true, engineRef: true },
-      where: { idempotencyKey: In(webhookKeys.map(k => k.idempotencyKey)), engineRef: Not(IsNull()) },
-    });
-    for (const row of rows) if (row.engineRef) refs.set(`${row.webhookId}\u0000${row.idempotencyKey}`, row.engineRef);
+    for (let offset = 0; offset < webhookKeys.length; offset += ENGINE_REF_LOOKUP_CHUNK) {
+      const rows = await this.outbox.find({
+        select: { webhookId: true, idempotencyKey: true, engineRef: true },
+        // By the pair its unique index leads with: by the key alone, every row of the outbox is read.
+        where: webhookKeys.slice(offset, offset + ENGINE_REF_LOOKUP_CHUNK).map(({ webhookId, idempotencyKey }) => ({
+          webhookId,
+          idempotencyKey,
+          engineRef: Not(IsNull()),
+        })),
+      });
+      for (const row of rows) if (row.engineRef) refs.set(`${row.webhookId}\u0000${row.idempotencyKey}`, row.engineRef);
+    }
     return refs;
   }
 
+  /** Find still-open message outbox rows whose idempotencyKey matches `msg_<session>_<waId>_<webhookId>`. */
   private async findPendingForMessage(sessionId: string, waMessageId: string): Promise<WebhookOutboxEvent[]> {
     const { pattern, keyFor } = messageDeliveryKeys(sessionId, waMessageId);
-    const candidates =
-      typeof this.outbox.createQueryBuilder === 'function'
-        ? await this.outbox
-            .createQueryBuilder('o')
-            .where('o.sessionId = :sessionId', { sessionId })
-            .andWhere('o.event IN (:...events)', { events: MESSAGE_DELIVERY_EVENTS })
-            .andWhere('o.state IN (:...states)', { states: OPEN_STATES })
-            .andWhere('o.payload IS NOT NULL')
-            .andWhere("o.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern })
-            .addSelect('o.engineRef')
-            .getMany()
-        : await this.outbox.find({
-            where: {
-              sessionId,
-              event: In(MESSAGE_DELIVERY_EVENTS),
-              state: In(OPEN_STATES),
-              payload: Not(IsNull()),
-            },
-          });
+    let candidates: WebhookOutboxEvent[];
+    if (typeof this.outbox.createQueryBuilder === 'function') {
+      const query = this.outbox
+        .createQueryBuilder('o')
+        .where('o.sessionId = :sessionId', { sessionId })
+        .andWhere('o.event IN (:...events)', { events: MESSAGE_DELIVERY_EVENTS })
+        // Before the state, which is stored after the payload: tested first, it would read the payload of every other
+        // message's open delivery on SQLite.
+        .andWhere("o.idempotencyKey LIKE :pattern ESCAPE '\\'", { pattern })
+        .andWhere('o.state IN (:...states)', { states: OPEN_STATES })
+        .andWhere('o.payload IS NOT NULL')
+        .addSelect('o.engineRef');
+      // The session's rows are walked through its index, and the message's read whole: on a reader thread first.
+      await warmQuery(query);
+      candidates = await query.getMany();
+    } else {
+      candidates = await this.outbox.find({
+        where: { sessionId, event: In(MESSAGE_DELIVERY_EVENTS), state: In(OPEN_STATES), payload: Not(IsNull()) },
+      });
+    }
     return candidates.filter(row => row.idempotencyKey === keyFor(row.webhookId));
   }
 
@@ -1112,12 +1129,12 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     }
     // An edit event is checked against its own row as a message's delivery is: closed once the message was taken back.
     if (!MESSAGE_DELIVERY_EVENTS.includes(event) && !MESSAGE_CHANGE_EVENTS.includes(event)) return undefined;
+    const read = { where: { webhookId, idempotencyKey }, select: { event: true, state: true, payload: true } };
+    // A retried delivery's row can be hours old and keep its media inline: on a reader thread first (see warmFind).
+    await warmFind(this.outbox, read);
     let row: Pick<WebhookOutboxEvent, 'event' | 'state' | 'payload'> | null;
     try {
-      row = await this.outbox.findOne({
-        where: { webhookId, idempotencyKey },
-        select: { event: true, state: true, payload: true },
-      });
+      row = await this.outbox.findOne(read);
     } catch (error) {
       if (error instanceof Error && error.name === 'SyntaxError') return undefined;
       throw error;
@@ -1178,13 +1195,14 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
    * receives the last id the page covered and how many ids it covered, so a caller's cursor passes the unreadable
    * rows too, and can tell a page that filled its batch from one that reached the end. A row whose payload cannot be
    * read stays out of the pages for {@link OUTBOX_UNREADABLE_RETRY_MS}, so it costs one read and one log line per wait
-   * and not one per pass.
+   * and not one per pass. `stopped` is read after the page is read ahead: once the caller has stopped, no page is read.
    */
   async findStale(
     olderThan: Date,
     limit: number,
     afterId?: string,
     onScanned?: (lastId: string, covered: number) => void,
+    stopped?: () => boolean,
   ): Promise<ReplayableDelivery[]> {
     const pending = { state: In(['pending', 'queued']), payload: Not(IsNull()), createdAt: LessThan(olderThan) };
     const stale = afterId
@@ -1204,6 +1222,9 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     const unreadable = this.unreadableIds(Date.now());
     const where = unreadable.length ? { ...stale, id: Not(In(unreadable)) } : stale;
     const order = { createdAt: 'ASC', id: 'ASC' } as const;
+    // Stranded rows are old and keep their payloads: on a reader thread first (see warmFind), for the reads below.
+    await warmFind(this.outbox, { where, order, take: limit });
+    if (stopped?.()) return [];
     let rows: WebhookOutboxEvent[];
     try {
       rows = await this.outbox.find({ where, order, take: limit });

@@ -1,4 +1,5 @@
-import { isTransientDbError } from './db-errors';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
+import { isCanceledStatement, isDeadlock, isTransientDbError } from './db-errors';
 import type { RecoveryJournal } from './recovery-journal';
 
 /**
@@ -45,6 +46,14 @@ export interface RecoveryRecord {
    */
   insertsMessages?(): boolean;
   /**
+   * Whether a try now would ask the database nothing, as one waiting for a live write of the same column, or nothing it
+   * could take yet, as a change of a message whose row is kept to be written: a pass goes on past it untried, and its
+   * cancels are timed on, where a try that resolves false times them anew. A record kept with no age limit that puts a
+   * try off on PostgreSQL says so here: put off between its cancels otherwise, it would never be given up. Its outbox
+   * step (`prepare`) still runs, while failing at its turn too.
+   */
+  waiting?(): boolean;
+  /**
    * One more try: resolves true once nothing is left of the record, and throws when the database fails, never resolving
    * false for a statement it refused (a pass while failing goes on past a record that does not settle).
    */
@@ -74,9 +83,14 @@ export interface RecoveryQueueOptions {
   now?: () => number;
   /** Where what is kept outlives the process (see RecoveryJournal); without it, a restart loses it. */
   journal?: RecoveryJournal;
+  /** Whether a restore of the database runs now (PostgreSQL), whose locks a canceled try may have waited for. */
+  restoreRunning?: () => Promise<boolean>;
 }
 
-/** A record that failed this many times for a reason of its own (not the database being away) is given up on. */
+/**
+ * A record that failed this many times for a reason of its own (not the database being away) is given up on. A pass
+ * counts it once, however many of its steps fail: its outbox step and the try that runs it again fail alike.
+ */
 export const RECOVERY_MAX_RECORD_FAILURES = 3;
 
 /** 64 MiB, the byte budget every lane shares. */
@@ -150,9 +164,21 @@ const POSTGRES_UNAVAILABLE = /^(25006|53100|53200|58030|08000|08001|08003|08004|
  */
 export class HeldWriteError extends Error {}
 
-/** Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. */
+/**
+ * Whether an error says the database cannot answer now, so the rest of the pass would fail the same way. A read whose
+ * SQLite reader thread a shutdown closed is one: the process is stopping. So is a statement PostgreSQL canceled on its
+ * time limit, as one that waited for a lock a data import holds, a wait SQLite ends with SQLITE_BUSY, and a transaction
+ * it aborted on a deadlock, worth another try, though a pass of the queue goes on past it.
+ */
 export function isDatabaseUnavailable(error: unknown): boolean {
-  if (error instanceof HeldWriteError || isTransientDbError(error)) return true;
+  if (
+    error instanceof HeldWriteError ||
+    error instanceof ReaderUnavailableError ||
+    isTransientDbError(error) ||
+    isCanceledStatement(error)
+  ) {
+    return true;
+  }
   const e = error as { code?: unknown; driverError?: { code?: unknown } } | null;
   const code = e?.driverError?.code ?? e?.code;
   return typeof code === 'string' && (SQLITE_UNAVAILABLE.test(code) || POSTGRES_UNAVAILABLE.test(code));
@@ -164,8 +190,13 @@ export function isDatabaseUnavailable(error: unknown): boolean {
  * cannot answer ends the pass, and the next waits twice as long, up to the cap; while failing, a pass tries the
  * records in order until one settles, which resets the wait and lets the pass drain the rest, and the first refusal
  * still ends it. A record that does not settle (one that waits for another) does not end it, so a record waiting first
- * cannot hold back the one it waits for. Any other error counts against its record alone, which is given up on after
- * {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold back the others.
+ * cannot hold back the one it waits for. Any other error counts against its record alone, once a pass, which is
+ * given up on after {@link RECOVERY_MAX_RECORD_FAILURES}, so one record the database will never take cannot hold
+ * back the others. A statement PostgreSQL canceled on its time limit ends the pass too. One canceled while no
+ * restore of the database runs counts as well once the record's tries have been canceled so for longer than its
+ * lane keeps a record, so one canceled on every try holds the others no longer, while one a restore holds waits for
+ * it however long it runs. A transaction PostgreSQL aborted on a deadlock ends nothing: the next pass tries it
+ * again, timed as a canceled one is.
  */
 export class RecoveryQueue {
   // Per lane, in the order the records were first kept: one kept again under its key keeps its place, so the first is
@@ -187,6 +218,25 @@ export class RecoveryQueue {
   private readonly sizes = new Map<RecoveryRecord, number>();
   private bytes = 0;
   private readonly failures = new Map<RecoveryRecord, number>();
+  // The numbers of the passes that counted each record against RECOVERY_MAX_RECORD_FAILURES, no more than that many:
+  // none counts it twice, though a pass the timer starts runs beside a shutdown pass still under way.
+  private readonly countedIn = new WeakMap<RecoveryRecord, Set<number>>();
+  private passes = 0;
+  // Since when each record's tries have been canceled by PostgreSQL with no restore running, or aborted on a deadlock.
+  // A try that fails for a reason of its own, or resolves without settling the record, starts its clock again; a pass
+  // that ends where the database cannot answer, or where a restore runs or may run, starts every clock again, as the
+  // records behind were not tried meanwhile. A pass that puts the record off (see RecoveryRecord.waiting) does not, nor
+  // an outbox step that went through, which a full pass runs before any retry is canceled.
+  private readonly canceledSince = new Map<RecoveryRecord, number>();
+  // The try of each record under way: one given up meanwhile is judged by how it ends (see giveUp).
+  private readonly trying = new Map<RecoveryRecord, Promise<boolean>>();
+  // Those given up whose try has not ended yet, with what they were given up for.
+  private readonly unjudged = new Map<RecoveryRecord, RecoveryLoss>();
+  // Run as the process exits: whether those landed is never known, and they are logged lost.
+  private readonly judgeAtExit = (): void => {
+    for (const [record, reason] of this.unjudged) record.lost(reason);
+    this.unjudged.clear();
+  };
   private readonly now: () => number;
   private timer?: ReturnType<typeof setTimeout>;
   private running?: Promise<void>;
@@ -267,9 +317,12 @@ export class RecoveryQueue {
 
   /**
    * Keep a record (one already kept under the key keeps its place), then hold every bound. One larger than the whole
-   * byte budget is given up at once, and nothing older is given up for it: no eviction would make it fit.
+   * byte budget is given up at once, and nothing older is given up for it: no eviction would make it fit. One kept in
+   * place of another goes on with its tries, unless `afresh`, as one whose own work the database just ran.
    */
-  park(key: string, record: RecoveryRecord): void {
+  park(key: string, record: RecoveryRecord, afresh = false): void {
+    // One given up while a try of it runs, kept again meanwhile: how that try ends decides it no more (see giveUp).
+    this.unjudge(record);
     if (record.ageCapped() && record.bytes() > this.options.maxBytes) {
       this.drop(key, record);
       record.lost('bytes');
@@ -289,12 +342,32 @@ export class RecoveryQueue {
     }
     const lane = this.lanes[record.lane];
     const was = lane.get(key);
-    if (was && was !== record) this.forgetSize(was);
+    if (was && was !== record) {
+      // One kept again under its key, as each refused write of a session's column is, goes on with the tries of the one
+      // it replaces: since when they have been canceled, what they counted against it, and the passes that did.
+      const since = this.canceledSince.get(was);
+      const failures = this.failures.get(was);
+      const counted = this.countedIn.get(was);
+      this.forgetSize(was);
+      if (since !== undefined && !afresh) this.canceledSince.set(record, since);
+      if (failures !== undefined && !afresh) this.failures.set(record, failures);
+      if (counted !== undefined && !afresh) this.countedIn.set(record, new Set(counted));
+    }
     lane.set(key, record);
     this.measure(key, record);
     this.journal(key, record);
     this.bound(record.lane);
     this.schedule();
+  }
+
+  /**
+   * Keep a record in place of the one kept under its key, going on with its tries (see park). False when none is kept,
+   * or the shutdown pass of its lane ran: the caller settles what is kept then.
+   */
+  replace(key: string, record: RecoveryRecord): boolean {
+    if (this.stopped.has(record.lane) || !this.lanes[record.lane].has(key)) return false;
+    this.park(key, record);
+    return true;
   }
 
   /** Count a kept record against the byte budget again, once what it holds changed. */
@@ -306,10 +379,30 @@ export class RecoveryQueue {
     this.bound(lane);
   }
 
-  /** The record needs nothing more, settled by a later change. */
-  settle(lane: RecoveryLane, key: string): void {
-    const record = this.lanes[lane].get(key);
+  /**
+   * The record needs nothing more, settled by a later change: the one kept under `key`, or `record` while it still is
+   * (one a newer record replaced under the key stays kept).
+   */
+  settle(lane: RecoveryLane, key: string, record = this.lanes[lane].get(key)): void {
     if (record) this.release(key, record);
+  }
+
+  /**
+   * One try of a kept record made outside a pass, as by an owner that lands what it keeps before it lets go of a claim.
+   * A give-up that comes while it runs is decided by how it ends, as for a pass's try (see giveUp).
+   */
+  async attempt(record: RecoveryRecord): Promise<boolean> {
+    // One try of a record at a time: one asked for while a try is under way takes that try's answer, so the record is
+    // written once and a give-up is judged by the one try that wrote it.
+    const under = this.trying.get(record);
+    if (under) return under;
+    const trying = record.retry();
+    this.trying.set(record, trying);
+    try {
+      return await trying;
+    } finally {
+      this.trying.delete(record);
+    }
   }
 
   /** Drop a removed session's records: nothing they hold can apply any more. */
@@ -319,7 +412,7 @@ export class RecoveryQueue {
 
   /**
    * One pass at shutdown over `lanes`, bounded by `budgetMs` (the outbox steps of every lane run first, as in any pass),
-   * then the loss of whatever is left in them that the journal does not hold is logged. Nothing in them is tried after
+   * then whatever is left in them that the journal does not hold is given up (see giveUp). Nothing in them is tried after
    * it: what the journal holds stays kept for the next start, as does what is kept in them afterwards (see park), each
    * read by get() and records() and written again by a compaction, and counted against no bound. The other lanes go on
    * until their own pass.
@@ -348,8 +441,7 @@ export class RecoveryQueue {
         this.forgetSize(record);
         kept++;
       } else {
-        this.drop(key, record);
-        record.lost('shutdown');
+        this.giveUp(key, record, 'shutdown');
       }
     }
     this.options.journal?.noteKept(kept);
@@ -403,6 +495,7 @@ export class RecoveryQueue {
   }
 
   private async pass(final: boolean, lanes: readonly RecoveryLane[] = this.live()): Promise<void> {
+    const pass = ++this.passes;
     this.evictAged();
     try {
       if (this.failing && !final) {
@@ -410,7 +503,10 @@ export class RecoveryQueue {
         // record, its row say, which may come later in the queue, so the next is tried.
         let settled = false;
         for (const entry of this.entries(lanes)) {
-          if (this.kept(...entry) && (await this.step(entry, true))) {
+          if (!this.kept(...entry)) continue;
+          // One put off runs at its turn only its outbox step, which a kept change's try ran first.
+          if (entry[1].waiting?.()) await this.step(entry, false, pass);
+          else if (await this.step(entry, true, pass)) {
             settled = true;
             break;
           }
@@ -421,9 +517,9 @@ export class RecoveryQueue {
       // The outbox steps of every lane still kept go first, also in a pass that tries only some lanes.
       const prepared = [...new Set([...lanes, ...this.live()])];
       for (const entry of this.entries(prepared)) {
-        if (entry[1].prepare && this.kept(...entry)) await this.step(entry, false);
+        if (entry[1].prepare && this.kept(...entry)) await this.step(entry, false, pass);
       }
-      for (const entry of this.entries(lanes)) if (this.kept(...entry)) await this.step(entry, true);
+      for (const entry of this.entries(lanes)) if (this.kept(...entry)) await this.step(entry, true, pass);
       this.recovered();
     } catch {
       // Only a database failure leaves step(): the rest of the pass would fail the same way.
@@ -432,33 +528,77 @@ export class RecoveryQueue {
     }
   }
 
-  /** Run one step of a record; true when it settled. Rethrows a database failure, counts any other. */
-  private async step([key, record]: [string, RecoveryRecord], retry: boolean): Promise<boolean> {
+  /**
+   * Run one step of a record; true when it settled. Rethrows a database failure, counting one PostgreSQL has canceled
+   * for too long; times a deadlock as a cancel and goes on; counts any other.
+   */
+  private async step([key, record]: [string, RecoveryRecord], retry: boolean, pass: number): Promise<boolean> {
+    // What a lane's shutdown pass left is the next start's: a pass still under way after its budget tries none of it.
+    if (this.drained.has(record.lane)) return false;
     try {
       if (!retry) {
         await record.prepare?.();
         return false;
       }
-      const settled = await record.retry();
-      if (!settled) {
-        // A try that wrote part of what the record holds leaves it smaller.
-        if (this.kept(key, record)) {
-          this.measure(key, record);
-          this.journal(key, record);
-        }
-        return false;
+      if (record.waiting?.()) return false;
+      if (await this.attempt(record)) {
+        this.release(key, record);
+        return true;
       }
-      this.release(key, record);
-      return true;
-    } catch (error) {
-      if (isDatabaseUnavailable(error)) throw error;
-      const failures = (this.failures.get(record) ?? 0) + 1;
-      this.failures.set(record, failures);
-      if (failures >= RECOVERY_MAX_RECORD_FAILURES && this.kept(key, record)) {
-        this.drop(key, record);
-        record.lost('failures');
+      if (this.kept(key, record)) {
+        // What is left waits for another record, as a chat purge that ran waits for the rows of its session still kept,
+        // or for a later pass, as a kept inbound message for its session's engine: its cancels are timed anew.
+        this.canceledSince.delete(record);
+        this.measure(key, record);
+        this.journal(key, record);
       }
       return false;
+    } catch (error) {
+      // Aborted so the one it ran against could go on, it says nothing of the record nor of the database: the rest of
+      // the pass goes on. Aborted on every try, it is given up as one canceled on every try is.
+      if (isDeadlock(error)) {
+        this.outlast(key, record, pass);
+        return false;
+      }
+      if (isCanceledStatement(error)) {
+        // A wait for a lock a restore of the database holds ends with the restore: the pass ends, as for a refusal, so
+        // nothing kept behind the record lands first, and nothing counts while a restore runs or may (the probe cannot
+        // tell). Canceled with no restore running, as a statement too slow on its own is on every try, it would hold
+        // the rest for good: once its tries have been canceled so for longer than its lane keeps a record, each counts.
+        const restoring = await this.options.restoreRunning?.().catch(() => true);
+        if (restoring) this.canceledSince.clear();
+        else this.outlast(key, record, pass);
+        throw error;
+      }
+      if (isDatabaseUnavailable(error)) {
+        this.canceledSince.clear();
+        throw error;
+      }
+      this.canceledSince.delete(record);
+      this.fail(key, record, pass);
+      return false;
+    }
+  }
+
+  /** Time a try canceled or aborted from the first such try: once that is longer ago than its lane keeps one, it counts. */
+  private outlast(key: string, record: RecoveryRecord, pass: number): void {
+    if (!this.kept(key, record)) return;
+    const since = this.canceledSince.get(record) ?? this.now();
+    this.canceledSince.set(record, since);
+    if (this.now() - since > this.options.maxAgeMs[record.lane]) this.fail(key, record, pass);
+  }
+
+  /** Count a failed try against its record, once a pass, given up on after {@link RECOVERY_MAX_RECORD_FAILURES}. */
+  private fail(key: string, record: RecoveryRecord, pass: number): void {
+    // One that left the queue while it was tried is counted no more: nothing would clear its count.
+    const counted = this.countedIn.get(record) ?? new Set<number>();
+    if (!this.kept(key, record) || counted.has(pass)) return;
+    this.countedIn.set(record, counted.add(pass));
+    const failures = (this.failures.get(record) ?? 0) + 1;
+    this.failures.set(record, failures);
+    if (failures >= RECOVERY_MAX_RECORD_FAILURES) {
+      this.drop(key, record);
+      record.lost('failures');
     }
   }
 
@@ -482,6 +622,7 @@ export class RecoveryQueue {
     this.sizes.delete(record);
     this.evictable.delete(record);
     this.failures.delete(record);
+    this.canceledSince.delete(record);
   }
 
   /** Keep what a record holds now in the journal; true once the journal holds it. */
@@ -512,6 +653,37 @@ export class RecoveryQueue {
     if (unjournal) this.options.journal?.del(record.lane, key);
   }
 
+  /**
+   * Take a record out of the queue, given up for `reason`. One whose try is still under way may land yet: its loss is
+   * logged once that try ends without landing it, and one that lands leaves with nothing lost. One whose try has not
+   * ended when the process exits, as at the force-exit, is logged lost then. One its owner keeps again before that try
+   * ends, as a later change merged into it, is a kept record again and nothing of the kind.
+   */
+  private giveUp(key: string, record: RecoveryRecord, reason: RecoveryLoss): void {
+    this.drop(key, record);
+    const trying = this.trying.get(record);
+    if (!trying) {
+      record.lost(reason);
+      return;
+    }
+    if (this.unjudged.size === 0) process.once('exit', this.judgeAtExit);
+    this.unjudged.set(record, reason);
+    // Given up again after it was kept again, it is judged once, for the last reason.
+    const judge = (landed: boolean): void => {
+      const given = this.unjudged.get(record);
+      if (given === undefined) return;
+      this.unjudge(record);
+      if (landed) record.dropped?.();
+      else record.lost(given);
+    };
+    void trying.then(judge, () => judge(false));
+  }
+
+  /** Leave a record given up mid-try to no judgement any more. */
+  private unjudge(record: RecoveryRecord): void {
+    if (this.unjudged.delete(record) && this.unjudged.size === 0) process.removeListener('exit', this.judgeAtExit);
+  }
+
   /** Remove a record with nothing lost. */
   private release(key: string, record: RecoveryRecord): void {
     if (!this.kept(key, record)) return;
@@ -529,15 +701,13 @@ export class RecoveryQueue {
       const entries = [...inLane.entries()].filter(([, kept]) => kept.pinned?.() !== true);
       const entry = entries.find(([, kept]) => kept.expendable?.() === true) ?? entries[0];
       if (!entry) break;
-      this.drop(...entry);
-      entry[1].lost('count');
+      this.giveUp(...entry, 'count');
     }
     while (this.bytes > this.options.maxBytes && this.evictable.size > 0) {
       const evictable = [...this.evictable.entries()].filter(([kept]) => kept.pinned?.() !== true);
       const [record, key] = evictable.find(([kept]) => kept.expendable?.() === true) ?? evictable[0] ?? [];
       if (!record || key === undefined) break;
-      this.drop(key, record);
-      record.lost('bytes');
+      this.giveUp(key, record, 'bytes');
     }
   }
 
@@ -545,8 +715,7 @@ export class RecoveryQueue {
     const now = this.now();
     for (const [key, record] of this.entries(this.live())) {
       if (record.ageCapped() && now - record.since > this.options.maxAgeMs[record.lane]) {
-        this.drop(key, record);
-        record.lost('age');
+        this.giveUp(key, record, 'age');
       }
     }
   }

@@ -44,6 +44,8 @@ import { Session as SessionEntity, SessionStatus } from '../session/entities/ses
 import { In } from 'typeorm';
 import type { BetterSqlite3DataSourceOptions } from 'typeorm/driver/better-sqlite3/BetterSqlite3DataSourceOptions';
 import { checkpointOffThread } from '../../database/sqlite-checkpoint';
+import { warmOffThread } from '../../database/off-thread-reads';
+import { cutRunsByBytes } from '../../common/utils/batched-prune';
 import { DateUtils } from 'typeorm/util/DateUtils';
 import type { MigrationTables, PluginInstanceRow, TableCounts } from './migration-tables.types';
 import { EXPORT_TABLES, EXPORT_TABLE_EXCLUSIONS, type AnyExportTable, type ExportReadContext } from './export-tables';
@@ -221,6 +223,36 @@ const EXPORT_KEY_WINDOW = 100_000;
  */
 const EXPORT_WRITE_CHUNK_CHARS = 64 * 1024;
 
+/** How long the export may take over its next piece before a space is handed on in its place. */
+const EXPORT_KEEPALIVE_MS = 20_000;
+
+/**
+ * `pieces`, with a space handed on each time the next one takes EXPORT_KEEPALIVE_MS. On a slow disk, spending the
+ * media budget of a large history, or copying it, takes minutes before the first row, and a proxy or a browser
+ * waiting for bytes gives up. Every piece ends between two tokens of the document, where JSON allows whitespace.
+ */
+async function* keptAlive(pieces: AsyncGenerator<string, void, undefined>): AsyncGenerator<string, void, undefined> {
+  let pending: Promise<IteratorResult<string, void>> | undefined;
+  try {
+    for (;;) {
+      pending ??= pieces.next();
+      let timer: NodeJS.Timeout | undefined;
+      const quiet = new Promise<undefined>(resolve => (timer = setTimeout(resolve, EXPORT_KEEPALIVE_MS, undefined)));
+      const step = await Promise.race([pending, quiet]).finally(() => clearTimeout(timer));
+      if (!step) {
+        yield ' ';
+        continue;
+      }
+      pending = undefined;
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    // A return while a read is still under way waits for it, as the read would have been waited for anyway.
+    await pieces.return();
+  }
+}
+
 /** What a key read returns for a row of an inline-media table, beside its recency column. */
 interface InlineMediaKey {
   id: unknown;
@@ -387,14 +419,29 @@ const RESTORE_CHUNK_ROWS = 500;
  */
 const RESTORE_TURNS_PER_CHUNK = 32;
 
+/** The column of each table a restore clears that keeps its data inline, whose bytes bound the statements that clear it. */
+const PAYLOAD_COLUMNS: Record<string, string | undefined> = {
+  messages: 'metadata',
+  message_batches: 'messages',
+  webhook_delivery_failures: 'payload',
+  webhook_outbox_events: 'payload',
+  integration_delivery_failures: 'payload',
+  ingress_events: 'payload',
+};
+
 const EMPTY_ARCHIVE_WARNING = 'Backup contained no rows to restore; refused to replace existing data. Check the file.';
 
 /** Closes the message of a restore refused after it stopped orphan engines, with what that leaves behind. */
-const engineNote = ({ stoppedOrphanEngines = [], failedOrphanEngines = [] }: Partial<InfraImportDataResult>): string =>
+const engineNote = ({
+  stoppedOrphanEngines = [],
+  failedOrphanEngines = [],
+  notices = [],
+}: Partial<InfraImportDataResult>): string =>
   (stoppedOrphanEngines.length ? ` The engines stopped for it stay stopped: ${stoppedOrphanEngines.join(', ')}.` : '') +
   (failedOrphanEngines.length
     ? ` Teardown failed for ${failedOrphanEngines.join(', ')}: restart the gateway to end those engines.`
-    : '');
+    : '') +
+  notices.map(notice => ` ${notice}`).join('');
 
 /** The 409 of a PostgreSQL restore that gave way to session deletes, with the engines it had stopped by then. */
 const gaveWayToDeletes = (reason: string, after: Partial<InfraImportDataResult> = {}): ConflictException =>
@@ -589,10 +636,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
   /**
    * The export as the pieces of one JSON document, in order: the text of an InfraExportDataResult,
    * written without ever holding the document or a table whole. Every row is read from one fixed
-   * state of the database. The first piece comes only after every refusal and the spending of the
-   * inline media budget, so until then a failure is an ordinary rejection. The export counts as
-   * running until the pieces are read to the end or the generator is returned; `signal` ends it
-   * while it is reading, where a return would wait.
+   * state of the database. Every refusal comes before the first piece, and so does a failure of the
+   * reading done before the first row, unless that reading takes EXPORT_KEEPALIVE_MS: then a space
+   * is handed on to keep the response going (see keptAlive), and a later failure cuts it short. The
+   * export counts as running until the pieces are read to the end or the generator is returned;
+   * `signal` ends it while it is reading, where a return would wait.
    */
   async *exportData(options?: {
     includePluginSecrets?: boolean;
@@ -617,7 +665,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }
     this.exportInFlight = true;
     try {
-      yield* this.runExport(options?.includePluginSecrets === true, options?.signal);
+      yield* keptAlive(this.runExport(options?.includePluginSecrets === true, options?.signal));
     } finally {
       this.exportInFlight = false;
     }
@@ -651,18 +699,22 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     let complete = false;
 
     // What the Baileys stores hide of an unlinked account's rows is fixed with the snapshot: a kept clear that lands
-    // during the download deletes them from the live tables only, and lifts the hiding. Asked on both sides of the
-    // open, since a WAL reader takes its snapshot within the call, and a copy or a PostgreSQL one only by its end.
-    const hiddenAtCall = this.unlinkedRowHider();
+    // during the download deletes them from the live tables only, and lifts the hiding. The snapshot is taken at some
+    // point of the open, so every clear kept until it is open counts.
+    const watchedRows = this.watchUnlinkedRows();
+    let hidden: UnlinkedRowHider;
     // Held as soon as it opens, so a stop waiting for the open finds it to close.
     const opening = openExportSnapshot(
       this.dataDataSource,
       signal ? AbortSignal.any([this.stopping.signal, signal]) : this.stopping.signal,
     ).then(opened => (this.openSnapshot = opened));
     this.openingSnapshot = opening;
-    const snapshot = await opening;
-    const hiddenAtOpen = this.unlinkedRowHider();
-    const hidden: UnlinkedRowHider = (table, row) => hiddenAtCall(table, row) || hiddenAtOpen(table, row);
+    let snapshot: ExportSnapshot;
+    try {
+      snapshot = await opening;
+    } finally {
+      hidden = watchedRows();
+    }
     try {
       try {
         // A PostgreSQL open does not watch the stop: one that ends after it sends nothing.
@@ -796,14 +848,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
   /**
    * The rows an unlinked account left in the Baileys stores while its kept clear waits are hidden from every read, and
-   * from a backup too: restored, they would hand that account's messages and chat flags to the next one. Judged by the
-   * clears kept when this is called.
+   * from a backup too: restored, they would hand that account's messages and chat flags to the next one. Judged by
+   * every clear kept from this call until the returned function is called.
    */
-  private unlinkedRowHider(): UnlinkedRowHider {
-    const messages = this.baileysMessageStore?.rawRowHider();
-    const chats = this.chatStateStore?.rawRowHider();
-    return (table, row) =>
-      table === 'baileys_stored_messages' ? messages?.(row) === true : table === 'chat_states' && chats?.(row) === true;
+  private watchUnlinkedRows(): () => UnlinkedRowHider {
+    const watchedMessages = this.baileysMessageStore?.watchRawRowHider();
+    const watchedChats = this.chatStateStore?.watchRawRowHider();
+    return () => {
+      const messages = watchedMessages?.();
+      const chats = watchedChats?.();
+      return (table, row) =>
+        table === 'baileys_stored_messages'
+          ? messages?.(row) === true
+          : table === 'chat_states' && chats?.(row) === true;
+    };
   }
 
   /**
@@ -1116,6 +1174,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
 
     let stoppedOrphanEngines: string[] = [];
     let failedOrphanEngines: string[] = [];
+    // The notice of the starts and relaunches a stop cancelled, which a refused restore leaves cancelled.
+    let cancelled: string[] = [];
     let restartRequired = false;
 
     // notices collect non-fatal operator-facing messages (orphan-engine reconciliation details) that
@@ -1167,10 +1227,11 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       // on the stop mark, and one waiting to relaunch after a failed reconnect had its relaunch cancelled.
       // Neither is counted as stopped here.
       if (result.notRunning.length > 0) {
-        notices.push(
+        cancelled = [
           `${result.notRunning.length} orphan session(s) had no live engine yet (initializing or waiting to ` +
             `reconnect): ${result.notRunning.join(', ')}; they will not start.`,
-        );
+        ];
+        notices.push(...cancelled);
       }
     } else if (orphanedEngines.length > 0 && !data.force) {
       // Carries a code like the other two refusals, and for a stronger reason: this is the ONLY 409
@@ -1211,6 +1272,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       stoppedOrphanEngines,
       failedOrphanEngines,
     };
+    // A refusal carries, of the notices, only the one about what it leaves behind.
+    const engineStateAfterRefusal = { ...engineStateAfterRollback, notices: cancelled };
 
     // Silence the ownership heartbeat's loss detection for the whole transaction — but ONLY where the
     // hazard exists. On SQLite every query runner shares one connection, so a heartbeat tick executes
@@ -1288,9 +1351,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
           error: 'Conflict',
           message:
             'Another database transaction is in progress on this connection, so a restore could not be ' +
-            `made durable. Retry with no other data operation in flight.${engineNote(engineStateAfterRollback)}`,
+            `made durable. Retry with no other data operation in flight.${engineNote(engineStateAfterRefusal)}`,
           code: 'IMPORT_NESTED_TRANSACTION',
-          ...engineStateAfterRollback,
+          ...engineStateAfterRefusal,
         });
       const refuseNestedTransaction = (): void => {
         if (sharedRunner.isTransactionActive) throw nestedTransaction();
@@ -1358,14 +1421,14 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             // recorded makes the restore refuse instead, before it removes anything (see postgres-restore-lock).
             const query = (sql: string, parameters: unknown[]): Promise<unknown> => queryRunner.query(sql, parameters);
             await holdRestoreLock(query, this.dataDataSource.options).catch((error: unknown) => {
-              // 55P03: the lock wait ran out while a delete, or another restore, still held it.
+              // 55P03: the lock wait ran out while a delete, a takeover or another restore still held it.
               if ((error as { driverError?: { code?: string } }).driverError?.code !== '55P03') throw error;
               throw gaveWayToDeletes(
-                'a session delete or another restore held the database past the lock wait',
-                engineStateAfterRollback,
+                'a session delete, a takeover or another restore held the database past the lock wait',
+                engineStateAfterRefusal,
               );
             });
-            await this.refuseWhileDeleting(query, engineStateAfterRollback);
+            await this.refuseWhileDeleting(query, engineStateAfterRefusal);
             // Locked before a row of it is cleared, so a send storing a chat spelling waits here holding nothing. Any
             // later, it would wait for a row or a session this restore deletes while the restore came to wait for it.
             if (await queryRunner.hasTable('pacing_chat_spellings')) {
@@ -1403,10 +1466,27 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
               await queryRunner.query(`DELETE FROM ${table}${where}`);
               return;
             }
-            const chunk = `SELECT rowid FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
-            const deleteChunk = `DELETE FROM ${table} WHERE rowid IN (${chunk})`;
-            while ((await queryRunner.query(deleteChunk, [], true)).affected === RESTORE_CHUNK_ROWS) {
-              await turn();
+            const payload = PAYLOAD_COLUMNS[table];
+            if (!payload) {
+              const chunk = `SELECT rowid FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
+              const deleteChunk = `DELETE FROM ${table} WHERE rowid IN (${chunk})`;
+              while ((await queryRunner.query(deleteChunk, [], true)).affected === RESTORE_CHUNK_ROWS) {
+                await turn();
+              }
+              return;
+            }
+            // Rows that keep data inline are removed in statements bounded by their bytes, each after a reader thread has
+            // read them: a statement reads every page of the rows it removes, on the event loop.
+            const read = `SELECT rowid AS id, OCTET_LENGTH(${payload}) AS bytes FROM ${table}${where} LIMIT ${RESTORE_CHUNK_ROWS}`;
+            for (;;) {
+              const rows = (await queryRunner.query(read)) as Array<{ id: number; bytes: number | null }>;
+              for (const run of cutRunsByBytes(rows.map(row => ({ id: row.id, bytes: Number(row.bytes) || 0 })))) {
+                const ids = run.join(',');
+                await warmOffThread(this.dataDataSource, `SELECT * FROM ${table} WHERE rowid IN (${ids})`);
+                await queryRunner.query(`DELETE FROM ${table} WHERE rowid IN (${ids})`);
+                await turn();
+              }
+              if (rows.length < RESTORE_CHUNK_ROWS) break;
             }
           };
           // There too it rewrites the restored messages by ranges of rowid, a turn after each as between the inserts: an

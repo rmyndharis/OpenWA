@@ -5,7 +5,17 @@ import { markNothingSent } from '../../common/errors/engine-not-sent.error';
 import { handOverSend, isHandOverRefusal } from './idempotency/run-idempotent-send';
 import { mergeSentMetadata, updateMessageMetadata } from './message-metadata';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThan, Not, Repository, QueryDeepPartialEntity, type FindOptionsSelect } from 'typeorm';
+import {
+  In,
+  IsNull,
+  LessThan,
+  Not,
+  Repository,
+  QueryDeepPartialEntity,
+  type FindManyOptions,
+  type FindOptionsSelect,
+} from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { SessionService, linkPreviewDefault } from '../session/session.service';
 import { MessageProjector } from '../session/message-projector.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -1275,6 +1285,8 @@ export class MessageSendService {
         where: chatId
           ? { sessionId, chatId: In([...new Set([chatId, ...expanded])]), waMessageId: quotedMessageId }
           : { sessionId, waMessageId: quotedMessageId },
+        // Only what is stored ahead of the inline media, so the media is not read.
+        select: { id: true, body: true },
       });
       return quoted?.body || '';
     } catch (err) {
@@ -1304,9 +1316,9 @@ export class MessageSendService {
           lidsForPhone: phone => store.findLidsForPhone(phone),
         },
       );
-      const source = await this.messageRepository.findOne({
-        where: { sessionId, chatId: In([...new Set([fromChatId, ...expanded])]), waMessageId: messageId },
-      });
+      const where = { sessionId, chatId: In([...new Set([fromChatId, ...expanded])]), waMessageId: messageId };
+      await warmFind(this.messageRepository, { where });
+      const source = await this.messageRepository.findOne({ where });
       if (!source || source.type === 'revoked') return undefined;
       const { media, poll } = (source.metadata ?? {}) as { media?: Record<string, unknown>; poll?: unknown };
       let copied = typeof media?.data === 'string' && media.data ? media : undefined;
@@ -1372,7 +1384,7 @@ export class MessageSendService {
         ? { id: data.quotedMessageId, body: await this.resolveQuotedBody(sessionId, data.quotedMessageId) }
         : undefined;
       const chatId = data.resolvedChatId ?? data.chatId;
-      if (data.resolvedChatId) await this.pacing.rememberResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
+      if (data.resolvedChatId) this.pacing.noteResolvedNumber(sessionId, data.chatId, data.resolvedChatId);
       const engineRef = data.waMessageId ? addressedRef(chatId, data.engineChatId) : undefined;
       const message = this.messageRepository.create({
         sessionId,
@@ -1508,9 +1520,7 @@ export class MessageSendService {
     // else uses.
     const resolved = result.resolvedChatId ? { chatId: result.resolvedChatId, to: result.resolvedChatId } : {};
     // The id the caller wrote holds no row from here on: pacing has to know it is a contact the account knows.
-    if (result.resolvedChatId) {
-      await this.pacing.rememberResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
-    }
+    if (result.resolvedChatId) this.pacing.noteResolvedNumber(message.sessionId, message.chatId, result.resolvedChatId);
     Object.assign(message, resolved);
     changed = { ...changed, ...resolved };
     // Kept off `message`, which goes to `message:persisted`: written with the id, so the echo of the send, and any
@@ -1629,6 +1639,8 @@ export class MessageSendService {
     const { sessionId, rowId, result, changed, engineRef } = write;
     const sent = sentPatch(changed, result, engineRef);
     try {
+      // Kept for a while, as the database refused it: the row holds the media of the send, and is read whole first.
+      await warmFind(this.messageRepository, { where: { id: rowId } });
       let updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.PENDING }, sent);
       if (!updated.affected) {
         updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.FAILED }, sent);
@@ -1721,6 +1733,8 @@ export class MessageSendService {
     const { sessionId, echoOf } = twin;
     const where = { sessionId, waMessageId: echoOf };
     try {
+      // The echo row may hold the media the engine downloaded: every step below reads or rewrites it.
+      await warmFind(this.messageRepository, { where });
       const echo = await this.messageRepository.findOne({ where, select: { id: true, type: true } });
       if (!echo) {
         const claimed = await this.messageRepository.update(
@@ -1763,12 +1777,14 @@ export class MessageSendService {
     const columns = Object.fromEntries(
       this.messageRepository.metadata.columns.map(column => [column.propertyName, true]),
     ) as FindOptionsSelect<Message>;
-    const twins = await this.messageRepository.find({
+    const options: FindManyOptions<Message> = {
       where: { echoOf: Not(IsNull()), createdAt: LessThan(before) },
       select: columns,
       order: { createdAt: 'ASC' },
       take: limit,
-    });
+    };
+    await warmFind(this.messageRepository, options);
+    const twins = await this.messageRepository.find(options);
     let settled = 0;
     for (const twin of twins) {
       if (stopped()) break;

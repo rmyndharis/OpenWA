@@ -889,7 +889,9 @@
       "restricted": "{{count}} selezionate",
       "save": "Salva",
       "choose": "Scegli sessioni",
-      "leaveAll": "Lascia per tutte le sessioni"
+      "leaveAll": "Lascia per tutte le sessioni",
+      "tooMany": "Troppe sessioni ({{count}}): una chiave può elencarne al massimo {{max}}.",
+      "invalid": "Non è un ID di sessione che una chiave può contenere: {{value}}. Deselezionalo."
     },
     "edit": {
       "title": "Modifica l'accesso della chiave",

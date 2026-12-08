@@ -12,6 +12,8 @@ import {
   SESSION_DELETE_PAUSE_MS_SQLITE,
   SESSION_DELETE_READ_AHEAD_POSTGRES,
 } from '../../modules/session/session-engine-controls';
+import { mainThreadStatements, openWalDataSource } from '../../../test/helpers/main-thread-statements';
+import * as offThreadReads from '../../database/off-thread-reads';
 
 @Entity('prune_rows')
 class PruneRow {
@@ -91,6 +93,22 @@ describe('pruneInBatches on SQLite', () => {
     expect(await rows.count({ where: { age: LessThan(FRESH) } })).toBe(0);
   });
 
+  // A statement reads every page of the rows it frees: 500 rows that keep their media inline are tens of megabytes,
+  // seconds of a slow disk held on the event loop.
+  it('bounds the payload bytes one statement removes, and lets a larger row go alone', async () => {
+    await seed(5);
+    const MiB = 1024 * 1024;
+    const grow = (id: string, bytes: number) =>
+      ds.query('UPDATE prune_rows SET payload = hex(zeroblob(?)) WHERE id = ?', [bytes / 2, id]);
+    await grow('row-1', 5 * MiB);
+    await grow('row-2', 2 * MiB);
+    await grow('row-3', 2 * MiB);
+
+    await expect(prune({ payload: 'payload' })).resolves.toBe(5);
+
+    expect(log).toEqual([1, 2, 2]);
+  });
+
   it('gives up the event loop between statements, so a timer fires between any two', async () => {
     await seed(4 * PRUNE_BATCH_SIZE);
     const timer = setInterval(() => log.push('tick'), 1);
@@ -135,6 +153,40 @@ describe('pruneInBatches on SQLite', () => {
 
     expect(find).not.toHaveBeenCalled();
     expect(await rows.count()).toBe(10);
+  });
+
+  // A read ahead gives up the event loop, and the data source may be closed by the time it ends.
+  it('reads no ids once the owner stopped while a reader thread read the rows ahead', async () => {
+    await seed(3);
+    let stopped = false;
+    const warm = jest.spyOn(offThreadReads, 'warmFind').mockImplementation(() => ((stopped = true), Promise.resolve()));
+    const find = jest.spyOn(rows, 'find');
+
+    try {
+      await expect(prune({ payload: 'payload', stopped: () => stopped })).resolves.toBe(0);
+    } finally {
+      warm.mockRestore();
+    }
+
+    expect(find).not.toHaveBeenCalled();
+    expect(await rows.count()).toBe(3);
+  });
+
+  it('sizes no rows once the owner stopped while their ids were read', async () => {
+    await seed(3);
+    let stopped = false;
+    const read = rows.find.bind(rows);
+    jest.spyOn(rows, 'find').mockImplementation(async options => {
+      const found = await read(options);
+      stopped = true;
+      return found;
+    });
+    const sized = jest.spyOn(rows, 'createQueryBuilder');
+
+    await expect(prune({ payload: 'payload', stopped: () => stopped })).resolves.toBe(0);
+
+    expect(sized).not.toHaveBeenCalled();
+    expect(await rows.count()).toBe(3);
   });
 
   it('handles at most maxRows in a run and leaves the rest for the next', async () => {
@@ -213,6 +265,49 @@ describe('pruneInBatches on SQLite', () => {
  * connection says postgres stands in for the real server in the default test run; the real one runs in
  * webhook-recovery.pg.spec.ts.
  */
+// Rows that keep data inline are read from the disk when a statement removes or clears them, and finding their ids
+// reads past it too: on a SQLite file a reader thread reads them first, so the statements find them cached.
+describe('pruneInBatches on a SQLite file', () => {
+  it('has a reader thread read the rows ahead of the id read and of each statement', async () => {
+    const { dataSource, close } = await openWalDataSource([PruneRow]);
+    try {
+      const rows = dataSource.getRepository(PruneRow);
+      await rows.insert([1, 2].map(age => ({ id: `row-${age}`, age, payload: 'x' })));
+
+      const { result, timeline } = await mainThreadStatements(dataSource, () =>
+        pruneInBatches({ repository: rows, where: { age: LessThan(10) }, payload: 'payload' }),
+      );
+
+      expect(result).toBe(2);
+      const events = timeline.filter(event => /prune_rows/.test(event.sql));
+      expect(events[0]).toMatchObject({ op: 'drain' });
+      const removal = events.findIndex(event => !event.op && /^DELETE/.test(event.sql));
+      const readAhead = events.slice(0, removal).filter(event => event.op);
+      expect(readAhead.at(-1)?.sql).toMatch(/"payload".*IN \(\?, \?\)/s);
+    } finally {
+      await close();
+    }
+  });
+
+  // A table of small rows, such as the audit log, has nothing to walk: no thread is started for it.
+  it('asks no reader thread for rows that keep no payload inline', async () => {
+    const { dataSource, close } = await openWalDataSource([PruneRow]);
+    try {
+      const rows = dataSource.getRepository(PruneRow);
+      await rows.insert([1, 2].map(age => ({ id: `row-${age}`, age, payload: 'x' })));
+
+      const { result, requests } = await mainThreadStatements(dataSource, () =>
+        pruneInBatches({ repository: rows, where: { age: LessThan(10) } }),
+      );
+
+      expect(result).toBe(2);
+      expect(requests).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe('pruneInBatches on PostgreSQL', () => {
   const makeTable = (size: number) => {
     let ids = Array.from({ length: size }, (_, i) => `id-${i}`);

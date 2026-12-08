@@ -839,7 +839,9 @@
       "restricted": "{{count}} selecionadas",
       "save": "Salvar",
       "choose": "Escolher sessões",
-      "leaveAll": "Deixar para todas as sessões"
+      "leaveAll": "Deixar para todas as sessões",
+      "tooMany": "Sessões demais ({{count}}): uma chave pode listar no máximo {{max}}.",
+      "invalid": "Não é um ID de sessão que uma chave possa conter: {{value}}. Desmarque-o."
     },
     "edit": {
       "title": "Editar acesso da chave",

@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import { hostname } from 'node:os';
@@ -21,7 +21,19 @@ import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { awaitNoOpenTransaction, SHARED_CONNECTION_DIALECTS } from '../../common/utils/shared-connection';
 import { PG_NOW_UTC } from '../../database/postgres-utc';
+import { shareRestoreLock } from '../../database/postgres-restore-lock';
 
+/** How soon a claim release a PostgreSQL restore held off is tried again, and the longest wait after failed tries. */
+const RESTORE_RETRY_MS = 500;
+const RELEASE_RETRY_MAX_MS = 30_000;
+
+/** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
+export interface CapturedReleaseChecks {
+  /** Whether something runs under the claim now. */
+  inUse?: () => boolean;
+  /** Before a later try of a release a restore held off: false while the claim is not to be handed back yet. */
+  settle?: () => Promise<boolean>;
+}
 const PG_EXPIRY_UTC = `${PG_NOW_UTC} + (:ttlMs * interval '1 millisecond')`;
 const pgExpirySql = (ttlMs: number): string =>
   `${PG_NOW_UTC} + (${Math.max(0, Math.trunc(ttlMs))} * interval '1 millisecond')`;
@@ -439,6 +451,12 @@ export class SessionOwnershipService {
       desiredState: Or(IsNull(), Not(In(['deleting', 'deleting-stopped']))),
     };
     return this.withAdoption(async (sessions, manager) => {
+      // Asked before the write below, which would come to wait for a row a PostgreSQL restore has removed.
+      if (manager && !(await this.shareRestore(manager))) {
+        throw new ServiceUnavailableException(
+          `Session ${sessionId} was not stopped: a restore of the database is running. Retry once it has ended.`,
+        );
+      }
       const { affected } = await sessions.update(
         [
           { ...foreign, leaseExpiresAt: IsNull() },
@@ -465,39 +483,95 @@ export class SessionOwnershipService {
    * left alone — releasing that would strand a peer's running engine.
    *
    * Without a captured claim it ends the claim in memory at once and clears the row, and a claim of this node that
-   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead.
+   * begins before the row is clear waits for it (see claim()). With one it is fenced on that claim instead and left
+   * alone while `inUse` says something runs under it; while a PostgreSQL restore runs it is tried again later, without
+   * waiting for the restore here, and each later try first asks `settle`, putting itself off while that answers false.
    */
-  async release(sessionId: string, ownsClaim?: () => boolean): Promise<void> {
+  async release(sessionId: string, ownsClaim?: () => boolean, checks: CapturedReleaseChecks = {}): Promise<void> {
     if (ownsClaim) {
-      const dataSource = this.sessions.manager.connection;
-      if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
-      await dataSource.transaction(async manager => {
-        // A delete releases only its captured ownership, even when a peer's newer lease has expired.
-        const { affected } = await manager
-          .createQueryBuilder()
-          .update(Session)
-          .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
-          .where({ id: sessionId, nodeId: this.nodeId })
-          .execute();
-        // Check after the lock: a same-node start may have completed while this statement waited.
-        if (!ownsClaim()) return;
-        if (affected === 1) {
-          await manager.update(
-            Session,
-            { id: sessionId, nodeId: this.nodeId },
-            { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
-          );
-        }
-        if (ownsClaim()) {
-          this.owned.delete(sessionId);
-          this.claimGen.delete(sessionId);
-        }
-      });
+      const { inUse = () => false, settle = () => Promise.resolve(true) } = checks;
+      if ((await this.releaseCaptured(sessionId, ownsClaim, inUse)) === 'later') {
+        this.releaseLater(sessionId, ownsClaim, inUse, settle);
+      }
       return;
     }
     this.owned.delete(sessionId);
     this.claimGen.delete(sessionId);
     await this.whileReleasing([sessionId], this.clearRow(sessionId, new Date()));
+  }
+
+  /** One try at releasing a captured claim: 'later' when a PostgreSQL restore held it off. */
+  private async releaseCaptured(
+    sessionId: string,
+    ownsClaim: () => boolean,
+    inUse: () => boolean,
+  ): Promise<'done' | 'later'> {
+    if (!ownsClaim()) return 'done';
+    const dataSource = this.sessions.manager.connection;
+    if (!(await awaitNoOpenTransaction(dataSource))) throw new Error('Another database transaction stayed open');
+    let restoring = false;
+    await dataSource.transaction(async manager => {
+      // A restore puts the row back with the claim it read, so a release beside one could miss that row. Asked before
+      // `inUse`: what runs under the claim may fail on the restore, handing nothing back, so a try follows it.
+      if (!(await this.shareRestore(manager))) {
+        restoring = true;
+        return;
+      }
+      // A delete releases only its captured ownership, even when a peer's newer lease has expired.
+      const { affected } = await manager
+        .createQueryBuilder()
+        .update(Session)
+        .set({ nodeId: this.nodeId, updatedAt: () => '"updatedAt"' })
+        .where({ id: sessionId, nodeId: this.nodeId })
+        .execute();
+      // Check after the lock: a same-node start may have completed while this statement waited.
+      if (!ownsClaim() || inUse()) return;
+      if (affected === 1) {
+        await manager.update(
+          Session,
+          { id: sessionId, nodeId: this.nodeId },
+          { nodeId: null, claimedAt: null, leaseExpiresAt: null, nodeUrl: null },
+        );
+      }
+      if (ownsClaim() && !inUse()) {
+        this.owned.delete(sessionId);
+        this.claimGen.delete(sessionId);
+      }
+    });
+    return restoring ? 'later' : 'done';
+  }
+
+  /**
+   * Try a release a restore held off again, holding nothing meanwhile, until a try finds no restore running and nothing
+   * to settle, or the captured claim is replaced or released, as by a shutdown. A try that fails is made again,
+   * further apart.
+   */
+  private releaseLater(
+    sessionId: string,
+    ownsClaim: () => boolean,
+    inUse: () => boolean,
+    settle: () => Promise<boolean>,
+    delayMs = RESTORE_RETRY_MS,
+  ): void {
+    const attempt = async (): Promise<'done' | 'later'> => {
+      if (ownsClaim() && !(await settle())) return 'later';
+      return this.releaseCaptured(sessionId, ownsClaim, inUse);
+    };
+    setTimeout(() => {
+      attempt().then(
+        outcome => {
+          if (outcome === 'later') this.releaseLater(sessionId, ownsClaim, inUse, settle);
+        },
+        (error: unknown) => {
+          this.logger.warn(`Could not hand back the claim of session ${sessionId} yet`, {
+            sessionId,
+            action: 'session_claim_release_failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+          this.releaseLater(sessionId, ownsClaim, inUse, settle, Math.min(delayMs * 2, RELEASE_RETRY_MAX_MS));
+        },
+      );
+    }, delayMs).unref();
   }
 
   /** The statements of a release that captured no claim. */
@@ -645,10 +719,24 @@ export class SessionOwnershipService {
     return dataSource.transaction(manager => work(manager.getRepository(Session), manager));
   }
 
+  /** Share the restore lock of a PostgreSQL database in the transaction of `manager`; false while a restore runs. */
+  private async shareRestore(manager: EntityManager): Promise<boolean> {
+    if (!this.isPostgres) return true;
+    const query = (sql: string, parameters: unknown[]): Promise<unknown> => manager.query(sql, parameters);
+    return shareRestoreLock(query, this.sessions.manager.connection.options);
+  }
+
   /** Isolate SQL errors where they abort the transaction, while keeping successful ownership changes. */
   private async followAdoption(sessionId: string, manager?: EntityManager): Promise<void> {
     const handler = this.onAdopted;
     if (!handler) return;
+    // The cleanup writes rows a PostgreSQL restore removes before sessions, while this transaction holds the session
+    // row: a takeover is refused while a restore runs, rather than let either wait for the other.
+    if (manager && handler.transactional && !(await this.shareRestore(manager))) {
+      throw new ServiceUnavailableException(
+        `Session ${sessionId} was not taken over: a restore of the database is running. Retry once it has ended.`,
+      );
+    }
     const failed = (error: unknown): void => {
       this.logger.warn('Session adoption follow-up failed', {
         sessionId,

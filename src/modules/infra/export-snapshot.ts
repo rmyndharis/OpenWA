@@ -6,6 +6,7 @@ import { setImmediate as yieldToEventLoop, setTimeout as pause } from 'node:time
 import { HttpException, HttpStatus } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 import type { LoggerService } from '../../common/services/logger.service';
+import { openSqliteReader, withBuffers, type SqliteReader } from '../../database/sqlite-reader';
 
 /**
  * One fixed state of the data database, which every read of an export goes through. The archive is
@@ -14,7 +15,7 @@ import type { LoggerService } from '../../common/services/logger.service';
  * meanwhile, or half of one.
  */
 export interface ExportSnapshot {
-  /** The instant the snapshot describes: nothing committed after it is in the archive. */
+  /** The instant the snapshot describes, no earlier than it was taken: nothing committed after it is in the archive. */
   readonly at: Date;
   /** A failed statement ends the snapshot's transaction, so one that may fail runs inside a savepoint. */
   readonly failedStatementAborts: boolean;
@@ -29,23 +30,23 @@ export interface ExportSnapshot {
   close(completed: boolean): Promise<void>;
 }
 
-/** The part of a better-sqlite3 connection this file uses. */
+/** The part of the shared better-sqlite3 connection this file uses. */
 interface SqliteHandle {
   readonly name: string;
   readonly memory: boolean;
   pragma(source: string, options: { simple: true }): unknown;
-  exec(sql: string): unknown;
-  prepare(sql: string): { all(...params: unknown[]): unknown[]; iterate(...params: unknown[]): Iterator<unknown> };
   backup(file: string, options: { progress: () => number }): Promise<unknown>;
-  close(): void;
 }
-type SqliteHandleClass = new (file: string, options: { readonly: true; fileMustExist: true }) => SqliteHandle;
 
 const COPY_PREFIX = 'openwa-export-snapshot-';
 const COPY_FILE = /^openwa-export-snapshot-[0-9a-f-]{36}\.sqlite(-journal)?$/;
 
-/** Pages copied per turn of the event loop: 8 MiB at the default page size, a few milliseconds. */
+/** The most pages copied per turn of the event loop: 8 MiB at the default page size. */
 const COPY_PAGES_PER_STEP = 2048;
+/** The first step, the fewest pages a step copies, and how long a step may take before the next one is halved. */
+const COPY_PAGES_FIRST_STEP = 256;
+const COPY_PAGES_PER_STEP_MIN = 16;
+const COPY_STEP_TARGET_MS = 100;
 /** The whole database in one step. */
 const COPY_ALL_PAGES = 0x7fffffff;
 /** How long a copy refused at its first step waits before it is tried again. */
@@ -91,56 +92,44 @@ function removeCopy(file: string): void {
 
 const CLOSED_MESSAGE = 'The export snapshot was closed while it was being read';
 
-function sqliteSnapshot(handle: SqliteHandle, at: Date, release: () => void): ExportSnapshot {
-  // close() refuses while a statement is still being stepped through.
-  const scans = new Set<Iterator<unknown>>();
-  // A statement returned by close() reads as finished, which would end its table early.
-  let closed = false;
+/** The export's reader: a thread of its own (see sqlite-reader), holding one read transaction when asked to. */
+const openReader = (file: string, transaction: boolean): Promise<SqliteReader> =>
+  openSqliteReader(file, { transaction, closedMessage: CLOSED_MESSAGE });
+
+function sqliteSnapshot(reader: SqliteReader, at: Date, release: () => void): ExportSnapshot {
+  let scans = 0;
   return {
     at,
     failedStatementAborts: false,
     placeholder: () => '?',
-    // better-sqlite3 runs a statement synchronously and its await resolves as a microtask, so reads
-    // that follow each other would hold the event loop from the first to the last. Each one gives
-    // up a turn instead.
+    // Node takes the replies already waiting in one turn of the event loop, so each read gives one up itself: a
+    // reader quicker than the export would otherwise hold every request and timer until the export was done.
     async query<T = unknown[]>(sql: string, params: unknown[] = []): Promise<T> {
-      if (closed) throw new Error(CLOSED_MESSAGE);
-      const rows = handle.prepare(sql).all(...params);
+      const { rows } = await reader.request('query', { sql, params });
       await yieldToEventLoop();
-      return rows as T;
+      return withBuffers(rows!) as T;
     },
-    scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
-      // Wrapped so a statement that cannot be prepared (a missing table) is a rejection.
-      return Promise.resolve().then(() => {
-        const iterator = handle.prepare(sql).iterate();
-        scans.add(iterator);
-        return (async function* () {
-          try {
-            for (;;) {
-              const batch: unknown[] = [];
-              while (batch.length < rows) {
-                const step = iterator.next();
-                if (step.done) break;
-                batch.push(step.value);
-              }
-              if (closed) throw new Error(CLOSED_MESSAGE);
-              if (batch.length > 0) yield batch;
-              if (batch.length < rows) return;
-              await yieldToEventLoop();
-            }
-          } finally {
-            scans.delete(iterator);
-            iterator.return?.();
+    async scan(sql: string, rows: number): Promise<AsyncGenerator<unknown[], void, undefined>> {
+      const scan = ++scans;
+      await reader.request('scan', { scan, sql });
+      return (async function* () {
+        let done = false;
+        try {
+          while (!done) {
+            const reply = await reader.request('next', { scan, rows });
+            done = reply.done === true;
+            await yieldToEventLoop();
+            if (reply.rows!.length > 0) yield withBuffers(reply.rows!);
           }
-        })();
-      });
+        } finally {
+          // A scan left early; a reader that is closing ends it itself.
+          if (!done) await reader.request('end', { scan }).catch(() => undefined);
+        }
+      })();
     },
-    close(): Promise<void> {
-      closed = true;
-      for (const iterator of scans) iterator.return?.();
-      scans.clear();
+    async close(): Promise<void> {
+      await reader.close();
       release();
-      return Promise.resolve();
     },
   };
 }
@@ -150,18 +139,10 @@ function sqliteSnapshot(handle: SqliteHandle, at: Date, release: () => void): Ex
  * it was while the shared connection goes on writing, and it never sees a transaction that has not
  * committed. The cost is that the WAL cannot be checkpointed past the snapshot until it is closed.
  */
-function openWalReader(shared: SqliteHandle): ExportSnapshot {
-  const handle = new (shared.constructor as SqliteHandleClass)(shared.name, { readonly: true, fileMustExist: true });
-  try {
-    // BEGIN alone takes no snapshot, the first read does. Both run before this turn ends, so no
-    // write of this process can fall between them and the stamp.
-    handle.exec('BEGIN');
-    handle.prepare('SELECT COUNT(*) FROM sqlite_master').all();
-  } catch (error) {
-    handle.close();
-    throw error;
-  }
-  return sqliteSnapshot(handle, new Date(), () => handle.close());
+async function openWalReader(shared: SqliteHandle): Promise<ExportSnapshot> {
+  const reader = await openReader(shared.name, true);
+  // Stamped after the snapshot was taken, so nothing committed after the stamp is in it.
+  return sqliteSnapshot(reader, new Date(), () => undefined);
 }
 
 /**
@@ -180,19 +161,31 @@ async function openCopy(shared: SqliteHandle, signal?: AbortSignal): Promise<Exp
     throw new ExportSnapshotNoRoomException(directory, neededBytes, room.bavail * room.bsize);
   }
   const file = path.join(directory, `${COPY_PREFIX}${randomUUID()}.sqlite`);
-  let handle: SqliteHandle;
   try {
     // Created first, owner-only: the copy holds everything the database does.
     fs.closeSync(fs.openSync(file, 'wx', 0o600));
     // A first step refused (the connection inside a write transaction, or the file locked by another
     // process) reports no pages, which better-sqlite3 takes for a finished copy: it is tried again.
     for (;;) {
+      let pages = COPY_PAGES_FIRST_STEP;
+      let asked: number | undefined;
       // A write to a database in memory starts its copy over, so that one is copied in a single step.
       const copied = (await shared.backup(file, {
         progress: () => {
           // Throwing ends the copy before its next step; what it wrote is removed below.
           signal?.throwIfAborted();
-          return shared.memory ? COPY_ALL_PAGES : COPY_PAGES_PER_STEP;
+          if (shared.memory) return COPY_ALL_PAGES;
+          // A step reads the disk on this thread: sized by how long the last one took, a cold or slow disk copies a
+          // few pages at a time instead of holding the process for seconds.
+          const now = performance.now();
+          if (asked !== undefined) {
+            pages =
+              now - asked > COPY_STEP_TARGET_MS
+                ? Math.max(COPY_PAGES_PER_STEP_MIN, pages >> 1)
+                : Math.min(COPY_PAGES_PER_STEP, pages * 2);
+          }
+          asked = now;
+          return pages;
         },
       })) as { totalPages: number };
       if (copied.totalPages > 0 || neededBytes === 0) break;
@@ -209,16 +202,11 @@ async function openCopy(shared: SqliteHandle, signal?: AbortSignal): Promise<Exp
   }
   // Still the turn in which the last step ran: nothing was written after the copy ended.
   const at = new Date();
-  try {
-    handle = new (shared.constructor as SqliteHandleClass)(file, { readonly: true, fileMustExist: true });
-  } catch (error) {
+  const reader = await openReader(file, false).catch((error: unknown) => {
     removeCopy(file);
     throw error;
-  }
-  return sqliteSnapshot(handle, at, () => {
-    handle.close();
-    removeCopy(file);
   });
+  return sqliteSnapshot(reader, at, () => removeCopy(file));
 }
 
 async function openPostgresSnapshot(dataSource: DataSource): Promise<ExportSnapshot> {

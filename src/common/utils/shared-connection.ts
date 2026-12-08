@@ -100,6 +100,9 @@ const holder = new AsyncLocalStorage<object>();
 /** Each hold not yet released, as the promise its release resolves. */
 const closedHolds = new Set<Promise<void>>();
 
+/** Whether a restore holds the shared connection of `dataSource` now, and what is asked of it waits. */
+export const sharedConnectionIsHeld = (dataSource: DataSource): boolean => gates.has(dataSource);
+
 /** Resolves once every restore holding a shared connection now has released it; undefined when none holds one. */
 export function sharedConnectionHeld(): Promise<void> | undefined {
   return closedHolds.size > 0 ? Promise.all(closedHolds).then(() => undefined) : undefined;

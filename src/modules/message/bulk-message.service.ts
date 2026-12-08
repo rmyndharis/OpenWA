@@ -16,6 +16,7 @@ import { ConfigService } from '@nestjs/config';
 import { captureSessionWrites, SessionWriteScope } from '../../common/utils/session-write-scope';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Not, QueryDeepPartialEntity, Repository, EntityManager } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { createHash, randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -311,6 +312,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const orphaned = await this.ownedByThisNode(unfinished);
     let failed = 0;
     for (const { id } of orphaned) {
+      await warmFind(this.batchRepository, { where: { id } });
       const batch = await this.batchRepository.findOne({ where: { id } });
       if (await this.failOrphanedBatch(batch ?? { id })) failed++;
     }
@@ -336,6 +338,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     this.shuttingDown = true;
     for (const id of [...this.processingBatches.keys()]) {
       try {
+        // Read on the event loop, not ahead on the reader thread: there it would wait behind any read under way.
         const row = await this.batchRepository.findOne({ where: { id } });
         if (await this.failOrphanedBatch(row ?? { id })) this.processingBatches.set(id, false);
       } catch (error) {
@@ -424,6 +427,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     ).filter(batch => !this.processingBatches.has(batch.id));
     let failed = 0;
     for (const { id } of unfinished) {
+      // Inside the transaction of a takeover this reads on the connection that holds it, as it did.
+      await warmFind(repository, { where: { id } });
       const batch = await repository.findOne({ where: { id } });
       if (await this.failOrphanedBatch(batch ?? { id }, false, repository)) failed++;
     }
@@ -492,7 +497,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const lifetime = captureSessionWrites(this.batchRepository.manager?.connection ?? this.batchRepository, sessionId);
     let handedOff = false;
     try {
-      const existing = await this.batchRepository.findOne({ where: { batchId, sessionId } });
+      // Only whether it exists: an old batch keeps its media ahead of most of its columns, which this does not read.
+      const existing = await this.batchRepository.findOne({ where: { batchId, sessionId }, select: { id: true } });
       if (existing) {
         throw new BadRequestException(`Batch ID '${batchId}' already exists`);
       }
@@ -603,6 +609,8 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   }
 
   async getBatchStatus(sessionId: string, batchId: string): Promise<MessageBatch> {
+    // A batch keeps the media of its messages ahead of its progress, so an old one is read from a reader thread first.
+    await warmFind(this.batchRepository, { where: { batchId, sessionId } });
     const batch = await this.batchRepository.findOne({
       where: { batchId, sessionId },
     });
@@ -620,6 +628,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
   }
 
   async cancelBatch(sessionId: string, batchId: string): Promise<MessageBatch> {
+    await warmFind(this.batchRepository, { where: { batchId, sessionId } });
     const batch = await this.batchRepository.findOne({
       where: { batchId, sessionId },
     });

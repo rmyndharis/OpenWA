@@ -1,6 +1,6 @@
 {
   "name": "openwa",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API for WhatsApp",
   "author": "Yudhi Armyndharis & OpenWA Contributors",
   "private": true,
@@ -549,6 +549,7 @@
     "js-yaml": "^5.4.1",
     "fast-uri": "^3.1.8",
     "multer": "2.5.0",
+    "unzipper": "^0.12.5",
     "better-sqlite3": "$better-sqlite3",
     "socket.io": "$socket.io",
     "typeorm": {

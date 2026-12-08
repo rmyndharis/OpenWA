@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { offThreadFile, queryOffThread } from '../../database/off-thread-reads';
 import { Message, MessageDirection } from '../../modules/message/entities/message.entity';
 import type { MessageType } from '../interfaces/whatsapp-engine.interface';
 
@@ -115,12 +116,16 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
        ORDER BY m."timestamp" DESC`,
       { sessionId, ownIds, incoming: MessageDirection.INCOMING },
     );
+    // On SQLite the previewed columns come after the inline media of their message, so they are read off the main thread.
+    const connection = this.repo.manager.connection;
     const rows: Array<
       Pick<Message, 'chatId' | 'waMessageId' | 'direction' | 'author' | 'body' | 'type'> & {
         timestamp: number | string;
         name: string | null;
       }
-    > = await this.repo.manager.query(sql, params);
+    > = await (offThreadFile(connection)
+      ? queryOffThread(connection, sql, params, 'previews')
+      : this.repo.manager.query(sql, params));
     return rows.map(row => ({
       chatId: row.chatId,
       id: row.waMessageId,

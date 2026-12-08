@@ -3,7 +3,8 @@ import { DelayedError, Job, Queue } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Repository } from 'typeorm';
+import { FindManyOptions, Repository } from 'typeorm';
+import { warmFind } from '../../../database/off-thread-reads';
 import { createLogger } from '../../../common/services/logger.service';
 import { QUEUE_NAMES } from '../queue-names';
 import { workerConnectionOptions, webhookWorkerConcurrency } from '../redis-connection';
@@ -539,7 +540,7 @@ export class WebhookProcessor extends WorkerHost {
     const edit = MESSAGE_CHANGE_EVENTS.includes(event);
     const waMessageId = edit ? data.messageId : data.id;
     if (!this.messages || typeof waMessageId !== 'string' || !waMessageId) return undefined;
-    const rows = await this.messages.find({
+    const stored: FindManyOptions<Message> = {
       where: { sessionId, waMessageId },
       select: {
         id: true,
@@ -553,7 +554,9 @@ export class WebhookProcessor extends WorkerHost {
         metadata: true,
         engineRef: true,
       },
-    });
+    };
+    await warmFind(this.messages, stored);
+    const rows = await this.messages.find(stored);
     if (rows.some(row => row.type === 'revoked')) return null;
     if (edit || typeof data.chatId !== 'string' || typeof data.fromMe !== 'boolean') return undefined;
     const author =

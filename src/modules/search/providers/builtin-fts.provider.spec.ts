@@ -9,6 +9,60 @@ import { Session } from '../../../modules/session/entities/session.entity';
 import { BuiltInFtsProvider } from './builtin-fts.provider';
 import type { SearchQuery } from '../search.types';
 import { AddMessagesFts1782400000000 } from '../../../database/migrations/1782400000000-AddMessagesFts';
+import { mainThreadStatements, openWalDataSource } from '../../../../test/helpers/main-thread-statements';
+
+// A search reads rows whose later columns cost the whole inline payload stored before them, for seconds on a slow disk.
+describe('the thread the SQLite search reads on', () => {
+  let ds: DataSource;
+  let close: () => Promise<void>;
+  let provider: BuiltInFtsProvider;
+
+  beforeEach(async () => {
+    ({ dataSource: ds, close } = await openWalDataSource([Session, Message]));
+    await new AddMessagesFts1782400000000().up(ds.createQueryRunner());
+    provider = new BuiltInFtsProvider(ds, new ConfigService({ search: { containsEnabled: true } }));
+    await provider.buildContainsIndex();
+    await ds.getRepository(Message).insert(
+      [1, 2].map(timestamp => ({
+        sessionId: 's1',
+        chatId: 'c1',
+        from: 'a@c.us',
+        to: 'dest@c.us',
+        body: `hello ${timestamp}`,
+        type: 'text',
+        direction: MessageDirection.INCOMING,
+        timestamp,
+      })),
+    );
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await close();
+  });
+
+  it.each(['word', 'contains'] as const)('is not the main one (%s)', async match => {
+    // The first search builds what the index lacks, which is not what is checked here.
+    await provider.search({ q: 'hello', match });
+
+    // A page past the first also counts every match.
+    const { result: found, statements } = await mainThreadStatements(ds, () =>
+      provider.search({ q: 'hello', match, limit: 1, offset: 1 }),
+    );
+
+    expect(found.hits).toHaveLength(1);
+    expect(found.total).toBe(2);
+    expect(statements.filter(sql => /JOIN messages m\b/.test(sql))).toEqual([]);
+  });
+
+  it('still refuses a query FTS5 cannot read', async () => {
+    await expect(provider.search({ q: 'hello', match: 'word' })).resolves.toMatchObject({ total: 2 });
+    const statics = BuiltInFtsProvider as unknown as { toFts5Query: (raw: string) => string };
+    jest.spyOn(statics, 'toFts5Query').mockReturnValue('(');
+
+    await expect(provider.search({ q: 'x', match: 'word' })).rejects.toThrow('Malformed search query');
+  });
+});
 
 describe('BuiltInFtsProvider (sqlite)', () => {
   let ds: DataSource;

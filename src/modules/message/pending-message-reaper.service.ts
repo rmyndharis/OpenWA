@@ -1,6 +1,7 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThan, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { FindManyOptions, LessThan, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
@@ -109,7 +110,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     this.inFlight = new Promise(resolve => (settle = resolve));
     try {
       const cutoff = new Date(now.getTime() - opts.graceMs);
-      const rows = await this.messages.find({
+      const stuck: FindManyOptions<Message> = {
         where: {
           direction: MessageDirection.OUTGOING,
           status: MessageStatus.PENDING,
@@ -117,7 +118,11 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
         },
         order: { createdAt: 'ASC' },
         take: opts.batchSize,
-      });
+      };
+      // A stuck send keeps its media: read ahead, as is the rewrite of it below.
+      await warmFind(this.messages, stuck);
+      if (this.stopping) return stats;
+      const rows = await this.messages.find(stuck);
       for (const row of rows) {
         if (this.stopping) break;
         // Its SENT write is kept to run once the database answers: the send went out, and the row holds its media.

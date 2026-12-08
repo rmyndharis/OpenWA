@@ -161,6 +161,31 @@ describe('webhook retention prunes on SQLite', () => {
     }
   });
 
+  // A payload keeps the media of its event, and a statement reads every page of the rows it removes or clears.
+  const LARGE_PAYLOAD = `printf('"%s"', hex(zeroblob(${3 * 512 * 1024})))`;
+
+  it.each([
+    ['delivery failures', (service: WebhookService) => service.pruneDeliveryFailures(7)],
+    ['replay payloads', (service: WebhookService) => service.pruneDeliveryFailurePayloads(72)],
+  ])('bounds the payload bytes one statement takes (%s)', async (_what, prune) => {
+    await failureRows(2, 30, 'large', LARGE_PAYLOAD);
+    const failures = ds.getRepository(WebhookDeliveryFailure);
+
+    await prune(new WebhookService(null as never, failures, null as never, null as never, null as never));
+
+    expect(statements()).toEqual([1, 1]);
+  });
+
+  it('bounds the payload bytes one statement removes from the outbox', async () => {
+    await outboxRows(2, 'dispatched', 30, 'large');
+    await ds.query(`UPDATE webhook_outbox_events SET payload = ${LARGE_PAYLOAD}`);
+    log = [];
+
+    await new WebhookOutboxService(ds.getRepository(WebhookOutboxEvent)).pruneSettled(7);
+
+    expect(statements()).toEqual([1, 1]);
+  });
+
   it('stops between statements once the service is destroyed', async () => {
     await failureRows(BACKLOG, 200, 'old');
     const failures = ds.getRepository(WebhookDeliveryFailure);

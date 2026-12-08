@@ -1426,7 +1426,7 @@
             }
           },
           "503": {
-            "description": "The gateway is shutting down, the session could not be checked (the database could not serve the read) or claimed for this node (nothing was launched), or the engine's browser or socket connection died during launch and the one automatic retry failed too (no engine is left running); the start can be retried.",
+            "description": "The gateway is shutting down, the session could not be checked (the database could not serve the read) or claimed for this node, or, on PostgreSQL, a restore is running where the start would take over the session from a lapsed node (nothing was launched), or the engine's browser or socket connection died during launch and the one automatic retry failed too (no engine is left running); the start can be retried.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1538,7 +1538,7 @@
             }
           },
           "503": {
-            "description": "The database did not answer the read of the session, the check of whether another node holds it or the write that records the stop, so nothing was stopped. A stop whose record the database did not confirm may have been recorded, and repeating it is safe. Retry the stop.",
+            "description": "The database did not answer the read of the session, the check of whether another node holds it or the write that records the stop, or, on PostgreSQL, a restore is running where the stop would take over the session from a lapsed node, so nothing was stopped. A stop whose record the database did not confirm may have been recorded, and repeating it is safe. Retry the stop.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8982,7 +8982,7 @@
             }
           },
           "503": {
-            "description": "Refused with code EXPORT_TIMED_OUT: the export had not sent its first byte 60 minutes after the request. Back the database up with scripts/backup.sh instead. Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.",
+            "description": "Refused with code EXPORT_STOPPED: the gateway stopped before the export sent its first byte, ending and removing a copy of the database written for it; export again once it is back.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9065,7 +9065,7 @@
             }
           },
           "409": {
-            "description": "Refused, with the reason in `code`. IMPORT_ALREADY_RUNNING: another import is running — wait for it. EXPORT_IN_PROGRESS: a data export is running; wait for it. IMPORT_NESTED_TRANSACTION: another database transaction holds this connection, so a restore could not be made durable — retry with nothing else in flight. IMPORT_SESSION_DELETE_RUNNING: on PostgreSQL, a session is being deleted, or a delete or another restore held the database past the lock wait; retry once it has ended. Either of these two raised once orphan engines were stopped names them (`stoppedOrphanEngines`, `failedOrphanEngines`). IMPORT_WOULD_ORPHAN_ENGINES: sessions the backup would remove are running, starting or waiting to relaunch here — retry with stopOrphans=true to stop them in-request, or force=true to proceed and restart after. Only the last of these is retryable with stopOrphans; the others leave nothing to decide",
+            "description": "Refused, with the reason in `code`. IMPORT_ALREADY_RUNNING: another import is running — wait for it. EXPORT_IN_PROGRESS: a data export is running; wait for it. IMPORT_NESTED_TRANSACTION: another database transaction holds this connection, so a restore could not be made durable — retry with nothing else in flight. IMPORT_SESSION_DELETE_RUNNING: on PostgreSQL, a session is being deleted, or a delete, a takeover or another restore held the database past the lock wait; retry once it has ended. Either of these two raised once orphan engines were stopped names them (`stoppedOrphanEngines`, `failedOrphanEngines`) and, in `notices`, any start or relaunch the stop cancelled. IMPORT_WOULD_ORPHAN_ENGINES: sessions the backup would remove are running, starting or waiting to relaunch here — retry with stopOrphans=true to stop them in-request, or force=true to proceed and restart after. Only the last of these is retryable with stopOrphans; the others leave nothing to decide",
             "content": {
               "application/json": {
                 "schema": {
@@ -17496,6 +17496,26 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "A write that points a net.allowConfigHosts key at another origin first clears the secrets the plugin's instances inherit from it, and that step failed; nothing was changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database could not serve that step, or on SQLite another database transaction stayed open for 10 s; nothing was changed, retry",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Update plugin configuration",
@@ -18559,6 +18579,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database could not serve the binding of the new instance; its row is deleted again, and the message says whether it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18774,6 +18804,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The database could not serve the binding of the change; the row is written back as it was read when it can (takeovers a move handed back stay handed back), and the message says whether it was.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "tags": [
@@ -18845,7 +18885,7 @@
             }
           },
           "503": {
-            "description": "On SQLite, another database transaction stayed open for 10 s; nothing was deleted, so retry.",
+            "description": "On SQLite, another database transaction stayed open for 10 s, or the database could not serve the teardown of the binding; the instance is put back when it can (takeovers it handed back stay handed back), and the message says whether it was.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19130,7 +19170,7 @@
   "info": {
     "title": "OpenWA API",
     "description": "Open Source WhatsApp API Gateway - Free, Self-Hosted HTTP API\n\n**Gateway-wide responses.** Three statuses are returned by middleware before routing, so any operation can emit them:\n\n- `415 Unsupported Media Type` — the request body carries a `Content-Encoding` other than `identity`. The aggregate in-flight body cap counts wire bytes, so a compressed body would be admitted on its compressed size and then inflated past the memory it is meant to bound. Send the body uncompressed.\n- `413 Payload Too Large`: the declared `Content-Length` is more than the gateway could hold in flight for this caller even when idle. The body is not read; retrying it unchanged cannot succeed.\n- `503 Service Unavailable` with `Retry-After` — the gateway already has too much request body data in flight (the body is not read; retry after the given delay), or, without `Retry-After`, shutdown teardown has begun: every route except `/api/health` and `/api/health/*` then answers it with `Connection: close`.\n\nEvery operation that takes an API key can also answer `429 Too Many Requests` (the per-IP rate-limit windows; with send pacing on, a send can also be refused with `code: SEND_PACING_LIMITED` and `retryAfterSeconds`) and `500 Internal Server Error` (an unexpected failure, or `code: ENGINE_PAGE_ERROR` when WhatsApp Web threw inside the page during a whatsapp-web.js send or status post). Error bodies follow the `ErrorResponse` schema.",
-    "version": "0.35.0",
+    "version": "0.36.0",
     "contact": {
       "name": "OpenWA",
       "url": "https://github.com/rmyndharis/OpenWA",
@@ -19424,6 +19464,7 @@
               "0a941dac-a965-45e7-b318-74ae8be134f0",
               "8f3c2b1a-9d4e-4c7a-8b2f-1e6d5a4c3b2a"
             ],
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"
@@ -19789,6 +19830,7 @@
             }
           },
           "allowedSessions": {
+            "maxItems": 2000,
             "type": "array",
             "items": {
               "type": "string"
@@ -27479,7 +27521,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, IMPORT_SESSION_DELETE_RUNNING, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_TIMED_OUT, EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll)."
+            "description": "A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING (409), SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), SEND_PACING_LIMITED (429), ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ENGINE_PAGE_RELOADING (409, whatsapp-web.js: WhatsApp Web is reloading its page; the request is safe to repeat, except that a repeated channel delete or unsubscription that the first attempt had already applied answers 403), IMPORT_ALREADY_RUNNING, EXPORT_IN_PROGRESS, IMPORT_WOULD_ORPHAN_ENGINES, IMPORT_NESTED_TRANSACTION, IMPORT_SESSION_DELETE_RUNNING, RESTART_DATABASE_NOT_STARTED and RESTART_ALREADY_RUNNING (409), IMPORT_TOO_LARGE (413), EXPORT_STOPPED and IMPORT_STOPPED (503), EXPORT_NO_ROOM_FOR_SNAPSHOT (507), IDEMPOTENCY_KEY_INVALID (400), IDEMPOTENCY_KEY_REUSED (422), IDEMPOTENCY_KEY_IN_PROGRESS and IDEMPOTENCY_OUTCOME_UNKNOWN (409), ALBUM_PARTIALLY_SENT (409, send-album: the album failed after its header went out; do not resend it whole), POLL_OPTION_NOT_FOUND (400, whatsapp-web.js vote-poll)."
           },
           "retryAfterSeconds": {
             "type": "integer",

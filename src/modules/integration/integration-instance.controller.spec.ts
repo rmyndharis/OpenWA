@@ -1,4 +1,10 @@
-import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { DECORATORS } from '@nestjs/swagger';
 import { IntegrationInstanceController } from './integration-instance.controller';
 import { PluginInstanceService } from './plugin-instance.service';
@@ -6,7 +12,8 @@ import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { ScopeBindingService } from './scope-binding.service';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
+import { PluginInstanceSanitizationError } from '../../core/plugins/plugin-lifecycle';
 import { Session } from '../session/entities/session.entity';
 import { ApiKey } from '../auth/entities/api-key.entity';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -418,6 +425,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       undefined,
       { net: undefined, beneath: undefined },
       undefined,
+      expect.any(Function),
     );
     expect(view.sessionScope).toBeNull();
     expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', {}); // old scope torn down
@@ -854,6 +862,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       undefined,
       expect.any(Object),
       ['sess-1'],
+      expect.any(Function),
     );
     expect(remove).toHaveBeenCalledWith('chatwoot-adapter', 'acct1', ['sess-1']);
   });
@@ -922,6 +931,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       undefined,
       { net, beneath: { baseUrl: 'https://base.example' } },
       ['sess-1'],
+      expect.any(Function),
     );
   });
 
@@ -1007,6 +1017,7 @@ describe('IntegrationInstanceController session-scope fence', () => {
       undefined,
       { net: undefined, beneath: undefined },
       ['sess-1'],
+      expect.any(Function),
     );
   });
 });
@@ -1263,6 +1274,7 @@ describe('IntegrationInstanceController update audit', () => {
       undefined,
       { net: undefined, beneath: undefined },
       undefined,
+      expect.any(Function),
     );
   });
 
@@ -1897,5 +1909,559 @@ describe('an instance change that takes a plugin that keys its rows by session o
 
       expect(await handover('sess-9', `${kind}@c.us`)).toBe('human');
     }
+  });
+});
+
+// The binding of an instance change reads the plugin's other instances before it changes anything. A database that
+// cannot serve that read fails the change with 503 and puts the row back while it can, so the request sent again starts
+// clean; a change it cannot put back says so.
+describe('an instance change whose binding the database cannot serve', () => {
+  const down = (): Error =>
+    new QueryFailedError(
+      'SELECT 1',
+      [],
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }),
+    );
+  const backAsItWas = /the instance is back as it was/;
+  const notPutBack = /the change could not be undone: the instance and its binding may disagree/;
+  /** The audit of a refusal records the database's own error, not the 503 that answered it. */
+  const refusal = (undone: boolean) =>
+    expect.objectContaining({
+      pluginId: 'chatwoot-adapter',
+      instanceId: 'acct1',
+      bridgeError: expect.stringContaining('Connection terminated unexpectedly') as unknown,
+      undone,
+    }) as unknown;
+  const row = (over: Partial<PluginInstance> = {}): PluginInstance => ({
+    id: 'chatwoot-adapter:acct1',
+    pluginId: 'chatwoot-adapter',
+    instanceId: 'acct1',
+    sessionScope: 'sess-1',
+    secret: 's',
+    verifyToken: null,
+    config: { apiKey: 'KEY' },
+    enabled: true,
+    createdAt: new Date(0),
+    updatedAt: new Date(0),
+    ...over,
+  });
+  /** update() as the service runs it: the row read under its lock goes to `read`, then the row it wrote comes back. */
+  const updating = (read: PluginInstance, written: PluginInstance) =>
+    jest.fn((...args: unknown[]) => {
+      (args[6] as ((row: PluginInstance) => void) | undefined)?.(read);
+      return Promise.resolve(written);
+    });
+  function build(instances: Record<string, unknown>, activeSessions: string[] = ['sess-1']) {
+    const setPluginSessionConfig = jest.fn();
+    // Where the plugin runs, kept as the loader keeps it.
+    const setPluginSessions = jest.fn((_id: string, sessions: string[]) => (plugin.activeSessions = sessions));
+    const plugin = {
+      manifest: {
+        id: 'chatwoot-adapter',
+        ingress: [{ route: 'chatwoot' }],
+        permissions: ['webhook:ingress'],
+        net: { allowConfigHosts: ['baseUrl'] },
+      },
+      activeSessions,
+      config: { baseUrl: 'https://base.example' } as Record<string, unknown>,
+    };
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      setPluginSessionConfig,
+      setPluginSessions,
+      updatePluginConfig: jest.fn(),
+    } as unknown as PluginLoaderService;
+    const logInfo = jest.fn();
+    const logWarn = jest.fn();
+    const audit = { logInfo, logWarn } as unknown as AuditService;
+    // restore() asks the controller's guard in its own turn, as the service does.
+    const restore = jest.fn((_before: unknown, _written: unknown, safe: () => boolean = () => true) =>
+      Promise.resolve(safe()),
+    );
+    const discard = jest.fn().mockResolvedValue(true);
+    const service = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      maskedView: (i: unknown) => i,
+      remove: jest.fn().mockResolvedValue(row()),
+      restore,
+      discard,
+      ...instances,
+    } as unknown as PluginInstanceService;
+    const controller = new IntegrationInstanceController(
+      service,
+      loader,
+      audit,
+      new ScopeBindingService(service, loader, audit, sessions),
+    );
+    return { controller, plugin, restore, discard, logInfo, logWarn, setPluginSessionConfig, setPluginSessions };
+  }
+
+  it('answers a create 503 and deletes the row it wrote, and nothing else', async () => {
+    const created = row();
+    const { controller, discard, logInfo, setPluginSessionConfig, setPluginSessions } = build({
+      create: jest.fn().mockResolvedValue(created),
+      list: jest.fn().mockRejectedValue(down()),
+      // The operator view masks the secret: a row told by it would never match the stored one.
+      maskedView: (i: PluginInstance) => ({ ...i, secret: '***' }),
+    });
+
+    await expect(
+      controller.create('chatwoot-adapter', { instanceId: 'acct1', sessionScope: 'sess-1', config: {} }),
+    ).rejects.toThrow(backAsItWas);
+
+    // The row as created, unmasked and unchanged: what discard() tells the stored row by.
+    expect(discard).toHaveBeenCalledTimes(1);
+    expect((discard.mock.calls[0] as unknown[])[0]).toBe(created);
+    expect(created).toStrictEqual(row());
+    expect(setPluginSessionConfig).not.toHaveBeenCalled();
+    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(logInfo).not.toHaveBeenCalled();
+  });
+
+  // Another gateway wrote the id in between: its row stays, and the create says it could not be undone.
+  it('says the create could not be undone when another write stands in place of its row', async () => {
+    const { controller, logWarn } = build({
+      create: jest.fn().mockResolvedValue(row()),
+      list: jest.fn().mockRejectedValue(down()),
+      discard: jest.fn().mockResolvedValue(false),
+    });
+
+    await expect(
+      controller.create('chatwoot-adapter', { instanceId: 'acct1', sessionScope: 'sess-1', config: {} }),
+    ).rejects.toThrow(notPutBack);
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_CREATED, { metadata: refusal(false) });
+  });
+
+  it('says so, and audits it, when the create cannot be put back either', async () => {
+    const { controller, logWarn } = build({
+      create: jest.fn().mockResolvedValue(row()),
+      list: jest.fn().mockRejectedValue(down()),
+      discard: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(
+      controller.create('chatwoot-adapter', { instanceId: 'acct1', sessionScope: 'sess-1', config: {} }),
+    ).rejects.toThrow(notPutBack);
+
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_CREATED, {
+      metadata: expect.objectContaining({ pluginId: 'chatwoot-adapter', instanceId: 'acct1' }) as unknown,
+    });
+  });
+
+  it('answers an update 503 and writes the row back while it holds what the update wrote', async () => {
+    const before = row();
+    const written = row({ config: { apiKey: 'OTHER' } });
+    const { controller, restore, setPluginSessionConfig } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, written),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { config: { apiKey: 'OTHER' } })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(restore).toHaveBeenCalledWith(before, written, expect.any(Function));
+    expect(setPluginSessionConfig).not.toHaveBeenCalled();
+  });
+
+  it('binds nothing again when the update could not be undone', async () => {
+    const before = row();
+    const { controller, setPluginSessionConfig, setPluginSessions, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      // The teardown of sess-1 reads the siblings, then the binding of sess-2 finds the database gone.
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      // Another gateway changed the row, or the database still refuses: the row is not written back.
+      restore: jest.fn().mockResolvedValue(false),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(notPutBack);
+
+    // Only the teardown of sess-1 ran: no bind back over a row that now says sess-2.
+    expect(setPluginSessionConfig.mock.calls).toStrictEqual([['chatwoot-adapter', 'sess-1', {}]]);
+    expect(setPluginSessions).toHaveBeenCalledTimes(1);
+    expect(logWarn).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds the old scope again and puts back where the plugin runs when a move tore it down', async () => {
+    const before = row();
+    const { controller, restore, setPluginSessionConfig, setPluginSessions } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(setPluginSessionConfig.mock.calls).toStrictEqual([
+      ['chatwoot-adapter', 'sess-1', {}],
+      ['chatwoot-adapter', 'sess-1', before.config],
+    ]);
+    expect(setPluginSessions.mock.calls.at(-1)).toStrictEqual(['chatwoot-adapter', ['sess-1']]);
+  });
+
+  // Another gateway rotated the secret after this one read the row and before its update took the lock.
+  it('writes back the row the update read under its lock', async () => {
+    const locked = row({ secret: 'rotated' });
+    const { controller, restore } = build({
+      resolve: jest.fn().mockResolvedValue(row({ secret: 'stale' })),
+      update: updating(locked, row({ secret: 'rotated', config: { apiKey: 'OTHER' } })),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { config: { apiKey: 'OTHER' } })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(restore.mock.calls[0][0]).toBe(locked);
+  });
+
+  it('says the change could not be undone when the old scope cannot be bound again', async () => {
+    const before = row();
+    const { controller, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      // The teardown reads, the new binding and the bind back both find the database gone.
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValue(down()),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(notPutBack);
+    expect(logWarn).toHaveBeenCalledTimes(1);
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+      metadata: expect.objectContaining({
+        undone: false,
+        undoError: expect.stringContaining('Connection terminated') as unknown,
+      }) as unknown,
+    });
+  });
+
+  // The plugin began to uninstall, or the bind failed some other way the database did not cause: it did not happen.
+  it('says the change could not be undone when the old scope cannot be bound again for another reason', async () => {
+    const before = row();
+    const { controller, setPluginSessionConfig, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+    });
+    setPluginSessionConfig
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new Error('Plugin chatwoot-adapter is being uninstalled');
+      });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(notPutBack);
+
+    expect(logWarn).toHaveBeenCalledTimes(1);
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, {
+      metadata: expect.objectContaining({
+        undone: false,
+        undoError: expect.stringContaining('being uninstalled') as unknown,
+      }) as unknown,
+    });
+  });
+
+  it('binds a wildcard scope a move tore down again, on every session as before', async () => {
+    const before = row({ sessionScope: '*' });
+    const { controller, plugin, setPluginSessions } = build(
+      {
+        resolve: jest.fn().mockResolvedValue(before),
+        update: updating(before, row({ sessionScope: 'sess-2' })),
+        list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      },
+      ['*'],
+    );
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(setPluginSessions.mock.calls[0]).toStrictEqual(['chatwoot-adapter', []]);
+    expect(plugin.activeSessions).toStrictEqual(['*']);
+  });
+
+  // An activation narrower than every session beside a wildcard instance is the operator's, and comes back as it was.
+  it('puts back the narrower activation a wildcard scope ran beside', async () => {
+    const before = row({ sessionScope: '*' });
+    const { controller, plugin } = build(
+      {
+        resolve: jest.fn().mockResolvedValue(before),
+        update: updating(before, row({ sessionScope: 'sess-2' })),
+        list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      },
+      ['sess-3'],
+    );
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(plugin.activeSessions).toStrictEqual(['sess-3']);
+  });
+
+  it('leaves an activation an operator set after the teardown of a wildcard scope', async () => {
+    const before = row({ sessionScope: '*' });
+    const moving: { plugin?: { activeSessions: string[] } } = {};
+    const { controller, plugin } = build(
+      {
+        resolve: jest.fn().mockResolvedValue(before),
+        update: updating(before, row({ sessionScope: 'sess-2' })),
+        list: jest
+          .fn()
+          .mockResolvedValueOnce([])
+          .mockImplementationOnce(() => {
+            moving.plugin!.activeSessions = ['sess-3'];
+            return Promise.reject(down());
+          })
+          .mockResolvedValue([]),
+      },
+      ['*'],
+    );
+    moving.plugin = plugin;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(plugin.activeSessions).toStrictEqual(['sess-3']);
+  });
+
+  // A sibling still binds the old scope, so the teardown kept the session: the bind back writes the slice again.
+  it('binds the old scope again after a teardown a sibling kept the session through', async () => {
+    const before = row();
+    const sibling = row({ id: 'chatwoot-adapter:acct2', instanceId: 'acct2' });
+    const { controller, plugin, setPluginSessionConfig } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockResolvedValueOnce([sibling]).mockRejectedValueOnce(down()).mockResolvedValue([sibling]),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(setPluginSessionConfig.mock.calls).toStrictEqual([
+      ['chatwoot-adapter', 'sess-1', {}],
+      ['chatwoot-adapter', 'sess-1', before.config],
+    ]);
+    expect(plugin.activeSessions).toStrictEqual(['sess-1']);
+  });
+
+  // No activation recorded runs the plugin on every session: the undo leaves it so.
+  it('puts a plugin with no activation recorded back on every session', async () => {
+    const before = row();
+    const { controller, plugin } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+    });
+    (plugin as { activeSessions?: string[] }).activeSessions = undefined;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(plugin.activeSessions).toStrictEqual(['*']);
+  });
+
+  // A disabled instance bound nothing before the move, so its undo binds nothing again.
+  it('binds nothing again when the instance moved was disabled', async () => {
+    const before = row({ enabled: false });
+    const { controller, restore, setPluginSessionConfig, setPluginSessions } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(
+      controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2', enabled: true }),
+    ).rejects.toThrow(backAsItWas);
+
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(setPluginSessionConfig).not.toHaveBeenCalled();
+    expect(setPluginSessions).not.toHaveBeenCalled();
+  });
+
+  // A body that changes no field writes nothing: nothing goes back, and the refusal is audited.
+  it('answers a 503 that puts nothing back when a body changing no field cannot be bound', async () => {
+    const { controller, restore, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(row()),
+      update: jest.fn(),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', {})).rejects.toThrow(backAsItWas);
+
+    expect(restore).not.toHaveBeenCalled();
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_UPDATED, { metadata: refusal(true) });
+  });
+
+  // An operator's PUT /api/plugins/:id/sessions while the bind back hands takeovers back is the newer word.
+  it('leaves an activation an operator set while the old scope was bound again', async () => {
+    const before = row();
+    const moving: { plugin?: { activeSessions: string[] } } = {};
+    const { controller, plugin } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      releaseLeftTakeovers: jest
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(() => {
+          moving.plugin!.activeSessions = ['sess-5'];
+          return Promise.resolve();
+        }),
+    });
+    moving.plugin = plugin;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(plugin.activeSessions).toStrictEqual(['sess-5']);
+  });
+
+  // Where the plugin runs is the operator's once they set it (PUT /api/plugins/:id/sessions) after the teardown.
+  it('puts the instance back but leaves an activation an operator set after the teardown', async () => {
+    const before = row();
+    const moving: { plugin?: { activeSessions: string[] } } = {};
+    const { controller, plugin, restore } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: 'sess-2' })),
+      list: jest
+        .fn()
+        .mockResolvedValueOnce([])
+        .mockImplementationOnce(() => {
+          moving.plugin!.activeSessions = ['sess-9'];
+          return Promise.reject(down());
+        })
+        .mockResolvedValue([]),
+    });
+    moving.plugin = plugin;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(restore).toHaveBeenCalledTimes(1);
+    expect(plugin.activeSessions).toStrictEqual(['sess-9']);
+  });
+
+  // An operator's PUT that landed before the teardown is part of what the teardown replaced: it comes back with it.
+  it('puts back an activation an operator set before the teardown', async () => {
+    const before = row();
+    const moving: { plugin?: { activeSessions: string[] } } = {};
+    const { controller, plugin } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: jest.fn((...args: unknown[]) => {
+        moving.plugin!.activeSessions = ['sess-1', 'sess-7'];
+        (args[6] as (row: PluginInstance) => void)(before);
+        return Promise.resolve(row({ sessionScope: 'sess-2' }));
+      }),
+      list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+    });
+    moving.plugin = plugin;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(new Set(plugin.activeSessions)).toStrictEqual(new Set(['sess-1', 'sess-7']));
+  });
+
+  // A global plugin runs on every session whatever its activation says: no binding of it writes one, nor its undo.
+  it('writes no activation for a global plugin when it puts a move back', async () => {
+    const before = row();
+    const refused = new PluginInstanceSanitizationError('chatwoot-adapter', new ServiceUnavailableException('held'));
+    const { controller, plugin, setPluginSessions } = build({
+      resolve: jest.fn().mockResolvedValue(before),
+      update: updating(before, row({ sessionScope: '*', config: { baseUrl: 'https://new.example' } })),
+      list: jest.fn().mockResolvedValue([]),
+      sanitizeForBaseRedirect: jest.fn().mockRejectedValue(refused),
+    });
+    (plugin.manifest as { sessionScoped?: boolean }).sessionScoped = false;
+    setPluginSessions.mockImplementation(() => {
+      throw new Error('Plugin chatwoot-adapter is not session-scoped');
+    });
+
+    await expect(
+      controller.patch('chatwoot-adapter', 'acct1', { sessionScope: '*', config: { baseUrl: 'https://new.example' } }),
+    ).rejects.toThrow(backAsItWas);
+
+    expect(setPluginSessions).not.toHaveBeenCalled();
+  });
+
+  // An unrestricted teardown of a plugin on '*' narrows it to its instances' scopes: put back, it runs on '*' again.
+  it('puts the plugin back on every session when a move had narrowed it', async () => {
+    const { controller, setPluginSessions } = build(
+      {
+        resolve: jest.fn().mockResolvedValue(row()),
+        update: updating(row(), row({ sessionScope: 'sess-2' })),
+        list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      },
+      ['*'],
+    );
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(setPluginSessions.mock.calls[0]).toStrictEqual(['chatwoot-adapter', []]);
+    expect(setPluginSessions.mock.calls.at(-1)).toStrictEqual(['chatwoot-adapter', ['*']]);
+  });
+
+  it('answers a delete 503 and puts back the row it removed', async () => {
+    const locked = row({ secret: 'rotated' });
+    const { controller, restore, setPluginSessionConfig, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(row({ secret: 'stale' })),
+      remove: jest.fn().mockResolvedValue(locked),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(backAsItWas);
+
+    // The row remove() read under its lock goes back, not the one read before it.
+    expect(restore.mock.calls[0][0]).toBe(locked);
+    expect(setPluginSessionConfig).not.toHaveBeenCalled();
+    // Its takeovers stay handed back, so the refusal is audited even though the row came back.
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, { metadata: refusal(true) });
+  });
+
+  // Another gateway deleted the row first: nothing here to put back, and the teardown is audited as before.
+  it('answers 404 and audits the teardown when another gateway had deleted the row', async () => {
+    const { controller, restore, logWarn } = build({
+      resolve: jest.fn().mockResolvedValue(row()),
+      remove: jest.fn().mockResolvedValue(null),
+      list: jest.fn().mockRejectedValue(down()),
+    });
+
+    await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(NotFoundException);
+
+    expect(restore).not.toHaveBeenCalled();
+    expect(logWarn).toHaveBeenCalledWith(AuditAction.INTEGRATION_INSTANCE_DELETED, {
+      metadata: expect.objectContaining({
+        pluginId: 'chatwoot-adapter',
+        bridgeError: expect.stringContaining('Connection terminated unexpectedly') as unknown,
+      }) as unknown,
+    });
+  });
+
+  // Its secrets went with a host that is no longer the one the plugin calls: the deleted row stays deleted.
+  it('puts no deleted instance back once a host of the plugin moved meanwhile', async () => {
+    const moving: { plugin?: { config: Record<string, unknown> } } = {};
+    const { controller, plugin } = build({
+      resolve: jest.fn().mockResolvedValue(row()),
+      list: jest.fn().mockImplementation(() => {
+        moving.plugin!.config.baseUrl = 'https://moved.example';
+        return Promise.reject(down());
+      }),
+    });
+    moving.plugin = plugin;
+
+    // restore() asks whether the host still holds in its own turn, and puts nothing back.
+    await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(notPutBack);
   });
 });

@@ -883,7 +883,9 @@
       "restricted": "{{count}} seçildi",
       "save": "Kaydet",
       "choose": "Oturumları seç",
-      "leaveAll": "Tüm oturumlar için bırak"
+      "leaveAll": "Tüm oturumlar için bırak",
+      "tooMany": "Çok fazla oturum ({{count}}): bir anahtar en fazla {{max}} oturum listeleyebilir.",
+      "invalid": "Bir anahtarın tutabileceği bir oturum kimliği değil: {{value}}. İşaretini kaldırın."
     },
     "edit": {
       "title": "Anahtar erişimini düzenle",

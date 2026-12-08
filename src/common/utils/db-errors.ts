@@ -1,5 +1,6 @@
 import { DatabaseError } from 'pg';
 import { type DataSource, QueryFailedError } from 'typeorm';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 
 /** Structural view of the driver errors these predicates classify, so classification survives realms. */
 type DriverErrorShape = { code?: string; message?: string };
@@ -38,12 +39,18 @@ export function markConnectFailures(dataSource: DataSource): void {
 
 /**
  * Whether an error came from a database rather than another dependency: a statement that failed (TypeORM wraps every
- * statement's failure, on both dialects), PostgreSQL refusing a connection, which reaches the caller unwrapped, or a
- * connection the data connection could not open. A closed WhatsApp, Redis or browser connection says "connection"
- * too, so a caller that cannot see which call failed asks this before reading an error as the database being away.
+ * statement's failure, on both dialects), PostgreSQL refusing a connection, which reaches the caller unwrapped, a
+ * connection the data connection could not open, or a SQLite reader thread a shutdown closed under a read. A closed
+ * WhatsApp, Redis or browser connection says "connection" too, so a caller that cannot see which call failed asks this
+ * before reading an error as the database being away.
  */
 export function isDatabaseError(err: unknown): boolean {
-  return isQueryFailedErrorLike(err) || err instanceof DatabaseError || connectFailures.has(err as object);
+  return (
+    isQueryFailedErrorLike(err) ||
+    err instanceof DatabaseError ||
+    err instanceof ReaderUnavailableError ||
+    connectFailures.has(err as object)
+  );
 }
 
 /**
@@ -101,9 +108,26 @@ export function isMissingTableError(err: unknown): boolean {
  * as `code: 'SQLITE_BUSY'` with the message `database is locked`, and TypeORM's QueryFailedError
  * copies the driver's properties onto itself while rewriting the message, so the code is the only
  * reliable token for SQLite. The Postgres codes are admin_shutdown (57P01), cannot_connect_now
- * (57P03) and too_many_connections (53300).
+ * (57P03), too_many_connections (53300), deadlock_detected (40P01, see isDeadlock) and query_canceled
+ * (57014, see isCanceledStatement), which ends a wait for a lock on the statement timeout as SQLITE_BUSY
+ * ends one on SQLite's.
  */
-const TRANSIENT_DB_CODES = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', '57P01', '57P03', '53300']);
+const TRANSIENT_DB_CODES = new Set(['SQLITE_BUSY', 'SQLITE_LOCKED', '57P01', '57P03', '53300', '40P01', '57014']);
+
+/**
+ * A transaction PostgreSQL aborted on a deadlock (40P01), so the one it ran against could go on: its documentation says
+ * to try it again, which may well go through.
+ */
+export function isDeadlock(err: unknown): boolean {
+  const e = err as DriverErrorWrapperShape | undefined;
+  return (e?.driverError?.code ?? e?.code) === '40P01';
+}
+
+/** A statement PostgreSQL canceled (57014), as on its statement timeout: it changed nothing. */
+export function isCanceledStatement(err: unknown): boolean {
+  const e = err as DriverErrorWrapperShape | undefined;
+  return (e?.driverError?.code ?? e?.code) === '57014';
+}
 
 /**
  * Socket codes saying the database's host cannot be reached now: a name that does not resolve, no route to the host

@@ -8,6 +8,7 @@ import {
   UnauthorizedException,
   OnModuleInit,
   OnModuleDestroy,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -16,7 +17,7 @@ import { randomBytes } from 'crypto';
 import { ipMatches } from '../../common/utils/ip';
 import { hashApiKey } from './api-key-hash';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
-import { CreateApiKeyDto, UpdateApiKeyDto } from './dto';
+import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX, CreateApiKeyDto, UpdateApiKeyDto } from './dto';
 import { createLogger } from '../../common/services/logger.service';
 import { setRequestActor } from '../../common/services/request-context';
 import { bootstrapKeyFilePath, readBootstrapKey, removeBootstrapKey, writeBootstrapKey } from './bootstrap-key-file';
@@ -57,6 +58,13 @@ function configuredMasterKey(): string | undefined {
  * of it is secret. Exactly the 12 characters of the column.
  */
 export const MASTER_KEY_PREFIX = '(master key)';
+
+/** The lists a create or update bounds, with their limits. */
+const LIST_LIMITS = [
+  ['allowedIps', ALLOWED_IPS_MAX],
+  ['allowedSessions', ALLOWED_SESSIONS_MAX],
+  ['allowedChats', ALLOWED_CHATS_MAX],
+] as const;
 
 /**
  * Resolves the API key to seed on first boot (when no keys exist yet).
@@ -114,7 +122,7 @@ function masterKeyBannerLine(savedToFile: boolean): string {
 }
 
 @Injectable()
-export class AuthService implements OnModuleInit, OnModuleDestroy {
+export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('AuthService');
 
   constructor(
@@ -188,6 +196,36 @@ export class AuthService implements OnModuleInit, OnModuleDestroy {
     this.logger.log('');
     this.logger.log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
     this.logger.log('');
+  }
+
+  /**
+   * Names each active key holding a list longer than a create or update takes, as one stored before its limit: the
+   * key keeps working, and nothing else tells the operator which one to trim.
+   */
+  async onApplicationBootstrap(): Promise<void> {
+    const keys = await this.apiKeyRepository
+      .find({
+        select: { id: true, name: true, allowedIps: true, allowedSessions: true, allowedChats: true },
+        where: { isActive: true },
+      })
+      // Only a note for the operator: a read that fails must not keep the gateway from starting.
+      .catch((error: unknown) => {
+        this.logger.warn('Could not read the API keys at startup to check the length of their lists', {
+          error: error instanceof Error ? error.message : String(error),
+          action: 'api_key_list_check_failed',
+        });
+        return [];
+      });
+    for (const key of keys) {
+      for (const [field, limit] of LIST_LIMITS) {
+        const entries = key[field]?.length ?? 0;
+        if (entries <= limit) continue;
+        this.logger.warn(
+          `API key "${key.name}" holds ${entries} ${field} entries, more than the ${limit} a create or update takes; an update that names ${field} must bring it within that limit`,
+          { keyId: key.id, field, entries, limit, action: 'api_key_list_over_limit' },
+        );
+      }
+    }
   }
 
   /** Flush the coalesced usage counters before the DB connection closes. See ApiKeyUsageTracker. */

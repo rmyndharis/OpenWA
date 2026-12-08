@@ -93,6 +93,19 @@ describe('integration retention prune on SQLite', () => {
     expect(await ds.getRepository(IntegrationDeliveryFailure).count()).toBe(5);
   });
 
+  // A payload keeps the media of its event, and a statement reads every page of the rows it removes.
+  it('bounds the payload bytes one statement removes', async () => {
+    const large = `printf('"%s"', hex(zeroblob(${3 * 512 * 1024})))`;
+    await eventRows(2, 30, 'large', 'dispatched', large);
+    await failureRows(2, 200);
+    await ds.query(`UPDATE integration_delivery_failures SET payload = ${large}`);
+    log = [];
+
+    await service().pruneOlderThan(7, 90);
+
+    expect(statements()).toEqual([1, 1, 1, 1]);
+  });
+
   it('gives up the event loop between statements, so a timer fires between any two of them', async () => {
     await failureRows(BACKLOG, 200);
     const timer = setInterval(() => log.push('tick'), 1);
@@ -119,7 +132,7 @@ describe('integration retention prune on SQLite', () => {
     } as unknown as IngressReconcilerService);
     const remove = failures.delete.bind(failures) as (ids: string[]) => Promise<unknown>;
     jest.spyOn(failures, 'delete').mockImplementationOnce(((ids: string[]) => {
-      retention.onModuleDestroy();
+      void retention.onModuleDestroy();
       return remove(ids);
     }) as never);
 

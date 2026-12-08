@@ -5,6 +5,7 @@ import { IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { IngressReconcilerService } from './ingress-reconciler.service';
 import { createLogger } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
 
 // Dedup rows are a delivery-id oracle, not an audit log: provider retries arrive within minutes, so
@@ -38,6 +39,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
   private readonly logger = createLogger('IntegrationRetentionService');
   private cleanupTimer?: ReturnType<typeof setInterval>;
   private stopped = false;
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     @InjectRepository(IngressEvent, 'data') private readonly eventRepository: Repository<IngressEvent>,
@@ -68,7 +70,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
       );
     }
     const runPrune = (): void => {
-      this.pruneOlderThan(dedupDays, retentionDays > 0 ? retentionDays : null)
+      const run = this.pruneOlderThan(dedupDays, retentionDays > 0 ? retentionDays : null)
         .then(({ events, failures }) => {
           if (events > 0) this.logger.log(`Pruned ${events} ingress event(s) older than ${dedupDays} day(s)`);
           if (failures > 0) {
@@ -78,16 +80,35 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         .catch(err =>
           this.logger.error('Integration ingress retention failed', err instanceof Error ? err.stack : String(err)),
         );
+      this.inFlight.add(run);
+      void run.finally(() => this.inFlight.delete(run));
     };
     runPrune(); // prune once at startup
     this.cleanupTimer = setInterval(runPrune, 24 * 60 * 60 * 1000);
     this.cleanupTimer.unref?.();
   }
 
-  onModuleDestroy(): void {
+  /**
+   * The data source closes once the destroy hooks are done: a statement of a run still under way would be cut there, and
+   * the run would log after the gateway stopped. The run ends at its next statement (see `stopped`).
+   */
+  async onModuleDestroy(): Promise<void> {
     this.stopped = true;
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
+    }
+    if (this.inFlight.size === 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        Promise.all([...this.inFlight]),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SHUTDOWN_MAINTENANCE_WAIT_MS);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -123,6 +144,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         : await pruneInBatches({
             repository: this.failureRepository,
             where: { createdAt: LessThan(failuresCutoff) },
+            payload: 'payload',
             stopped: () => this.stopped,
           }).catch(logFailure('delivery-failure prune'));
     const aged = LessThan(eventsCutoff);
@@ -133,6 +155,7 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         { createdAt: aged, dispatchState: IsNull() },
         { createdAt: aged, payload: IsNull() },
       ],
+      payload: 'payload',
       stopped: () => this.stopped,
     }).catch(logFailure('dedup prune'));
     await this.reconciler.deadLetterAgedPending(eventsCutoff).catch(logFailure('undispatched event hand-off'));

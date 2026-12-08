@@ -121,7 +121,7 @@ interface World {
   /** The states of the send's row announced to `message:persisted`, as [status, chatId], in order. */
   persisted(): Array<[string, string]>;
   /** The pacing stand-in: what the send path told it about a number WhatsApp resolved. */
-  pacing: { rememberResolvedNumber: jest.Mock };
+  pacing: { noteResolvedNumber: jest.Mock };
   /** Hold the engine's send until the own-send echo wrote its row (the order the REST path calls "the echo won"). */
   echoFirst: boolean;
   /** A delivery ack of the sent message, as the engine reports it to the real projector. */
@@ -302,7 +302,7 @@ const build = async ({ lidKnown, named = lidKnown }: { lidKnown: boolean; named?
     assertSendAllowed: () => Promise.resolve(() => undefined),
     recordSendSuccess: () => undefined,
     recordSendFailure: () => undefined,
-    rememberResolvedNumber: jest.fn(),
+    noteResolvedNumber: jest.fn(),
   };
   const gateway = {
     emitNewMessage: jest.fn(),
@@ -490,7 +490,7 @@ describe('a send to a number WhatsApp holds under other digits than the caller w
       ['sent', canon],
     ]);
     // Pacing learns the written id, so the next send to it is not read as a new conversation.
-    expect(w.pacing.rememberResolvedNumber.mock.calls).toEqual([[w.S, typed, canon]]);
+    expect(w.pacing.noteResolvedNumber.mock.calls).toEqual([[w.S, typed, canon]]);
 
     await replied(w, { remoteJid: `${CANON}@s.whatsapp.net` });
     expect(await w.thread(canon)).toEqual(['IN-1', 'OUT-1']);
@@ -672,7 +672,7 @@ describe('a send to a number WhatsApp holds under other digits than the caller w
 
     expect(w.results).toHaveLength(1);
     expect(w.results[0]).not.toHaveProperty('resolvedChatId');
-    expect(w.pacing.rememberResolvedNumber).not.toHaveBeenCalled();
+    expect(w.pacing.noteResolvedNumber).not.toHaveBeenCalled();
     expect(await w.rows()).toEqual([row(chatId, { status: 'sent' })]);
   });
 
@@ -817,7 +817,7 @@ describe('a send to a number WhatsApp holds under other digits than the caller w
       await w.sender.saveOutgoingMessage(w.S, { ...data, chatId: typed, resolvedChatId: canon });
 
       expect(await w.rows()).toEqual([row(canon, { status: 'sent' })]);
-      expect(w.pacing.rememberResolvedNumber.mock.calls).toEqual([[w.S, typed, canon]]);
+      expect(w.pacing.noteResolvedNumber.mock.calls).toEqual([[w.S, typed, canon]]);
     });
 
     it('leaves the row of an echo written first in the chat the message went to when the engine does not name it', async () => {

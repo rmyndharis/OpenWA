@@ -3,6 +3,7 @@ import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, LessThan, Not, Repository, UpdateResult } from 'typeorm';
+import { warmFind } from '../../database/off-thread-reads';
 import { IngressDispatchState, IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -241,6 +242,9 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         if (this.stop.signal.aborted) break;
         let row: IngressEvent | null;
         try {
+          // The payload is stored ahead of the state: read first on a reader thread (see warmFind).
+          await warmFind(this.events, { where: { id } });
+          if (this.stop.signal.aborted) break;
           row = await this.events.findOneBy({ id });
         } catch (err) {
           this.logger.error('Ingress reconcile row failed', err instanceof Error ? err.message : String(err), {
@@ -402,6 +406,8 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
           if (this.stop.signal.aborted) return retired;
           let row: IngressEvent | null;
           try {
+            await warmFind(this.events, { where: { id } });
+            if (this.stop.signal.aborted) return retired;
             row = await this.events.findOneBy({ id });
           } catch (err) {
             kept.push(id);

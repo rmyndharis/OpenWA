@@ -5,6 +5,7 @@ import { DatabaseError } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { type DataSource, QueryFailedError } from 'typeorm';
+import { ReaderUnavailableError } from '../../database/sqlite-reader';
 import { markEngineSendFailure } from '../errors/engine-send-failure';
 import { LoggerService } from '../services/logger.service';
 import { markConnectFailures } from '../utils/db-errors';
@@ -98,6 +99,15 @@ describe('DatabaseUnavailableFilter', () => {
     ['PostgreSQL out of memory', failedStatement(pgError('out of memory', '53200'))],
     ['a PostgreSQL I/O error', failedStatement(pgError('could not read block 0 in file "base/16384/16397"', '58030'))],
     ['a PostgreSQL connection exception', failedStatement(pgError('could not send data to server', '08006'))],
+    [
+      'a PostgreSQL statement canceled on its time limit, as one waiting for a lock a restore holds',
+      failedStatement(pgError('canceling statement due to statement timeout', '57014')),
+    ],
+    ['a PostgreSQL transaction aborted on a deadlock', failedStatement(pgError('deadlock detected', '40P01'))],
+    [
+      'a SQLite read whose reader thread a shutdown closed',
+      new ReaderUnavailableError('The database reader was closed while it was being read'),
+    ],
   ])('answers 503 to %s, and logs the driver text', async (_label, error) => {
     const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
 

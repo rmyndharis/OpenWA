@@ -81,9 +81,11 @@ export interface PluginConversationMappingPort {
   delete(id: string): Promise<void>;
   setHandover(id: string, state: HandoverState): Promise<void>;
   rebindSession(id: string, sessionId: string): Promise<void>;
+  /** The newest takeover of the chat (human or closed) held by a plugin `has` names, across its ID aliases. */
   findHandoverForChat(
     sessionId: string,
     chatId: string,
+    has?: (pluginId: string) => boolean,
   ): Promise<{ pluginId: string; handoverState: HandoverState } | null>;
   /** Delete every row of an uninstalled plugin, which hands each chat it took over back to the bot. */
   deleteForPlugin(pluginId: string): Promise<void>;

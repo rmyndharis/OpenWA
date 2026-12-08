@@ -405,6 +405,10 @@ export interface PluginMappingsCapability {
 the chat across its `@lid` and phone rows in the session: `human` outranks `closed`, which outranks
 `bot`. `providerConversationId`, `sessionId` and `chatId` are those of the row that was asked for.
 Uninstalling the plugin deletes its rows, as it deletes its `ctx.storage`, so a reinstall starts with no links.
+A takeover held by a plugin not installed on the gateway running the session, as one a version before 0.25.0 left at
+an uninstall, keeps no other plugin from the chat; one held by a plugin installed but not running still does. The rows
+an uninstall before 0.36.0 left count again once that plugin is installed again; install and uninstall it to delete
+them.
 
 Key a row by the instance that handles the chat, or by the session id in an adapter that serves each
 session with one instance, as chatwoot-adapter does. Deleting an instance hands back the takeovers filed

@@ -7,6 +7,7 @@ import { type MessageCopyChange, WebhookOutboxService } from './webhook-outbox.s
 import { WebhookOutboxEvent } from './entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { LoggerService } from '../../common/services/logger.service';
+import * as offThreadReads from '../../database/off-thread-reads';
 import { MessageDirection } from '../message/entities/message.entity';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -104,6 +105,22 @@ describe('WebhookOutboxService', () => {
     expect(stale.map(r => r.id)).toEqual(['keep']);
   });
 
+  // As when the pass that reads the page is stopped while a reader thread reads the page ahead.
+  it('reads no stranded rows once its caller stopped during their read ahead', async () => {
+    let stopped = false;
+    const warm = jest.spyOn(offThreadReads, 'warmFind').mockImplementation(() => {
+      stopped = true;
+      return Promise.resolve();
+    });
+    try {
+      await expect(service.findStale(new Date(), 50, undefined, undefined, () => stopped)).resolves.toEqual([]);
+      expect(warm).toHaveBeenCalledTimes(1);
+      expect(repo.find).not.toHaveBeenCalled();
+    } finally {
+      warm.mockRestore();
+    }
+  });
+
   it('counts an attempt by incrementing the stored number, not by recomputing it', async () => {
     repo.update.mockResolvedValue({ affected: 1 });
 
@@ -123,15 +140,19 @@ describe('WebhookOutboxService', () => {
 });
 
 describe('WebhookOutboxService retention', () => {
-  let repo: { find: jest.Mock; delete: jest.Mock; manager: unknown };
+  let repo: { find: jest.Mock; delete: jest.Mock; manager: unknown; createQueryBuilder: () => unknown };
   let service: WebhookOutboxService;
 
   beforeEach(() => {
     repo = {
       find: jest.fn().mockResolvedValue([{ id: 'a' }, { id: 'b' }, { id: 'c' }]),
       delete: jest.fn().mockResolvedValue({ affected: 3 }),
-      // The dialect the batched prune asks for.
+      // The dialect the batched prune asks for, and the size read that cuts its statements by payload bytes.
       manager: { connection: { options: { type: 'better-sqlite3' } } },
+      createQueryBuilder: () => {
+        const sizes = { select: () => sizes, addSelect: () => sizes, whereInIds: () => sizes, getRawMany: () => [] };
+        return sizes;
+      },
     };
     service = new WebhookOutboxService(repo as never);
   });
@@ -270,6 +291,9 @@ describe('WebhookOutboxService retention', () => {
       repo.find.mockImplementationOnce(() => new Promise(() => undefined));
 
       void service.pruneSettled(7);
+      // The read is out, and hangs, before the shutdown begins.
+      await jest.advanceTimersByTimeAsync(0);
+      expect(repo.find).toHaveBeenCalledTimes(1);
       let destroyed = false;
       const destroyP = service.onModuleDestroy().then(() => {
         destroyed = true;

@@ -9,6 +9,7 @@ import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { Session } from '../session/entities/session.entity';
 import { LoggerService } from '../../common/services/logger.service';
+import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 
 const daysAgo = (d: number): Date => {
   const dt = new Date();
@@ -185,6 +186,8 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     const eventsDelete = jest.fn().mockResolvedValue({ affected: 1 });
     const failuresDelete = jest.fn().mockResolvedValue({ affected: 0 });
     const failuresFind = jest.fn().mockResolvedValue([]);
+    // What a SQLite repository answers to the size read that cuts a batch into statements by their payload bytes.
+    const sizes = { select: () => sizes, addSelect: () => sizes, whereInIds: () => sizes, getRawMany: () => [] };
     return {
       eventsDelete,
       failuresDelete,
@@ -193,11 +196,13 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
         manager,
         find: jest.fn().mockResolvedValue([{ id: 'expired' }]),
         delete: eventsDelete,
+        createQueryBuilder: () => sizes,
       } as unknown as Repository<IngressEvent>,
       failures: {
         manager,
         find: failuresFind,
         delete: failuresDelete,
+        createQueryBuilder: () => sizes,
       } as unknown as Repository<IntegrationDeliveryFailure>,
       reconciler: { deadLetterAgedPending: jest.fn().mockResolvedValue(0) } as unknown as IngressReconcilerService,
     };
@@ -223,7 +228,7 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     expect(repos.eventsDelete).toHaveBeenCalledWith(['expired']);
     expect(repos.failuresFind).not.toHaveBeenCalled();
     expect(repos.failuresDelete).not.toHaveBeenCalled();
-    svc.onModuleDestroy();
+    void svc.onModuleDestroy();
   });
 
   it('defaults to 7-day dedup + 90-day failures windows, prunes once at startup, and schedules daily', () => {
@@ -242,11 +247,58 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
       // The recurring timer fires daily thereafter.
       jest.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(pruneSpy).toHaveBeenCalledWith(7, 90);
-      svc.onModuleDestroy();
+      void svc.onModuleDestroy();
       // After destroy, advancing the timer must NOT trigger further prunes.
       pruneSpy.mockClear();
       jest.advanceTimersByTime(24 * 60 * 60 * 1000);
       expect(pruneSpy).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The data source closes once the destroy hooks are done: a statement of a prune still running would be cut there,
+  // and the run would log after the gateway stopped.
+  it('waits for a prune under way before shutdown goes on, and lets it log what it removed', async () => {
+    delete process.env.INGRESS_RETENTION_DAYS;
+    delete process.env.INGRESS_DEDUP_RETENTION_DAYS;
+    const repos = mockRepos();
+    let release: (() => void) | undefined;
+    repos.eventsDelete.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve({ affected: 1 }))));
+    const logged = jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
+    const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+    try {
+      svc.onModuleInit();
+      while (!release) await new Promise(resolve => setImmediate(resolve));
+      let destroyed = false;
+      const destroy = svc.onModuleDestroy().then(() => (destroyed = true));
+      for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+      expect(destroyed).toBe(false);
+
+      release();
+      await destroy;
+      expect(logged).toHaveBeenCalledWith('Pruned 1 ingress event(s) older than 7 day(s)');
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it('goes on with shutdown after the maintenance wait when a prune statement does not return', async () => {
+    delete process.env.INGRESS_RETENTION_DAYS;
+    delete process.env.INGRESS_DEDUP_RETENTION_DAYS;
+    const repos = mockRepos();
+    repos.eventsDelete.mockImplementationOnce(() => new Promise(() => undefined));
+    const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      svc.onModuleInit();
+      while (repos.eventsDelete.mock.calls.length === 0) await new Promise(resolve => setImmediate(resolve));
+      let destroyed = false;
+      void svc.onModuleDestroy().then(() => (destroyed = true));
+      await jest.advanceTimersByTimeAsync(SHUTDOWN_MAINTENANCE_WAIT_MS - 1);
+      expect(destroyed).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      expect(destroyed).toBe(true);
     } finally {
       jest.useRealTimers();
     }
@@ -261,7 +313,7 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
     svc.onModuleInit();
     expect(pruneSpy).toHaveBeenCalledWith(21, 90);
-    svc.onModuleDestroy();
+    void svc.onModuleDestroy();
   });
 
   it('clamps INGRESS_DEDUP_RETENTION_DAYS <= 0 to the default instead of disabling dedup pruning', () => {
@@ -274,7 +326,7 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
     svc.onModuleInit();
     // <=0 would mean an unbounded dedup table — the trap this knob exists to avoid.
     expect(pruneSpy).toHaveBeenCalledWith(7, 90);
-    svc.onModuleDestroy();
+    void svc.onModuleDestroy();
   });
 });
 

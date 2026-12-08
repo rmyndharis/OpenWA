@@ -116,7 +116,7 @@ describe.each([
       },
       recordSendSuccess: () => undefined,
       recordSendFailure: () => undefined,
-      rememberResolvedNumber: jest.fn(),
+      noteResolvedNumber: jest.fn(),
     };
     sender = new MessageSendService(
       messages,

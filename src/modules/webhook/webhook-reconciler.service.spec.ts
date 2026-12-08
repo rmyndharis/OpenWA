@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { WebhookReconcilerService, resolveWebhookReconcilerOptions } from './webhook-reconciler.service';
 import { ReplayableDelivery } from './webhook-outbox.service';
 import { MAX_TIMER_MS } from '../../config/configuration';
+import { LoggerService } from '../../common/services/logger.service';
 
 const OPTS = { intervalMs: 60_000, graceMs: 60_000, batchSize: 50, maxAttempts: 3 };
 
@@ -103,6 +104,25 @@ describe('WebhookReconcilerService', () => {
       await service.sweep(OPTS, at(5_000 + OPTS.graceMs));
 
       expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    });
+
+    // A page the stop of its pass cut short read nothing, so it does not say the database answers again.
+    it('holds nothing back and logs no hold for a page the stop of its pass cut short', async () => {
+      await failOnce();
+      const warn = jest.spyOn(LoggerService.prototype, 'warn');
+      let destroyed: Promise<void> | undefined;
+      outbox.findStale.mockImplementationOnce(() => {
+        destroyed = service.onModuleDestroy();
+        return Promise.resolve([]);
+      });
+      try {
+        await service.sweep(OPTS, at(5_000));
+        await destroyed;
+
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     it('holds nothing back with no grace period, nor after a pass that read', async () => {
@@ -358,6 +378,45 @@ describe('WebhookReconcilerService', () => {
 
     await service.sweep(OPTS);
     expect((outbox.findStale.mock.calls as unknown[][])[1][2]).toBe('row-9');
+  });
+
+  // A page at the cursor that its stop cut short is not the end of the stale rows: no page from the oldest follows it.
+  it('reads no second page once the stop cut the first short', async () => {
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-9', OPTS.batchSize);
+        return Promise.resolve([]);
+      },
+    );
+    await service.sweep(OPTS);
+    let destroyed: Promise<void> | undefined;
+    outbox.findStale.mockImplementationOnce(() => {
+      destroyed = service.onModuleDestroy();
+      return Promise.resolve([]);
+    });
+    await service.sweep(OPTS);
+    await destroyed;
+
+    expect((outbox.findStale.mock.calls as unknown[][]).map(call => call[2])).toStrictEqual([undefined, 'row-9']);
+  });
+
+  // Both page reads of a pass, the one at its cursor and the one from the oldest row after it, end once it is stopped.
+  it('hands each page read the stop of its pass', async () => {
+    outbox.findStale.mockImplementationOnce(
+      (_cutoff, _limit, _after, onScanned?: (lastId: string, covered: number) => void) => {
+        onScanned?.('row-9', OPTS.batchSize);
+        return Promise.resolve([]);
+      },
+    );
+    await service.sweep(OPTS);
+    await service.sweep(OPTS);
+
+    const calls = outbox.findStale.mock.calls as unknown[][];
+    expect(calls.map(call => call[2])).toStrictEqual([undefined, 'row-9', undefined]);
+    const stops = calls.map(call => call[4] as () => boolean);
+    expect(stops.map(stopped => stopped())).toEqual([false, false, false]);
+    await service.onModuleDestroy();
+    expect(stops.map(stopped => stopped())).toEqual([true, true, true]);
   });
 
   it('starts the next pass at the oldest row when a page did not fill its batch', async () => {

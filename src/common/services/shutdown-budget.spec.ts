@@ -21,6 +21,7 @@ import {
   SHUTDOWN_KILL_DEADLINE_MS,
   SHUTDOWN_MAINTENANCE_WAIT_MS,
   SHUTDOWN_TEARDOWN_LIMIT_MS,
+  SQLITE_READER_CLOSE_WAIT_MS,
   STORAGE_FALLBACK_SHUTDOWN_WAIT_MS,
   WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS,
   shutdownTeardownLimitMs,
@@ -46,7 +47,8 @@ describe('shutdown time budget', () => {
     SHUTDOWN_MAINTENANCE_WAIT_MS * 4 +
     STORAGE_FALLBACK_SHUTDOWN_WAIT_MS +
     DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS +
-    ApiKeyUsageTracker.SHUTDOWN_FLUSH_TIMEOUT_MS;
+    ApiKeyUsageTracker.SHUTDOWN_FLUSH_TIMEOUT_MS +
+    SQLITE_READER_CLOSE_WAIT_MS;
   const withPlugins = base + PLUGIN_SHUTDOWN_WAIT_MS;
   const clustered =
     withPlugins +
@@ -58,8 +60,10 @@ describe('shutdown time budget', () => {
     WS_REDIS_QUIT_TIMEOUT_MS;
 
   it('sums to the documented totals', () => {
-    expect([base, withPlugins, clustered]).toEqual([44_000, 54_000, 76_000]);
+    expect([base, withPlugins, clustered]).toEqual([45_000, 55_000, 77_000]);
     expect(WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS).toBeLessThanOrEqual(DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS);
+    // The integration retention prune waits beside the ingress reconciler and redrive, in the same module.
+    expect(SHUTDOWN_MAINTENANCE_WAIT_MS).toBeLessThanOrEqual(INGRESS_SHUTDOWN_WAIT_MS);
   });
 
   it('registers one queue module per queue name, so the queue stage is counted per queue', () => {

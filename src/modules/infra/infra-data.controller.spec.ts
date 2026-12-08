@@ -38,11 +38,26 @@ import { ApiKey } from '../auth/entities/api-key.entity';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { BadRequestException } from '@nestjs/common';
 
-/** The statements prepared from now on, on whichever connection of the driver an export reads through. */
-const watchPrepared = (ds: DataSource) => {
-  const connection = (ds.driver as unknown as { databaseConnection: object }).databaseConnection;
-  const prepare = jest.spyOn(Object.getPrototypeOf(connection) as { prepare: (sql: string) => unknown }, 'prepare');
-  return { statements: () => prepare.mock.calls.map(([sql]) => sql), restore: () => prepare.mockRestore() };
+const openSnapshot = exportSnapshot.openExportSnapshot;
+
+/** The statements exports read from now on, whichever thread reads them. */
+const watchExportReads = () => {
+  const statements: string[] = [];
+  const spy = jest.spyOn(exportSnapshot, 'openExportSnapshot').mockImplementation(async (...args) => {
+    const snapshot = await openSnapshot(...args);
+    return {
+      ...snapshot,
+      query: async <T = unknown[]>(sql: string, params?: unknown[]) => {
+        statements.push(sql);
+        return snapshot.query<T>(sql, params);
+      },
+      scan: async (sql: string, rows: number) => {
+        statements.push(sql);
+        return snapshot.scan(sql, rows);
+      },
+    };
+  });
+  return { statements: () => statements, restore: () => spy.mockRestore() };
 };
 
 /**
@@ -1164,10 +1179,10 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     for (const budget of [0, 150_000, 1_700_000, 1_760_000, 10_000_000]) {
       await withBudget(budget, async () => {
         const expected = await wholeTableExport(budget);
-        const prepared = watchPrepared(ds);
+        const watched = watchExportReads();
         const dump = await controller.exportData().then(readExport);
-        const reads = prepared.statements();
-        prepared.restore();
+        const reads = watched.statements();
+        watched.restore();
 
         expect(dump.tables.messages).toEqual(expected.tables.messages);
         expect(dump.tables.messageBatches).toEqual(expected.tables.messageBatches);
@@ -2005,12 +2020,12 @@ describe('InfraDataController.import/export preserves every data-DB table', () =
       lastError: 'HTTP 503',
       payload: { body: 'x'.repeat(2 * 1024 * 1024) },
     });
-    const prepared = watchPrepared(ds);
+    const watched = watchExportReads();
     const dump = await controller.exportData().then(readExport);
     expect(dump.tables.webhookDeliveryFailures).toHaveLength(1);
     expect(dump.tables.webhookDeliveryFailures[0]).not.toHaveProperty('payload');
-    const reads = prepared.statements().filter(sql => /^SELECT .*FROM webhook_delivery_failures$/i.test(sql));
-    prepared.restore();
+    const reads = watched.statements().filter(sql => /^SELECT .*FROM webhook_delivery_failures$/i.test(sql));
+    watched.restore();
     expect(reads).toHaveLength(1);
     expect(reads[0]).not.toMatch(/\*|payload/);
     await ds.query('ALTER TABLE webhook_delivery_failures DROP COLUMN payload');
@@ -3100,7 +3115,10 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
   it('reloads the in-memory lid mappings and chat states after a committed restore', async () => {
     await seedSession('s1');
     const lidMappingStore = { reload: jest.fn().mockResolvedValue(undefined) };
-    const chatStateStore = { reload: jest.fn().mockResolvedValue(undefined), rawRowHider: () => () => false };
+    const chatStateStore = {
+      reload: jest.fn().mockResolvedValue(undefined),
+      watchRawRowHider: () => () => () => false,
+    };
     const controller = build({ lidMappingStore, chatStateStore });
     const dump = await controller.exportData().then(readExport);
     const res = await controller.importData({ tables: dump.tables });
@@ -3179,12 +3197,15 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
     await seedSession('s1');
     const outer = ds.createQueryRunner();
     // Another transaction holds the connection by the time the engines are stopped.
-    const stopOrphanEngines = jest.fn(async (ids: string[]) => {
+    const stopOrphanEngines = jest.fn(async () => {
       await outer.connect();
       await outer.startTransaction();
-      return { stopped: ids, notRunning: [], failed: [] };
+      // One engine stopped, and one session waiting to relaunch, whose relaunch the stop cancelled.
+      return { stopped: ['ghost'], notRunning: ['waiting'], failed: [] };
     });
-    const controller = build({ sessionService: { getActiveSessionIds: () => ['ghost'], stopOrphanEngines } });
+    const controller = build({
+      sessionService: { getActiveSessionIds: () => ['ghost', 'waiting'], stopOrphanEngines },
+    });
     const dump = await controller.exportData().then(readExport);
 
     try {
@@ -3194,6 +3215,7 @@ describe('InfraDataController.importData status_updates + runtime reconciliation
           message: expect.stringContaining('stay stopped: ghost') as string,
           stoppedOrphanEngines: ['ghost'],
           failedOrphanEngines: [],
+          notices: [expect.stringContaining('waiting; they will not start') as string],
         },
       });
     } finally {
