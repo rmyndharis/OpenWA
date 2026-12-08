@@ -3376,6 +3376,28 @@ describe('BaileysAdapter inbound fan-out', () => {
       );
     });
 
+    it('live: drops a comment Baileys upserts again once it decrypted it', async () => {
+      const onMessage = jest.fn();
+      const adapter = newAdapter();
+      await adapter.initialize({ onMessage });
+      const text = (id: string) => ({
+        key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+        message: { conversation: 'a comment' },
+        messageTimestamp: 1700000060,
+      });
+      fakeSock.fire('messages.upsert', {
+        type: 'notify',
+        messages: [{ ...text('COMMENT'), commentMetadata: { commentParentKey: { id: 'M1' } } }, text('PLAIN')],
+      });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+
+      expect(onMessage).toHaveBeenCalledTimes(1);
+      expect(onMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'PLAIN' }));
+      const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string } }]>;
+      expect(stored.map(([, m]) => m.key.id)).toEqual(['PLAIN']);
+    });
+
     it('history sync: keeps only the real message', async () => {
       const onHistoryMessages = jest.fn();
       const adapter = newAdapter();

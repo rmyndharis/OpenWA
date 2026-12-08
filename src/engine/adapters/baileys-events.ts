@@ -830,6 +830,9 @@ export class BaileysEvents {
       if (!rawMsg.message || !rawMsg.key?.remoteJid) {
         continue; // protocol/empty messages carry no neutral content
       }
+      // Baileys 7.1 upserts a comment again once it decrypted it, under the same id and marked with the message it
+      // comments on. The encrypted copy is dropped as non-content (BAILEYS_NON_CONTENT_TYPES), and so is this one.
+      if (rawMsg.commentMetadata) continue;
       const msg = this.withOwnStatusDirection(rawMsg);
       // A receipt that arrives while this message's own upsert is still in Baileys' event buffer is merged
       // into the upsert and raised as no message-receipt.update, which the echo skip below would then drop
