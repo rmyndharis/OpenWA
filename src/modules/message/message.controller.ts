@@ -79,6 +79,7 @@ import {
   RECIPIENT_UNREACHABLE_400,
   SEND_503,
   CHANNEL_CHANGE_503,
+  CHANNEL_DELETE_503,
 } from '../../common/openapi/engine-status-responses';
 import { IdempotentSend } from './idempotency/idempotent-send.decorator';
 
@@ -928,7 +929,7 @@ export class MessageController {
       ' ' +
       'WhatsApp did not answer within the request budget. The change may or may not have been applied — ' +
       'the gateway stopped waiting for a confirmation that never came. ' +
-      CHANNEL_CHANGE_503,
+      CHANNEL_DELETE_503,
   })
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   @ApiResponse({ status: 404, description: MESSAGE_NOT_FOUND_404 })

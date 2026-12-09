@@ -433,7 +433,12 @@ export interface BaileysEventsHost {
 /** The subset of a Baileys `messages.update` entry this adapter reads. */
 interface BaileysMessageUpdate {
   key?: { id?: string | null; remoteJid?: string | null; fromMe?: boolean | null };
-  update?: { status?: number | null; eventResponses?: BaileysEventResponse[] | null };
+  update?: {
+    status?: number | null;
+    eventResponses?: BaileysEventResponse[] | null;
+    /** A channel post's key as WhatsApp's acknowledgement completes it, with the server id a delete needs. */
+    key?: { server_id?: string | null } | null;
+  };
 }
 
 /** A decrypted RSVP as Baileys re-emits it under `update.eventResponses`. */
@@ -2521,6 +2526,9 @@ export class BaileysEvents {
         const chatId = u.key.remoteJid ? this.host.toNeutralJid(u.key.remoteJid) : undefined;
         this.host.getOnMessageAck()?.(u.key.id, status, chatId);
       }
+      // The library keeps a channel post's server id for this socket only, and a delete needs it.
+      const serverId = u.update?.key?.server_id;
+      if (serverId && u.key?.id) this.keepServerId(u.key.id, serverId);
       // An RSVP of an event with a change kept is read after it, from its own message (see decryptedResponses).
       const held = !!u.key?.id && this.host.isChangeKept?.(u.key.id) === true;
       for (const rsvp of u.update?.eventResponses ?? []) {
@@ -2541,6 +2549,19 @@ export class BaileysEvents {
         );
       }
     }
+  }
+
+  /** Keep the server id WhatsApp gave a channel post on its stored copy, so a delete can name it after a reconnect. */
+  private keepServerId(messageId: string, serverId: string): void {
+    const kept = this.host.updateStoredMessage(messageId, stored =>
+      stored.key.server_id === serverId ? stored : { ...stored, key: { ...stored.key, server_id: serverId } },
+    );
+    void kept?.catch((err: unknown) =>
+      this.host.logger.warn('Failed to keep the server id of a channel post', {
+        msgId: messageId,
+        error: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   /**

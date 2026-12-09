@@ -1199,7 +1199,9 @@ adapter boundary — none silently stubs.
   Baileys. The exception is a channel message: Baileys waits for WhatsApp to acknowledge its edit or
   deletion, answers `403` when WhatsApp refuses it, and `503` when no acknowledgement arrives within a
   minute (the change may have been applied) or while an earlier change of that message still awaits one
-  (nothing was sent).
+  (nothing was sent). A deletion also answers `503` when the gateway does not hold the post's server id, which
+  WhatsApp gives with its acknowledgement of the post (nothing was sent): a post made before the gateway kept
+  the id cannot be deleted through the API.
 - **`starMessage` refusals (wwjs).** whatsapp-web.js's `Message.star()` and `unstar()` resolve with
   nothing, and do nothing when WhatsApp Web will not star the message (`canStarMsg()`), so the call
   resolves without effect and the route answers `200` with `{ success: true }`: a refused star cannot be
