@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as qrcode from 'qrcode';
 import * as messagingModule from './baileys-messaging';
+import { BaileysSessionStore } from './baileys-session-store';
 import { randomUUID } from 'crypto';
 import { DataSource } from 'typeorm';
 import { EngineRegistry } from '../engine-registry.service';
@@ -10088,6 +10089,23 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
       },
       '628111@s.whatsapp.net',
     );
+  });
+
+  // The echo of such a write is dated by this machine and the link by the phone, so the session is told what is written.
+  it.each([
+    ['archiveChat', (a: BaileysAdapter) => a.archiveChat('628111@s.whatsapp.net', true)],
+    ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@s.whatsapp.net', null)],
+    ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@s.whatsapp.net', true)],
+    ['deleteChat', (a: BaileysAdapter) => a.deleteChat('628111@s.whatsapp.net')],
+  ])('%s notes the chat in the session store before it writes', async (_name, write) => {
+    const note = jest.spyOn(BaileysSessionStore.prototype, 'noteOwnChatWrite');
+    try {
+      const adapter = await readyWithMessage();
+      await write(adapter);
+      expect(note).toHaveBeenCalledWith('628111@s.whatsapp.net');
+    } finally {
+      note.mockRestore();
+    }
   });
 
   // WhatsApp applies an archive with no range (#1891), so a listed chat with no known message is

@@ -1044,6 +1044,17 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1 });
     });
 
+    it('is reported and kept as the echo of a write of the gateway, though the phone dates the link after it', async () => {
+      const store = await afterChunk();
+      store.noteOwnChatWrite(PHONE);
+
+      store.upsertChats([chunkWith({ muteEndTime: -1 }, LINKED_AT_MS - 5_000)], true);
+      await settle();
+
+      expect(events).toEqual([{ chatId: LISTED, muted: true, muteExpiration: 0, archived: false }]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1 });
+    });
+
     it('is no change of an action once another update changed the field it set', async () => {
       const store = await afterChunk();
 
@@ -1130,6 +1141,100 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(store.listChats()).toEqual([]);
       expect(events).toEqual(reported);
     }
+  });
+
+  describe('the echo of a chat write of its own, dated by this machine against the link time of the phone', () => {
+    // As the echo of a write made just after the link is where the phone's clock is ahead of this machine's.
+    const SKEWED_AT = LINKED_AT_MS - 5_000;
+    const OTHER = '628444@s.whatsapp.net';
+    const WINDOW_MS = 130_000;
+    const muteAndArchive = () => datedBy({ id: PHONE, muteEndTime: -1, archived: true }, SKEWED_AT);
+
+    it('is reported as a change for a chat the gateway just wrote, and is the account state for any other', async () => {
+      const own = listedChat();
+      own.setLinkedAt(LINKED_AT_MS);
+      own.noteOwnChatWrite(PHONE);
+      own.upsertChats([muteAndArchive()]);
+      await settle();
+      expect(events).toEqual([{ chatId: LISTED, muted: true, muteExpiration: 0, archived: true }]);
+
+      events.length = 0;
+      const account = listedChat();
+      account.setLinkedAt(LINKED_AT_MS);
+      account.upsertChats([muteAndArchive()]);
+      await settle();
+      expect(events).toEqual([]);
+
+      const other = listedChat();
+      other.upsertChats([{ id: OTHER, conversationTimestamp: COVERED_SEC - 50 }]);
+      other.setLinkedAt(LINKED_AT_MS);
+      other.noteOwnChatWrite(PHONE);
+      other.upsertChats([datedBy({ id: OTHER, archived: true }, SKEWED_AT)]);
+      await settle();
+      expect(events).toEqual([]);
+    });
+
+    it.each([
+      ['its lid', LID, PHONE],
+      ['its phone', PHONE, LID],
+    ])(
+      'is awaited under the other spelling of the chat than %s, which the write was keyed to',
+      async (_, keyed, echoed) => {
+        const store = listedChat();
+        store.addLidMappings([{ lid: LID, pn: PHONE }]);
+        store.setLinkedAt(LINKED_AT_MS);
+        store.noteOwnChatWrite(keyed);
+        store.upsertChats([datedBy({ id: echoed, archived: true }, SKEWED_AT)]);
+        await settle();
+        expect(events.map(event => event.archived)).toEqual([true]);
+      },
+    );
+
+    it.each([
+      ['inside the window of the write', WINDOW_MS - 1_000, [{ chatId: LISTED, muted: false, archived: true }]],
+      ['after it', WINDOW_MS + 1_000, []],
+    ])('is a change only %s', async (_when, later, reported) => {
+      const store = listedChat();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.noteOwnChatWrite(PHONE);
+      jest.spyOn(Date, 'now').mockReturnValue(ARRIVED_MS + later);
+      store.upsertChats([datedBy({ id: PHONE, archived: true }, SKEWED_AT)]);
+      await settle();
+      expect(events).toEqual(reported);
+    });
+
+    it('hides a chat the gateway deleted as a deletion made now, and reports the state it clears', async () => {
+      for (const [written, reported] of [
+        [true, [{ chatId: LISTED, muted: false, archived: false }]],
+        [false, []],
+      ] as const) {
+        events = [];
+        const store = listedChat();
+        store.setLinkedAt(LINKED_AT_MS);
+        store.upsertChats([{ id: PHONE, archived: true }]);
+        await settle();
+        events.length = 0;
+
+        if (written) store.noteOwnChatWrite(PHONE);
+        store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
+        store.removeChats([PHONE]);
+        await settle();
+
+        expect(store.listChats()).toEqual([]);
+        expect(events).toEqual(reported);
+      }
+    });
+
+    it('marks a deletion the gateway wrote of a chat it holds nothing of, as a message it covered may still come', async () => {
+      const store = emptySession();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.noteOwnChatWrite(PHONE);
+      store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+    });
   });
 
   it('dates a deletion by the newer of the last message and the last system message it covered', () => {

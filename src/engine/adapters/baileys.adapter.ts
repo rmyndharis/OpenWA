@@ -287,6 +287,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       clearUnread: (chatId, marks) => this.sessionStore.clearUnread(chatId, marks),
       keepUnread: chatId => this.sessionStore.keepUnread(chatId),
       expectReadEcho: jid => this.sessionStore.expectReadEcho(jid),
+      noteOwnChatWrite: jid => this.sessionStore.noteOwnChatWrite(jid),
       endReadEcho: jid => this.sessionStore.endReadEcho(jid),
       dropReadEchoes: () => this.sessionStore.dropReadEchoes(),
       clearNumberIdCache: () => this.messaging.clearNumberIdCache(),
