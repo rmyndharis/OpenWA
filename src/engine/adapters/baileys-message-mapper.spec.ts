@@ -1734,6 +1734,20 @@ describe('what is no message of its own', () => {
       expect(countedMessageKind(wire({ conversation: 'hi' }), notReal)).toBeUndefined();
     });
 
+    it('counts a comment the library decrypted as none of its own, so a flush of two leaves the chat without them', () => {
+      // The library replaces the encrypted comment of a flush by its decrypted copy under the same key, and its unread
+      // count took the encrypted one. The adapter drops the copy as it dropped the original, so neither is a message.
+      const comment = wire(
+        { conversation: 'nice' },
+        { commentMetadata: { commentParentKey: { remoteJid: CHAT_ID, id: 'POST1' } } },
+      );
+      expect(countedMessageKind(comment, lib)).toBe('noContent');
+      expect(countedMessageKind(wire({ conversation: 'nice' }), lib)).toBe('content');
+
+      // Two comments in one flush: the update ends in the encrypted one, with the count of both.
+      expect(withoutNonContentOnlyFlush(raised({ encCommentMessage: {} }, 2), lib, 2)).toBeUndefined();
+    });
+
     it('files a message under the chat the library gives its update', () => {
       expect(countedChatId({ remoteJid: CHAT_ID, fromMe: false }, lib)).toBe(CHAT_ID);
       expect(countedChatId({ remoteJid: '628111@c.us', fromMe: false }, lib)).toBe(CHAT_ID);
