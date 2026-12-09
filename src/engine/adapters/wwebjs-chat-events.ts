@@ -24,7 +24,12 @@ interface BridgePage {
  * The binding exposed on each page. Puppeteer keeps a binding across navigations and refuses a second one of the same
  * name, so a page is given it once, by whichever ready comes first.
  */
-const exposedBridges = new WeakMap<BridgePage, Promise<void>>();
+const exposedBridges = new WeakMap<BridgePage, { binding: string; exposed: Promise<void> }>();
+/**
+ * How many bindings of a page could not be added. Puppeteer takes the name before it asks the browser to add the
+ * binding and keeps it when that fails, so the same name is refused from then on: the next one is named afresh.
+ */
+const failedBridges = new WeakMap<BridgePage, number>();
 
 /**
  * Chat mute and archive changes (consumers emit `chat.update`). An archive comes from the library's `chat_archived`,
@@ -85,15 +90,21 @@ async function installMuteBridge(client: Client, host: WwebjsChatEventsHost): Pr
   const page = (client as unknown as { pupPage?: BridgePage | null }).pupPage;
   if (typeof page?.exposeFunction !== 'function' || typeof page.evaluate !== 'function') return;
   try {
-    let exposed = exposedBridges.get(page);
-    if (!exposed) {
-      exposed = page.exposeFunction(MUTE_BRIDGE_BINDING, change => handleMuteChange(host, change));
-      exposedBridges.set(page, exposed);
-      // A binding that could not be added is tried again on the next ready.
-      exposed.catch(() => exposedBridges.delete(page));
+    let bridge = exposedBridges.get(page);
+    if (!bridge) {
+      const failures = failedBridges.get(page) ?? 0;
+      const binding = failures === 0 ? MUTE_BRIDGE_BINDING : `${MUTE_BRIDGE_BINDING}${failures}`;
+      const exposed = page.exposeFunction(binding, change => handleMuteChange(host, change));
+      bridge = { binding, exposed };
+      exposedBridges.set(page, bridge);
+      // A binding that could not be added is tried again on the next ready, under another name.
+      exposed.catch(() => {
+        exposedBridges.delete(page);
+        failedBridges.set(page, failures + 1);
+      });
     }
-    await exposed;
-    if ((await page.evaluate(registerMuteListener, MUTE_BRIDGE_BINDING)) === 'missing') {
+    await bridge.exposed;
+    if ((await page.evaluate(registerMuteListener, bridge.binding)) === 'missing') {
       host.logger.warn(
         'WhatsApp Web has no Mute collection to listen to: chat.update will not report mute changes on this page',
       );

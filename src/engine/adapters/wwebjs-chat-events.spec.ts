@@ -13,8 +13,22 @@ function setup(answer: Promise<unknown> = Promise.resolve('registered')) {
   const onChatUpdate = jest.fn<void, [ChatUpdateEvent]>();
   const logger = { debug: jest.fn(), warn: jest.fn(), error: jest.fn() };
   let bridge: ((change: unknown) => void) | undefined;
+  // As Puppeteer has it: a name is taken before the browser is asked to add the binding, kept when that fails, and
+  // refused from then on.
+  const taken = new Set<string>();
+  let failures = 0;
   const page = {
-    exposeFunction: jest.fn((_name: string, fn: (change: unknown) => void) => {
+    exposeFunction: jest.fn((name: string, fn: (change: unknown) => void) => {
+      if (taken.has(name)) {
+        return Promise.reject(
+          new Error(`Failed to add page binding with name ${name}: window['${name}'] already exists!`),
+        );
+      }
+      taken.add(name);
+      if (failures > 0) {
+        failures -= 1;
+        return Promise.reject(new Error('Target closed'));
+      }
       bridge = fn;
       return Promise.resolve();
     }),
@@ -25,7 +39,15 @@ function setup(answer: Promise<unknown> = Promise.resolve('registered')) {
     logger: logger as never,
     getCallbacks: () => ({ onChatUpdate }),
   });
-  return { client, page, logger, onChatUpdate, bridge: (change: unknown) => bridge?.(change) };
+  return {
+    client,
+    page,
+    logger,
+    onChatUpdate,
+    bridge: (change: unknown) => bridge?.(change),
+    /** The next `count` bindings exposed fail in the browser, after their names were taken. */
+    failExposures: (count: number) => (failures = count),
+  };
 }
 
 const chat = (over: Record<string, unknown> = {}) => ({
@@ -182,19 +204,38 @@ describe('whatsapp-web.js mute bridge (chat.update)', () => {
     );
   });
 
-  it('exposes the bridge again on the next ready when exposing it failed', async () => {
-    const { client, page, logger } = setup();
-    page.exposeFunction.mockImplementationOnce(() => Promise.reject(new Error('Target closed')));
+  it('exposes the bridge again on the next ready, under another name, when exposing it failed', async () => {
+    const { client, page, logger, bridge, onChatUpdate, failExposures } = setup();
+    failExposures(2);
 
     client.emit('ready');
     await flush();
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(page.evaluate).not.toHaveBeenCalled();
 
+    // The name the first attempt took is refused from then on, so the second attempt asks for another, and the third.
     client.emit('ready');
     await flush();
-    expect(page.exposeFunction).toHaveBeenCalledTimes(2);
-    expect(page.evaluate).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(page.evaluate).not.toHaveBeenCalled();
+
+    client.emit('ready');
+    await flush();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    expect(page.exposeFunction.mock.calls.map(([name]) => name)).toEqual([
+      MUTE_BRIDGE_BINDING,
+      `${MUTE_BRIDGE_BINDING}1`,
+      `${MUTE_BRIDGE_BINDING}2`,
+    ]);
+    expect(page.evaluate.mock.calls).toEqual([[registerMuteListener, `${MUTE_BRIDGE_BINDING}2`]]);
+
+    // Once exposed it is kept, and a later ready lists the page function again under the name that worked.
+    client.emit('ready');
+    await flush();
+    expect(page.exposeFunction).toHaveBeenCalledTimes(3);
+    expect(page.evaluate.mock.calls[1]).toEqual([registerMuteListener, `${MUTE_BRIDGE_BINDING}2`]);
+    bridge({ id: '628111@c.us', expiration: 0, archived: false });
+    expect(onChatUpdate).toHaveBeenCalledTimes(1);
   });
 
   it('leaves a client without a page alone', async () => {
