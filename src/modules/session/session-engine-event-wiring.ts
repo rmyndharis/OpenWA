@@ -455,7 +455,8 @@ export class SessionEngineEventWiring {
           chatId: event.chatId,
           action: 'chat_update',
         });
-        const payload = { sessionId: id, ...event };
+        // Each update is a chat's whole state and carries no time of its own, so it is stamped here, before any retry.
+        const payload = { sessionId: id, ...event, changedAt: Date.now() };
         host.eventsGateway.emitChatUpdate(id, payload);
         void host.webhookService.dispatch(id, 'chat.update', payload);
       },
