@@ -1195,3 +1195,24 @@ test('a message in the chat on screen, read with the focus, loads no list howeve
   assert.equal(unreadBadge('Carol'), null, 'the chat on screen showed an unread count');
 });
 
+test('a flag change that lands while a list is loading does not bring back a read made before it', async () => {
+  const NEWCOMER: Chat = { ...ALICE, id: '15550004444@c.us', name: 'Erin' };
+  let rows: Chat[] = [ALICE, { ...CAROL, unreadCount: 2 }, MUTED];
+  let hold: ReturnType<typeof heldBack> | null = null;
+  chatLists['session-1'] = () => (hold ? hold.promise : Promise.resolve(json(rows)));
+  await renderChats();
+  // Carol is read on opening and the page remembers it, then another chat is opened and a new message for Carol counts.
+  await openChat('Carol');
+  await openChat('Alice');
+  deliver(CAROL.id, { body: 'a new message' });
+  await rtl.waitFor(() => assert.equal(unreadBadge('Carol'), '1'));
+  // A list is loading (a message for a chat it lacks) when Carol is muted on the phone.
+  hold = heldBack();
+  rows = [NEWCOMER, ALICE, { ...CAROL, unreadCount: 1, muted: true, muteExpiration: 0 }, MUTED];
+  deliver(NEWCOMER.id, { body: 'a new chat' });
+  await settled();
+  chatUpdate(CAROL.id, { muted: true, muteExpiration: 0, archived: false });
+  hold.land(json(rows));
+  await rtl.screen.findByText('Erin', { selector: '.chat-item-name' });
+  assert.equal(unreadBadge('Carol'), '1', 'the read made before the new message was held over the list');
+});

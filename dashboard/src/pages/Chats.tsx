@@ -707,7 +707,10 @@ export function Chats() {
   const patchedRowsRef = useRef(new Map<string, { request: number; patch: Partial<Chat> }>());
   const rememberPatch = useCallback((chatId: string, patch: Partial<Chat>) => {
     const held = patchedRowsRef.current.get(chatId);
-    patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: { ...held?.patch, ...patch } });
+    // A request asked for since the held change already carries it: keeping it over that answer would undo what the
+    // answer says now (a read held over a count that grew after it).
+    const merged = held?.request === chatsRequestRef.current ? { ...held.patch, ...patch } : patch;
+    patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: merged });
   }, []);
   // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
   const applyChatPatch = useCallback(
