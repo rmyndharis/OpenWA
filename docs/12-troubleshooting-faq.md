@@ -932,8 +932,9 @@ node scripts/patch-wwebjs-media-id.js
 
 If a patcher answers with an unsupported-shape error instead of applying, the installed library has
 moved and the transform needs re-evaluating against it. Reinstalling will not help; open an issue
-quoting the message it printed. The one exception is `patch-baileys-pairing.js` saying the backport
-was cut short: an interrupted install left it half applied, and reinstalling `@whiskeysockets/baileys`
+quoting the message it printed. The one exception is `patch-baileys-pairing.js` or
+`patch-baileys-sync-actions.js` saying the patch was cut short: an interrupted install left it half
+applied, and reinstalling `@whiskeysockets/baileys`
 (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) is the fix.
 
 > A patch that never applied is not fatal on its own, with one exception: without

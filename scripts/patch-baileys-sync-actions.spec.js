@@ -85,14 +85,32 @@ test('rejects an unknown shape without writing any file', t => {
   }
 });
 
-test('a tree patched in part is refused as partial, which --best-effort does not skip', t => {
+test('a run cut short after chat-utils.js says to reinstall, and --best-effort does not skip it', t => {
+  // The files are replaced chat-utils.js first, so a rename that fails on chats.js leaves exactly this tree,
+  // and only a reinstall of Baileys brings back the pristine pair.
   const root = makeDependency(t, { ...PRISTINE, [CHAT_UTILS]: PATCHED[CHAT_UTILS] });
 
   assert.throws(
     () => applySyncActionsPatch(root),
-    error => /unsupported Baileys app-state shape/.test(error.message) && error.partial === true,
+    error =>
+      error.partial === true &&
+      /cut short[\s\S]*lib\/Utils\/chat-utils\.js[\s\S]*Reinstall @whiskeysockets\/baileys/.test(error.message) &&
+      !/unsupported Baileys app-state shape/.test(error.message),
   );
   assert.equal(read(root, CHATS), PRISTINE[CHATS]);
+});
+
+test('the reverse mix is not a cut-short run: it stays an unsupported shape, and is still partial', t => {
+  const root = makeDependency(t, { ...PRISTINE, [CHATS]: PATCHED[CHATS] });
+
+  assert.throws(
+    () => applySyncActionsPatch(root),
+    error =>
+      /unsupported Baileys app-state shape/.test(error.message) &&
+      error.partial === true &&
+      !/cut short/.test(error.message),
+  );
+  assert.equal(read(root, CHAT_UTILS), PRISTINE[CHAT_UTILS]);
 });
 
 test('a missing file is an error, and an unreadable tree reads as applied', t => {
