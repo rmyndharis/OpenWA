@@ -13,7 +13,11 @@ const never = (): Promise<never> => new Promise<never>(() => undefined);
 const stub = () => jest.fn(never);
 const LAST = { key: { id: 'M1', remoteJid: '628123@s.whatsapp.net' }, timestamp: 1 };
 
-function contacts(sock: Record<string, jest.Mock>, budgetMs: number): BaileysContacts {
+function contacts(
+  sock: Record<string, jest.Mock>,
+  budgetMs: number,
+  extra: Partial<BaileysContactsHost> = {},
+): BaileysContacts {
   const host = {
     ensureReady: () => undefined,
     getSocket: () => sock as unknown as WASocket,
@@ -28,6 +32,7 @@ function contacts(sock: Record<string, jest.Mock>, budgetMs: number): BaileysCon
     toEngineJid: (j: string) => j,
     chatJid: (j: string) => j,
     lidOf: () => null,
+    ...extra,
   } as unknown as BaileysContactsHost;
   return new BaileysContacts(host, budgetMs);
 }
@@ -72,6 +77,36 @@ describe('contact and chat-state writes report an unconfirmed write', () => {
   it('still resolves when WhatsApp answers inside the budget', async () => {
     const updateBlockStatus = jest.fn().mockResolvedValue(undefined);
     await expect(contacts({ updateBlockStatus }, 500).blockContact('628123@c.us')).resolves.toBeUndefined();
+  });
+});
+
+describe('a chat-state write tells the session which chat it writes before it goes out', () => {
+  it.each([
+    ['archiveChat', (c: BaileysContacts) => c.archiveChat('628123@c.us', true)],
+    ['muteChat', (c: BaileysContacts) => c.muteChat('628123@c.us', null)],
+    ['pinChat', (c: BaileysContacts) => c.pinChat('628123@c.us', true)],
+    ['deleteChat', (c: BaileysContacts) => c.deleteChat('628123@c.us')],
+  ])('%s', async (_n, call) => {
+    const order: string[] = [];
+    const noteOwnChatWrite = jest.fn<void, [string]>(() => void order.push('noted'));
+    const chatModify = jest.fn<Promise<void>, [unknown, string]>(() => {
+      order.push('sent');
+      return Promise.resolve();
+    });
+    await call(contacts({ chatModify }, 500, { noteOwnChatWrite }));
+
+    // The echo of the write can come back before the write returns, so the note comes first, under the jid it is keyed to.
+    expect(order).toEqual(['noted', 'sent']);
+    expect(noteOwnChatWrite).toHaveBeenCalledWith(chatModify.mock.calls[0][1]);
+  });
+
+  it('notes nothing for a write refused before it is sent', async () => {
+    const noteOwnChatWrite = jest.fn();
+    const chatModify = jest.fn();
+    const refused = contacts({ chatModify }, 500, { noteOwnChatWrite, lastMessage: () => null });
+    await expect(refused.deleteChat('628123@c.us')).resolves.toBe(false);
+    expect(chatModify).not.toHaveBeenCalled();
+    expect(noteOwnChatWrite).not.toHaveBeenCalled();
   });
 });
 

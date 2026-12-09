@@ -36,6 +36,12 @@ export const SESSION_STORE_MAP_CAP_DEFAULT = 5000;
 const READ_ECHO_WINDOW_MS = 35_000;
 
 /**
+ * How long after a chat write of its own starts the session awaits its echo: the library makes two queries for a write
+ * (the resync of the collection, then the patch), each given 60 s, and emits the echo once both have answered.
+ */
+const OWN_WRITE_WINDOW_MS = 130_000;
+
+/**
  * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
  * timed mute that has run out read as no mute, which holds no row (see persistChatState).
  */
@@ -426,6 +432,11 @@ export class BaileysSessionStore {
    */
   private readonly readEchoes: LruMap<string, number>;
   /**
+   * Each chat the gateway just wrote the mute, archive, pin or deletion of, by the jid the write was keyed to, with the
+   * time (epoch ms) until which the echo of that write is awaited. See {@link noteOwnChatWrite}.
+   */
+  private readonly ownWrites: LruMap<string, number>;
+  /**
    * Each chat's mute and archive as its last change left them, by state key, set when the change arrives: the
    * chat-state store writes on its own queue, so a second change before the first landed would otherwise be compared
    * with the state from before both.
@@ -472,6 +483,7 @@ export class BaileysSessionStore {
     this.liveDeletions = new LruMap(maxEntries);
     this.heldChatUpdates = new LruMap(maxEntries);
     this.readEchoes = new LruMap(maxEntries);
+    this.ownWrites = new LruMap(maxEntries);
     this.reportedStates = new LruMap(maxEntries);
   }
 
@@ -804,7 +816,7 @@ export class BaileysSessionStore {
     // A deletion made before this device was linked, of a chat the session holds nothing of, has nothing to hide:
     // a late-synced collection replays every one the account ever made, and a row for each would only fill the table.
     const bygone = (id: string) =>
-      this.madeBeforeLink(dates.get(id)?.at) && !this.holds(id) && !this.hasStateAction(id);
+      this.madeBeforeLink(dates.get(id)?.at, id) && !this.holds(id) && !this.hasStateAction(id);
     ids = ids.filter(id => !this.usedSince(id, dates.get(id)) && !bygone(id));
     // A deletion that came with no date is dated on arrival, and a later message of that second is newer.
     const arrival: DeletionDating = { at: now, ordered: true, covered: NO_MESSAGE_IDS };
@@ -829,7 +841,7 @@ export class BaileysSessionStore {
         const key = this.stateKey(id);
         twinsOf.set(key, new Set([...(twinsOf.get(key) ?? []), ...this.chatTwins(id)]));
         datingByKey.set(key, laterDeletion(datingByKey.get(key), datingOf(id)));
-        if (!quiet && !this.madeBeforeLink(dates.get(id)?.at)) reported.add(key);
+        if (!quiet && !this.madeBeforeLink(dates.get(id)?.at, id)) reported.add(key);
       }
       // A muted or archived chat reads as neither once deleted (the reset below), which a client holding it is told,
       // under each spelling it was listed under, else its state key, as a chat listed by its persisted state is.
@@ -1020,7 +1032,7 @@ export class BaileysSessionStore {
       const action = syncActionOf(record, field);
       return (
         action !== undefined &&
-        this.madeBeforeLink(action.at) &&
+        this.madeBeforeLink(action.at, record.id) &&
         action.value === (record as Record<string, unknown>)[field]
       );
     });
@@ -1036,7 +1048,7 @@ export class BaileysSessionStore {
       return (
         typeof action?.at === 'number' &&
         action.at > 0 &&
-        !this.madeBeforeLink(action.at) &&
+        !this.madeBeforeLink(action.at, record.id) &&
         action.value === record[field]
       );
     });
@@ -1047,8 +1059,17 @@ export class BaileysSessionStore {
    * collection first synced after the link's own sync (its key arrived late, or the wait for it timed out) replays as
    * live changes. Unknown either way, it is a change.
    */
-  private madeBeforeLink(at: unknown): boolean {
-    return typeof at === 'number' && at > 0 && this.linkedAt !== undefined && at < this.linkedAt;
+  private madeBeforeLink(at: unknown, chatId: string | null | undefined): boolean {
+    if (typeof at !== 'number' || at <= 0 || this.linkedAt === undefined || at >= this.linkedAt) return false;
+    // The echo of a write of this gateway is dated by its own clock, which the phone's link time can be ahead of.
+    return !this.writingOwn(chatId);
+  }
+
+  /** Whether the gateway started a write of the chat's state a moment ago, whose echo may be what arrives of it. */
+  private writingOwn(chatId: string | null | undefined): boolean {
+    if (!chatId || !this.ownWrites.size) return false;
+    const now = Date.now();
+    return this.chatTwins(chatId).some(key => (this.ownWrites.get(key) ?? 0) > now);
   }
 
   /**
@@ -1670,6 +1691,17 @@ export class BaileysSessionStore {
    */
   expectReadEcho(jid: string): void {
     this.readEchoes.set(jid, Date.now() + READ_ECHO_WINDOW_MS);
+  }
+
+  /**
+   * The gateway is about to write the mute, archive, pin or deletion of the chat `jid` is keyed to. The library dates
+   * the echo of such a write by this machine's clock, while the link time is the phone's: where the phone's clock is
+   * ahead, a write made in the first moments after the link is dated before it, and an action made before the link is
+   * the account's state, which reports nothing. For {@link OWN_WRITE_WINDOW_MS} the chat's actions count as made after
+   * the link.
+   */
+  noteOwnChatWrite(jid: string): void {
+    this.ownWrites.set(jid, Date.now() + OWN_WRITE_WINDOW_MS);
   }
 
   /**
