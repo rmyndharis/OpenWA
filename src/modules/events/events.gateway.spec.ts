@@ -705,6 +705,26 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
       expect(pendingFor(pending.sock)).toBeUndefined();
     });
 
+    it.each([
+      ['null', null],
+      ['an empty list', []],
+    ])(
+      'cancels a pending subscribe when a later unsubscribe names %s, as when it names none',
+      async (_label, events) => {
+        const pending = await pendingSubscribe('sess-1', ['message.received', 'message.ack']);
+        expect(
+          await gateway.handleMessage(asSocket(pending.sock), {
+            type: 'unsubscribe',
+            sessionId: 'sess-1',
+            events,
+          } as never),
+        ).toMatchObject({ type: 'unsubscribed' });
+        pending.resolve(pending.apiKey);
+        expect(await pending.subscribing).toMatchObject({ code: 'SUBSCRIPTION_CANCELLED', requestId: 'r1' });
+        expect(sessionRoomJoins(pending.sock)).toEqual([]);
+      },
+    );
+
     it('cancels a pending subscribe whose every event a later unsubscribe named', async () => {
       const pending = await pendingSubscribe('sess-1', ['message.ack']);
       await gateway.handleMessage(asSocket(pending.sock), {
@@ -782,13 +802,26 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
     });
 
     it.each([
-      ['an empty list', []],
       ['no known event', ['bogus']],
       ['a string', 'message.ack'],
+      ['an object', { 'message.ack': true }],
     ])('refuses %s and leaves every room in place', async (_label, events) => {
       const sock = await subscribed(['message.received']);
       expect(await unsubscribe(sock, 'sess-1', events)).toMatchObject({ type: 'error', code: 'INVALID_EVENTS' });
       expect(sessionRooms(sock)).toEqual([buildRoomName('sess-1', 'message.received')]);
+    });
+
+    // 0.36.0 ignored the field, so a client that always sends it, with nothing in it, left every room of the session.
+    it.each([
+      ['null', null],
+      ['an empty list', []],
+    ])('takes %s as no events named and leaves every room of the session', async (_label, events) => {
+      const sock = await subscribed(['message.received', 'message.ack']);
+      sock.rooms.add(buildRoomName('sess-2', 'message.ack'));
+      const answer = await unsubscribe(sock, 'sess-1', events);
+      expect(answer).toMatchObject({ type: 'unsubscribed', sessionId: 'sess-1', requestId: 'u1' });
+      expect(answer).not.toHaveProperty('events');
+      expect(sessionRooms(sock)).toEqual([buildRoomName('sess-2', 'message.ack')]);
     });
   });
 

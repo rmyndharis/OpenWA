@@ -1150,14 +1150,15 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     // Named events leave only their rooms, so a client can give up part of a session without a moment in which it holds
-    // none of it. None named, or '*', leaves every room of the session; a '*' room is left only then.
+    // none of it. None named, or '*', leaves every room of the session; a '*' room is left only then. A null or empty
+    // list names none: 0.36.0 ignored the field, and a client that always sends it left every room.
     let leaving: Set<string> | undefined;
-    if (message.events !== undefined) {
-      if (!Array.isArray(message.events) || message.events.length === 0) {
-        return this.createError('INVALID_EVENTS', 'events must be a non-empty array when given', requestId);
-      }
-      const named = message.events.filter(
-        e => e === '*' || SUBSCRIBABLE_EVENTS.includes(e as (typeof SUBSCRIBABLE_EVENTS)[number]),
+    const asked: unknown = message.events;
+    if (asked !== undefined && asked !== null && !(Array.isArray(asked) && asked.length === 0)) {
+      if (!Array.isArray(asked))
+        return this.createError('INVALID_EVENTS', 'events must be an array when given', requestId);
+      const named = (asked as unknown[]).filter(
+        (e): e is string => e === '*' || SUBSCRIBABLE_EVENTS.includes(e as (typeof SUBSCRIBABLE_EVENTS)[number]),
       );
       if (named.length === 0) {
         return this.createError(
