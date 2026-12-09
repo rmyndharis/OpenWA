@@ -563,7 +563,7 @@ test('a key that follows each session on its own keeps the status feed of a sess
   assert.ok(unsubscribes[0].events && !unsubscribes[0].events.includes('message.received'));
   assert.ok(!unsubscribes[0].events.includes('session.status'));
 
-  // Turned off in another tab, it is left, and its status feed joined again.
+  // Turned off in another tab, it gives up the rooms of its alerts only, and its status feed is never left.
   const offAt = emittedCount();
   window.localStorage.removeItem('openwa_message_alerts');
   rtl.act(() => {
@@ -573,10 +573,10 @@ test('a key that follows each session on its own keeps the status feed of a sess
   const after = frames(offAt).filter(frame => frame.sessionId === SESSION_2.id);
   assert.deepEqual(
     after.map(frame => frame.type),
-    ['unsubscribe', 'subscribe'],
-    'a session turned off was not left, or not joined again for its status feed',
+    ['unsubscribe'],
+    'a session turned off was not left, or its status feed was left and joined again',
   );
-  assert.ok(after[1].events?.includes('session.status'));
+  assert.deepEqual([...(after[0].events ?? [])].sort(), ['chat.update', 'message.received', 'message.revoked']);
 });
 
 test('a key that cannot read messages has no bell and joins no session for alerts', async () => {

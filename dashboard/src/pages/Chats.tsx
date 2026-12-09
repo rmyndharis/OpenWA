@@ -1648,8 +1648,8 @@ export function Chats() {
 
   // A session with alerts on that is not on screen is joined for its new and deleted messages. Only a change joins or
   // leaves a room, so a switch or a bell press does not churn the others. Unsubscribing the session just left (above)
-  // is followed by this join when that session stays on. Leaving a session's rooms leaves its status feed too, which a
-  // key following each session on its own joins again here.
+  // is followed by this join when that session stays on. Only the alert rooms are left when the alerts go off, so the
+  // status feed a key following each session on its own holds is never dropped.
   useEffect(() => {
     const joined = alertRoomsRef.current;
     if (!isConnected) {
@@ -1658,7 +1658,6 @@ export function Chats() {
     }
     const listed = listedSessionIds ? listedSessionIds.split(',') : [];
     const wanted = new Set(listed.filter(id => id !== selectedSessionId && isAlertEnabled(id)));
-    const feed = sessionFeedRef.current;
     for (const id of joined) {
       if (wanted.has(id)) continue;
       joined.delete(id);
@@ -1667,9 +1666,8 @@ export function Chats() {
       // The session now on screen keeps its rooms, joined in full by the effect above.
       if (id === selectedSessionId) continue;
       chatsBySessionRef.current.delete(id);
-      unsubscribe(id);
-      feed.subscribedIds.delete(id);
-      if (feed.scope === 'per-session' && listed.includes(id)) subscribeSessionFeed({ subscribe }, feed, [id]);
+      // Only the alert rooms: the session's status feed, which a key following each session on its own holds, stays.
+      unsubscribe(id, ALERT_EVENTS);
     }
     for (const id of wanted) {
       if (joined.has(id)) continue;
