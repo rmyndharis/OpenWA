@@ -676,6 +676,93 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     expect(undated.listChats()).toEqual([]);
   });
 
+  describe('the messages a deletion covered, recorded after it', () => {
+    const COVERED_ID = '3EB0COVERED';
+    const covering = (at: number, ids?: string[]) => ({
+      ...deletion(false, PHONE, at),
+      messageRange: {
+        lastMessageTimestamp: COVERED_SEC,
+        ...(ids ? { messages: ids.map(id => ({ key: { id } })) } : {}),
+      },
+    });
+    const deleted = (action: ReturnType<typeof covering>) => {
+      const store = listedChat();
+      store.noteSyncAction(action);
+      store.removeChats([PHONE]);
+      return store;
+    };
+
+    it('keeps the chat deleted for the newest covered message when the deletion came a second or more after it', async () => {
+      const store = deleted(covering(DELETED_AT_MS));
+      store.recordMessage(message(PHONE, COVERED_ID, COVERED_SEC, false), 'text');
+      store.recordMessage(message(PHONE, '3EB0ANOTHERCOVERED', COVERED_SEC - 3, false), 'text');
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      // A message of the next second is newer than the deletion.
+      store.recordMessage(message(PHONE, '3EB0NEXT', COVERED_SEC + 1, false), 'text');
+      await settle();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('keeps the chat deleted for a covered message also when the deletion was made in its own second', async () => {
+      const store = deleted(covering(COVERED_SEC * 1000 + 400, [COVERED_ID]));
+      store.recordMessage(message(PHONE, COVERED_ID, COVERED_SEC, false), 'text');
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      // One of that second the deletion did not name was sent after it: observed later, it is newer.
+      store.recordMessage(message(PHONE, '3EB0SENTAFTER', COVERED_SEC), 'text');
+      await settle();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it("takes a message of the deletion's own second observed later as newer when the deletion names none", async () => {
+      const store = deleted(covering(COVERED_SEC * 1000 + 400));
+      store.recordMessage(message(PHONE, '3EB0SENTAFTER', COVERED_SEC), 'text');
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('keeps a chat deleted whose newest message the session stamped later than the phone, and refuses its redelivery', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.upsertChats([
+        {
+          id: PHONE,
+          conversationTimestamp: COVERED_SEC + 2,
+          messages: [{ message: message(PHONE, OWN, COVERED_SEC + 2) }],
+        },
+      ]);
+      await settle();
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+    });
+
+    it('still leaves a chat that holds a message the deletion did not name and the phone could not have covered', async () => {
+      const store = listedChat();
+      store.recordMessage(message(PHONE, '3EB0NEWER', COVERED_SEC + 2, false), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, ['3EB0OTHER']));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+  });
+
   it('uses a reported date once: the next deletion of the chat with none is dated on arrival', () => {
     const store = listedChat();
     store.noteSyncAction(deletion(false));
