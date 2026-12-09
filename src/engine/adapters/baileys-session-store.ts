@@ -658,6 +658,14 @@ export class BaileysSessionStore {
         ? (applied.unreadCount ?? 0) > 0 && ((existing.unreadCount ?? 0) < 0 || existing.markCovered === true)
         : existing.markCovered;
       this.chats.set(key, { ...existing, ...applied, id: key, ...(markCovered === undefined ? {} : { markCovered }) });
+      // A change made after the link, which the event buffer merged into the chat of a history chunk, is a change and
+      // not the state the chunk tells. It goes first, so the chunk's own pass finds those fields told.
+      const changed = history ? this.changedSinceLink(applied) : [];
+      if (changed.length) {
+        const live: Partial<Chat> = { id: r.id };
+        for (const field of changed) Object.assign(live, { [field]: applied[field] });
+        this.persistChatState(r.id, live, lidIndex, 'live');
+      }
       this.persistChatState(r.id, applied, lidIndex, source, setBeforeLink);
       this.applyChatTimer(r.id, applied, lidIndex);
     }
@@ -1014,6 +1022,22 @@ export class BaileysSessionStore {
         action !== undefined &&
         this.madeBeforeLink(action.at) &&
         action.value === (record as Record<string, unknown>)[field]
+      );
+    });
+  }
+
+  /**
+   * The mute, archive and pin of a record that still hold what an app-state action made after this device was linked
+   * set: a change, however the record arrived ({@link setBeforeLink} is its counterpart).
+   */
+  private changedSinceLink(record: Partial<Chat>): ('muteEndTime' | 'archived' | 'pinned')[] {
+    return (['muteEndTime', 'archived', 'pinned'] as const).filter(field => {
+      const action = syncActionOf(record, field);
+      return (
+        typeof action?.at === 'number' &&
+        action.at > 0 &&
+        !this.madeBeforeLink(action.at) &&
+        action.value === record[field]
       );
     });
   }

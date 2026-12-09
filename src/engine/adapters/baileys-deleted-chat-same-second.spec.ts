@@ -1021,6 +1021,53 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     expect(pinned.listChats()).toEqual([expect.objectContaining({ id: LISTED, muted: true, pinned: true })]);
   });
 
+  describe('a change the event buffer merged into the chat of a history chunk', () => {
+    const chunkWith = (change: Partial<Chat>, at: number): Partial<Chat> =>
+      Object.assign({ id: PHONE, conversationTimestamp: COVERED_SEC, unreadCount: 2 }, datedBy(change, at));
+    const afterChunk = async () => {
+      const store = listedChat();
+      store.setLinkedAt(LINKED_AT_MS);
+      // An earlier chunk told the chat's state at the link.
+      store.upsertChats([{ id: PHONE, muteEndTime: 0, archived: false }], true);
+      await settle();
+      events.length = 0;
+      return store;
+    };
+
+    it('is reported and kept when an action made it after the link, though the chunk had told the field', async () => {
+      const store = await afterChunk();
+
+      store.upsertChats([chunkWith({ muteEndTime: -1 }, LINKED_AT_MS + 60_000)], true);
+      await settle();
+
+      expect(events).toEqual([{ chatId: LISTED, muted: true, muteExpiration: 0, archived: false }]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1 });
+    });
+
+    it('is no change of an action once another update changed the field it set', async () => {
+      const store = await afterChunk();
+
+      store.upsertChats(
+        [Object.assign(chunkWith({ muteEndTime: -1 }, LINKED_AT_MS + 60_000), { muteEndTime: 1_900_000_000_000 })],
+        true,
+      );
+      await settle();
+
+      expect(events).toEqual([]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null });
+    });
+
+    it('is the state of the link, and no change, when an action made it before', async () => {
+      const store = await afterChunk();
+
+      store.upsertChats([chunkWith({ muteEndTime: -1 }, LINKED_AT_MS - 60_000)], true);
+      await settle();
+
+      expect(events).toEqual([]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null });
+    });
+  });
+
   it('reports a change whatever its date while the link time is unknown', async () => {
     const store = listedChat();
 
