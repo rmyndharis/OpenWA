@@ -130,6 +130,12 @@ export const CHANNEL_CHANGE_503 =
   'arrives within a minute (the change may have been applied) or while an earlier change of that message still ' +
   'awaits one, up to two minutes after it was sent (nothing was sent).';
 
+/** A channel message deletion on Baileys, which also needs the post's server id (mapChannelChangeFailure). */
+export const CHANNEL_DELETE_503 =
+  `${CHANNEL_CHANGE_503} A deletion also answers 503 when the gateway does not hold the post's server id, which ` +
+  'WhatsApp gives with its acknowledgement of the post and a delete needs (nothing was sent): retry shortly after the ' +
+  'post. A post made before the gateway kept the id cannot be deleted through the API.';
+
 /**
  * The same refusals on a Baileys status post. It has no recipient to look up and takes no idempotency key,
  * so the text names the post only.

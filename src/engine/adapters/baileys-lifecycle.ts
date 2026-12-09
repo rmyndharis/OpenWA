@@ -720,8 +720,8 @@ export class BaileysLifecycle {
             return undefined;
           }
           // An RSVP to an event this account posted in a 1:1 chat names the event by its key as the guest
-          // sees it, so its remoteJid is this account. Baileys rewrites reaction and poll keys to our side
-          // but not event keys, so our own 1:1 message asked for under our own jid is that same chat.
+          // sees it, so its remoteJid is this account. Baileys 7.1 rewrites that key to our side, but one left as
+          // the guest wrote it is asked for so: our own 1:1 message asked for under our own jid is that same chat.
           const bare = (jid: string): string => `${userPart(jid)}@${jid.split('@')[1]}`;
           const asked = key.remoteJid ? bare(key.remoteJid) : undefined;
           const me = this.sock?.user;

@@ -223,6 +223,33 @@ describe('Baileys send on a connection that closed before the message was writte
     }
   });
 
+  it('turns a channel delete away unsent when the library lacks the id of the post', async () => {
+    const failure = new Boom(
+      'Channel deletes require the original server ID (server_id). Wait for the ACK or use the key from messages.update.',
+      { statusCode: 400 },
+    );
+    const { delegate } = messaging(failure, {
+      loadLib: () => Promise.resolve({ normalizeMessageContent: (m: unknown) => m }) as never,
+    });
+    jest.spyOn(delegate as unknown as { requireStored: () => Promise<unknown> }, 'requireStored').mockResolvedValue({
+      key: { id: 'M1', remoteJid: '120363@newsletter', fromMe: true },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1,
+    });
+    jest
+      .spyOn(delegate as unknown as { assertStoredInChat: () => Promise<void> }, 'assertStoredInChat')
+      .mockResolvedValue(undefined);
+
+    const error: unknown = await delegate.deleteMessage('120363@newsletter', 'M1', true).then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(error).toBeInstanceOf(EngineNotSentError);
+    expect(sentNothing(error)).toBe(true);
+    expect((error as Error).message).toMatch(/server id/i);
+  });
+
   it('leaves a channel message change failure it cannot read as it is', async () => {
     const failure = new Error('something else');
     const { delegate } = messaging(failure, {

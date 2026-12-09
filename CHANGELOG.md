@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.1.1 and `libsignal` 6.0.0 to 7.0.0; the media stream, media signal and app-state patches are removed, as the library carries those fixes. Thanks @Purushotham-Prajapati-24.
 - Baileys: a send whose recipient lookup WhatsApp never answers fails with `503` after a minute, with nothing sent and a keyed send's `Idempotency-Key` freed.
-- Baileys: editing or deleting a channel message waits for WhatsApp's acknowledgement, answering `403` when WhatsApp refuses it and `503` when none arrives within a minute.
+- Baileys: editing or deleting a channel message waits for WhatsApp's acknowledgement, answering `403` when WhatsApp refuses it and `503` when none arrives within a minute; deleting a post the gateway holds no server id of, such as one made before this version, answers `503` without sending anything.
 - Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
 - Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Baileys: an RSVP from the event's own poster, the account's answer from its phone included, is reported as `event.response`; it was dropped in a 1:1 chat, and in a group when the RSVP did not name its poster.
-- Baileys: the mute, archive and pin a newly linked account syncs for a chat its recent history does not carry are kept, and the chat is listed with them.
+- Baileys: the mute and pin a newly linked account syncs for a chat its recent history does not carry are kept, and so is its archive while the account keeps chats archived; the chat is listed with them.
 - Baileys: a chat's mute, archive or pin change made while linking still synced is applied at once, not held until the chat's history arrives.
 - Baileys: a chunk of a full history sync no longer overwrites a chat's newer mute, archive or pin.
 - whatsapp-web.js: a chat deleted on the phone or through the API no longer comes back as an empty chat in the chat list.

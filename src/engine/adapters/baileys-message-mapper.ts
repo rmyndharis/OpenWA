@@ -198,6 +198,8 @@ export function mayCountSeveralNonContent(update: Partial<Chat>, lib: ContentTyp
 export function countedMessageKind(message: WAMessage, lib: CountedMessageLib): 'content' | 'noContent' | undefined {
   if (message.key.fromMe || message.messageStubType || !message.message || !lib.isRealMessage(message))
     return undefined;
+  // A comment decrypted by the library replaces its encrypted original under the same key, and is dropped as it is.
+  if (message.commentMetadata) return 'noContent';
   return isNonContent(lib.normalizeMessageContent(message.message) ?? message.message, lib.getContentType)
     ? 'noContent'
     : 'content';

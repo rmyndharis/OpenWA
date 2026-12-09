@@ -412,6 +412,9 @@ export function mapSendRefusal(error: unknown): unknown {
 /** Baileys' message for a channel acknowledgement that carried an error: the Boom's status is WhatsApp's code. */
 const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
 
+/** What Baileys says, before writing anything, of a channel delete that names no server id for the post. */
+const CHANNEL_DELETE_NEEDS_SERVER_ID = 'Channel deletes require the original server ID';
+
 /**
  * The failure of a channel message edit or delete. Since Baileys 7.1 one waits for WhatsApp's acknowledgement AFTER
  * writing the change (`newsletterMutation`), so a connection that closed and an acknowledgement that never came prove
@@ -427,6 +430,13 @@ export function mapChannelChangeFailure(error: unknown): unknown {
   if (status === 409 && !rejected) {
     return new EngineNotSentError(
       'An earlier change of this channel message is still waiting for WhatsApp to confirm it',
+    );
+  }
+  if (status === 400 && typeof boom?.message === 'string' && boom.message.startsWith(CHANNEL_DELETE_NEEDS_SERVER_ID)) {
+    return new EngineNotSentError(
+      "The gateway does not hold this channel post's server id, which a delete needs and WhatsApp sends with its " +
+        'acknowledgement of the post. Retry shortly after posting; a post made before the gateway kept the id cannot ' +
+        'be deleted from here',
     );
   }
   const code = refusedStatusCode(error) ?? (rejected ? status : undefined);

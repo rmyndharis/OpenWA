@@ -550,6 +550,8 @@ describe('an encrypted change whose target the store cannot read', () => {
 /**
  * An RSVP names its event by the key its sender sees, and a sender who posted the event calls it fromMe. Such a key
  * names the sender's chat (the other party, or the group), never the sender, so it does not tell who created the event.
+ * Baileys 7.1 rewrites the key of another account's answer to this account's side, and reads the creator of a key its
+ * sender calls fromMe as the account; the library reads those, and what is read here is a key it cannot.
  */
 describe("an RSVP whose key calls its event the sender's own", () => {
   /** Whether the upsert of `id` was handled to its end: kept, read or dropped. */
@@ -599,27 +601,6 @@ describe("an RSVP whose key calls its event the sender's own", () => {
     },
   );
 
-  it.each([
-    [
-      'in a 1:1 chat, its key naming the other party',
-      { id: 'RSVP-E', remoteJid: contact, fromMe: true },
-      { id: 'OWN2', remoteJid: contact, fromMe: true },
-    ],
-    [
-      'in a group, its key naming the group and no participant',
-      { id: 'RSVP-G', remoteJid: group, fromMe: true },
-      { id: 'OWN1', remoteJid: group, fromMe: true },
-    ],
-  ])("reads the account's own answer to its own event %s, which the library cannot read", async (_l, key, eventKey) => {
-    const run = setup();
-    // Sent from the account's phone. The library takes that key's chat for the creator, so it reads nothing.
-    run.upsert(rsvpOf(key, eventKey, self, self));
-    await until(() => handled(run, key.id), 'the RSVP to be handled');
-
-    expect(creatorsTried()).toEqual([self]);
-    expect(run.responded).toEqual([`${key.id} going`]);
-  });
-
   const fromUnmapped = (id: string) => ({
     id,
     remoteJid: group,
@@ -660,15 +641,52 @@ describe("an RSVP whose key calls its event the sender's own", () => {
     },
   );
 
-  it.each([['its message first'], ['the update first']])(
-    "leaves to the library an answer to the account's own event whose key names the account, %s",
-    async order => {
+  // Baileys 7.1 reads the creator of an event whose key its sender calls fromMe as the account, and rewrites the key of
+  // an RSVP another account sent to the account's side. An answer to an event this account posted is therefore the
+  // library's to read, whoever answered and whatever chat the key names. A flush of its event buffer can hand the
+  // RSVP's message over before the update that carries the answer.
+  const ownEvent = [
+    [
+      'the account answering in a group, its key naming the account',
+      { id: 'RSVP-D', remoteJid: group, fromMe: true },
+      { id: 'OWN1', remoteJid: group, participant: self, fromMe: true },
+      self,
+    ],
+    [
+      'the account answering in a group, its key naming the group and no participant',
+      { id: 'RSVP-G', remoteJid: group, fromMe: true },
+      { id: 'OWN1', remoteJid: group, fromMe: true },
+      self,
+    ],
+    [
+      'the account answering in a 1:1 chat, its key naming the other party',
+      { id: 'RSVP-E', remoteJid: contact, fromMe: true },
+      { id: 'OWN2', remoteJid: contact, fromMe: true },
+      self,
+    ],
+    [
+      'a contact answering in a 1:1 chat, its key rewritten to name the contact',
+      { id: 'RSVP-L', remoteJid: contact, fromMe: false },
+      { id: 'OWN2', remoteJid: contact, fromMe: true, participant: '' },
+      contactPhone,
+    ],
+    [
+      'a contact answering in a group, its key naming the account',
+      { id: 'RSVP-M', remoteJid: group, participant: author, fromMe: false },
+      { id: 'OWN1', remoteJid: group, participant: self, fromMe: true },
+      author,
+    ],
+  ] as const;
+  it.each(
+    ownEvent.flatMap(([label, ...rest]) => [
+      [label, 'its message first', ...rest] as const,
+      [label, 'the update first', ...rest] as const,
+    ]),
+  )(
+    "leaves to the library an answer to the account's own event, %s, %s",
+    async (_label, order, key, eventKey, responder) => {
       const run = setup();
-      const key = { id: 'RSVP-D', remoteJid: group, fromMe: true };
-      const eventKey = { id: 'OWN1', remoteJid: group, participant: self, fromMe: true };
-      const message = rsvpOf(key, eventKey, self, self);
-      // The library reads the account's own event with that key and decrypts the RSVP itself. A flush of its event
-      // buffer can hand the RSVP's message over before the update that carries the answer.
+      const message = rsvpOf(key, eventKey, self, responder);
       const update = () =>
         run.events.handleMessagesUpdate([
           {
@@ -692,7 +710,7 @@ describe("an RSVP whose key calls its event the sender's own", () => {
       await until(() => run.responded.length > 0, 'the answer');
       for (let i = 0; i < 30; i++) await new Promise(resolve => setImmediate(resolve));
 
-      expect(run.responded).toEqual(['RSVP-D going']);
+      expect(run.responded).toEqual([`${key.id} going`]);
       expect(decryptEventResponse).not.toHaveBeenCalled();
     },
   );
@@ -713,6 +731,25 @@ describe("an RSVP whose key calls its event the sender's own", () => {
 
     expect(creatorsTried()).toEqual([self]);
     expect(run.responded).toEqual(['RSVP-F going']);
+  });
+
+  it("still reads, once handed back, a contact's answer in a 1:1 chat to the account's own event kept for a failed read", async () => {
+    const run = setup();
+    // As Baileys 7.1 hands it over: the key rewritten to the account's side, naming the contact's chat.
+    const message = rsvpOf(
+      { id: 'RSVP-N', remoteJid: contact, fromMe: false },
+      { id: 'OWN2', remoteJid: contact, fromMe: true, participant: '' },
+      self,
+      contact,
+    );
+    run.events.noteUnreadStoredMessage(message.message!.encEventResponseMessage!.eventCreationMessageKey!);
+
+    run.upsert(message);
+    await until(() => run.kept.length === 1, 'the RSVP to be kept');
+    await run.handBack();
+
+    expect(creatorsTried()).toEqual([self]);
+    expect(run.responded).toEqual(['RSVP-N going']);
   });
 });
 

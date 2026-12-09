@@ -4756,3 +4756,48 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
     });
   });
 });
+
+describe('BaileysEvents channel post acknowledgement', () => {
+  const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
+  const post = { id: 'POST1', remoteJid: '120363@newsletter', fromMe: true };
+  // The update Baileys raises when WhatsApp acknowledges a post, whose key carries the id a later delete needs.
+  const acknowledged = (serverId: string | undefined) => [
+    { key: post, update: { key: { ...post, ...(serverId ? { server_id: serverId } : {}) }, status: 2 } },
+  ];
+
+  it('keeps the server id on the stored post, which a delete needs once the socket that was told it is gone', async () => {
+    const updateStoredMessage = jest.fn().mockResolvedValue(undefined);
+    const events = new BaileysEvents(makeHost({ updateStoredMessage }));
+
+    events.handleMessagesUpdate(acknowledged('7001'));
+    await flush();
+
+    expect(updateStoredMessage).toHaveBeenCalledTimes(1);
+    const [messageId, change] = updateStoredMessage.mock.calls[0] as [string, (m: WAMessage) => WAMessage | null];
+    expect(messageId).toBe('POST1');
+    const stored = { key: post, message: { conversation: 'hi' }, messageTimestamp: 1 } as WAMessage;
+    expect(change(stored)).toEqual({ ...stored, key: { ...post, server_id: '7001' } });
+    const kept = { ...stored, key: { ...post, server_id: '7001' } };
+    expect(change(kept)).toBe(kept);
+  });
+
+  it('writes nothing for an acknowledgement that names no server id', async () => {
+    const updateStoredMessage = jest.fn().mockResolvedValue(undefined);
+    const events = new BaileysEvents(makeHost({ updateStoredMessage }));
+
+    events.handleMessagesUpdate(acknowledged(undefined));
+    await flush();
+
+    expect(updateStoredMessage).not.toHaveBeenCalled();
+  });
+
+  it('survives a store that fails to take the server id', async () => {
+    const updateStoredMessage = jest.fn().mockRejectedValue(new Error('database unavailable'));
+    const events = new BaileysEvents(makeHost({ updateStoredMessage }));
+
+    expect(() => events.handleMessagesUpdate(acknowledged('7001') as never)).not.toThrow();
+    await flush();
+
+    expect(updateStoredMessage).toHaveBeenCalledTimes(1);
+  });
+});
