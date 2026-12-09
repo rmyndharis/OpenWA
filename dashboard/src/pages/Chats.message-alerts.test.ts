@@ -563,7 +563,7 @@ test('a key that follows each session on its own keeps the status feed of a sess
   assert.ok(unsubscribes[0].events && !unsubscribes[0].events.includes('message.received'));
   assert.ok(!unsubscribes[0].events.includes('session.status'));
 
-  // Turned off in another tab, it is left, and its status feed joined again.
+  // Turned off in another tab, it gives up the rooms of its alerts only, and its status feed is never left.
   const offAt = emittedCount();
   window.localStorage.removeItem('openwa_message_alerts');
   rtl.act(() => {
@@ -573,10 +573,10 @@ test('a key that follows each session on its own keeps the status feed of a sess
   const after = frames(offAt).filter(frame => frame.sessionId === SESSION_2.id);
   assert.deepEqual(
     after.map(frame => frame.type),
-    ['unsubscribe', 'subscribe'],
-    'a session turned off was not left, or not joined again for its status feed',
+    ['unsubscribe'],
+    'a session turned off was not left, or its status feed was left and joined again',
   );
-  assert.ok(after[1].events?.includes('session.status'));
+  assert.deepEqual([...(after[0].events ?? [])].sort(), ['chat.update', 'message.received', 'message.revoked']);
 });
 
 test('a key that cannot read messages has no bell and joins no session for alerts', async () => {
@@ -985,7 +985,7 @@ test('a chat archived or muted in another tab of this browser stays silent here,
   }
 });
 
-test('a chat list older than a minute is loaded again before a message is judged by it', async () => {
+test('a chat list older than ten minutes is loaded again before a message is judged by it', async () => {
   let rows1: Chat[] = [ALICE, CAROL, MUTED];
   let rows2: Chat[] = [CAROL_ELSEWHERE];
   let loads1 = 0;
@@ -1006,11 +1006,22 @@ test('a chat list older than a minute is loaded again before a message is judged
   assert.equal(loads1, before, 'a list loaded just now was loaded again');
   shown.length = 0;
 
-  // Archived and muted on the phone, which tells the page nothing, a minute ago.
+  // Archived and muted on the phone, which tells the page nothing, some time ago. Nine minutes on, the list is still
+  // trusted: each load of it walks the whole list.
   rows1 = [ALICE, { ...CAROL, archived: true }, MUTED];
   rows2 = [{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }];
   const realDateNow = Date.now;
-  Date.now = () => realDateNow() + 61_000;
+  Date.now = () => realDateNow() + 9 * 60_000;
+  try {
+    deliver(ALICE.id, { body: 'nine minutes on' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1));
+    await settled();
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(loads1, before, 'a list nine minutes old was loaded again');
+  shown.length = 0;
+  Date.now = () => realDateNow() + 10 * 60_000 + 1_000;
   try {
     deliver(CAROL.id, { body: 'archived on the phone' });
     deliver(CAROL.id, { body: 'muted on the phone' }, SESSION_2.id);
@@ -1142,4 +1153,66 @@ test('a change to a chat the list holds under no such id has the list loaded aga
   await rtl.waitFor(() => assert.equal(loads2, 2));
   await settled();
   assert.equal(shown.length, 0);
+});
+
+/** What the unread badge on a chat's row says, or null when it shows none. */
+const unreadBadge = (name: string): string | null =>
+  rtl.screen
+    .getByText(name, { selector: '.chat-item-name' })
+    .closest('[role="button"]')
+    ?.querySelector('.chat-unread-badge')?.textContent ?? null;
+
+const openChat = async (name: string) => {
+  rtl.fireEvent.click(rtl.screen.getByText(name, { selector: '.chat-item-name' }).closest('[role="button"]')!);
+  await rtl.screen.findByRole('heading', { name });
+  await settled();
+};
+
+test('a message in the chat on screen, read with the focus, loads no list however old, and shows no badge', async () => {
+  let loads1 = 0;
+  let rows1: Chat[] = [ALICE, CAROL, MUTED];
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    return Promise.resolve(json(rows1));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  await openChat('Carol');
+  const before = loads1;
+  // The gateway counts the message unread until the page's read of it lands.
+  rows1 = [ALICE, { ...CAROL, unreadCount: 1 }, MUTED];
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + 11 * 60_000;
+  try {
+    deliver(CAROL.id, { body: 'read as it comes' });
+    await settled();
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(shown.length, 0, 'the chat being read was announced');
+  assert.equal(loads1, before, 'the list was loaded again for a message that could not alert');
+  assert.equal(unreadBadge('Carol'), null, 'the chat on screen showed an unread count');
+});
+
+test('a flag change that lands while a list is loading does not bring back a read made before it', async () => {
+  const NEWCOMER: Chat = { ...ALICE, id: '15550004444@c.us', name: 'Erin' };
+  let rows: Chat[] = [ALICE, { ...CAROL, unreadCount: 2 }, MUTED];
+  let hold: ReturnType<typeof heldBack> | null = null;
+  chatLists['session-1'] = () => (hold ? hold.promise : Promise.resolve(json(rows)));
+  await renderChats();
+  // Carol is read on opening and the page remembers it, then another chat is opened and a new message for Carol counts.
+  await openChat('Carol');
+  await openChat('Alice');
+  deliver(CAROL.id, { body: 'a new message' });
+  await rtl.waitFor(() => assert.equal(unreadBadge('Carol'), '1'));
+  // A list is loading (a message for a chat it lacks) when Carol is muted on the phone.
+  hold = heldBack();
+  rows = [NEWCOMER, ALICE, { ...CAROL, unreadCount: 1, muted: true, muteExpiration: 0 }, MUTED];
+  deliver(NEWCOMER.id, { body: 'a new chat' });
+  await settled();
+  chatUpdate(CAROL.id, { muted: true, muteExpiration: 0, archived: false });
+  hold.land(json(rows));
+  await rtl.screen.findByText('Erin', { selector: '.chat-item-name' });
+  assert.equal(unreadBadge('Carol'), '1', 'the read made before the new message was held over the list');
 });

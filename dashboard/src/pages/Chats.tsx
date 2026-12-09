@@ -164,9 +164,11 @@ const BACKGROUND_RELOAD_DEADLINE_MS = 120_000;
 // How long an alert for a chat its list does not have yet waits for that list to be reloaded.
 const ALERT_LIST_WAIT_MS = 8_000;
 // How long a chat list is trusted for an alert's mute and archive. A change made on the phone, through the API or by
-// another browser arrives as `chat.update`; an older list is still loaded again before a message is judged by it, for
-// a change missed while the connection was down.
-const ALERT_LIST_MAX_AGE_MS = 60_000;
+// another browser arrives as `chat.update`, and a reconnect loads the list again; an older list is still loaded again
+// before a message is judged by it, for a frame lost with the connection still up. Each such load walks the whole list,
+// and the gateway's default allows a client 1000 requests an hour, so the age is long enough for a busy session not to
+// spend it.
+const ALERT_LIST_MAX_AGE_MS = 10 * 60_000;
 // The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
 const SESSION_EVENTS = [
   'message.received',
@@ -705,7 +707,10 @@ export function Chats() {
   const patchedRowsRef = useRef(new Map<string, { request: number; patch: Partial<Chat> }>());
   const rememberPatch = useCallback((chatId: string, patch: Partial<Chat>) => {
     const held = patchedRowsRef.current.get(chatId);
-    patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: { ...held?.patch, ...patch } });
+    // A request asked for since the held change already carries it: keeping it over that answer would undo what the
+    // answer says now (a read held over a count that grew after it).
+    const merged = held?.request === chatsRequestRef.current ? { ...held.patch, ...patch } : patch;
+    patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: merged });
   }, []);
   // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
   const applyChatPatch = useCallback(
@@ -1147,10 +1152,13 @@ export function Chats() {
           ? chatsRef.current
           : chatsBySessionRef.current.get(sessionId)
         )?.find(c => c.id === msg.chatId);
+      // Who is looking at the page, read when a message is judged: it can change while one waits for a list.
+      const looking = () => ({
+        attended: document.visibilityState === 'visible' && document.hasFocus(),
+        openChatId: sessionId === selectedSessionRef.current ? activeChatIdRef.current : undefined,
+      });
       const judge = (chat: Chat | undefined) => {
-        const attended = document.visibilityState === 'visible' && document.hasFocus();
-        const openChatId = sessionId === selectedSessionRef.current ? activeChatIdRef.current : undefined;
-        if (!shouldAlert(msg, { chat, openChatId, attended, now })) return;
+        if (!shouldAlert(msg, { chat, ...looking(), now })) return;
         alertMessage({
           sessionId,
           messageId: msg.id,
@@ -1162,9 +1170,9 @@ export function Chats() {
       };
       const chat = listedChat();
       const fresh = Date.now() - (listLoadedAtRef.current.get(sessionId) ?? 0) < ALERT_LIST_MAX_AGE_MS;
-      // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one)
-      // waits for no list.
-      if ((chat && fresh) || !shouldAlert(msg, { attended: false, now })) {
+      // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one, one
+      // in the chat on screen while the page has the focus) waits for no list.
+      if ((chat && fresh) || !shouldAlert(msg, { ...looking(), now })) {
         judge(chat);
         return;
       }
@@ -1640,8 +1648,8 @@ export function Chats() {
 
   // A session with alerts on that is not on screen is joined for its new and deleted messages. Only a change joins or
   // leaves a room, so a switch or a bell press does not churn the others. Unsubscribing the session just left (above)
-  // is followed by this join when that session stays on. Leaving a session's rooms leaves its status feed too, which a
-  // key following each session on its own joins again here.
+  // is followed by this join when that session stays on. Only the alert rooms are left when the alerts go off, so the
+  // status feed a key following each session on its own holds is never dropped.
   useEffect(() => {
     const joined = alertRoomsRef.current;
     if (!isConnected) {
@@ -1650,7 +1658,6 @@ export function Chats() {
     }
     const listed = listedSessionIds ? listedSessionIds.split(',') : [];
     const wanted = new Set(listed.filter(id => id !== selectedSessionId && isAlertEnabled(id)));
-    const feed = sessionFeedRef.current;
     for (const id of joined) {
       if (wanted.has(id)) continue;
       joined.delete(id);
@@ -1659,9 +1666,8 @@ export function Chats() {
       // The session now on screen keeps its rooms, joined in full by the effect above.
       if (id === selectedSessionId) continue;
       chatsBySessionRef.current.delete(id);
-      unsubscribe(id);
-      feed.subscribedIds.delete(id);
-      if (feed.scope === 'per-session' && listed.includes(id)) subscribeSessionFeed({ subscribe }, feed, [id]);
+      // Only the alert rooms: the session's status feed, which a key following each session on its own holds, stays.
+      unsubscribe(id, ALERT_EVENTS);
     }
     for (const id of wanted) {
       if (joined.has(id)) continue;

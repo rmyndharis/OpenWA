@@ -777,14 +777,14 @@ per allowed chat for each event, and a connection holds at most 4096 rooms: when
 for that, a toast says once per connection that some live updates and alerts are missing. Mute,
 archive and title come from the session's chat list: the list on screen, the one last on screen for
 the session just left, or one the page loads for a session that alerts off screen. A message is
-judged at once only when the list has its chat and was loaded less than a minute before; otherwise
+judged at once only when the list has its chat and was loaded less than ten minutes before; otherwise
 it waits, at most 8 seconds, for the list to be reloaded, and is then judged by what the list holds.
 A mute or archive made on the page, also one answered after a switch to another session, changes
 that session's list at once and is passed to the profile's other dashboard tabs
 (`BroadcastChannel`); one made elsewhere (the phone, another browser, the API) arrives as
 `chat.update` and changes the list as well, and one for a chat the list holds under another id has
-the list reloaded before the next message is judged. A list older than a minute is still reloaded
-before a message is judged by it, for a change missed while the connection was down. Not announced:
+the list reloaded before the next message is judged. A list older than ten minutes is still reloaded
+before a message is judged by it, for a change whose frame was lost with the connection still up. Not announced:
 the account's own messages (`fromMe`), a deleted message, a call entry (whatsapp-web.js reports a
 missed call as a message, Baileys does not), a status or channel post, one dated more than five
 minutes before the gateway relayed it (a catch-up after a gap; the gateway's time is used, so a
