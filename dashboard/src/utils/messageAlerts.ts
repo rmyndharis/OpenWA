@@ -189,8 +189,10 @@ export function notificationSupport(): 'insecure' | 'unsupported' | Notification
 /** The notification tag: a second alert for the chat replaces the first instead of piling up beside it. */
 export const alertTag = (sessionId: string, chatId: string): string => `openwa:${sessionId}:${chatId}`;
 
-// How long a tab keeps a message's alert claimed: the other tabs' copies of the frame come within this.
-const CLAIM_HOLD_MS = 10_000;
+// How long a tab keeps a message's alert claimed: the other tabs' copies of the frame are judged within this. A tab in
+// the background has its timers stretched (to a minute once it has been hidden a while), and one waiting for a chat list
+// judges its copy only when the wait ends, so the hold outlasts that.
+const CLAIM_HOLD_MS = 90_000;
 
 /**
  * Claims the alert of one message for this tab: every open dashboard tab receives the frame, and only the first to

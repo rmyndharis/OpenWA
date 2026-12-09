@@ -334,6 +334,31 @@ test('only the first tab to claim a message alerts for it, and every tab does wi
   assert.equal(await claimAlert('m1'), true);
 });
 
+test('a claim outlasts a tab in the background whose timers are stretched to a minute', async t => {
+  const held = new Set<string>();
+  install('navigator', {
+    locks: {
+      request: async (name: string, _options: unknown, callback: (lock: object | null) => unknown) => {
+        if (held.has(name)) return callback(null);
+        held.add(name);
+        try {
+          return await callback({ name });
+        } finally {
+          held.delete(name);
+        }
+      },
+    },
+  });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.equal(await claimAlert('m1'), true);
+  t.mock.timers.tick(60_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await claimAlert('m1'), false, 'another tab judging a minute later alerted again');
+  t.mock.timers.tick(31_000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await claimAlert('m1'), true, 'the claim was never let go');
+});
+
 /** A Web Audio context that records the notes it is asked to play. */
 class FakeAudioContext {
   static made = 0;
