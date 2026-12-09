@@ -153,7 +153,8 @@ function handleRemoved(host: WwebjsChatEventsHost, chat: Chat | undefined) {
 
 function handleArchive(host: WwebjsChatEventsHost, chat: Chat | undefined, currState: boolean, prevState: boolean) {
   try {
-    if (currState === prevState) return;
+    // The event reports a boolean: a flag that moves between unset and false is no change.
+    if (Boolean(currState) === Boolean(prevState)) return;
     const chatId = readWid(chat?.id);
     if (!chat || !chatId) {
       host.logger.debug('Dropped an archive change whose chat could not be read');

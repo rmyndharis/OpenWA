@@ -76,6 +76,9 @@ describe('whatsapp-web.js chat_archived (chat.update)', () => {
     const { client, logger, onChatUpdate } = setup();
 
     client.emit('chat_archived', chat(), true, true);
+    // A flag the page model moves between unset and false did not change.
+    client.emit('chat_archived', chat(), false, undefined);
+    client.emit('chat_archived', chat(), undefined, false);
     client.emit('chat_archived', undefined, true, false);
 
     expect(onChatUpdate).not.toHaveBeenCalled();
