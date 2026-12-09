@@ -61,7 +61,7 @@ describe('history chat previews', () => {
 });
 
 describe('history messages made of protocol noise', () => {
-  /** Baileys 7.0.0-rc14 `getContentType`: the first key that is `conversation` or contains `Message`, but the plain sender-key distribution. */
+  /** Baileys 7.1.1 `getContentType`: the first key that is `conversation` or contains `Message`, but the plain sender-key distribution. */
   const libraryContentType = (content: Record<string, unknown>): string | undefined =>
     Object.keys(content).find(
       key => (key === 'conversation' || key.includes('Message')) && key !== 'senderKeyDistributionMessage',

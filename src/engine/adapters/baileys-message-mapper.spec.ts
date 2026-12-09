@@ -1370,7 +1370,7 @@ describe('storedKeyInChatPersisted', () => {
 });
 
 /**
- * Baileys 7.0.0-rc14 `getContentType` (lib/Utils/messages.js), copied because the library is ESM-only and stubbed here:
+ * Baileys 7.1.1 `getContentType` (lib/Utils/messages.js), copied because the library is ESM-only and stubbed here:
  * the first key that is `conversation` or contains `Message`, except senderKeyDistributionMessage, by name.
  */
 const libraryContentType: ContentTypeLib['getContentType'] = content =>

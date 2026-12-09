@@ -229,6 +229,7 @@ export function holdLock(name: string): () => void {
           if (released) done();
         }),
     )
+    // A refused lock only leaves this tab uncounted as attending, so another tab may alert for the chat.
     .catch(() => undefined);
   return () => {
     released = true;
@@ -272,6 +273,7 @@ function audioContext(): AudioContext | null {
  */
 export function primeAlertTone(): void {
   const context = audioContext();
+  // Best effort: a refused resume leaves the tone silent until the next press.
   if (context && context.state !== 'running') void context.resume().catch(() => undefined);
 }
 

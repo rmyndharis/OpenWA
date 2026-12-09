@@ -42,7 +42,7 @@ describe('the BufferJSON stub encodes bytes the way the library does', () => {
   });
 
   it('revives only the shapes the library revives', () => {
-    // Measured from the real @whiskeysockets/baileys 7.0.0-rc14 BufferJSON.reviver: a numeric-key
+    // The real @whiskeysockets/baileys 7.1.1 BufferJSON.reviver revives only these shapes: a numeric-key
     // object of numbers becomes a Buffer, while array-form data and the old `{ buffer, value }`
     // shape come back untouched.
     const revive = (json: string): unknown => (JSON.parse(json, stub.reviver) as { a: unknown }).a;

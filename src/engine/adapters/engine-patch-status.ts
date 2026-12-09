@@ -11,7 +11,7 @@ import * as path from 'path';
  * that cannot apply prints one line into a long `npm install` transcript and the install still
  * succeeds. The operator then runs a tree that is missing a fix, and the symptom arrives later as
  * exactly the opaque failure the patch existed to remove: an unnamed 500, a send that reports no
- * message, a resync loop that never ends. None of those errors name their cause.
+ * message, a connection that drops every 50 minutes. None of those errors name their cause.
  *
  * So restate it on the machine that is actually affected, as the engine starts.
  *
