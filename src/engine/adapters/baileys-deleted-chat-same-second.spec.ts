@@ -1068,6 +1068,40 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     });
   });
 
+  describe('a chat the listing holds by its stored message only', () => {
+    const OWN_LID = '484848@lid';
+    /** The session after a restart: no chat records, the newest stored message of the chat listed under its lid. */
+    const restarted = async () => {
+      const store = emptySession();
+      store.addLidMappings([{ lid: OWN_LID, pn: PHONE }]);
+      // The chat's state was persisted before, under its phone, which is the state key of a lid that resolves.
+      await fake.remember(SID, PHONE, { archived: true });
+      store.seedStoredPreviews([{ chatId: OWN_LID, id: '3EB0STORED', fromMe: false, timestamp: COVERED_SEC }]);
+      return store;
+    };
+
+    it('takes a change under the id it is listed by, with no second row for its phone', async () => {
+      const store = await restarted();
+
+      store.upsertChats([{ id: OWN_LID, archived: false }]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([OWN_LID]);
+      expect(events).toEqual([{ chatId: OWN_LID, muted: false, archived: false }]);
+    });
+
+    it('reports its deletion by the id it is listed by', async () => {
+      const store = await restarted();
+      store.setLinkedAt(LINKED_AT_MS);
+
+      store.removeChats([OWN_LID]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(events).toEqual([{ chatId: OWN_LID, muted: false, archived: false }]);
+    });
+  });
+
   it('reports a change whatever its date while the link time is unknown', async () => {
     const store = listedChat();
 

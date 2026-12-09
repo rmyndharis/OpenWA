@@ -635,7 +635,7 @@ export class BaileysSessionStore {
       // message, when the account unarchives on a new message, creates no record for a chat listed under no spelling;
       // whatever state it carries still goes to a chat that has a persisted row, which a contact's message unarchives.
       const namesNoChat =
-        !this.chats.has(r.id) &&
+        !this.isListed(r.id) &&
         !this.toUnixSeconds(dated.conversationTimestamp) &&
         !dated.messages?.length &&
         Object.keys(dated).some(field => field !== 'id' && field !== 'conditional');
@@ -813,7 +813,7 @@ export class BaileysSessionStore {
       return date ? { at: date.bound, ordered: date.ordered, covered: date.covered ?? NO_MESSAGE_IDS } : arrival;
     };
     const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
-    const listed = new Set([...keys].filter(key => this.chats.has(key)));
+    const listed = new Set([...keys].filter(key => this.isListed(key)));
     for (const key of keys) {
       this.chats.delete(key);
       this.lastMessages.delete(key);
@@ -1360,6 +1360,11 @@ export class BaileysSessionStore {
     if (this.chats.has(jid)) return jid;
     const twins = this.chatTwins(jid);
     return twins.find(k => this.chats.has(k)) ?? twins.find(k => this.lastMessages.has(k)) ?? this.toEngineJid(jid);
+  }
+
+  /** Whether the listing holds a chat under this very key: its record, or its newest message (live or stored). */
+  private isListed(key: string): boolean {
+    return this.chats.has(key) || this.lastMessages.has(key) || this.storedPreviews.has(key);
   }
 
   /**
