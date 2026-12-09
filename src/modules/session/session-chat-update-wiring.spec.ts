@@ -3,6 +3,14 @@ import { ChatUpdateEvent, IWhatsAppEngine } from '../../engine/interfaces/whatsa
 import { createLogger } from '../../common/services/logger.service';
 
 describe('chat.update wiring', () => {
+  const REPORTED_AT = 1786000123456;
+  beforeEach(() => {
+    jest.spyOn(Date, 'now').mockReturnValue(REPORTED_AT);
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   const update: ChatUpdateEvent = {
     chatId: '51987654321@c.us',
     muted: true,
@@ -34,7 +42,9 @@ describe('chat.update wiring', () => {
 
     cb.onChatUpdate?.(update);
 
-    const payload = { sessionId: 'sess-1', ...update };
+    // Stamped once, when the change is reported: both channels carry the same time, so a receiver can order two updates
+    // of one chat that reach it out of order, and a retry or a redrive of a delivery sends the stamp again.
+    const payload = { sessionId: 'sess-1', ...update, changedAt: REPORTED_AT };
     expect(dispatch).toHaveBeenCalledWith('sess-1', 'chat.update', payload);
     expect(emitChatUpdate).toHaveBeenCalledWith('sess-1', payload);
   });
@@ -49,6 +59,7 @@ describe('chat.update wiring', () => {
       chatId: update.chatId,
       muted: false,
       archived: true,
+      changedAt: REPORTED_AT,
     });
   });
 

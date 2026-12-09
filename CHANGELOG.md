@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
 - WebSocket: `unsubscribe` takes an optional `events` list and then leaves only the rooms of those events; with `events` absent, `null` or empty it still leaves every room of the session.
-- Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines; the JavaScript, Python, Go and Java SDKs list the event name.
+- Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines, with a `changedAt` time to order two updates that arrive out of order; the JavaScript, Python, Go and Java SDKs list the event name.
 
 ### Changed
 
