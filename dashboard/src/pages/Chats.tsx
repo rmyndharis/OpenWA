@@ -1147,10 +1147,13 @@ export function Chats() {
           ? chatsRef.current
           : chatsBySessionRef.current.get(sessionId)
         )?.find(c => c.id === msg.chatId);
+      // Who is looking at the page, read when a message is judged: it can change while one waits for a list.
+      const looking = () => ({
+        attended: document.visibilityState === 'visible' && document.hasFocus(),
+        openChatId: sessionId === selectedSessionRef.current ? activeChatIdRef.current : undefined,
+      });
       const judge = (chat: Chat | undefined) => {
-        const attended = document.visibilityState === 'visible' && document.hasFocus();
-        const openChatId = sessionId === selectedSessionRef.current ? activeChatIdRef.current : undefined;
-        if (!shouldAlert(msg, { chat, openChatId, attended, now })) return;
+        if (!shouldAlert(msg, { chat, ...looking(), now })) return;
         alertMessage({
           sessionId,
           messageId: msg.id,
@@ -1162,9 +1165,9 @@ export function Chats() {
       };
       const chat = listedChat();
       const fresh = Date.now() - (listLoadedAtRef.current.get(sessionId) ?? 0) < ALERT_LIST_MAX_AGE_MS;
-      // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one)
-      // waits for no list.
-      if ((chat && fresh) || !shouldAlert(msg, { attended: false, now })) {
+      // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one, one
+      // in the chat on screen while the page has the focus) waits for no list.
+      if ((chat && fresh) || !shouldAlert(msg, { ...looking(), now })) {
         judge(chat);
         return;
       }

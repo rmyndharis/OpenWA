@@ -1143,3 +1143,44 @@ test('a change to a chat the list holds under no such id has the list loaded aga
   await settled();
   assert.equal(shown.length, 0);
 });
+
+/** What the unread badge on a chat's row says, or null when it shows none. */
+const unreadBadge = (name: string): string | null =>
+  rtl.screen
+    .getByText(name, { selector: '.chat-item-name' })
+    .closest('[role="button"]')
+    ?.querySelector('.chat-unread-badge')?.textContent ?? null;
+
+const openChat = async (name: string) => {
+  rtl.fireEvent.click(rtl.screen.getByText(name, { selector: '.chat-item-name' }).closest('[role="button"]')!);
+  await rtl.screen.findByRole('heading', { name });
+  await settled();
+};
+
+test('a message in the chat on screen, read with the focus, loads no list however old, and shows no badge', async () => {
+  let loads1 = 0;
+  let rows1: Chat[] = [ALICE, CAROL, MUTED];
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    return Promise.resolve(json(rows1));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  await openChat('Carol');
+  const before = loads1;
+  // The gateway counts the message unread until the page's read of it lands.
+  rows1 = [ALICE, { ...CAROL, unreadCount: 1 }, MUTED];
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + 11 * 60_000;
+  try {
+    deliver(CAROL.id, { body: 'read as it comes' });
+    await settled();
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(shown.length, 0, 'the chat being read was announced');
+  assert.equal(loads1, before, 'the list was loaded again for a message that could not alert');
+  assert.equal(unreadBadge('Carol'), null, 'the chat on screen showed an unread count');
+});
+
