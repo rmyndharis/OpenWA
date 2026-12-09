@@ -13,6 +13,8 @@ const {
   SITES,
   CHAT_SITES,
   GROUPS_FIND,
+  HISTORY_FIND,
+  HISTORY_EMIT_FIND,
   RSVP_FIND,
   CHAT_UPDATE_FIND,
   MARKER,
@@ -103,6 +105,15 @@ test('stands down on a library that keeps every event itself, writing nothing an
       'the library has no first-sync chat updates waiting on their chats',
   });
   assert.equal(fs.readFileSync(file, 'utf8'), UPSTREAM);
+  assert.equal(isApplied(dir), true);
+});
+
+test('stands down on a fixed library that keeps the two lines the history sites insert after', t => {
+  // Those two sites add to a line the library has anyway, so a library that merges the pairs itself still has them.
+  const upstream = UPSTREAM + HISTORY_FIND + HISTORY_EMIT_FIND;
+  const { dir, file } = fakeBaileys(t, upstream);
+  assert.equal(applyEventBufferPatch(dir).skipped, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), upstream);
   assert.equal(isApplied(dir), true);
 });
 
