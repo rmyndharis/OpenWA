@@ -985,7 +985,7 @@ test('a chat archived or muted in another tab of this browser stays silent here,
   }
 });
 
-test('a chat list older than a minute is loaded again before a message is judged by it', async () => {
+test('a chat list older than ten minutes is loaded again before a message is judged by it', async () => {
   let rows1: Chat[] = [ALICE, CAROL, MUTED];
   let rows2: Chat[] = [CAROL_ELSEWHERE];
   let loads1 = 0;
@@ -1006,11 +1006,22 @@ test('a chat list older than a minute is loaded again before a message is judged
   assert.equal(loads1, before, 'a list loaded just now was loaded again');
   shown.length = 0;
 
-  // Archived and muted on the phone, which tells the page nothing, a minute ago.
+  // Archived and muted on the phone, which tells the page nothing, some time ago. Nine minutes on, the list is still
+  // trusted: each load of it walks the whole list.
   rows1 = [ALICE, { ...CAROL, archived: true }, MUTED];
   rows2 = [{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }];
   const realDateNow = Date.now;
-  Date.now = () => realDateNow() + 61_000;
+  Date.now = () => realDateNow() + 9 * 60_000;
+  try {
+    deliver(ALICE.id, { body: 'nine minutes on' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1));
+    await settled();
+  } finally {
+    Date.now = realDateNow;
+  }
+  assert.equal(loads1, before, 'a list nine minutes old was loaded again');
+  shown.length = 0;
+  Date.now = () => realDateNow() + 10 * 60_000 + 1_000;
   try {
     deliver(CAROL.id, { body: 'archived on the phone' });
     deliver(CAROL.id, { body: 'muted on the phone' }, SESSION_2.id);

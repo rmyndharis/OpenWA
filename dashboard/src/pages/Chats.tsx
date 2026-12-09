@@ -164,9 +164,11 @@ const BACKGROUND_RELOAD_DEADLINE_MS = 120_000;
 // How long an alert for a chat its list does not have yet waits for that list to be reloaded.
 const ALERT_LIST_WAIT_MS = 8_000;
 // How long a chat list is trusted for an alert's mute and archive. A change made on the phone, through the API or by
-// another browser arrives as `chat.update`; an older list is still loaded again before a message is judged by it, for
-// a change missed while the connection was down.
-const ALERT_LIST_MAX_AGE_MS = 60_000;
+// another browser arrives as `chat.update`, and a reconnect loads the list again; an older list is still loaded again
+// before a message is judged by it, for a frame lost with the connection still up. Each such load walks the whole list,
+// and the gateway's default allows a client 1000 requests an hour, so the age is long enough for a busy session not to
+// spend it.
+const ALERT_LIST_MAX_AGE_MS = 10 * 60_000;
 // The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
 const SESSION_EVENTS = [
   'message.received',
