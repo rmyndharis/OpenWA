@@ -78,7 +78,7 @@ Start workflows when WhatsApp events occur.
 | `message.received`                                | New incoming message                          | Auto-reply, lead capture                     |
 | `message.sent`                                    | Message sent successfully                     | Delivery confirmation                        |
 | `message.ack`                                     | Delivery/read status advanced                 | Read receipts                                |
-| `message.receipt`                                 | Per-recipient group/status receipt (Baileys)  | Per-member read tracking (not in node 1.2.0) |
+| `message.receipt`                                 | Per-recipient group/status receipt (Baileys)  | Per-member read tracking                     |
 | `message.failed`                                  | Outgoing message failed                       | Failure alerting                             |
 | `message.revoked`                                 | Message deleted for everyone                  | Deletion tracking                            |
 | `message.reaction`                                | Reaction added / changed / removed            | Reaction tracking                            |
@@ -93,13 +93,16 @@ Start workflows when WhatsApp events occur.
 | `presence.update`                                 | A watched chat's online/typing state changed  | Live agent hand-off, presence-aware routing  |
 | `event.response`                                  | A guest answered a WhatsApp event (Baileys)   | RSVP and attendance tracking                 |
 | `poll.vote`                                       | A voter changed their poll answer             | Surveys, check-ins and approvals             |
-| `chat.update`                                     | A chat was muted or archived, or undone       | Pausing automations in muted chats           |
 | `call.accepted` / `call.rejected` / `call.missed` | A ringing call ended — **Baileys only**       | Missed-call follow-up, call logging          |
 | `group.join`                                      | Participant(s) joined a group                 | Welcome messages                             |
 | `group.leave`                                     | Participant(s) left a group                   | Churn tracking                               |
 | `group.update`                                    | Group subject/description/settings changed    | Group administration                         |
 | `group.join_request`                              | Someone asked to join an administered group   | Auto-approve/vet join requests               |
 | `call.received`                                   | Call ringing, not reliable on whatsapp-web.js | Auto-reject + auto-reply bots                |
+
+> [!NOTE]
+> `chat.update` (a chat muted or archived, or undone) is delivered by the gateway but is not an option of the
+> Trigger Node yet: node 1.13.0 and earlier do not list it.
 
 > [!NOTE]
 > The three call-outcome events fire on Baileys only: whatsapp-web.js has no call-outcome event, so a

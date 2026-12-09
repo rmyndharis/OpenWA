@@ -278,6 +278,9 @@ const CHAT_SITES = [
 
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 
+/** A site that replaces its line, so a library that fixes it no longer has the line; an insertion keeps its line either way. */
+const isRewrite = ([, find, replace]) => !replace.startsWith(find);
+
 /** A library that keeps the first three itself: no first-wins guard on group updates, and a buffer that handles both lists. */
 function carriesEventFix(source) {
   const groups = GROUPS_CASE.exec(source);
@@ -298,7 +301,8 @@ const PARTS = [
   {
     marker: MARKER,
     sites: SITES,
-    carriesFix: source => SITES.every(([, find]) => !source.includes(find)) && carriesEventFix(source),
+    carriesFix: source =>
+      SITES.filter(isRewrite).every(([, find]) => !source.includes(find)) && carriesEventFix(source),
     upstream: 'the library already keeps every buffered group update, history pair and RSVP',
     note: 'the event buffer keeps every group update, the history sync lid to phone pairs and every RSVP',
   },

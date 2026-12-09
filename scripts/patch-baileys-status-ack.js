@@ -94,7 +94,7 @@ const MAP_REPLACE = `    // ${MARKER}.
                         await signalRepository.migrateSession(alt, msg.key.participant);
                     }
                 }
-                await messageMutex.mutex(async () => {
+                await messageMutex.mutex(msg.key.remoteJid ?? '__no-chat__', async () => {
                     await decrypt();
                     if (msg.message) {
                         cleanMessage(msg, authState.creds.me.id, authState.creds.me.lid);

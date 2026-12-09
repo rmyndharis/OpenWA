@@ -107,13 +107,27 @@ function applySyncActionsPatch(dir = DEFAULT_BAILEYS) {
     return { skipped: true, reason: 'installed Baileys already reports its sync actions' };
   }
   if (!states.every(state => state === 'pristine')) {
+    // The files are replaced in FILES order, so a run cut short by a failed rename leaves the first ones
+    // patched and the rest pristine. Only a reinstall restores that tree; any other mix is a shape this patch
+    // does not know.
+    const kind = item =>
+      item.states.every(state => state === 'applied')
+        ? 'applied'
+        : item.states.every(state => state === 'pristine')
+          ? 'pristine'
+          : 'unknown';
+    const patched = items.filter(item => kind(item) === 'applied').length;
+    const cutShort = patched > 0 && items.every((item, i) => kind(item) === (i < patched ? 'applied' : 'pristine'));
     const error = new Error(
-      `unsupported Baileys app-state shape (${items
-        .map(item => `${path.relative(dir, item.file)}: ${item.states.join(', ')}`)
-        .join('; ')}); no files written`,
+      cutShort
+        ? `Baileys app-state patch cut short: ${FILES.slice(0, patched)
+            .map(([relative]) => relative)
+            .join(', ')} is patched and the rest is not, which only an interrupted run leaves; no files written. ` +
+            'Reinstall @whiskeysockets/baileys (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) and re-run.'
+        : `unsupported Baileys app-state shape (${items
+            .map(item => `${path.relative(dir, item.file)}: ${item.states.join(', ')}`)
+            .join('; ')}); no files written`,
     );
-    // The files are replaced in FILES order, so a run cut short by a failed rename leaves the first one
-    // patched and the other pristine. Only a reinstall restores that tree.
     error.partial = states.includes('applied');
     throw error;
   }

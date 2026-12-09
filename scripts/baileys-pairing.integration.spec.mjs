@@ -354,10 +354,16 @@ for (const [name, attrs, type] of [
       creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
       const acks = collectAcks(server);
       const upserts = collectUpserts(sock);
+      // An unkeyed call locks every chat's key at once and warns, so the status message waits for the whole
+      // message pipeline: it is taken under the status room's key, as the library's own handler takes a chat's.
+      const mutexKeys = [];
+      const lock = sock.messageMutex.mutex;
+      sock.messageMutex.mutex = (...args) => (mutexKeys.push(args[0]), lock(...args));
       deliver(sock.ws, await postedStatus('fixture status', attrs));
       await until(() => acks.length > 0, 'the ack');
       await until(() => upserts.length > 0, 'the status message');
       await settle();
+      assert.deepEqual(mutexKeys, ['status@broadcast']);
       assert.deepEqual(
         acks.map(ack => ack.attrs),
         [POSTED_ACK],

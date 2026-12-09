@@ -302,7 +302,7 @@ test('a logout while a pairing code is pending refuses with the 409 and sends no
   const { sock, creds, sent, logout } = loggedOutSocket(t);
   await sock.requestPairingCode('6281234567890').catch(noop);
   // The request names the number in the credentials; since 7.1 `sock.user` is a live getter for creds.me,
-  // while `creds.account` stays unset until linking completes — which is what refuses the unlink.
+  // while `creds.account` stays unset until linking completes, which is what refuses the unlink.
   assert.equal(creds.me?.id, '6281234567890@s.whatsapp.net');
   assert.equal(sock.user?.id, '6281234567890@s.whatsapp.net');
   assert.equal(creds.account, undefined);

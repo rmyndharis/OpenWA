@@ -304,7 +304,7 @@ function streamOf(...chunks: Buffer[]): AsyncIterable<Buffer> & { destroy: () =>
   };
 }
 /**
- * Baileys 7.0.0-rc14 `getContentType` (lib/Utils/messages.js), copied because the library is
+ * Baileys 7.1.1 `getContentType` (lib/Utils/messages.js), copied because the library is
  * ESM-only and mocked here: a key matches only when it is `conversation` or contains `Message`, and
  * senderKeyDistributionMessage is excluded by name.
  */

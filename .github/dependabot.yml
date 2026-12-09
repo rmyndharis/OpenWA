@@ -42,8 +42,8 @@ updates:
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
       # better-sqlite3 v13 is now the SHIPPED line (manifest ^13, and the package.json override
-      # `better-sqlite3: $better-sqlite3` forces TypeORM's optional ^12 peer and Baileys' optional
-      # `^11.0.0 || ^12.11.1` peer onto the root version, so npm ci resolves clean), and the release
+      # `better-sqlite3: $better-sqlite3` forces Baileys' optional `^11.0.0 || ^12.11.1` peer onto the
+      # root version, so npm ci resolves clean; TypeORM 1.1.4 accepts ^13 itself), and the release
       # boot smoke proves the 13.x prebuild loads on both architectures in the toolchain-less
       # node:22-slim image. The original three grounds for freezing v13 (TypeORM peer cap,
       # linux-arm64 prebuild vs bookworm glibc, node-gyp install step) were all resolved in adopting

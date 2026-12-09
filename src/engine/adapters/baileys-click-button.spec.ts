@@ -49,7 +49,7 @@ const TEMPLATE_PROMPT = {
   },
 };
 
-/** Baileys 7.0.0-rc14 getContentType (lib/Utils/messages.js): the first key that is `conversation` or contains `Message`. */
+/** Baileys 7.1.1 getContentType (lib/Utils/messages.js): the first key that is `conversation` or contains `Message`. */
 function contentTypeOf(message: unknown): string | undefined {
   return Object.keys((message as Record<string, unknown> | undefined) ?? {}).find(
     key => (key === 'conversation' || key.includes('Message')) && key !== 'senderKeyDistributionMessage',
