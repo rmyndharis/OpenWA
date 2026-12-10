@@ -239,12 +239,14 @@ const deletedTime = (mark: DeletionMark): number => Math.max(mark.at, mark.named
  * A chat deletion as WhatsApp's app state dates it (scripts/patch-baileys-sync-actions.js): `bound` is the newest
  * message it covered and `at` when it was made, both epoch ms. A message after `bound`, or a change of the chat after
  * `at`, belongs to the chat as it was re-created since. `ordered` and `covered` are those of {@link DeletionDating}.
+ * `applied` is set on a deletion reported as a change once an update that followed it applied it ahead of its own event.
  */
 export interface ChatDeletionDate {
   bound: number;
   at?: number;
   ordered: boolean;
   covered?: ReadonlySet<string>;
+  applied?: boolean;
 }
 
 /** An action of WhatsApp's app-state sync as the patched library reports it (`openwa.sync-action`). */
@@ -431,6 +433,13 @@ export class BaileysSessionStore {
   private readonly stateActed: LruMap<string, true>;
   /** The dates of the deletions the app state reported as changes, by chat id, until their `chats.delete` comes. */
   private readonly liveDeletions: LruMap<string, ChatDeletionDate>;
+  /**
+   * The dates of deletions made before the link of a chat the session held nothing of then, by chat id: none was applied,
+   * but a mute, archive or pin of that chat an older action made may still come in a later flush ({@link removeChats}),
+   * on a later socket too: they are kept for the link, and forgotten when the device is linked again
+   * ({@link setLinkedAt}).
+   */
+  private readonly bygoneDeletions: LruMap<string, ChatDeletionDate>;
   /** The deletions that are the account's state, applied when the resync that brought them ends. */
   private syncedDeletions = new Map<string, ChatDeletionDate>();
   /**
@@ -494,6 +503,7 @@ export class BaileysSessionStore {
     this.actedAt = new LruMap(maxEntries);
     this.stateActed = new LruMap(maxEntries);
     this.liveDeletions = new LruMap(maxEntries);
+    this.bygoneDeletions = new LruMap(maxEntries);
     this.heldChatUpdates = new LruMap(maxEntries);
     this.readEchoes = new LruMap(maxEntries);
     this.ownWrites = new LruMap(maxEntries);
@@ -636,7 +646,7 @@ export class BaileysSessionStore {
       // an archive or pin made ahead of it. Kept, either would show on the chat a later message re-creates.
       const timestamp = this.toUnixSeconds(r.conversationTimestamp);
       const messageId = r.messages?.[0]?.message?.key?.id ?? undefined;
-      this.applyDroppedDeletion(r);
+      this.applyDroppedDeletion(r, lidIndex);
       if (this.stillDeleted(r.id, timestamp, undefined, messageId)) {
         // Except its disappearing timer, which WhatsApp keeps across a deletion, as this store does: a timer
         // turned off while the chat is deleted comes with no message. A held update's timer is applied now.
@@ -838,7 +848,16 @@ export class BaileysSessionStore {
     // a late-synced collection replays every one the account ever made, and a row for each would only fill the table.
     const bygone = (id: string) =>
       this.madeBeforeLink(dates.get(id)?.at, id, 'deletion') && !this.holds(id) && !this.hasStateAction(id);
-    ids = ids.filter(id => !this.usedSince(id, dates.get(id)) && !bygone(id));
+    ids = ids.filter(id => {
+      if (this.usedSince(id, dates.get(id))) return false;
+      if (!bygone(id)) return true;
+      // Not applied, but kept for a mute, archive or pin of the chat that an older action made and a later flush brings.
+      const date = dates.get(id);
+      if (date) this.bygoneDeletions.set(id, date);
+      return false;
+    });
+    // A deletion applied now is the chat's latest: an older one kept for it must not date it back.
+    for (const id of ids) for (const twin of this.chatTwins(id)) this.bygoneDeletions.delete(twin);
     // A deletion that came with no date is dated on arrival, and a later message of that second is newer.
     const arrival: DeletionDating = { at: now, ordered: true, covered: NO_MESSAGE_IDS };
     const datingOf = (id: string): DeletionDating => {
@@ -1012,7 +1031,8 @@ export class BaileysSessionStore {
    * Apply the deletions that are the account's state ({@link noteSyncAction}), quietly, to the chats this
    * session holds, or holds a mute, archive or pin of that the library releases once the history completes (see
    * {@link hasStateAction}): the resync that brought them ended, or the socket did. A chat it holds nothing of has
-   * nothing to hide, and a row marking each deletion the account ever made would only fill the table. Each
+   * nothing to hide, and a row marking each deletion the account ever made would only fill the table; its deletion is
+   * kept for a state of the chat that a collection synced later may bring ({@link applyDroppedDeletion}). Each
    * is weighed against every change of its chat that resync reported, a later one meaning the chat was
    * re-created since ({@link removeChats}).
    */
@@ -1020,17 +1040,18 @@ export class BaileysSessionStore {
     const dates = this.syncedDeletions;
     if (!dates.size) return;
     this.syncedDeletions = new Map();
-    this.removeChats(
-      [...dates.keys()].filter(id => this.holds(id) || this.hasStateAction(id)),
-      id => dates.get(id),
-      true,
-    );
+    const held = [...dates.keys()].filter(id => this.holds(id) || this.hasStateAction(id));
+    const heldIds = new Set(held);
+    for (const [id, date] of dates) if (!heldIds.has(id)) this.bygoneDeletions.set(id, date);
+    this.removeChats(held, id => dates.get(id), true);
   }
 
   /**
    * The socket that brought the app-state actions is gone. The deletions of a sync after a link still
    * running are applied (`settle`, not on a refused link, of whose account nothing is kept), and the dates
-   * of deletions whose `chats.delete` its event buffer held are dropped: they would date another one.
+   * of deletions whose `chats.delete` its event buffer held are dropped: they would date another one. Those
+   * kept for a chat the session holds nothing of stay, as the collection that brings a state of it can come
+   * on a later socket of the same link ({@link setLinkedAt}).
    */
   endSyncActions(settle: boolean): void {
     if (settle) this.settleSyncedDeletions();
@@ -1108,22 +1129,42 @@ export class BaileysSessionStore {
 
   /**
    * The event buffer takes an update that follows a chat's deletion in one flush for the chat's re-creation, and drops
-   * the deletion, whose date this store still holds ({@link noteSyncAction}). An update that only app-state actions
+   * the deletion, whose date this store still holds ({@link noteSyncAction}); it does so for an update of the very id the
+   * deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A deletion
+   * {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the state of the
+   * chat a later flush brings, the latest of the spellings' deletions dating it. An update that only app-state actions
    * made, none of them newer than the deletion, re-creates nothing: the deletion is applied, as though its
-   * `chats.delete` had come.
+   * `chats.delete` had come. A deletion reported as a change is applied once and its date stays for that event, which
+   * the buffer can still send after an update it released ahead of its window; a waiting one is dropped once the
+   * session holds something of the chat, which then is no longer the one it deleted.
    */
-  private applyDroppedDeletion(r: Partial<Chat>): void {
-    if (!r.id || !this.liveDeletions.size) return;
+  private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): void {
+    if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return;
     const stamps = Object.keys(r)
       .filter(field => field !== 'id' && field !== 'conditional')
       .map(field => syncActionOf(r, field)?.at);
     if (!stamps.length || !stamps.every((at): at is number => typeof at === 'number' && at > 0)) return;
-    const id = this.chatTwins(r.id).find(k => this.liveDeletions.has(k));
-    const deletedAt = id === undefined ? undefined : this.liveDeletions.get(id)?.at;
-    if (id !== undefined && deletedAt !== undefined && deletedAt >= Math.max(...stamps)) this.removeChats([id]);
+    const newest = Math.max(...stamps);
+    const live = this.liveDeletions.get(r.id);
+    if (live) {
+      if (live.applied || live.at === undefined || live.at < newest) return;
+      live.applied = true;
+      this.removeChats([r.id], () => live);
+      return;
+    }
+    const twins = this.chatTwins(r.id, lidIndex);
+    let kept: { id: string; date: ChatDeletionDate } | undefined;
+    for (const id of twins) {
+      const date = this.bygoneDeletions.get(id);
+      if (date && (!kept || (date.at ?? 0) > (kept.date.at ?? 0))) kept = { id, date };
+    }
+    if (!kept || kept.date.at === undefined || kept.date.at < newest) return;
+    const { id, date } = kept;
+    for (const twin of twins) this.bygoneDeletions.delete(twin);
+    if (!this.holds(id)) this.removeChats([id], () => date);
   }
 
-  /** The date the app state gave a deletion reported as a change, used once. */
+  /** The date the app state gave a deletion reported as a change, taken by the event of that deletion: used once. */
   private takeLiveDeletion(id: string): ChatDeletionDate | undefined {
     const date = this.liveDeletions.get(id);
     if (date) this.liveDeletions.delete(id);
@@ -2079,6 +2120,8 @@ export class BaileysSessionStore {
    * this link's history sync may tell it.
    */
   setLinkedAt(at: number | undefined): void {
+    // The deletions kept for a chat's state a late collection brings are those of the account this link synced.
+    if (at !== this.linkedAt) this.bygoneDeletions.clear();
     this.linkedAt = at;
   }
 
