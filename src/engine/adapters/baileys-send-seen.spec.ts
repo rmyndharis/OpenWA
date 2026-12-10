@@ -297,6 +297,22 @@ describe('sendSeen', () => {
         expect(expectReadEcho).not.toHaveBeenCalled();
       });
 
+      // The echo of the write is dated by this machine and can come back before the write returns, so the session is told
+      // which chat it writes first: the echo keeps no chat the account deleted alive.
+      it('is noted for the chat the write is keyed to, before the write goes out', async () => {
+        const order: string[] = [];
+        const noteOwnChatWrite = jest.fn(() => void order.push('noted'));
+        const chatModify = jest.fn(() => {
+          order.push('sent');
+          return Promise.resolve();
+        });
+        const { host } = replaying(buffering(false), chatModify, { noteOwnChatWrite });
+        await expect(new BaileysContacts(host, 500).sendSeen('628123@c.us')).resolves.toBe(true);
+
+        expect(order).toEqual(['noted', 'sent']);
+        expect(noteOwnChatWrite).toHaveBeenCalledWith(LAST.jid, 'unreadCount');
+      });
+
       it('is not expected for a chat that carries no mark, which sends no write', async () => {
         const { host, expectReadEcho, chatModify } = replaying(buffering(true), undefined, {
           isMarkedUnread: () => false,

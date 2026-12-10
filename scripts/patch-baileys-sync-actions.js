@@ -15,7 +15,10 @@
  *     the account already had comes out as a change made now.
  *
  * The patch emits `openwa.sync-action` for every action processSyncAction handles, with its index type, id,
- * time (epoch ms), a deletion's message range, and whether it is the sync after a link (`initial`); stamps
+ * time (epoch ms), a deletion's message range, whether it is the sync after a link (`initial`), and whether a
+ * mute, archive, pin or read cleared what it concerns (`reset`: an unmute, a mute that names no end, an unarchive,
+ * unpin or read, which is what a deletion leaves, so one dated after a deletion is no sign that its chat exists
+ * again); stamps
  * each field of a `chats.update` the action brings with that time and the value the action set, as the property
  * `Symbol.for('openwa.sync-action.<field>')`, which a merge or a spread keeps and Object.keys does not list. One
  * per field, because the event buffer merges the updates of one chat: a field another update changed since still
@@ -39,11 +42,12 @@ const DEFAULT_BAILEYS = path.join(__dirname, '..', 'node_modules', '@whiskeysock
 const ACTION_FIND = '    const { syncAction: { value: action }, index: [type, id, msgId, fromMe] } = syncAction;\n';
 const ACTION_REPLACE =
   ACTION_FIND +
-  '    // OpenWA: report the action with its time and, for a deleted chat, the messages the deletion covered, and\n' +
-  '    // stamp each field of the chat updates it brings with that time and the value it set. Every use of `ev`\n' +
-  '    // below is an emit.\n' +
+  '    // OpenWA: report the action with its time, whether it cleared the mute, archive, pin or unread mark it sets, and,\n' +
+  '    // for a deleted chat, the messages the deletion covered, and stamp each field of the chat updates it brings with\n' +
+  '    // that time and the value it set. Every use of `ev` below is an emit.\n' +
   '    const openwaActionAt = toNumber(action?.timestamp);\n' +
-  "    ev.emit('openwa.sync-action', { type, id, at: openwaActionAt, messageRange: action?.deleteChatAction?.messageRange, initial: isInitialSync });\n" +
+  '    const openwaReset = action?.muteAction ? !(action.muteAction.muted && toNumber(action.muteAction.muteEndTimestamp)) : action?.archiveChatAction ? !action.archiveChatAction.archived : action?.markChatAsReadAction ? !!action.markChatAsReadAction.read : action?.pinAction ? !action.pinAction.pinned : undefined;\n' +
+  "    ev.emit('openwa.sync-action', { type, id, at: openwaActionAt, messageRange: action?.deleteChatAction?.messageRange, initial: isInitialSync, reset: openwaReset });\n" +
   '    const openwaEv = ev;\n' +
   "    const openwaDated = update => Object.assign({ ...update }, ...Object.keys(update).filter(field => field !== 'id' && field !== 'conditional').map(field => ({ [Symbol.for('openwa.sync-action.' + field)]: { at: openwaActionAt, value: update[field] } })));\n" +
   "    ev = { emit: (event, data) => openwaEv.emit(event, event === 'chats.update' ? data.map(openwaDated) : data) };\n";
@@ -118,15 +122,21 @@ function applySyncActionsPatch(dir = DEFAULT_BAILEYS) {
           : 'unknown';
     const patched = items.filter(item => kind(item) === 'applied').length;
     const cutShort = patched > 0 && items.every((item, i) => kind(item) === (i < patched ? 'applied' : 'pristine'));
+    const reinstall =
+      'Reinstall @whiskeysockets/baileys (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) and re-run.';
     const error = new Error(
       cutShort
         ? `Baileys app-state patch cut short: ${FILES.slice(0, patched)
             .map(([relative]) => relative)
             .join(', ')} is patched and the rest is not, which only an interrupted run leaves; no files written. ` +
-            'Reinstall @whiskeysockets/baileys (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) and re-run.'
+            reinstall
         : `unsupported Baileys app-state shape (${items
             .map(item => `${path.relative(dir, item.file)}: ${item.states.join(', ')}`)
-            .join('; ')}); no files written`,
+            .join('; ')}); no files written` +
+            // An earlier text of this patch opens with the line the current one finds, so its site reads as pristine.
+            (states.includes('applied')
+              ? `. A tree an earlier build of this patch wrote reads this way too. ${reinstall}`
+              : ''),
     );
     error.partial = states.includes('applied');
     throw error;
