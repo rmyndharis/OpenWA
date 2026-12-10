@@ -82,13 +82,13 @@ describe('contact and chat-state writes report an unconfirmed write', () => {
 
 describe('a chat-state write tells the session which chat it writes before it goes out', () => {
   it.each([
-    ['archiveChat', (c: BaileysContacts) => c.archiveChat('628123@c.us', true)],
-    ['muteChat', (c: BaileysContacts) => c.muteChat('628123@c.us', null)],
-    ['pinChat', (c: BaileysContacts) => c.pinChat('628123@c.us', true)],
-    ['deleteChat', (c: BaileysContacts) => c.deleteChat('628123@c.us')],
-  ])('%s', async (_n, call) => {
+    ['archiveChat', (c: BaileysContacts) => c.archiveChat('628123@c.us', true), 'archived'],
+    ['muteChat', (c: BaileysContacts) => c.muteChat('628123@c.us', null), 'muteEndTime'],
+    ['pinChat', (c: BaileysContacts) => c.pinChat('628123@c.us', true), 'pinned'],
+    ['deleteChat', (c: BaileysContacts) => c.deleteChat('628123@c.us'), 'deletion'],
+  ])('%s', async (_n, call, field) => {
     const order: string[] = [];
-    const noteOwnChatWrite = jest.fn<void, [string]>(() => void order.push('noted'));
+    const noteOwnChatWrite = jest.fn<void, [string, string]>(() => void order.push('noted'));
     const chatModify = jest.fn<Promise<void>, [unknown, string]>(() => {
       order.push('sent');
       return Promise.resolve();
@@ -97,7 +97,7 @@ describe('a chat-state write tells the session which chat it writes before it go
 
     // The echo of the write can come back before the write returns, so the note comes first, under the jid it is keyed to.
     expect(order).toEqual(['noted', 'sent']);
-    expect(noteOwnChatWrite).toHaveBeenCalledWith(chatModify.mock.calls[0][1]);
+    expect(noteOwnChatWrite).toHaveBeenCalledWith(chatModify.mock.calls[0][1], field);
   });
 
   it('notes nothing for a write refused before it is sent', async () => {

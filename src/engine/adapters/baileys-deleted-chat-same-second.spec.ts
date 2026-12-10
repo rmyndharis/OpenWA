@@ -1046,7 +1046,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
     it('is reported and kept as the echo of a write of the gateway, though the phone dates the link after it', async () => {
       const store = await afterChunk();
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'muteEndTime');
 
       store.upsertChats([chunkWith({ muteEndTime: -1 }, LINKED_AT_MS - 5_000)], true);
       await settle();
@@ -1153,7 +1153,8 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     it('is reported as a change for a chat the gateway just wrote, and is the account state for any other', async () => {
       const own = listedChat();
       own.setLinkedAt(LINKED_AT_MS);
-      own.noteOwnChatWrite(PHONE);
+      own.noteOwnChatWrite(PHONE, 'muteEndTime');
+      own.noteOwnChatWrite(PHONE, 'archived');
       own.upsertChats([muteAndArchive()]);
       await settle();
       expect(events).toEqual([{ chatId: LISTED, muted: true, muteExpiration: 0, archived: true }]);
@@ -1168,7 +1169,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       const other = listedChat();
       other.upsertChats([{ id: OTHER, conversationTimestamp: COVERED_SEC - 50 }]);
       other.setLinkedAt(LINKED_AT_MS);
-      other.noteOwnChatWrite(PHONE);
+      other.noteOwnChatWrite(PHONE, 'archived');
       other.upsertChats([datedBy({ id: OTHER, archived: true }, SKEWED_AT)]);
       await settle();
       expect(events).toEqual([]);
@@ -1183,7 +1184,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         const store = listedChat();
         store.addLidMappings([{ lid: LID, pn: PHONE }]);
         store.setLinkedAt(LINKED_AT_MS);
-        store.noteOwnChatWrite(keyed);
+        store.noteOwnChatWrite(keyed, 'archived');
         store.upsertChats([datedBy({ id: echoed, archived: true }, SKEWED_AT)]);
         await settle();
         expect(events.map(event => event.archived)).toEqual([true]);
@@ -1196,11 +1197,45 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     ])('is a change only %s', async (_when, later, reported) => {
       const store = listedChat();
       store.setLinkedAt(LINKED_AT_MS);
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'archived');
       jest.spyOn(Date, 'now').mockReturnValue(ARRIVED_MS + later);
       store.upsertChats([datedBy({ id: PHONE, archived: true }, SKEWED_AT)]);
       await settle();
       expect(events).toEqual(reported);
+    });
+
+    it.each([
+      ['a mute', 'archived', { muteEndTime: -1 }],
+      ['an archive', 'muteEndTime', { archived: true }],
+      ['a mute', 'pinned', { muteEndTime: -1 }],
+    ] as const)(
+      'leaves %s an older action made as the account state when the write was of %s',
+      async (_, written, older) => {
+        const store = listedChat();
+        store.setLinkedAt(LINKED_AT_MS);
+        store.noteOwnChatWrite(PHONE, written);
+        store.upsertChats([datedBy({ id: PHONE, ...older }, SKEWED_AT)]);
+        await settle();
+        expect(events).toEqual([]);
+      },
+    );
+
+    it('applies a deletion an older action made as the account state when the gateway wrote an archive of the chat', async () => {
+      const store = listedChat();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.upsertChats([{ id: PHONE, archived: true }]);
+      await settle();
+      events.length = 0;
+
+      // The gateway archived the chat, which opens no window for a deletion: one an older action made is the account's
+      // state, quietly applied.
+      store.noteOwnChatWrite(PHONE, 'archived');
+      store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(events).toEqual([]);
     });
 
     it('hides a chat the gateway deleted as a deletion made now, and reports the state it clears', async () => {
@@ -1215,7 +1250,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         await settle();
         events.length = 0;
 
-        if (written) store.noteOwnChatWrite(PHONE);
+        if (written) store.noteOwnChatWrite(PHONE, 'deletion');
         store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
         store.removeChats([PHONE]);
         await settle();
@@ -1228,7 +1263,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     it('marks a deletion the gateway wrote of a chat it holds nothing of, as a message it covered may still come', async () => {
       const store = emptySession();
       store.setLinkedAt(LINKED_AT_MS);
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'deletion');
       store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
       store.removeChats([PHONE]);
       await settle();

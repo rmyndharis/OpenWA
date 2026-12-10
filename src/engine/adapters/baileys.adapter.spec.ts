@@ -10093,16 +10093,16 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
 
   // The echo of such a write is dated by this machine and the link by the phone, so the session is told what is written.
   it.each([
-    ['archiveChat', (a: BaileysAdapter) => a.archiveChat('628111@s.whatsapp.net', true)],
-    ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@s.whatsapp.net', null)],
-    ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@s.whatsapp.net', true)],
-    ['deleteChat', (a: BaileysAdapter) => a.deleteChat('628111@s.whatsapp.net')],
-  ])('%s notes the chat in the session store before it writes', async (_name, write) => {
+    ['archiveChat', (a: BaileysAdapter) => a.archiveChat('628111@s.whatsapp.net', true), 'archived'],
+    ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@s.whatsapp.net', null), 'muteEndTime'],
+    ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@s.whatsapp.net', true), 'pinned'],
+    ['deleteChat', (a: BaileysAdapter) => a.deleteChat('628111@s.whatsapp.net'), 'deletion'],
+  ])('%s notes the chat in the session store before it writes', async (_name, write, field) => {
     const note = jest.spyOn(BaileysSessionStore.prototype, 'noteOwnChatWrite');
     try {
       const adapter = await readyWithMessage();
       await write(adapter);
-      expect(note).toHaveBeenCalledWith('628111@s.whatsapp.net');
+      expect(note).toHaveBeenCalledWith('628111@s.whatsapp.net', field);
     } finally {
       note.mockRestore();
     }

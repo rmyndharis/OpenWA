@@ -41,6 +41,11 @@ const READ_ECHO_WINDOW_MS = 35_000;
  */
 const OWN_WRITE_WINDOW_MS = 130_000;
 
+/** What the gateway writes of a chat: the field of the chat update its mute, archive or pin sets, or its deletion. */
+export type OwnChatWriteField = 'muteEndTime' | 'archived' | 'pinned' | 'deletion';
+
+const ownWriteKey = (field: string, jid: string): string => `${field}:${jid}`;
+
 /**
  * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
  * timed mute that has run out read as no mute, which holds no row (see persistChatState).
@@ -432,8 +437,8 @@ export class BaileysSessionStore {
    */
   private readonly readEchoes: LruMap<string, number>;
   /**
-   * Each chat the gateway just wrote the mute, archive, pin or deletion of, by the jid the write was keyed to, with the
-   * time (epoch ms) until which the echo of that write is awaited. See {@link noteOwnChatWrite}.
+   * What the gateway just wrote of a chat, by the field and the jid the write was keyed to (see {@link ownWriteKey}),
+   * with the time (epoch ms) until which the echo of that write is awaited. See {@link noteOwnChatWrite}.
    */
   private readonly ownWrites: LruMap<string, number>;
   /**
@@ -816,7 +821,7 @@ export class BaileysSessionStore {
     // A deletion made before this device was linked, of a chat the session holds nothing of, has nothing to hide:
     // a late-synced collection replays every one the account ever made, and a row for each would only fill the table.
     const bygone = (id: string) =>
-      this.madeBeforeLink(dates.get(id)?.at, id) && !this.holds(id) && !this.hasStateAction(id);
+      this.madeBeforeLink(dates.get(id)?.at, id, 'deletion') && !this.holds(id) && !this.hasStateAction(id);
     ids = ids.filter(id => !this.usedSince(id, dates.get(id)) && !bygone(id));
     // A deletion that came with no date is dated on arrival, and a later message of that second is newer.
     const arrival: DeletionDating = { at: now, ordered: true, covered: NO_MESSAGE_IDS };
@@ -841,7 +846,7 @@ export class BaileysSessionStore {
         const key = this.stateKey(id);
         twinsOf.set(key, new Set([...(twinsOf.get(key) ?? []), ...this.chatTwins(id)]));
         datingByKey.set(key, laterDeletion(datingByKey.get(key), datingOf(id)));
-        if (!quiet && !this.madeBeforeLink(dates.get(id)?.at, id)) reported.add(key);
+        if (!quiet && !this.madeBeforeLink(dates.get(id)?.at, id, 'deletion')) reported.add(key);
       }
       // A muted or archived chat reads as neither once deleted (the reset below), which a client holding it is told,
       // under each spelling it was listed under, else its state key, as a chat listed by its persisted state is.
@@ -1032,7 +1037,7 @@ export class BaileysSessionStore {
       const action = syncActionOf(record, field);
       return (
         action !== undefined &&
-        this.madeBeforeLink(action.at, record.id) &&
+        this.madeBeforeLink(action.at, record.id, field) &&
         action.value === (record as Record<string, unknown>)[field]
       );
     });
@@ -1048,7 +1053,7 @@ export class BaileysSessionStore {
       return (
         typeof action?.at === 'number' &&
         action.at > 0 &&
-        !this.madeBeforeLink(action.at, record.id) &&
+        !this.madeBeforeLink(action.at, record.id, field) &&
         action.value === record[field]
       );
     });
@@ -1057,19 +1062,19 @@ export class BaileysSessionStore {
   /**
    * Whether an app-state action made before WhatsApp linked this device is dated `at`: the account's state, which a
    * collection first synced after the link's own sync (its key arrived late, or the wait for it timed out) replays as
-   * live changes. Unknown either way, it is a change.
+   * live changes. Unknown either way, it is a change. `field` is what the action set: a chat update field, or `deletion`.
    */
-  private madeBeforeLink(at: unknown, chatId: string | null | undefined): boolean {
+  private madeBeforeLink(at: unknown, chatId: string | null | undefined, field: string): boolean {
     if (typeof at !== 'number' || at <= 0 || this.linkedAt === undefined || at >= this.linkedAt) return false;
     // The echo of a write of this gateway is dated by its own clock, which the phone's link time can be ahead of.
-    return !this.writingOwn(chatId);
+    return !this.writingOwn(chatId, field);
   }
 
-  /** Whether the gateway started a write of the chat's state a moment ago, whose echo may be what arrives of it. */
-  private writingOwn(chatId: string | null | undefined): boolean {
+  /** Whether the gateway started a write of this field of the chat a moment ago, whose echo may be what arrives of it. */
+  private writingOwn(chatId: string | null | undefined, field: string): boolean {
     if (!chatId || !this.ownWrites.size) return false;
     const now = Date.now();
-    return this.chatTwins(chatId).some(key => (this.ownWrites.get(key) ?? 0) > now);
+    return this.chatTwins(chatId).some(key => (this.ownWrites.get(ownWriteKey(field, key)) ?? 0) > now);
   }
 
   /**
@@ -1697,11 +1702,11 @@ export class BaileysSessionStore {
    * The gateway is about to write the mute, archive, pin or deletion of the chat `jid` is keyed to. The library dates
    * the echo of such a write by this machine's clock, while the link time is the phone's: where the phone's clock is
    * ahead, a write made in the first moments after the link is dated before it, and an action made before the link is
-   * the account's state, which reports nothing. For {@link OWN_WRITE_WINDOW_MS} the chat's actions count as made after
-   * the link.
+   * the account's state, which reports nothing. For {@link OWN_WRITE_WINDOW_MS} the chat's actions of that `field` count
+   * as made after the link; an older action of another field of the chat stays the account's state.
    */
-  noteOwnChatWrite(jid: string): void {
-    this.ownWrites.set(jid, Date.now() + OWN_WRITE_WINDOW_MS);
+  noteOwnChatWrite(jid: string, field: OwnChatWriteField): void {
+    this.ownWrites.set(ownWriteKey(field, jid), Date.now() + OWN_WRITE_WINDOW_MS);
   }
 
   /**

@@ -18,6 +18,7 @@ import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { canBePhoneNumber, chatKind, parseWaId, phoneDigits, toNeutralJid, userPart } from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
 import { refusedStatusCode } from './baileys-groups';
+import type { OwnChatWriteField } from './baileys-session-store';
 
 /**
  * Contacts/profile/chats-domain operations extracted from BaileysAdapter. The adapter keeps the
@@ -66,10 +67,10 @@ export interface BaileysContactsHost {
    */
   expectReadEcho?(jid: string): void;
   /**
-   * A write of the chat's mute, archive, pin or deletion, keyed to `jid`, is about to go out: its echo is made now,
-   * whatever the clock says against the link of the device.
+   * A write of the chat's mute, archive, pin or deletion, keyed to `jid`, is about to go out: the echo of that field is
+   * made now, whatever the clock says against the link of the device.
    */
-  noteOwnChatWrite?(jid: string): void;
+  noteOwnChatWrite?(jid: string, field: OwnChatWriteField): void;
   /** The `<lid>@lid` known for a 1:1 chat or a person under any spelling of it, or null (always for a group). */
   lidOf(jid: string): string | null;
   /** Every spelling of one chat the session can connect: the id, its engine form, and its lid or phone twin. */
@@ -791,7 +792,7 @@ export class BaileysContacts {
     const socket = this.sock();
     const range = await this.chatWriteRange(socket, chatId, stored, () => true);
     if (!range) return false;
-    this.host.noteOwnChatWrite?.(range.jid);
+    this.host.noteOwnChatWrite?.(range.jid, 'archived');
     await this.confirmed(
       this.sock(socket).chatModify({ archive, lastMessages: range.lastMessages }, range.jid),
       'the archive change',
@@ -805,7 +806,7 @@ export class BaileysContacts {
     // Deliberately no lastMessage lookup: the `mute` member of ChatModification carries no
     // `lastMessages`, unlike archive/clear/delete, so a chat with no known history mutes fine.
     const jid = await this.confirmedChatJid(chatId);
-    this.host.noteOwnChatWrite?.(jid);
+    this.host.noteOwnChatWrite?.(jid, 'muteEndTime');
     await this.confirmed(this.sock(socket).chatModify({ mute: muteUntil }, jid), 'the mute change');
   }
 
@@ -817,7 +818,7 @@ export class BaileysContacts {
     // the app-state patch and reports nothing back, so it has no equivalent of the whatsapp-web.js
     // three-pin refusal to surface.
     const jid = await this.confirmedChatJid(chatId);
-    this.host.noteOwnChatWrite?.(jid);
+    this.host.noteOwnChatWrite?.(jid, 'pinned');
     await this.confirmed(this.sock(socket).chatModify({ pin }, jid), 'the pin change');
     return true;
   }
@@ -829,7 +830,7 @@ export class BaileysContacts {
     if (!range) {
       return false; // the delete removes messages up to the one it is keyed to; never guess one
     }
-    this.host.noteOwnChatWrite?.(range.jid);
+    this.host.noteOwnChatWrite?.(range.jid, 'deletion');
     await this.confirmed(
       this.sock(socket).chatModify({ delete: true, lastMessages: range.lastMessages }, range.jid),
       'the chat delete',
