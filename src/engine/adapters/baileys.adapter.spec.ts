@@ -2757,6 +2757,45 @@ describe('BaileysAdapter messaging', () => {
     expect(stored[0][1].key).toMatchObject({ id: 'POST3', server_id: '7003' });
   });
 
+  // An acknowledgement handled after the copy was kept names the id too: the kept copy is revised to carry it, for an
+  // adapter that never saw the acknowledgement (one a restart or a replaced connection made) to write it with the id.
+  it('revises the copy kept for a channel post with the server id an acknowledgement names after it', async () => {
+    const post = { id: 'POST4', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredCopyRefused = jest.fn();
+    const reviseStoredCopy = jest.fn();
+    fakeSock.sendMessage.mockResolvedValue({
+      key: { ...post },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    const adapter = await readyAdapter({ onStoredCopyRefused, reviseStoredCopy });
+    fakeStore.put.mockClear();
+    fakeStore.put.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    await new Promise(resolve => setImmediate(resolve));
+    const [{ raw }] = onStoredCopyRefused.mock.calls[0] as [{ messageId: string; raw: string }];
+    expect((JSON.parse(raw) as { key: { server_id?: string } }).key.server_id).toBeUndefined();
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7004' }, status: 2 } }]);
+
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
+    const [messageId, revise] = reviseStoredCopy.mock.calls[0] as [string, (kept: string) => string];
+    expect(messageId).toBe('POST4');
+    const revised = revise(raw);
+    expect((JSON.parse(revised) as { key: { server_id?: string } }).key.server_id).toBe('7004');
+    expect(revise(revised)).toBe(revised);
+
+    const fresh = newAdapter();
+    await fresh.initialize({});
+    fakeStore.put.mockClear();
+    await expect(fresh.restoreStoredCopy(revised, false, 1_786_000_000_000)).resolves.toBe(true);
+    const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }, Date]>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0][1].key).toMatchObject({ id: 'POST4', server_id: '7004' });
+  });
+
   // The socket a send is handed to can be torn down while the library is still writing to it: a
   // stop or logout then answers 409 like any other interrupted send, not a raw Connection Closed 500.
   it('a send whose socket is torn down while it is in flight reads as not ready', async () => {

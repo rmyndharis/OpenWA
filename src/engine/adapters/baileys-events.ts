@@ -345,6 +345,8 @@ export interface BaileysEventsHost {
   putStoredMessage(msg: WAMessage): Promise<void> | undefined;
   /** Rewrite a stored message in place (see BaileysMessageStore.update); undefined without a store. */
   updateStoredMessage(messageId: string, change: (stored: WAMessage) => WAMessage | null): Promise<void> | undefined;
+  /** Rewrite the copy of a message the session keeps to be written once the database answers (see putStoredMessage). */
+  reviseKeptCopy?(messageId: string, revise: (raw: string) => string): void;
   /**
    * True exactly once for the id of a message this session sent through the API, whose library echo
    * is arriving; false for anything the session did not send (see OwnSendRegistry).
@@ -2586,6 +2588,14 @@ export class BaileysEvents {
         error: err instanceof Error ? err.message : String(err),
       }),
     );
+    // A copy the store refused is kept to be written later, with no stored one to change: it takes the id too, for an
+    // adapter that never saw this acknowledgement (after a restart, or a replaced connection) to write it with.
+    const lib = this.host.getLoadedLib?.();
+    if (!lib) return;
+    this.host.reviseKeptCopy?.(messageId, raw => {
+      const copy = revivedInbound(lib, raw);
+      return copy.key.server_id ? raw : keptInboundRaw(lib, { ...copy, key: { ...copy.key, server_id: serverId } });
+    });
   }
 
   /**

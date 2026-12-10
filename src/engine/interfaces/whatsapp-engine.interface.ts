@@ -1155,6 +1155,12 @@ export interface EngineEventCallbacks {
   /** Whether the session keeps the copy of `messageId` to be written (see onStoredCopyRefused). Baileys only. */
   isStoredCopyKept?: (messageId: string) => boolean;
   /**
+   * Fired when the engine learns more of a message than it knew when the session kept its copy (see onStoredCopyRefused):
+   * `revise` takes the kept `raw` and returns it with that added, for the session to keep in its place and hand back.
+   * Nothing changes when no copy of `messageId` is kept. Baileys only.
+   */
+  reviseStoredCopy?: (messageId: string, revise: (raw: string) => string) => void;
+  /**
    * Fired when a change of the engine's copy of `messageId` could not be written because the database could not answer
    * (`changeId` names the message that made it; `kind` a delete, `blank`, an edit, `text`, or the removal of a copy a
    * conflicting delivery stored, `remove`): `raw` is the change, for the session to keep and hand back once it answers,

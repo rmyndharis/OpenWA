@@ -48,6 +48,7 @@ describe('onInboundUnreadable wiring', () => {
     const keepStoredChange = jest.fn();
     const keepStoredWipe = jest.fn();
     const isStoredCopyKept = jest.fn((_sessionId: string, messageId: string) => messageId === 'M1');
+    const reviseStoredCopy = jest.fn();
     const forgetRetired = jest.fn();
     const host = {
       isLiveEngine: () => live,
@@ -59,6 +60,7 @@ describe('onInboundUnreadable wiring', () => {
         isChangeKept,
         keepStoredCopy,
         isStoredCopyKept,
+        reviseStoredCopy,
         forgetKeptInbound,
         keepStoredChange,
         keepStoredWipe,
@@ -76,6 +78,7 @@ describe('onInboundUnreadable wiring', () => {
       keepUnreadInbound,
       isChangeKept,
       keepStoredCopy,
+      reviseStoredCopy,
       forgetKeptInbound,
       keepStoredChange,
       keepStoredWipe,
@@ -144,28 +147,48 @@ describe('onInboundUnreadable wiring', () => {
     expect([callbacks.isStoredCopyKept?.('M1'), callbacks.isStoredCopyKept?.('M2')]).toEqual([true, false]);
   });
 
+  it('revises a kept copy with the projector, from an engine that would keep it, and from none other', () => {
+    const revise = (raw: string) => `${raw} revised`;
+    const live = setup(true);
+    const retired = setup(false, true);
+    const gone = setup(false);
+
+    live.callbacks.reviseStoredCopy?.('M1', revise);
+    retired.callbacks.reviseStoredCopy?.('M1', revise);
+    gone.callbacks.reviseStoredCopy?.('M1', revise);
+
+    expect(live.reviseStoredCopy).toHaveBeenCalledWith('sess-1', 'M1', revise);
+    expect(retired.reviseStoredCopy).toHaveBeenCalledWith('sess-1', 'M1', revise);
+    expect(gone.reviseStoredCopy).not.toHaveBeenCalled();
+  });
+
   /** What an engine hands on: a message it could not read, a copy and a change of a copy the store refused. */
   const handOn = (callbacks: EngineEventCallbacks): void => {
     callbacks.onInboundUnreadable?.({ messageId: 'ENV-A', raw: '{}', targetId: 'M1' });
     callbacks.onStoredCopyRefused?.({ messageId: 'M1', raw: '{}' });
     callbacks.onStoredChangeRefused?.({ messageId: 'M1', changeId: 'RV-1', raw: '{}', kind: 'blank' });
+    callbacks.reviseStoredCopy?.('M1', raw => raw);
   };
 
   it('keeps what an engine no longer live hands on when the lifecycle retired it with the account linked', () => {
-    const { callbacks, keepUnreadInbound, keepStoredCopy, keepStoredChange } = setup(false, true);
+    const { callbacks, keepUnreadInbound, keepStoredCopy, keepStoredChange, reviseStoredCopy } = setup(false, true);
 
     handOn(callbacks);
 
     expect(keepUnreadInbound).toHaveBeenCalledTimes(1);
     expect(keepStoredCopy).toHaveBeenCalledTimes(1);
     expect(keepStoredChange).toHaveBeenCalledTimes(1);
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
   });
 
   it.each([
     ['live', true, false],
     ['retired with the account linked', false, true],
   ] as const)('keeps nothing an engine %s hands on once it cleared its account for an unlink', (_l, live, retired) => {
-    const { callbacks, forgetRetired, keepUnreadInbound, keepStoredCopy, keepStoredChange } = setup(live, retired);
+    const { callbacks, forgetRetired, keepUnreadInbound, keepStoredCopy, keepStoredChange, reviseStoredCopy } = setup(
+      live,
+      retired,
+    );
 
     callbacks.onStoredAccountCleared?.();
     handOn(callbacks);
@@ -175,5 +198,6 @@ describe('onInboundUnreadable wiring', () => {
     expect(keepUnreadInbound).not.toHaveBeenCalled();
     expect(keepStoredCopy).not.toHaveBeenCalled();
     expect(keepStoredChange).not.toHaveBeenCalled();
+    expect(reviseStoredCopy).not.toHaveBeenCalled();
   });
 });

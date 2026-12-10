@@ -213,6 +213,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
       },
       updateStoredMessage: (messageId, change) =>
         this.config.messageStore?.update(this.config.dbSessionId, messageId, change),
+      reviseKeptCopy: (messageId, revise) => this.callbacks.reviseStoredCopy?.(messageId, revise),
       removeStoredMessage: (messageId, shouldRemove) =>
         this.config.messageStore?.remove(this.config.dbSessionId, messageId, shouldRemove),
       wasDeletedForEveryone: messageId => this.events.wasDeletedForEveryone(messageId),
