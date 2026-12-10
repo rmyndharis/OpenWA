@@ -62,8 +62,14 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
   let engines: EngineRegistry;
   // The engine stores the projector clears an unlinked account from, shared services that need no engine.
   let stores: {
-    messages: { clearSession: jest.Mock; hideUpTo: jest.Mock };
-    chatStates: { clearSession: jest.Mock; hideUpTo: jest.Mock; onRefusedWrite: jest.Mock; replayWrite: jest.Mock };
+    messages: { clearSession: jest.Mock; hideUpTo: jest.Mock; forgetSession: jest.Mock };
+    chatStates: {
+      clearSession: jest.Mock;
+      hideUpTo: jest.Mock;
+      onRefusedWrite: jest.Mock;
+      replayWrite: jest.Mock;
+      forgetSession: jest.Mock;
+    };
   };
   let engine: IWhatsAppEngine;
   let projector: MessageProjector;
@@ -147,12 +153,13 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
     );
     reconciler = new WebhookReconcilerService(ds.getRepository(Webhook), outbox, delivery, configService);
     stores = {
-      messages: { clearSession: jest.fn().mockResolvedValue(undefined), hideUpTo: jest.fn() },
+      messages: { clearSession: jest.fn().mockResolvedValue(undefined), hideUpTo: jest.fn(), forgetSession: jest.fn() },
       chatStates: {
         clearSession: jest.fn().mockResolvedValue(undefined),
         hideUpTo: jest.fn(),
         onRefusedWrite: jest.fn(),
         replayWrite: jest.fn().mockResolvedValue(undefined),
+        forgetSession: jest.fn(),
       },
     };
     engines = new EngineRegistry();

@@ -609,6 +609,67 @@ describe('BaileysMessageStoreService', () => {
     expect(await repo.count({ where: { sessionId: 's2' } })).toBe(1);
   });
 
+  describe('forgetSession drops what is kept for a session whose row is gone', () => {
+    it('starts the trim count over, as the first write of a session checks the cap, and no other session', async () => {
+      process.env.BAILEYS_MESSAGE_STORE_LIMIT = '500';
+      await seedSession('s1');
+      await seedSession('s2');
+      const findSpy = jest.spyOn(repo, 'find');
+      await service.put('s1', msg('F-1'));
+      await service.put('s1', msg('F-2'));
+      await service.put('s2', msg('F-4'));
+      await service.put('s2', msg('F-5'));
+      const checks = findSpy.mock.calls.length;
+
+      service.forgetSession('s1');
+      await service.put('s2', msg('F-6'));
+      expect(findSpy.mock.calls.length).toBe(checks);
+      await service.put('s1', msg('F-3'));
+
+      expect(findSpy.mock.calls.length).toBe(checks + 1);
+    });
+
+    it('drops the hide of an unlink kept for later, and no other session', async () => {
+      await seedSession('s1');
+      await seedSession('s2');
+      await service.put('s1', msg('H-1'));
+      await service.put('s2', msg('H-2'));
+      const later = new Date(Date.now() + 60_000);
+      service.hideUpTo('s1', later);
+      service.hideUpTo('s2', later);
+      expect(await service.getMessage('s1', 'H-1')).toBeNull();
+      expect(await service.getMessage('s2', 'H-2')).toBeNull();
+
+      service.forgetSession('s1');
+
+      expect((await service.getMessage('s1', 'H-1'))?.key.id).toBe('H-1');
+      expect(await service.getMessage('s2', 'H-2')).toBeNull();
+    });
+  });
+
+  // The parent row is gone before the first warning, so nothing clears the entry after: the set is capped, and a
+  // session the cap evicted warns once more should its orphan write again.
+  it('keeps the orphan warning to once per session, and holds no more than a thousand sessions of them', async () => {
+    await ds.query('PRAGMA foreign_keys = ON');
+    const warn = jest.spyOn((service as unknown as { logger: { warn: (text: string) => void } }).logger, 'warn');
+    const warnedFor = (id: string): number =>
+      warn.mock.calls.filter(([text]) => String(text).includes(`"${id}"`)).length;
+
+    await service.put('orphan-0', msg('M1'));
+    await service.put('orphan-0', msg('M2'));
+    expect(warnedFor('orphan-0')).toBe(1);
+
+    for (let i = 1; i <= 1000; i++) await service.put(`orphan-${i}`, msg('M1'));
+    // The oldest of the thousand held is the second session: a limit one short would have evicted it too.
+    await service.put('orphan-1', msg('M2'));
+    expect(warnedFor('orphan-1')).toBe(1);
+    await service.put('orphan-0', msg('M3'));
+
+    expect(warnedFor('orphan-0')).toBe(2);
+    await service.put('orphan-1000', msg('M2'));
+    expect(warnedFor('orphan-1000')).toBe(1);
+  });
+
   it('amortizes enforceLimit under high caps instead of querying on every message write', async () => {
     process.env.BAILEYS_MESSAGE_STORE_LIMIT = '500';
     await seedSession('s1');

@@ -34,6 +34,11 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
   /** Sessions already warned about a missing parent row — keeps the orphan log to once per session. */
   private readonly orphanWarnedSessions = new Set<string>();
   /**
+   * The most sessions the set above holds. The parent row is gone before the first warning, so no delete of it comes
+   * after to clear an entry: the oldest leave past this, and one of them warns once more should its orphan write again.
+   */
+  private static readonly ORPHAN_WARNED_LIMIT = 1000;
+  /**
    * Writes still in flight, by `${sessionId}:${waMessageId}`. A message is announced while its write
    * is still running, and whoever hears about it may look it up at once (a quoted reply, a reaction,
    * a read receipt). A read of an id held here waits for that write instead of reporting the message
@@ -151,6 +156,10 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
         // so the orphan stays visible without per-message log noise.
         if (!this.orphanWarnedSessions.has(sessionId)) {
           this.orphanWarnedSessions.add(sessionId);
+          if (this.orphanWarnedSessions.size > BaileysMessageStoreService.ORPHAN_WARNED_LIMIT) {
+            const [oldest] = this.orphanWarnedSessions;
+            this.orphanWarnedSessions.delete(oldest);
+          }
           this.logger.warn(
             `No parent session row for "${sessionId}" — skipping Baileys message store (orphaned/recreated session). ` +
               `reply/forward/react/delete-by-id will be unavailable for messages received under this id.`,
@@ -230,6 +239,16 @@ export class BaileysMessageStoreService implements BaileysMessageStore {
     await this.repo.delete(before ? { sessionId, createdAt: LessThanOrEqual(before) } : { sessionId });
     // Compared by time: the clear kept for later hands over a Date of its own.
     if (!before || this.clearedUpTo.get(sessionId)?.getTime() === before.getTime()) this.clearedUpTo.delete(sessionId);
+  }
+
+  /**
+   * Drop what this process keeps in memory for a session whose row is gone, rows included (a committed delete, or an
+   * import that replaced the table without it): its trim count, and the hide of an unlink kept for later. Never for a
+   * session that still exists.
+   */
+  forgetSession(sessionId: string): void {
+    this.writesSinceTrim.delete(sessionId);
+    this.clearedUpTo.delete(sessionId);
   }
 
   /** Read a session's rows written up to `upTo` as absent, until clearSession deletes them (an unlink kept for later). */

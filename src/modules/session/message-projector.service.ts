@@ -1009,10 +1009,39 @@ export class MessageProjector {
     return true;
   }
 
+  // What runs for a session whose row is gone, for a collaborator this module cannot reach without a cycle.
+  private readonly forgetListeners = new Set<(sessionId: string) => void>();
+
+  /** Run `listener` for each session whose row is gone (see forgetSession). */
+  onForgetSession(listener: (sessionId: string) => void): void {
+    this.forgetListeners.add(listener);
+  }
+
   /** Drop per-session in-memory state held by collaborators when a session row is removed. */
   forgetSession(sessionId: string): void {
-    this.automationRules?.forgetSession(sessionId);
-    this.recovery.forget(sessionId);
+    const drops: Array<() => void> = [
+      () => this.automationRules?.forgetSession(sessionId),
+      () => this.recovery.forget(sessionId),
+      // An engine's retirement drops these, but a session deleted with no engine, or while an edit was being written,
+      // has none to retire after the mark is made.
+      () => this.markedEdited.delete(sessionId),
+      () => this.baileysMessageStore?.forgetSession(sessionId),
+      () => this.chatStateStore?.forgetSession(sessionId),
+      () => this.webhookService.forgetSession?.(sessionId),
+      ...[...this.forgetListeners].map(listener => () => listener(sessionId)),
+    ];
+    // The row is gone already: a step that throws must not turn the delete that ran this into a failure, nor keep the
+    // steps after it from dropping what they hold.
+    for (const drop of drops) {
+      try {
+        drop();
+      } catch (error) {
+        this.logger.warn('A collaborator failed to drop what it kept for a deleted session', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
   }
 
   /**

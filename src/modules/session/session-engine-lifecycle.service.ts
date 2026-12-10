@@ -526,6 +526,7 @@ export class SessionEngineLifecycle {
         this.rows.forget(id);
         this.keepingRetired.delete(id);
         this.eventWiring.forget(id);
+        this.watchdog.clear(id);
       },
       retireKeeping: (id, engine) => this.retireKeeping(id, engine),
       forgetClaim: (id, ownsClaim) => this.ownership?.forget(id, ownsClaim),

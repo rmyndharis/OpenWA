@@ -515,6 +515,15 @@ describe('WebhookService', () => {
 
       expect(invalidate.mock.calls).toEqual([['sess-1'], ['sess-1'], ['sess-1']]);
     });
+
+    it('drops the cached opt-in subscriptions of a session whose row is gone', () => {
+      const delivery = testingModule.get<WebhookDeliveryService>(WebhookDeliveryService);
+      const invalidate = jest.spyOn(delivery, 'invalidateOptInSubscriptions');
+
+      service.forgetSession('sess-gone');
+
+      expect(invalidate.mock.calls).toEqual([['sess-gone']]);
+    });
   });
 
   // ── dispatch (direct mode — queue disabled) ───────────────────────

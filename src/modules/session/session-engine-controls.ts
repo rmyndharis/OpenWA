@@ -1318,6 +1318,9 @@ export class SessionEngineControls {
     // session under the same name gets a fresh UUID + fresh budget). Left only on a committed
     // delete so a failed/409 delete (the session still exists) keeps the budget intact.
     this.stuckAuthRecoveryUsed.delete(id);
+    // A stop leaves its mark until a start or a delete of the id clears it; with the row gone neither will come, and an
+    // import that retires a session stops its engine first. Once the row is gone nothing is left for a mark to guard.
+    this.stoppingSessions.delete(id);
     this.host.forgetBindingEpoch?.(id);
     this.host.projector?.forgetSession?.(id);
   }
