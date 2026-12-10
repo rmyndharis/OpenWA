@@ -1080,7 +1080,16 @@ export class BaileysSessionStore {
    * chat the account deleted, so the deletion is applied to hide it.
    */
   private hasStateAction(id: string): boolean {
-    return [...new Set(this.chatTwins(id).map(k => this.stateKey(k)))].some(k => this.stateActed.has(k));
+    return this.actionKeys(this.chatTwins(id)).some(k => this.stateActed.has(k));
+  }
+
+  /**
+   * The keys an app-state action of a chat can have been noted under ({@link noteSyncAction}): its state key, and each
+   * spelling of it as well, since the mapping of a lid to its phone can arrive in the middle of a sync and move the
+   * state key of an action noted by the lid before it.
+   */
+  private actionKeys(twins: string[]): string[] {
+    return [...new Set(twins.flatMap(k => [k, this.stateKey(k)]))];
   }
 
   /**
@@ -1199,9 +1208,7 @@ export class BaileysSessionStore {
     );
     if (newest * 1000 > date.bound) return true;
     const at = date.at;
-    return (
-      at !== undefined && [...new Set(twins.map(k => this.stateKey(k)))].some(k => (this.actedAt.get(k) ?? 0) > at)
-    );
+    return at !== undefined && this.actionKeys(twins).some(k => (this.actedAt.get(k) ?? 0) > at);
   }
 
   /**

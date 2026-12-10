@@ -1313,6 +1313,36 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     });
   });
 
+  // The mapping of a lid to its phone can arrive in the middle of a sync, after an action of the chat was noted under the
+  // lid and before the deletion is weighed against it.
+  describe('an action noted under a lid before its phone was mapped', () => {
+    const OLD_AT = LINKED_AT_MS - 60_000;
+
+    it('counts as a state of the chat the deletion of the sync after a link hides', async () => {
+      const store = emptySession();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.noteSyncAction({ type: 'mute', id: LID, at: OLD_AT - 1000, initial: true });
+      store.noteSyncAction(deletion(true, LID, OLD_AT));
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.settleSyncedDeletions();
+      store.upsertChats([firstSync({ id: LID, muteEndTime: -1 }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+    });
+
+    it('counts as a change of the chat after the deletion, which the deletion did not cover', async () => {
+      const store = listedChat();
+      store.noteSyncAction({ type: 'pin_v1', id: LID, at: DELETED_AT_MS + 1000 });
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.noteSyncAction(deletion(false));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+  });
+
   it('uses a reported date once: the next deletion of the chat with none is dated on arrival', () => {
     const store = listedChat();
     store.noteSyncAction(deletion(false));
