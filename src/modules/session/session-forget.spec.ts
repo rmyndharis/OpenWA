@@ -1,11 +1,13 @@
 import { DataSource } from 'typeorm';
 import { SessionService } from './session.service';
 import { SessionEngineLifecycle } from './session-engine-lifecycle.service';
+import { SessionEngineEventWiring, SessionEngineWiringHost } from './session-engine-event-wiring';
 import { SessionErrorStore } from './session-error-store.service';
 import { SessionOwnershipService } from './session-ownership.service';
 import { SessionRestrictionStore } from './session-restriction-store.service';
 import { MessageProjector } from './message-projector.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
+import { ChatUpdateEvent, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { Session, SessionStatus } from './entities/session.entity';
 import { AutomationRule } from '../automation/entities/automation-rule.entity';
 import { AutomationRulesService } from '../automation/automation-rules.service';
@@ -64,7 +66,7 @@ function build(ownership?: SessionOwnershipService) {
     undefined,
     ownership,
   );
-  return { service, errors, restrictions, presence };
+  return { service, lifecycle, errors, restrictions, presence };
 }
 
 // An infra import replaces the sessions table without a delete, so the sessions it drops never pass through the
@@ -86,6 +88,43 @@ describe('what a session whose row is gone leaves in memory', () => {
     expect(restrictions.size()).toBe(1);
     expect(restrictions.get(KEPT)).toEqual({ kind: 'tos_block', code: 'TOS_BLOCK' });
     expect(errors.get(KEPT)).toBe('Account blocked');
+  });
+
+  it('forgetSession() drops the chat update times the engine wiring kept for that session only', () => {
+    const NOW = 1_786_000_123_456;
+    jest.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const { service, lifecycle } = build();
+      const wiring = (lifecycle as unknown as { eventWiring: SessionEngineEventWiring }).eventWiring;
+      const dispatch = jest.fn();
+      const host = {
+        isLiveEngine: () => true,
+        ownsSession: () => true,
+        messages: {},
+        webhookService: { dispatch },
+        eventsGateway: { emitChatUpdate: jest.fn() },
+      } as unknown as SessionEngineWiringHost;
+      const update: ChatUpdateEvent = { chatId: '51987654321@c.us', muted: true, archived: false };
+      const updates = new Map(
+        [GONE, KEPT].map(id => [id, wiring.buildCallbacks(id, {} as IWhatsAppEngine, id, host).onChatUpdate]),
+      );
+      const stamped = (id: string): number[] =>
+        (dispatch.mock.calls as Array<[string, string, { changedAt: number }]>)
+          .filter(([sessionId]) => sessionId === id)
+          .map(([, , payload]) => payload.changedAt);
+      for (const id of [GONE, KEPT]) {
+        updates.get(id)?.(update);
+        updates.get(id)?.(update);
+      }
+
+      service.forgetSession(GONE);
+      for (const id of [GONE, KEPT]) updates.get(id)?.(update);
+
+      expect(stamped(GONE)).toEqual([NOW, NOW + 1, NOW]);
+      expect(stamped(KEPT)).toEqual([NOW, NOW + 1, NOW + 2]);
+    } finally {
+      jest.restoreAllMocks();
+    }
   });
 
   it('forgetSession() drops the claim this node held, so the next heartbeat reports no loss', async () => {
