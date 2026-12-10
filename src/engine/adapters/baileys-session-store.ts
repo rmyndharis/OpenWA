@@ -223,9 +223,17 @@ interface DeletionMark extends DeletionDating {
   order: number;
   /** The keys the mark is written under in the chat-state store. */
   stateKeys: string[];
+  /**
+   * The time this session stamped the newest message the deletion named that it held, 0 when none: it dates its own
+   * sends by its own clock, so that can be later than the phone's date of the deletion ({@link removeChats}).
+   */
+  named: number;
   /** Set once a newer message re-created the chat. */
   cleared: boolean;
 }
+
+/** The time up to which a message belongs to the chat the mark deleted: its date, or the later send it named. */
+const deletedTime = (mark: DeletionMark): number => Math.max(mark.at, mark.named);
 
 /**
  * A chat deletion as WhatsApp's app state dates it (scripts/patch-baileys-sync-actions.js): `bound` is the newest
@@ -816,8 +824,9 @@ export class BaileysSessionStore {
    * them comes back from Baileys as an update of the chat, which would list it again.
    *
    * A deletion the app state reported ({@link noteSyncAction}) is dated by the newest message it covered, so a
-   * message sent after that one re-creates the chat; any other is dated on arrival. A chat that holds such a
-   * message, or that changed after the deletion was made, is left as it is: the deletion did not cover it.
+   * message sent after that one re-creates the chat; any other is dated on arrival. The row, and {@link chatDeletedAt}
+   * with it, goes by the later of that date and the time this session stamped a message the deletion named. A chat that
+   * holds such a message, or that changed after the deletion was made, is left as it is: the deletion did not cover it.
    * `quiet` leaves out the cleared mute or archive a deletion otherwise reports: one that is the account's
    * state ({@link settleSyncedDeletions}) changes nothing a client was told, nor does one made before this
    * device was linked ({@link madeBeforeLink}).
@@ -838,6 +847,22 @@ export class BaileysSessionStore {
     };
     const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
     const listed = new Set([...keys].filter(key => this.isListed(key)));
+    // This session dates its own sends by its own clock, so a message the deletion named can be stamped later than the
+    // phone's date for it. The chat is then deleted as of that send, in the row and in the mark alike, while a message of a
+    // contact is told by its time against the deletion's own date ({@link stillDeleted}).
+    const namedAt = new Map<string, number>();
+    for (const id of ids) {
+      const covered = datingOf(id).covered;
+      if (!covered.size) continue;
+      const stateKey = this.stateKey(id);
+      for (const twin of this.chatTwins(id)) {
+        for (const held of [this.lastMessages.get(twin), this.storedPreviews.get(twin)]) {
+          if (held?.key.id && covered.has(held.key.id)) {
+            namedAt.set(stateKey, Math.max(namedAt.get(stateKey) ?? 0, held.timestamp * 1000));
+          }
+        }
+      }
+    }
     for (const key of keys) {
       this.chats.delete(key);
       this.lastMessages.delete(key);
@@ -874,7 +899,8 @@ export class BaileysSessionStore {
         const met = new Set([...spellings].flatMap(k => marks.get(k) ?? []));
         const stateKeys = [key, ...[...met].flatMap(m => m.stateKeys)];
         const dating = [...met].reduce<DeletionDating>(laterDeletion, datingByKey.get(key) ?? arrival);
-        const mark: DeletionMark = { ...dating, order: this.messageOrder, stateKeys, cleared: false };
+        const named = Math.max(namedAt.get(key) ?? 0, ...[...met].map(m => m.named));
+        const mark: DeletionMark = { ...dating, order: this.messageOrder, stateKeys, named, cleared: false };
         for (const [k, m] of marks) if (met.has(m)) spellings.add(k);
         for (const k of spellings) marks.set(k, mark);
       }
@@ -883,14 +909,10 @@ export class BaileysSessionStore {
         // The persisted state is reset below, so a change once a message re-creates the chat starts from none.
         this.reportedStates.set(k, DELETED_STATE);
       }
-      const written = this.markDeleted(
-        this.chatStateStore,
-        this.sessionId,
-        ids,
-        keys,
-        twinsOf,
-        key => marks.get(key)?.at ?? now,
-      );
+      const written = this.markDeleted(this.chatStateStore, this.sessionId, ids, keys, twinsOf, key => {
+        const mark = marks.get(key);
+        return mark ? deletedTime(mark) : now;
+      });
       const onChatUpdate = this.onChatUpdate;
       if (!onChatUpdate || !clearedIds.length) {
         void written;
@@ -1117,10 +1139,12 @@ export class BaileysSessionStore {
     const twins = this.chatTwins(id);
     // A message the deletion named is covered, though this session stamped it later than the phone did: it dates its
     // own sends by its own clock.
+    // The newest message of a contact too: a covered send stamped later takes the preview, though the contact's is newer
+    // than the deletion.
     const newest = Math.max(
       0,
       ...twins.flatMap(k =>
-        [this.lastMessages.get(k), this.storedPreviews.get(k)].map(m =>
+        [this.lastMessages.get(k), this.storedPreviews.get(k), this.lastInbound.get(k)].map(m =>
           !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
         ),
       ),
@@ -1145,7 +1169,7 @@ export class BaileysSessionStore {
   /** The deletion the readers go by: this process's own record of it when there is one, else the persisted mark. */
   private deletedAtOf(keys: string[], persisted: number | null | undefined): number | null {
     const mark = this.deletionMark(keys);
-    if (mark) return mark.cleared ? null : mark.at;
+    if (mark) return mark.cleared ? null : deletedTime(mark);
     return persisted ?? null;
   }
 

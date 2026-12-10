@@ -365,6 +365,45 @@ describe('Baileys chats deleted together by one chats.delete event', () => {
     expect(chatState.rows.size).toBe(0);
   });
 
+  it('dates a chat named by both its lid and its phone by the send held under one of them, under both', async () => {
+    const lidStore: LidMappingStore = {
+      getCached: () => undefined,
+      resolveLid: () => null,
+      lidsForPhone: phone => (phone === '628111' ? ['484848'] : []),
+      remember: () => Promise.resolve(true),
+    };
+    const OWN = '3EB0OWNSEND';
+    const covered = 1_799_990_000;
+    const chatState = new FakeChatStateStore();
+    const store = new BaileysSessionStore(lidStore, SID, chatState);
+    store.upsertChats([PHONE, LID].map(id => ({ id, conversationTimestamp: covered - 50 })));
+    // The session stamped its own send later than the phone dated the deletion that names it.
+    store.recordMessage(
+      {
+        key: { remoteJid: PHONE, fromMe: true, id: OWN },
+        messageTimestamp: covered + 2,
+        message: { conversation: OWN },
+      },
+      'text',
+    );
+    for (const id of [PHONE, LID]) {
+      store.noteSyncAction({
+        type: 'deleteChat',
+        id,
+        at: DELETED_AT_MS,
+        messageRange: { lastMessageTimestamp: covered, ...(id === PHONE ? { messages: [{ key: { id: OWN } }] } : {}) },
+        initial: false,
+      });
+    }
+    jest.spyOn(Date, 'now').mockReturnValue(DELETED_AT_MS);
+    store.removeChats([PHONE, LID]);
+    await settle();
+
+    for (const id of [PHONE, LID]) expect(store.chatDeletedAt(id)).toBe((covered + 2) * 1000);
+    expect(chatState.get(SID, PHONE)?.deletedAt).toBe((covered + 2) * 1000);
+    expect(chatState.get(SID, LID)?.deletedAt).toBe((covered + 2) * 1000);
+  });
+
   it.each([
     ['its lid', LID],
     ['its phone', PHONE],
@@ -746,7 +785,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       await settle();
 
       expect(store.listChats()).toEqual([]);
-      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
       store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
       store.upsertChats([
         {
@@ -757,7 +796,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       ]);
       await settle();
       expect(store.listChats()).toEqual([]);
-      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
     });
 
     it('still leaves a chat that holds a message the deletion did not name and the phone could not have covered', async () => {
@@ -769,6 +808,73 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
       expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
       expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it('still leaves a chat whose newer message from a contact a covered send, stamped later, hides from the preview', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 1, false), 'text');
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(COVERED_SEC * 1000 + 200, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it('persists a time that covers the newest message the session stamped later than the phone, for a restart to go by', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      // The row and this process say alike: a message of the chat stamped up to that send is the deleted chat's.
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      const restarted = new BaileysSessionStore(undefined, SID, fake);
+      restarted.seedStoredPreviews([{ chatId: PHONE, id: OWN, fromMe: true, timestamp: COVERED_SEC + 2 }]);
+      expect(restarted.listChats()).toEqual([]);
+      restarted.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      await settle();
+      expect(restarted.listChats()).toEqual([]);
+      expect(restarted.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists that time also for a send held only as a stored preview, as after a restart', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.seedStoredPreviews([{ chatId: PHONE, id: OWN, fromMe: true, timestamp: COVERED_SEC + 2 }]);
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists that time also for a send held under the other spelling of the chat', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.recordMessage(message(LID, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists the time of the deletion when no message it named is held', async () => {
+      const store = listedChat();
+      store.noteSyncAction(covering(DELETED_AT_MS, ['3EB0NOTHELD']));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe(COVERED_SEC * 1000);
     });
   });
 
