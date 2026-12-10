@@ -18,6 +18,10 @@ describe('chat.update wiring', () => {
     archived: false,
   };
 
+  /** The `changedAt` of each call of a mock, taking the payload from the argument at `index`. */
+  const stamps = (mock: jest.Mock, index: number): number[] =>
+    mock.mock.calls.map((call: unknown[]) => (call[index] as { changedAt: number }).changedAt);
+
   const setup = (live: boolean, owns = true) => {
     const dispatch = jest.fn();
     const emitChatUpdate = jest.fn();
@@ -47,6 +51,53 @@ describe('chat.update wiring', () => {
     const payload = { sessionId: 'sess-1', ...update, changedAt: REPORTED_AT };
     expect(dispatch).toHaveBeenCalledWith('sess-1', 'chat.update', payload);
     expect(emitChatUpdate).toHaveBeenCalledWith('sess-1', payload);
+  });
+
+  it('stamps updates reported in one millisecond with increasing times, so a receiver can order them', () => {
+    const { cb, dispatch, emitChatUpdate } = setup(true);
+
+    cb.onChatUpdate?.(update);
+    cb.onChatUpdate?.({ chatId: update.chatId, muted: false, archived: false });
+    cb.onChatUpdate?.(update);
+
+    const times = [REPORTED_AT, REPORTED_AT + 1, REPORTED_AT + 2];
+    expect(stamps(dispatch, 2)).toEqual(times);
+    expect(stamps(emitChatUpdate, 1)).toEqual(times);
+  });
+
+  it('stamps the updates of two engines of one session apart, the second built after the first', () => {
+    const dispatch = jest.fn();
+    const host = {
+      isLiveEngine: () => true,
+      ownsSession: () => true,
+      messages: {},
+      webhookService: { dispatch },
+      eventsGateway: { emitChatUpdate: jest.fn() },
+    } as unknown as SessionEngineWiringHost;
+    const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+    const first = wiring.buildCallbacks('sess-1', {} as IWhatsAppEngine, 'sess-1-name', host);
+    const second = wiring.buildCallbacks('sess-1', {} as IWhatsAppEngine, 'sess-1-name', host);
+
+    first.onChatUpdate?.(update);
+    second.onChatUpdate?.(update);
+    // Another session has its own times: its updates are no later for the first one's.
+    wiring.buildCallbacks('sess-2', {} as IWhatsAppEngine, 'sess-2-name', host).onChatUpdate?.(update);
+
+    expect(stamps(dispatch, 2)).toEqual([REPORTED_AT, REPORTED_AT + 1, REPORTED_AT]);
+  });
+
+  it('never stamps a time before the last one when the clock steps back', () => {
+    const { cb, dispatch } = setup(true);
+    const now = jest.spyOn(Date, 'now');
+
+    now.mockReturnValue(REPORTED_AT);
+    cb.onChatUpdate?.(update);
+    now.mockReturnValue(REPORTED_AT - 5_000);
+    cb.onChatUpdate?.(update);
+    now.mockReturnValue(REPORTED_AT + 5_000);
+    cb.onChatUpdate?.(update);
+
+    expect(stamps(dispatch, 2)).toEqual([REPORTED_AT, REPORTED_AT + 1, REPORTED_AT + 5_000]);
   });
 
   it('publishes an unmute too, without an expiry', () => {

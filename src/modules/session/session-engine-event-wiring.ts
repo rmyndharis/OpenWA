@@ -143,8 +143,9 @@ export interface SessionEngineWiringHost {
 /**
  * The engine-callback wiring table extracted from SessionEngineLifecycle.initializeEngine: the
  * callbacks passed to engine.initialize(). Plain class (NOT a NestJS provider — the lifecycle's
- * constructor signature is frozen by specs), built inside the lifecycle's constructor. Stateless:
- * buildCallbacks closes over (id, engine, sessionName) and reaches the lifecycle exclusively
+ * constructor signature is frozen by specs), built inside the lifecycle's constructor. Stateless
+ * but for the time of each session's last chat update: buildCallbacks closes over (id, engine,
+ * sessionName) and reaches the lifecycle exclusively
  * through `host`, so the emitted table is behaviorally identical to the inline original — the
  * per-callback liveness gating (onMessage/onMessageCreate/onMessageAck/onMessageRevoked/
  * onCredentialTeardownStarted are deliberately UNGATED) and every nested call's order preserved.
@@ -154,6 +155,11 @@ export interface SessionEngineWiringHost {
  */
 export class SessionEngineEventWiring {
   private readonly logger: ReturnType<typeof createLogger>;
+  /**
+   * The time (epoch ms) the last chat update of each session was stamped with, so no two share one. Kept here and not
+   * in an engine's closure: a reconnect builds a new engine for the session, whose first update follows the old one's.
+   */
+  private readonly lastChatUpdateAt = new Map<string, number>();
 
   constructor(deps: { logger: ReturnType<typeof createLogger> }) {
     this.logger = deps.logger;
@@ -456,7 +462,11 @@ export class SessionEngineEventWiring {
           action: 'chat_update',
         });
         // Each update is a chat's whole state and carries no time of its own, so it is stamped here, before any retry.
-        const payload = { sessionId: id, ...event, changedAt: Date.now() };
+        // A receiver orders two updates by it, so one reported in the millisecond of the last, or after the clock
+        // stepped back, is stamped just after it.
+        const changedAt = Math.max(Date.now(), (this.lastChatUpdateAt.get(id) ?? 0) + 1);
+        this.lastChatUpdateAt.set(id, changedAt);
+        const payload = { sessionId: id, ...event, changedAt };
         host.eventsGateway.emitChatUpdate(id, payload);
         void host.webhookService.dispatch(id, 'chat.update', payload);
       },
