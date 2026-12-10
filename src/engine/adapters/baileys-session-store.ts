@@ -436,8 +436,8 @@ export class BaileysSessionStore {
   /**
    * The dates of deletions made before the link of a chat the session held nothing of then, by chat id: none was applied,
    * but a mute, archive or pin of that chat an older action made may still come in a later flush ({@link removeChats}),
-   * on a later socket too: they are kept for the link, and forgotten when the device is linked again
-   * ({@link setLinkedAt}).
+   * on a later socket too. They are kept in this store alone, so a restart or an engine built anew starts without them,
+   * and forgotten when the device is linked again ({@link setLinkedAt}).
    */
   private readonly bygoneDeletions: LruMap<string, ChatDeletionDate>;
   /** The deletions that are the account's state, applied when the resync that brought them ends. */
@@ -867,8 +867,9 @@ export class BaileysSessionStore {
     const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
     const listed = new Set([...keys].filter(key => this.isListed(key)));
     // This session dates its own sends by its own clock, so a message the deletion named can be stamped later than the
-    // phone's date for it. The chat is then deleted as of that send, in the row and in the mark alike, while a message of a
-    // contact is told by its time against the deletion's own date ({@link stillDeleted}).
+    // phone's date for it. The chat is then deleted as of that send, in the row and in the mark alike. While this process
+    // holds the mark, a message of a contact is told by its time against the deletion's own date ({@link stillDeleted});
+    // the mark read back from the store after a restart carries the later time alone, which then dates it.
     const namedAt = new Map<string, number>();
     for (const id of ids) {
       const covered = datingOf(id).covered;
@@ -1056,8 +1057,8 @@ export class BaileysSessionStore {
    * The socket that brought the app-state actions is gone. The deletions of a sync after a link still
    * running are applied (`settle`, not on a refused link, of whose account nothing is kept), and the dates
    * of deletions whose `chats.delete` its event buffer held are dropped: they would date another one. Those
-   * kept for a chat the session holds nothing of stay, as the collection that brings a state of it can come
-   * on a later socket of the same link ({@link setLinkedAt}).
+   * kept for a chat the session holds nothing of stay in this store, as the collection that brings a state of it can
+   * come on a later socket of the same link ({@link setLinkedAt}); a restart or an engine built anew loses them.
    */
   endSyncActions(settle: boolean): void {
     if (settle) this.settleSyncedDeletions();
