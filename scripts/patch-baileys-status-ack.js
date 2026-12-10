@@ -127,6 +127,16 @@ const SITES = [
   ['status handler', HANDLER_FIND, HANDLER_REPLACE],
 ];
 
+const occurrences = (source, text) => source.split(text).length - 1;
+
+/**
+ * Whether both edits are in the tree as this patch writes them: the marker alone is not enough, as the one a tree
+ * patched by an earlier version of this patch carries too, with a handler or a registration of another shape.
+ */
+function isCurrent(source) {
+  return occurrences(source, MAP_REPLACE) === 1 && occurrences(source, HANDLER_REPLACE) === 1;
+}
+
 /** Apply the transform. Returns {skipped, reason} or {note}, never a partial write. */
 function applyStatusAckPatch(baileysDir = DEFAULT_BAILEYS) {
   const file = path.join(baileysDir, RECV_PATH);
@@ -134,14 +144,21 @@ function applyStatusAckPatch(baileysDir = DEFAULT_BAILEYS) {
     throw new Error(`@whiskeysockets/baileys ${RECV_PATH} not found at ${file}`);
   }
   const source = fs.readFileSync(file, 'utf8');
-  if (source.includes(MARKER)) {
+  if (isCurrent(source)) {
     return { skipped: true, reason: 'already patched' };
   }
+  if (source.includes(MARKER)) {
+    throw new Error(
+      `${RECV_PATH} carries this patch in another shape than the one this version writes, which only a tree patched ` +
+        'by an earlier version leaves; no files written. ' +
+        'Reinstall @whiskeysockets/baileys (`rm -rf node_modules/@whiskeysockets/baileys && npm ci`) and re-run.',
+    );
+  }
   for (const [label, find] of SITES) {
-    const occurrences = source.split(find).length - 1;
-    if (occurrences !== 1) {
+    const found = occurrences(source, find);
+    if (found !== 1) {
       throw new Error(
-        `expected exactly 1 ${label} site in ${RECV_PATH}, found ${occurrences}; ` +
+        `expected exactly 1 ${label} site in ${RECV_PATH}, found ${found}; ` +
           'the upstream shape changed, so check how the library answers a <status> stanza before removing this patcher',
       );
     }
@@ -172,14 +189,15 @@ function run() {
 if (require.main === module) run();
 
 /**
- * The stand-down branch above as a predicate, for the startup guard (engine-patch-status.ts): this
- * patch's marker. The library's own handler answers the stanza another way, so its tree reads as not
- * applied. Unreadable reads as applied, like the siblings.
+ * The stand-down branch above as a predicate, for the startup guard (engine-patch-status.ts): both edits
+ * as this patch writes them. The library's own handler answers the stanza another way, and a tree an earlier
+ * version patched answers it in a shape this one no longer writes, so both read as not applied. Unreadable
+ * reads as applied, like the siblings.
  */
 function isApplied(baileysDir = DEFAULT_BAILEYS) {
   try {
     const source = fs.readFileSync(path.join(baileysDir, RECV_PATH), 'utf8');
-    return source.includes(MARKER);
+    return isCurrent(source);
   } catch {
     return true;
   }
