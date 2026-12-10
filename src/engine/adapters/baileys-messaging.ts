@@ -1,6 +1,7 @@
 import { queryLidPhone } from './baileys-identity-query';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import type { StoredChange } from './baileys-events';
+import type { OwnChatWriteField } from './baileys-session-store';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type {
   AnyMessageContent,
@@ -106,6 +107,8 @@ export interface BaileysMessagingHost {
   updateStoredMessage(messageId: string, change: (stored: WAMessage) => WAMessage | null): Promise<void> | undefined;
   /** Keep a change of a stored copy the store refused, to apply once it answers (see BaileysEventsHost). */
   keepStoredChange?(messageId: string, changeId: string, change: StoredChange): void;
+  /** A star or a delete-for-me of a message of the chat keyed to `jid` is about to go out (see BaileysContactsHost). */
+  noteOwnChatWrite?(jid: string, field: OwnChatWriteField): void;
   /** Whether this message was deleted for everyone, even where the stored copy does not show it yet. */
   wasDeletedForEveryone(messageId: string): boolean;
   /** Record a delete for everyone this session just made (see wasDeletedForEveryone). */
@@ -1234,8 +1237,13 @@ export class BaileysMessaging {
     }
     // Delete-for-me (revoke on this device only): Baileys exposes it as a chat modification, not a
     // sendMessage. The stored message timestamp (epoch seconds) is part of the payload.
+    // Indexed by the chat the message is stored in: for a lid-keyed chat that is its lid, which the
+    // @c.us id the listing publishes does not fold to.
+    const indexJid = this.host.toEngineJid(chatJid);
+    const sock = this.sock(socket);
+    this.host.noteOwnChatWrite?.(indexJid, 'deleteForMe');
     await this.confirmed(
-      this.sock(socket).chatModify(
+      sock.chatModify(
         {
           deleteForMe: {
             deleteMedia: true,
@@ -1243,9 +1251,7 @@ export class BaileysMessaging {
             timestamp: this.host.toUnixSeconds(target.messageTimestamp),
           },
         },
-        // Indexed by the chat the message is stored in: for a lid-keyed chat that is its lid, which the
-        // @c.us id the listing publishes does not fold to.
-        this.host.toEngineJid(chatJid),
+        indexJid,
       ),
       'the delete-for-me',
     );
@@ -1847,10 +1853,13 @@ export class BaileysMessaging {
     // path), so it takes the chat the message is stored in, folded to the engine form: a neutral @c.us,
     // or the phone jid of a chat keyed by the contact's lid, would index a phantom chat and the star
     // would silently apply to nothing.
+    const indexJid = this.host.toEngineJid(target.key.remoteJid ?? chatId);
+    const sock = this.sock(socket);
+    this.host.noteOwnChatWrite?.(indexJid, 'star');
     await this.confirmed(
-      this.sock(socket).chatModify(
+      sock.chatModify(
         { star: { messages: [{ id: target.key.id!, fromMe: target.key.fromMe ?? false }], star } },
-        this.host.toEngineJid(target.key.remoteJid ?? chatId),
+        indexJid,
       ),
       'the star change',
     );

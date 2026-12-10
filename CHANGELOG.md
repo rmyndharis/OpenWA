@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - whatsapp-web.js: a chat deleted on the phone or through the API no longer comes back as an empty chat in the chat list.
 - Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again.
 - Baileys: a chat deletion is dated by the newest message it removed, so a message sent after it re-creates the chat however late it arrives.
+- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards.
 - Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, edit marks), where each deleted session left a small entry until a restart.
 
 ### Security

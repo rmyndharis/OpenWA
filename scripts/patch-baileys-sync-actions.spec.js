@@ -113,6 +113,32 @@ test('the reverse mix is not a cut-short run: it stays an unsupported shape, and
   assert.equal(read(root, CHAT_UTILS), PRISTINE[CHAT_UTILS]);
 });
 
+test('a tree an earlier build of this patch wrote says to reinstall, also when --best-effort runs', t => {
+  // The earlier text opens with the very line this patch finds, so its first site reads as pristine beside an applied second one.
+  const earlier = PRISTINE[CHAT_UTILS].replace(ACTION_FIND, `${ACTION_FIND}    // an earlier OpenWA edit\n`);
+  const root = makeDependency(t, { [CHAT_UTILS]: earlier, [CHATS]: PATCHED[CHATS] });
+
+  assert.throws(
+    () => applySyncActionsPatch(root),
+    error =>
+      error.partial === true &&
+      /unsupported Baileys app-state shape/.test(error.message) &&
+      /Reinstall @whiskeysockets\/baileys \(`rm -rf node_modules\/@whiskeysockets\/baileys && npm ci`\)/.test(
+        error.message,
+      ),
+  );
+  assert.equal(read(root, CHAT_UTILS), earlier);
+});
+
+test('an unknown shape with no patched site does not tell a reinstall, which would change nothing', t => {
+  const root = makeDependency(t, { ...PRISTINE, [CHATS]: 'const makeChatsSocket = () => {};\n' });
+
+  assert.throws(
+    () => applySyncActionsPatch(root),
+    error => /unsupported Baileys app-state shape/.test(error.message) && !/Reinstall/.test(error.message),
+  );
+});
+
 test('a missing file is an error, and an unreadable tree reads as applied', t => {
   const root = makeDependency(t, { [CHAT_UTILS]: PRISTINE[CHAT_UTILS] });
 
@@ -220,6 +246,59 @@ test(
         [MUTED, undefined, 3],
         [MUTED, undefined, 3],
       ],
+    );
+  },
+);
+
+test(
+  'the installed processSyncAction reports whether a mute, archive, pin or read cleared what it concerns',
+  { skip: !fs.existsSync(path.join(INSTALLED, CHAT_UTILS)) },
+  async t => {
+    const resolve = createRequire(path.join(INSTALLED, 'package.json')).resolve;
+    const { proto } = await import(pathToFileURL(resolve('protococktail')).href);
+    const timestamp = 1765000000789;
+    const cases = [
+      [['mute', MUTED], { muteAction: { muted: true, muteEndTimestamp: 1999999999000 } }, false],
+      [['mute', MUTED], { muteAction: { muted: false } }, true],
+      // A mute that names no end sets none, which the chat update reads as no mute: a clearing action too.
+      [['mute', MUTED], { muteAction: { muted: true } }, true],
+      [['mute', MUTED], { muteAction: { muted: true, muteEndTimestamp: 0 } }, true],
+      [['mute', MUTED], { muteAction: { muted: true, muteEndTimestamp: -1 } }, false],
+      [['archive', MUTED], { archiveChatAction: { archived: true } }, false],
+      [['archive', MUTED], { archiveChatAction: { archived: false } }, true],
+      [['pin_v1', MUTED], { pinAction: { pinned: true } }, false],
+      [['pin_v1', MUTED], { pinAction: { pinned: false } }, true],
+      [['markChatAsRead', MUTED], { markChatAsReadAction: { read: true } }, true],
+      [['markChatAsRead', MUTED], { markChatAsReadAction: { read: false } }, false],
+      [
+        ['deleteChat', DELETED, '1'],
+        { deleteChatAction: { messageRange: { lastMessageTimestamp: 1765000000 } } },
+        undefined,
+      ],
+    ];
+    const pristine = pristineInstalled(CHAT_UTILS, ACTION_FIND, ACTION_REPLACE);
+    const { processSyncAction } = await loadCopy(t, CHAT_UTILS, pristine.replace(ACTION_FIND, ACTION_REPLACE));
+    const ev = new EventEmitter();
+    const reported = [];
+    ev.on('openwa.sync-action', a => reported.push([a.type, a.reset]));
+    for (const [index, value] of cases) {
+      const syncAction = proto.SyncActionData.fromObject({
+        index: Buffer.from(JSON.stringify(index)),
+        value: { timestamp, ...value },
+        version: 6,
+      });
+      processSyncAction(
+        { syncAction, index },
+        ev,
+        { id: '628999000000@s.whatsapp.net' },
+        { accountSettings: {} },
+        undefined,
+      );
+    }
+
+    assert.deepEqual(
+      reported,
+      cases.map(([index, , reset]) => [index[0], reset]),
     );
   },
 );

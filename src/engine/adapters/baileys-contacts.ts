@@ -67,8 +67,9 @@ export interface BaileysContactsHost {
    */
   expectReadEcho?(jid: string): void;
   /**
-   * A write of the chat's mute, archive, pin or deletion, keyed to `jid`, is about to go out: the echo of that field is
-   * made now, whatever the clock says against the link of the device.
+   * A write of the chat's mute, archive, pin, read mark, clear, star, delete-for-me or deletion, keyed to `jid`, is about to
+   * go out: the echo of that field is made now, whatever the clock says against the link of the device, and is no change
+   * the account made of the chat.
    */
   noteOwnChatWrite?(jid: string, field: OwnChatWriteField): void;
   /** The `<lid>@lid` known for a 1:1 chat or a person under any spelling of it, or null (always for a group). */
@@ -526,8 +527,10 @@ export class BaileysContacts {
     try {
       const range = await this.chatWriteRange(socket, chatId, stored);
       if (!range) return false;
+      const sock = this.sock(socket);
+      this.host.noteOwnChatWrite?.(range.jid, 'unreadCount');
       await this.confirmed(
-        this.sock(socket).chatModify({ markRead: true, lastMessages: range.lastMessages }, range.jid),
+        sock.chatModify({ markRead: true, lastMessages: range.lastMessages }, range.jid),
         'the read mark',
       );
       // Baileys emitted the replay of the write before it resolved, so an open event buffer is holding it: its zero
@@ -761,8 +764,10 @@ export class BaileysContacts {
       () => !this.listedChats(chatId).some(c => c.archived),
     );
     if (!range) return false;
+    const sock = this.sock(socket);
+    this.host.noteOwnChatWrite?.(range.jid, 'unreadCount');
     await this.confirmed(
-      this.sock(socket).chatModify({ markRead: false, lastMessages: range.lastMessages }, range.jid),
+      sock.chatModify({ markRead: false, lastMessages: range.lastMessages }, range.jid),
       'the unread mark',
     );
     return true;
@@ -775,8 +780,10 @@ export class BaileysContacts {
     if (!range) {
       return false; // the clear removes messages up to the one it is keyed to; never guess one
     }
+    const sock = this.sock(socket);
+    this.host.noteOwnChatWrite?.(range.jid, 'clear');
     await this.confirmed(
-      this.sock(socket).chatModify({ clear: true, lastMessages: range.lastMessages }, range.jid),
+      sock.chatModify({ clear: true, lastMessages: range.lastMessages }, range.jid),
       'the chat clear',
     );
     return true;
@@ -792,9 +799,10 @@ export class BaileysContacts {
     const socket = this.sock();
     const range = await this.chatWriteRange(socket, chatId, stored, () => true);
     if (!range) return false;
+    const sock = this.sock(socket);
     this.host.noteOwnChatWrite?.(range.jid, 'archived');
     await this.confirmed(
-      this.sock(socket).chatModify({ archive, lastMessages: range.lastMessages }, range.jid),
+      sock.chatModify({ archive, lastMessages: range.lastMessages }, range.jid),
       'the archive change',
     );
     return true;
@@ -806,8 +814,9 @@ export class BaileysContacts {
     // Deliberately no lastMessage lookup: the `mute` member of ChatModification carries no
     // `lastMessages`, unlike archive/clear/delete, so a chat with no known history mutes fine.
     const jid = await this.confirmedChatJid(chatId);
+    const sock = this.sock(socket);
     this.host.noteOwnChatWrite?.(jid, 'muteEndTime');
-    await this.confirmed(this.sock(socket).chatModify({ mute: muteUntil }, jid), 'the mute change');
+    await this.confirmed(sock.chatModify({ mute: muteUntil }, jid), 'the mute change');
   }
 
   async pinChat(chatId: string, pin: boolean): Promise<boolean> {
@@ -818,8 +827,9 @@ export class BaileysContacts {
     // the app-state patch and reports nothing back, so it has no equivalent of the whatsapp-web.js
     // three-pin refusal to surface.
     const jid = await this.confirmedChatJid(chatId);
+    const sock = this.sock(socket);
     this.host.noteOwnChatWrite?.(jid, 'pinned');
-    await this.confirmed(this.sock(socket).chatModify({ pin }, jid), 'the pin change');
+    await this.confirmed(sock.chatModify({ pin }, jid), 'the pin change');
     return true;
   }
 
@@ -830,9 +840,10 @@ export class BaileysContacts {
     if (!range) {
       return false; // the delete removes messages up to the one it is keyed to; never guess one
     }
+    const sock = this.sock(socket);
     this.host.noteOwnChatWrite?.(range.jid, 'deletion');
     await this.confirmed(
-      this.sock(socket).chatModify({ delete: true, lastMessages: range.lastMessages }, range.jid),
+      sock.chatModify({ delete: true, lastMessages: range.lastMessages }, range.jid),
       'the chat delete',
     );
     return true;

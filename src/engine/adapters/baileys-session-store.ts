@@ -36,15 +36,24 @@ export const SESSION_STORE_MAP_CAP_DEFAULT = 5000;
 const READ_ECHO_WINDOW_MS = 35_000;
 
 /**
- * How long after a chat write of its own starts the session awaits its echo: the library makes two queries for a write
- * (the resync of the collection, then the patch), each given 60 s, and emits the echo once both have answered.
+ * How far after the start of a write the stamp of its echo can be. The library stamps the patch when `chatModify` is
+ * called, in the tick the write is noted in, with this machine's clock, and the echo carries that stamp however late it
+ * comes (behind another patch of its collection, or a slow link, or a resync that fetches a patch the server applied
+ * and never acknowledged).
  */
-const OWN_WRITE_WINDOW_MS = 130_000;
+const OWN_ECHO_STAMP_MS = 1_000;
 
-/** What the gateway writes of a chat: the field of the chat update its mute, archive or pin sets, or its deletion. */
-export type OwnChatWriteField = 'muteEndTime' | 'archived' | 'pinned' | 'deletion';
+/**
+ * What the gateway writes of a chat: the field of the chat update its mute, archive, pin or read mark sets, or its
+ * clear, star, delete-for-me or deletion, which set none.
+ */
+export type OwnChatWriteField =
+  'muteEndTime' | 'archived' | 'pinned' | 'unreadCount' | 'clear' | 'star' | 'deleteForMe' | 'deletion';
 
 const ownWriteKey = (field: string, jid: string): string => `${field}:${jid}`;
+
+/** How many of the latest writes of one field of one chat keep their start time. */
+const OWN_WRITES_KEPT = 8;
 
 /**
  * A first-sync update as the account's state: without its condition, a function the chat record must not keep, and a
@@ -209,6 +218,11 @@ class LruMap<K, V> {
  */
 interface DeletionDating {
   at: number;
+  /**
+   * When the app state says the deletion was made (epoch ms), against which the actions of the chat are dated. None for a
+   * deletion dated on arrival, and for one whose action carried no time: there is no time to tell an action against.
+   */
+  madeAt?: number;
   ordered: boolean;
   covered: ReadonlySet<string>;
 }
@@ -224,12 +238,18 @@ interface DeletionMark extends DeletionDating {
   /** The keys the mark is written under in the chat-state store. */
   stateKeys: string[];
   /**
-   * The time this session stamped the newest message the deletion named that it held, 0 when none: it dates its own
-   * sends by its own clock, so that can be later than the phone's date of the deletion ({@link removeChats}).
+   * The time this session stamped the newest message a deletion of the chat named, 0 when none: it dates its own sends
+   * by its own clock, so that can be later than the phone's date of the deletion ({@link removeChats}). A deletion
+   * applied again carries the time of the mark standing for the chat, which may be an earlier deletion's.
    */
   named: number;
-  /** Set once a newer message re-created the chat. */
+  /** Set once a message newer than the deletion re-created the chat: nothing of it is deleted any more. */
   cleared: boolean;
+  /**
+   * Set once a state an app-state action made after the deletion re-created the chat, which holds no message since: the
+   * mark stands as the floor of its messages, and the updates of its state that follow apply.
+   */
+  recreated: boolean;
 }
 
 /** The time up to which a message belongs to the chat the mark deleted: its date, or the later send it named. */
@@ -265,6 +285,12 @@ export interface SyncedAction {
   } | null;
   /** Part of the sync after a link, the account's state rather than a change. */
   initial?: boolean;
+  /**
+   * A mute, archive, pin or read that cleared what it concerns (an unmute, unarchive, unpin or read): what a deletion
+   * itself leaves, so that one dated after a deletion is no sign the chat exists again. Absent for any other action, and
+   * from a library whose report does not say.
+   */
+  reset?: boolean;
 }
 
 /** The later of two datings of one chat's deletions: its time and whether it is ordered, the ids named by both. */
@@ -273,9 +299,27 @@ function laterDeletion(a: DeletionDating | undefined, b: DeletionDating): Deleti
   const latest = a.at === b.at ? undefined : a.at > b.at ? a : b;
   return {
     at: Math.max(a.at, b.at),
+    // Dated by the later one made, and by none when either has no such time to be told against.
+    madeAt: a.madeAt !== undefined && b.madeAt !== undefined ? Math.max(a.madeAt, b.madeAt) : undefined,
     ordered: latest ? latest.ordered : a.ordered || b.ordered,
     covered: a.covered.size || b.covered.size ? new Set([...a.covered, ...b.covered]) : NO_MESSAGE_IDS,
   };
+}
+
+/**
+ * The later of two dates the app state gave deletions of one chat: it keys a deletion by its chat and by whether its media
+ * went with it, so the account can hold two, and a sync replays them in no order of their own. The messages either one
+ * named are covered by the chat's deletion, whichever is the later.
+ */
+function laterDate(held: ChatDeletionDate | undefined, next: ChatDeletionDate): ChatDeletionDate {
+  if (!held) return next;
+  const nextIsLater =
+    held.at !== undefined && next.at !== undefined && held.at !== next.at
+      ? next.at > held.at
+      : next.bound >= held.bound;
+  const [later, earlier] = nextIsLater ? [next, held] : [held, next];
+  if (!later.covered && !earlier.covered) return later;
+  return { ...later, covered: new Set([...(later.covered ?? []), ...(earlier.covered ?? [])]) };
 }
 
 /**
@@ -288,19 +332,35 @@ function syncActionOf(record: Partial<Chat>, field: string): { at?: unknown; val
   ];
 }
 
+/**
+ * When an app-state action made a field of the update (epoch ms), if the field still holds what the action set. The event
+ * buffer merges the updates of one chat, and a later update that is no action replaces the value of a field and leaves
+ * the stamp of the action that set it before: the field is then the message's own, the count it brings for one.
+ */
+function actionTimeOf(record: Partial<Chat>, field: string): number | undefined {
+  const action = syncActionOf(record, field);
+  return typeof action?.at === 'number' && action.at > 0 && action.value === (record as Record<string, unknown>)[field]
+    ? action.at
+    : undefined;
+}
+
 /** The app-state actions that set a mute, archive or pin, which the event buffer can release for a chat nobody holds. */
 const STATE_ACTIONS = new Set(['mute', 'archive', 'pin_v1']);
 
-/** The app-state actions that change a chat in place, so the chat existed when they were made. */
-const CHAT_ACTIONS = new Set([
-  'mute',
-  'archive',
-  'markChatAsRead',
-  'pin_v1',
-  'clearChat',
-  'deleteMessageForMe',
-  'star',
-]);
+/**
+ * The app-state actions that change a chat in place, so the chat existed when they were made, each with the write of this
+ * gateway whose echo it is when the gateway made it ({@link BaileysSessionStore.noteOwnChatWrite}).
+ */
+const CHAT_ACTION_WRITES: Readonly<Record<string, OwnChatWriteField>> = {
+  mute: 'muteEndTime',
+  archive: 'archived',
+  markChatAsRead: 'unreadCount',
+  pin_v1: 'pinned',
+  clearChat: 'clear',
+  deleteMessageForMe: 'deleteForMe',
+  star: 'star',
+};
+const CHAT_ACTIONS: ReadonlySet<string> = new Set(Object.keys(CHAT_ACTION_WRITES));
 
 /** A projected contact with the raw store key it came from, so twins can be folded deterministically. */
 interface ContactTwin {
@@ -427,7 +487,10 @@ export class BaileysSessionStore {
    * message cleared stays cleared here while the store's forget is still on its way.
    */
   private readonly deletionMarks: LruMap<string, DeletionMark>;
-  /** The newest app-state change of each chat other than a deletion (epoch ms), by state key ({@link removeChats}). */
+  /**
+   * The newest app-state change of each chat other than a deletion (epoch ms), by state key ({@link removeChats}). A
+   * reset ({@link SyncedAction.reset}) is none, nor is the echo of a write of this gateway.
+   */
   private readonly actedAt: LruMap<string, number>;
   /** The chats the app state brought a mute, archive or pin of, by state key: a state the library may release without the chat. */
   private readonly stateActed: LruMap<string, true>;
@@ -454,10 +517,11 @@ export class BaileysSessionStore {
    */
   private readonly readEchoes: LruMap<string, number>;
   /**
-   * What the gateway just wrote of a chat, by the field and the jid the write was keyed to (see {@link ownWriteKey}),
-   * with the time (epoch ms) until which the echo of that write is awaited. See {@link noteOwnChatWrite}.
+   * What the gateway wrote of a chat, by the field and the jid the write was keyed to, and by the chat's state key
+   * ({@link ownWriteKey}), with the times (epoch ms) the latest writes started, which their echoes carry as their stamp.
+   * See {@link noteOwnChatWrite}.
    */
-  private readonly ownWrites: LruMap<string, number>;
+  private readonly ownWrites: LruMap<string, number[]>;
   /**
    * Each chat's mute and archive as its last change left them, by state key, set when the change arrives: the
    * chat-state store writes on its own queue, so a second change before the first landed would otherwise be compared
@@ -636,28 +700,35 @@ export class BaileysSessionStore {
         (setBeforeLink.length > 0 &&
           Object.keys(record).every(f => f === 'id' || f === 'conditional' || setBeforeLink.includes(f)));
       const plain = firstSync ? asFirstSyncState(record, this.isMuted(record.muteEndTime)) : record;
-      const r = this.withoutStaleTimer(plain, lidIndex);
+      const arrived = this.withoutStaleTimer(plain, lidIndex);
       const source = history ? 'history' : firstSync ? 'firstSync' : 'live';
-      if (!r.id) {
+      if (!arrived.id) {
         continue;
       }
       // A chat WhatsApp deleted takes no update until a message re-creates it: Baileys applies an own
       // write locally (a mute or pin is sent without a message), and a reconnect resyncs a deletion before
       // an archive or pin made ahead of it. Kept, either would show on the chat a later message re-creates.
-      const timestamp = this.toUnixSeconds(r.conversationTimestamp);
-      const messageId = r.messages?.[0]?.message?.key?.id ?? undefined;
-      this.applyDroppedDeletion(r, lidIndex);
-      if (this.stillDeleted(r.id, timestamp, undefined, messageId)) {
+      const timestamp = this.toUnixSeconds(arrived.conversationTimestamp);
+      const messageId = arrived.messages?.[0]?.message?.key?.id ?? undefined;
+      const weighed = this.applyDroppedDeletion(arrived, lidIndex);
+      if (this.stillDeleted(arrived.id, timestamp, undefined, messageId, arrived)) {
+        // A state an action made after the deletion, which the event buffer merged into the update of a message the
+        // deletion covers, is the chat's re-creation without that message: it is applied alone.
+        const acted = this.actionPartOf(arrived);
+        if (acted) this.upsertChats([acted], history);
         // Except its disappearing timer, which WhatsApp keeps across a deletion, as this store does: a timer
         // turned off while the chat is deleted comes with no message. A held update's timer is applied now.
-        this.applyChatTimer(r.id, r, lidIndex);
+        this.applyChatTimer(arrived.id, arrived, lidIndex);
         // The update of a message from the deletion's own second waits for that message's record, which may be newer.
-        const mark = messageId ? this.deletionMark(this.markKeys(r.id)) : undefined;
+        const mark = messageId ? this.deletionMark(this.markKeys(arrived.id)) : undefined;
         if (messageId && mark?.ordered && !mark.covered.has(messageId) && timestamp === Math.floor(mark.at / 1000)) {
-          this.heldChatUpdates.set(messageId, { mark, chatId: r.id, update: r });
+          this.heldChatUpdates.set(messageId, { mark, chatId: arrived.id, update: arrived });
         }
         continue;
       }
+      // What an older action set, in an update that a newer one makes the chat's re-creation, was reset by the deletion.
+      const r = this.withoutStatesBeforeDeletion(arrived, weighed);
+      if (!r?.id) continue;
       // The only time the phone gave a chunk's chat was that of a last message that is none of its own, which the filter
       // took out so that it cannot date a chat or bring back a deleted one. The deleted chat was refused above; a chat
       // that holds no time of its own takes it, as it would be listed at the epoch otherwise.
@@ -836,7 +907,9 @@ export class BaileysSessionStore {
    * A deletion the app state reported ({@link noteSyncAction}) is dated by the newest message it covered, so a
    * message sent after that one re-creates the chat; any other is dated on arrival. The row, and {@link chatDeletedAt}
    * with it, goes by the later of that date and the time this session stamped a message the deletion named. A chat that
-   * holds such a message, or that changed after the deletion was made, is left as it is: the deletion did not cover it.
+   * holds such a message, or whose state changed after the deletion was made and before it was applied, is left as it
+   * is: the deletion did not cover it. A state change that reaches the store after the deletion was applied re-creates
+   * the chat ({@link stillDeleted}).
    * `quiet` leaves out the cleared mute or archive a deletion otherwise reports: one that is the account's
    * state ({@link settleSyncedDeletions}) changes nothing a client was told, nor does one made before this
    * device was linked ({@link madeBeforeLink}).
@@ -862,7 +935,9 @@ export class BaileysSessionStore {
     const arrival: DeletionDating = { at: now, ordered: true, covered: NO_MESSAGE_IDS };
     const datingOf = (id: string): DeletionDating => {
       const date = dates.get(id);
-      return date ? { at: date.bound, ordered: date.ordered, covered: date.covered ?? NO_MESSAGE_IDS } : arrival;
+      return date
+        ? { at: date.bound, madeAt: date.at, ordered: date.ordered, covered: date.covered ?? NO_MESSAGE_IDS }
+        : arrival;
     };
     const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
     const listed = new Set([...keys].filter(key => this.isListed(key)));
@@ -918,15 +993,23 @@ export class BaileysSessionStore {
         const spellings = new Set([key, ...twins, ...[...twins].map(twin => this.stateKey(twin))]);
         const met = new Set([...spellings].flatMap(k => marks.get(k) ?? []));
         const stateKeys = [key, ...[...met].flatMap(m => m.stateKeys)];
-        const dating = [...met].reduce<DeletionDating>(laterDeletion, datingByKey.get(key) ?? arrival);
-        // The same deletion applied again, as its own event after the update that applied it first, finds no message
-        // held under the id it named any more: the mark standing keeps the time of that send.
+        // The mark standing for the chat counts as one of its deletions: an older one applied after it, as its own event,
+        // must not date the chat back. It keeps the time of the send it carries as well: the same deletion applied again,
+        // as its own event after the update that applied it first, finds no message held under the id it named any more,
+        // and a later deletion of the chat takes it up too, whichever deletion the standing mark belongs to.
         const standing = [...spellings].flatMap(k => {
           const held = this.deletionMarks.get(k);
-          return held && !held.cleared ? held.named : [];
+          return held && !held.cleared ? held : [];
         });
-        const named = Math.max(namedAt.get(key) ?? 0, ...[...met].map(m => m.named), ...standing);
-        const mark: DeletionMark = { ...dating, order: this.messageOrder, stateKeys, named, cleared: false };
+        const dating = [...met, ...standing].reduce<DeletionDating>(laterDeletion, datingByKey.get(key) ?? arrival);
+        const named = Math.max(namedAt.get(key) ?? 0, ...[...met, ...standing].map(m => m.named));
+        // A deletion the standing one is as late as keeps its place among the messages this session observed: one it saw
+        // since is newer than both, in the second they were made.
+        const order = Math.min(
+          this.messageOrder,
+          ...[...met, ...standing].filter(m => m.at === dating.at).map(m => m.order),
+        );
+        const mark: DeletionMark = { ...dating, order, stateKeys, named, cleared: false, recreated: false };
         for (const [k, m] of marks) if (met.has(m)) spellings.add(k);
         for (const k of spellings) marks.set(k, mark);
       }
@@ -1025,13 +1108,23 @@ export class BaileysSessionStore {
       const ordered = !(last && at !== undefined && Math.floor(at / 1000) > last);
       const named = (range?.messages ?? []).flatMap(message => message?.key?.id ?? []);
       const covered = named.length ? new Set(named) : undefined;
-      (action.initial ? this.syncedDeletions : this.liveDeletions).set(id, { bound, at, ordered, covered });
+      const dates = action.initial ? this.syncedDeletions : this.liveDeletions;
+      dates.set(id, laterDate(dates.get(id), { bound, at, ordered, covered }));
       return;
     }
     if (!CHAT_ACTIONS.has(type)) return;
     const key = this.stateKey(id);
     if (STATE_ACTIONS.has(type)) this.stateActed.set(key, true);
-    if (at && (this.actedAt.get(key) ?? 0) < at) this.actedAt.set(key, at);
+    // The echo of a write of this gateway is no change the account made of the chat, and nor is a reset: the chat a
+    // deletion removed holds none of the state it clears, which the phone may write along with the deletion.
+    if (
+      at &&
+      !action.reset &&
+      (this.actedAt.get(key) ?? 0) < at &&
+      !this.writingOwn(id, CHAT_ACTION_WRITES[type], at)
+    ) {
+      this.actedAt.set(key, at);
+    }
   }
 
   /**
@@ -1133,14 +1226,27 @@ export class BaileysSessionStore {
   private madeBeforeLink(at: unknown, chatId: string | null | undefined, field: string): boolean {
     if (typeof at !== 'number' || at <= 0 || this.linkedAt === undefined || at >= this.linkedAt) return false;
     // The echo of a write of this gateway is dated by its own clock, which the phone's link time can be ahead of.
-    return !this.writingOwn(chatId, field);
+    return !this.writingOwn(chatId, field, at);
   }
 
-  /** Whether the gateway started a write of this field of the chat a moment ago, whose echo may be what arrives of it. */
-  private writingOwn(chatId: string | null | undefined, field: string): boolean {
+  /**
+   * Whether an action on this field of the chat, dated `at`, is the echo of a write of this gateway. The library dates the
+   * echo when the write is made, by this machine's clock, and the echo carries that time however late it comes, so it is
+   * the action dated within {@link OWN_ECHO_STAMP_MS} of the time a write started. An action of the account is dated by
+   * the phone's clock and carries such a time by chance alone, whatever its distance from the write: the write's own
+   * resync brings in the account's pending actions of the field, which are no echo. Read by the keys the write was noted
+   * under, which an echo carries exactly: the one it is keyed to, and the state key of the chat, which a spelling of it
+   * other than the one written to resolves to. That key is shared by the chats of a phone that two lids hold, where the
+   * other holder's action is no echo.
+   */
+  private writingOwn(chatId: string | null | undefined, field: string, at: number): boolean {
     if (!chatId || !this.ownWrites.size) return false;
-    const now = Date.now();
-    return this.chatTwins(chatId).some(key => (this.ownWrites.get(ownWriteKey(field, key)) ?? 0) > now);
+    const echoOf = (key: string): boolean =>
+      this.ownWrites.get(ownWriteKey(field, key))?.some(start => at >= start && at <= start + OWN_ECHO_STAMP_MS) ??
+      false;
+    if (echoOf(chatId)) return true;
+    const state = this.stateKey(chatId);
+    return state !== chatId && echoOf(state) && !this.phoneOfManyLids([state]);
   }
 
   /**
@@ -1149,36 +1255,112 @@ export class BaileysSessionStore {
    * deletion names, and keeps the deletion for any other spelling of the chat, whose own event then dates it. A deletion
    * {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the state of the
    * chat a later flush brings, the latest of the spellings' deletions dating it. An update that only app-state actions
-   * made, none of them newer than the deletion, re-creates nothing: the deletion is applied, as though its
-   * `chats.delete` had come. A deletion reported as a change is applied by the first such update, and its date stays
-   * for its own event, which the buffer can still send after an update it released ahead of its window and which
-   * applies it once more, to the mark that update left; a waiting one is dropped once the session holds something of
-   * the chat, which then is no longer the one it deleted.
+   * made, none of them setting a state after the deletion was made ({@link newestAction}), re-creates nothing: the
+   * deletion is applied, as though its `chats.delete` had come. A deletion reported as a change is applied by the first
+   * such update, and its date stays for its own event, which the buffer can still send after an update it released ahead
+   * of its window and which applies it once more, to the mark that update left; a waiting one is dropped once the
+   * session holds something of the chat, which then is no longer the one it deleted. An update made of the echoes of the
+   * gateway's own writes alone applies it as well.
+   *
+   * Answers when the deletion it weighed was made, if any: what an action made at or before that time set was reset by
+   * it, whether or not it was applied, which the update that goes on to re-create the chat must not bring back
+   * ({@link withoutStatesBeforeDeletion}). A deletion reported as a change is weighed for any update of its chat, one a
+   * message made as well, which applies it for none.
    */
-  private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): void {
-    if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return;
-    const stamps = Object.keys(r)
-      .filter(field => field !== 'id' && field !== 'conditional')
-      .map(field => syncActionOf(r, field)?.at);
-    if (!stamps.length || !stamps.every((at): at is number => typeof at === 'number' && at > 0)) return;
-    const newest = Math.max(...stamps);
+  private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): number | undefined {
+    if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return undefined;
+    const newest = this.newestAction(r);
     const live = this.liveDeletions.get(r.id);
     if (live) {
-      if (live.applied || live.at === undefined || live.at < newest) return;
-      live.applied = true;
-      this.removeChats([r.id], () => live);
-      return;
+      if (newest !== undefined && !live.applied && live.at !== undefined && live.at >= newest) {
+        live.applied = true;
+        this.removeChats([r.id], () => live);
+      }
+      return live.at;
     }
+    // A kept deletion is looked up under every spelling of the chat, a walk of the lid mappings for a phone: it is spent
+    // on the updates an action made alone.
+    if (newest === undefined) return undefined;
     const twins = this.chatTwins(r.id, lidIndex);
     let kept: { id: string; date: ChatDeletionDate } | undefined;
     for (const id of twins) {
       const date = this.bygoneDeletions.get(id);
       if (date && (!kept || (date.at ?? 0) > (kept.date.at ?? 0))) kept = { id, date };
     }
-    if (!kept || kept.date.at === undefined || kept.date.at < newest) return;
+    if (!kept) return undefined;
     const { id, date } = kept;
+    if (date.at === undefined || date.at < newest) return date.at;
     for (const twin of twins) this.bygoneDeletions.delete(twin);
     if (!this.holds(id)) this.removeChats([id], () => date);
+    return date.at;
+  }
+
+  /**
+   * The update without the fields an app-state action set at or before the chat's deletion was made, and the update's own
+   * fields when none is left. The deletion reset a mute, archive or pin, and an action made before it was made on a chat
+   * that no longer exists: it must not show on the chat a state made since re-created, however late the flush that brings
+   * it, nor ahead of that state in the same update ({@link stillDeleted}). The deletion is the latest of the one the mark
+   * standing for the chat, cleared or not, holds the made time of and `weighed`, which {@link applyDroppedDeletion}
+   * answers. A field no action dated, or that a message changed since its action set it, is the message's own and stays.
+   */
+  private withoutStatesBeforeDeletion(r: Partial<Chat>, weighed: number | undefined): Partial<Chat> | undefined {
+    const stamps = Object.keys(r).flatMap(field => {
+      const at = field === 'id' || field === 'conditional' ? undefined : actionTimeOf(r, field);
+      return at !== undefined ? [[field, at] as const] : [];
+    });
+    if (!stamps.length || !r.id) return r;
+    const madeAt = Math.max(weighed ?? 0, this.deletionMark(this.markKeys(r.id))?.madeAt ?? 0);
+    const stale = stamps.filter(([, at]) => at <= madeAt).map(([field]) => field);
+    if (!stale.length) return r;
+    const kept = { ...r };
+    for (const field of stale) delete kept[field as keyof Chat];
+    return Object.keys(kept).some(field => field !== 'id' && field !== 'conditional') ? kept : undefined;
+  }
+
+  /**
+   * The time of the newest state an app-state action set in the update, when actions set every field of it: what the
+   * account changed, and not a message or a count the library merged in ({@link actionTimeOf}). A field that is the echo
+   * of a write of this gateway ({@link writingOwn}) is left out, as the account changed nothing by it, and so is one a
+   * reset: a mute, archive, pin or read cleared is what a deletion leaves, which a phone may write with it, dated after
+   * it, and proves no chat. An update made of such fields alone answers 0, no time any change of a chat is later than.
+   */
+  private newestAction(r: Partial<Chat>): number | undefined {
+    const fields = Object.keys(r).filter(field => field !== 'id' && field !== 'conditional');
+    if (!fields.length) return undefined;
+    let newest = 0;
+    for (const field of fields) {
+      const at = actionTimeOf(r, field);
+      if (at === undefined) return undefined;
+      if ((r as Record<string, unknown>)[field] && !this.writingOwn(r.id, field, at)) newest = Math.max(newest, at);
+    }
+    return newest;
+  }
+
+  /**
+   * The fields of an update that app-state actions set, each still holding what its action set, apart from the others,
+   * which a message or a count the event buffer merged in made. Undefined unless the update is both.
+   */
+  private actionPartOf(r: Partial<Chat>): Partial<Chat> | undefined {
+    const fields = Object.keys(r).filter(field => field !== 'id' && field !== 'conditional');
+    const acted = fields.filter(field => actionTimeOf(r, field) !== undefined);
+    if (!r.id || !acted.length || acted.length === fields.length) return undefined;
+    const part: Partial<Chat> = { id: r.id };
+    for (const field of acted) {
+      Object.assign(part, { [field]: r[field as keyof Chat] });
+      Object.assign(part, { [Symbol.for(`openwa.sync-action.${field}`)]: syncActionOf(r, field) });
+    }
+    return part;
+  }
+
+  /**
+   * Whether an update of a chat the mark deleted is a state an app-state action set after the deletion was made,
+   * which a flush later than the deletion's can bring: the action was made on a chat that existed, as a message newer
+   * than the deletion is sent to one. The echo of a write of this gateway is no such state, nor is a reset.
+   */
+  private actedSince(mark: DeletionMark, update: Partial<Chat> | undefined): boolean {
+    if (!update || mark.madeAt === undefined) return false;
+    const acted = this.newestAction(update);
+    return acted !== undefined && acted > mark.madeAt;
   }
 
   /** The date the app state gave a deletion reported as a change, taken by the event of that deletion: used once. */
@@ -1213,9 +1395,15 @@ export class BaileysSessionStore {
   }
 
   /**
-   * When WhatsApp deleted the chat (epoch ms), read from its persisted state under any spelling, or
-   * null when it did not, or a message has re-created the chat since. A message sent at or before it
-   * belongs to the deleted chat.
+   * When WhatsApp deleted the chat (epoch ms), as this process saw it or, failing that, as the chat's persisted state under
+   * any spelling holds it, or null when it did not, or a message newer than the date it returns has re-created the chat
+   * since. A message sent at or before it belongs to the deleted chat, whether or not a state an app-state action made
+   * after the deletion has made the chat exist again in this process: it holds no message since, and the date remains
+   * the floor of its messages, on its row too. A contact's message is told by the deletion's own date, which can be
+   * earlier than this one when the deletion named a later send of this session's own ({@link removeChats}). The time an
+   * action is told against is the one the app state gave for the deletion, and is not persisted: after a restart only the
+   * date is, and a state made after the deletion neither re-creates the chat nor lists it again, as the deletions kept
+   * for a state that a collection syncs late are lost too ({@link bygoneDeletions}).
    */
   chatDeletedAt(chatId: string): number | null {
     const recordIds = this.chatTwins(chatId);
@@ -1239,12 +1427,23 @@ export class BaileysSessionStore {
 
   /**
    * Whether the chat is marked deleted for a message or chat update dated `timestamp` (epoch seconds, 0
-   * for none). A message newer than the deletion re-creates the chat on WhatsApp, as a new chat, so its
-   * marked row goes and the answer is false. Only the rows a mark can sit under are read, the state key
-   * and the lids the jid and the persisted table name: an empty index skips the scan of this session's
-   * mappings, too slow to run for each of the thousands of messages a first sync records.
+   * for none). A message newer than the deletion re-creates the chat on WhatsApp, as a new chat: its marked row goes and
+   * the answer is false. So does a state an app-state action set after the deletion was made (`update` is the chat
+   * update carrying it, see {@link actedSince}), as far as the chat's state goes: the answer is false for it and for the
+   * updates of the chat's state that follow, a reset among them, but the mark and its row stay, as the floor of the
+   * messages the chat has none newer than (see {@link chatDeletedAt}). The state is told by a mark this process holds,
+   * which carries the time the deletion was made; a row read back after a restart holds the deletion's date alone and
+   * refuses by time. Only the rows a mark can sit under are read, the state key and the lids the jid and the persisted
+   * table name: an empty index skips the scan of this session's mappings, too slow to run for each of the thousands of
+   * messages a first sync records.
    */
-  private stillDeleted(jid: string, timestamp: number, order?: number, messageId?: string): boolean {
+  private stillDeleted(
+    jid: string,
+    timestamp: number,
+    order?: number,
+    messageId?: string,
+    update?: Partial<Chat>,
+  ): boolean {
     const store = this.chatStateStore;
     const sid = this.sessionId;
     if (!store || !sid) return false;
@@ -1257,23 +1456,37 @@ export class BaileysSessionStore {
       // A live message observed after the deletion is newer than it, also within the deletion's own second.
       const observedAfter =
         mark.ordered && order !== undefined && order > mark.order && timestamp === Math.floor(mark.at / 1000);
-      if (timestamp * 1000 <= mark.at && !observedAfter) return true;
+      if (timestamp * 1000 <= mark.at && !observedAfter) {
+        // A state the account made after the deletion was made on a chat that existed. The chat holds no message since,
+        // so the mark stays as the floor of its messages, and the updates of its state that follow, a reset among them,
+        // apply to it: one of a message at or before the deletion does not.
+        if (this.actedSince(mark, update)) mark.recreated = true;
+        return !mark.recreated || timestamp !== 0 || !!messageId;
+      }
       mark.cleared = true;
-      // Named rather than read back: the mark may not have reached the store yet, and the forget queues behind it.
-      void store.forget(sid, [...new Set([...mark.stateKeys, ...lookup])]);
+      // Named rather than read back: the mark may not have reached the store yet, and the write queues behind it. A chat
+      // a state re-created keeps the state the account has made since, and loses its deletion alone.
+      const named = [...new Set([...mark.stateKeys, ...lookup])];
+      if (mark.recreated) for (const key of named) void store.remember(sid, key, { deletedAt: null }, false);
+      else void store.forget(sid, named);
       return false;
     }
     const rows = lookup.flatMap(k => {
       const value = store.get(sid, k);
       return value ? [{ k, value }] : [];
     });
-    const deletedAt = mergeTwinStates(rows.map(r => r.value))?.deletedAt;
+    const merged = mergeTwinStates(rows.map(r => r.value));
+    const deletedAt = merged?.deletedAt;
     if (!deletedAt) return false;
     if (timestamp * 1000 <= deletedAt) return true;
-    void store.forget(
-      sid,
-      rows.map(r => r.k),
-    );
+    const keys = rows.map(r => r.k);
+    // The mark resets the state it writes, so a state beside the date is one a state action made after the deletion
+    // re-created the chat with, which a restart left in its row alone: the message clears the date and keeps it.
+    if (merged.archived || merged.pinned || merged.muteEndTime) {
+      for (const key of keys) void store.remember(sid, key, { deletedAt: null }, false);
+    } else {
+      void store.forget(sid, keys);
+    }
     return false;
   }
 
@@ -1372,7 +1585,9 @@ export class BaileysSessionStore {
       if (mark.cleared && order > mark.order && this.deletionMark(this.markKeys(chatId)) === mark) {
         if (this.chatTwins(chatId).some(k => this.chats.has(k))) {
           const existing: StoredChat = this.chats.get(chatId) ?? { id: chatId };
-          const applied = this.withoutReadEcho(this.withoutStaleTimer(update), existing);
+          // What an action made before the deletion set was reset by it, as it is for an update that goes through upsertChats.
+          const current = this.withoutStatesBeforeDeletion(update, undefined) ?? { id: chatId };
+          const applied = this.withoutReadEcho(this.withoutStaleTimer(current), existing);
           const markCovered = Object.hasOwn(applied, 'unreadCount')
             ? (applied.unreadCount ?? 0) > 0 && ((existing.unreadCount ?? 0) < 0 || existing.markCovered === true)
             : existing.markCovered;
@@ -1786,14 +2001,19 @@ export class BaileysSessionStore {
   }
 
   /**
-   * The gateway is about to write the mute, archive, pin or deletion of the chat `jid` is keyed to. The library dates
-   * the echo of such a write by this machine's clock, while the link time is the phone's: where the phone's clock is
-   * ahead, a write made in the first moments after the link is dated before it, and an action made before the link is
-   * the account's state, which reports nothing. For {@link OWN_WRITE_WINDOW_MS} the chat's actions of that `field` count
-   * as made after the link; an older action of another field of the chat stays the account's state.
+   * The gateway is about to write the mute, archive, pin, read mark, clear, star, delete-for-me or deletion of the chat
+   * `jid` is keyed to. The library dates the echo of such a write by this machine's clock, while the link time is the
+   * phone's: where the phone's clock is ahead, a write made in the first moments after the link is dated before it, and an
+   * action made before the link is the account's state, which reports nothing. The chat's action of that `field` dated
+   * as the write is, which is its echo, counts as made after the link; any other action of the chat stays the account's
+   * state or change as its date says. The echo is no change the account made of the chat either ({@link writingOwn}).
    */
   noteOwnChatWrite(jid: string, field: OwnChatWriteField): void {
-    this.ownWrites.set(ownWriteKey(field, jid), Date.now() + OWN_WRITE_WINDOW_MS);
+    const now = Date.now();
+    for (const key of new Set([jid, this.stateKey(jid)])) {
+      const id = ownWriteKey(field, key);
+      this.ownWrites.set(id, [...(this.ownWrites.get(id)?.slice(1 - OWN_WRITES_KEPT) ?? []), now]);
+    }
   }
 
   /**
@@ -1952,7 +2172,8 @@ export class BaileysSessionStore {
 
   /**
    * Project the records that share neutral `id` (usually one) into a row. `last` is the newest preview
-   * filed under any of their keys. Null for a chat WhatsApp deleted that no message has re-created since.
+   * filed under any of their keys. Null for a chat WhatsApp deleted that neither a message nor, in this process, a
+   * state an app-state action made after the deletion has re-created since.
    */
   private toNeutralChat(
     id: string,
@@ -1971,12 +2192,16 @@ export class BaileysSessionStore {
     // Baileys cannot resync), else from the primary's live record. A `null` muteEndTime means unmuted.
     const recordIds = records.map(r => r.id!);
     const st = this.chatState(rawId, recordIds, lidIndex);
-    const deletedAt = this.deletedAtOf(this.stateKeys(rawId, recordIds, lidIndex), st?.deletedAt);
-    // Only a message newer than the deletion re-creates the chat: a record without one is a state update,
-    // and a message sent before it, delivered late, is the deleted chat's.
+    const stateKeys = this.stateKeys(rawId, recordIds, lidIndex);
+    const deletedAt = this.deletedAtOf(stateKeys, st?.deletedAt);
+    // A message newer than the deletion re-creates the chat, and so does a state an app-state action made after it, in
+    // this process: that chat is listed, but a message sent before the deletion, delivered late, is the deleted chat's
+    // and previews nothing. Without such a state a record carrying no message is a state update, and proves no chat.
+    const floor = deletedAt !== null && this.deletionMark(stateKeys)?.recreated ? deletedAt : null;
+    const preview = floor !== null && last && last.timestamp * 1000 <= floor ? undefined : last;
     const active = () =>
-      Math.max(last?.timestamp ?? 0, ...records.map(r => this.toUnixSeconds(r.conversationTimestamp)));
-    if (deletedAt && active() * 1000 <= deletedAt) return null;
+      Math.max(preview?.timestamp ?? 0, ...records.map(r => this.toUnixSeconds(r.conversationTimestamp)));
+    if (deletedAt && floor === null && active() * 1000 <= deletedAt) return null;
     const phone = parseWaId(id).kind === 'lid' ? (this.resolvePhone(id) ?? undefined) : undefined;
     return {
       id,
@@ -1993,9 +2218,9 @@ export class BaileysSessionStore {
           .filter(r => r.unreadCount != null)
           .sort((a, b) => this.toUnixSeconds(b.conversationTimestamp) - this.toUnixSeconds(a.conversationTimestamp))[0]
           ?.unreadCount ?? 0,
-      timestamp: last?.timestamp ?? Math.max(...records.map(r => this.toUnixSeconds(r.conversationTimestamp))),
-      lastMessage: last?.text,
-      lastMessageType: last?.type,
+      timestamp: preview?.timestamp ?? Math.max(...records.map(r => this.toUnixSeconds(r.conversationTimestamp))),
+      lastMessage: preview?.text,
+      lastMessageType: preview?.type,
       archived: st ? st.archived : (c.archived ?? false),
       // Baileys reports a pin as an ORDER, not a flag: 0/absent means unpinned.
       pinned: st ? st.pinned : Boolean(c.pinned),
