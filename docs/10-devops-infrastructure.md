@@ -270,12 +270,17 @@ keeps in sync with the workflow (`src/common/docs-ci-jobs.spec.ts`). Restating t
 this section rot: it described a `dashboard` job with no formatting step and a `chart` job with no
 kubeconform long after both had one. What this page adds instead is the shape of the graph.
 
-Seven jobs run in parallel with no dependencies: `lint`, `audit`, `test`, `test-postgres`,
-`dashboard`, `scripts-smoke` and `chart`. `build` waits on all of them except `test-postgres`
-(`needs: lint, audit, test, dashboard, scripts-smoke, chart`), and `docker` waits on `build` and
-`test-postgres`, so the image is only built from a tree that passed every gate including the real
-PostgreSQL run. `docker` pushes to `ghcr.io/<owner>/<repo>` on push events; fork pull requests build
-both architectures without publishing.
+`changes` classifies the paths a pull request touches. `lint`, `audit`, `test` and `test-postgres`
+start with it and wait for nothing; `dashboard`, `scripts-smoke`, `chart` and `docker` wait only for
+it, and skip when it reports a documentation-only change. `build` waits on `lint`, `audit`, `test`,
+`dashboard`, `scripts-smoke` and `chart` (`test-postgres` is not among them).
+
+`docker` does not wait for those gates, so its build time overlaps them instead of following the
+slowest. It builds each architecture on a runner of its own architecture, and on push events pushes
+the image by digest under no tag. `publish` runs on push events only, after `build`, `test-postgres`
+and both `docker` builds, and is the only job that gives an image a name: `ghcr.io/<owner>/<repo>:<sha>`
+exists only for a tree that passed every gate including the real PostgreSQL run. Fork pull requests
+build both architectures without publishing.
 
 Rollout is left to the operator — the repo has no SSH deploy step, no staging/production
 environments and no auto-deploy on merge.

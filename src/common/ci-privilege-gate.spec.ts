@@ -1,4 +1,6 @@
+import { spawnSync } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { executableLines, executableLinesConservative } from './workflow-lines';
@@ -2199,20 +2201,33 @@ describe('deployment docs describe what the entrypoint, probes and backup script
  * `ghcr.io/<repo>:main` is the channel an operator pulls to track main. Two things once decided which
  * commit it pointed at: whichever push run finished its build last, even an older commit's, and a push
  * that happened before the non-root smoke test, so an image that failed the smoke had already moved it.
- * The branch tag is now a final step that runs only after the smoke passes and only while the commit is
- * still the branch head; the build itself publishes nothing but the immutable `:<sha>` tag.
+ * The image build now starts with the gates instead of behind them, so what it pushes must carry no name:
+ * each architecture goes up by digest, and the `publish` job names the pair only after every gate and both
+ * builds, the smoke tests included, have passed. The branch tag moves in that job's last step, and only
+ * while the commit is still the branch head.
  */
-describe('ci.yml moves the branch image tag only for the tested branch head', () => {
-  type CiStep = Step & { if?: string; id?: string };
+describe('ci.yml names the image only after every gate, and moves the branch tag only at the tested head', () => {
+  type CiStep = Step & { if?: string; id?: string; 'continue-on-error'?: unknown };
+  type CiJob = {
+    'runs-on'?: string;
+    needs?: string | string[];
+    if?: string;
+    'continue-on-error'?: unknown;
+    strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, unknown> };
+    steps?: CiStep[];
+  };
   type CiWorkflow = {
     concurrency?: { group?: string; 'cancel-in-progress'?: boolean | string; queue?: string };
-    jobs?: Record<string, { steps?: CiStep[] }>;
+    jobs?: Record<string, CiJob>;
   };
   const ci = (): CiWorkflow => workflowOf('ci.yml');
   const dockerSteps = (): CiStep[] => ci().jobs?.docker?.steps ?? [];
+  const publishSteps = (): CiStep[] => ci().jobs?.publish?.steps ?? [];
+  const copyOf = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
-  it('finds the docker job and its steps', () => {
-    expect(dockerSteps().length).toBeGreaterThan(3);
+  it('finds the docker and publish jobs and their steps', () => {
+    expect(dockerSteps().length).toBeGreaterThan(5);
+    expect(publishSteps().length).toBeGreaterThan(3);
   });
 
   // One group per pull request, so a new push cancels the superseded run; one group per push run
@@ -2227,82 +2242,583 @@ describe('ci.yml moves the branch image tag only for the tested branch head', ()
     expect(concurrency?.group).not.toMatch(/github\.ref\b/);
   });
 
-  it('never publishes the branch tag from the build step', () => {
-    const tagRules = dockerSteps()
+  // The tag rule of each job: the build job keeps one for its version label and `publish` for the tag it
+  // applies. Neither may carry the branch tag, which comes from the head check and nowhere else.
+  it('never takes the branch tag from a tag rule', () => {
+    const tagRules = [...dockerSteps(), ...publishSteps()]
       .filter(step => (step.uses ?? '').startsWith('docker/metadata-action'))
       .map(step => String((step.with as { tags?: string } | undefined)?.tags ?? ''));
-    expect(tagRules.length).toBe(1);
+    expect(tagRules.length).toBe(2);
     expect(executableLines(tagRules.join('\n'))).not.toContain('type=ref,event=branch');
   });
 
-  // What is wrong with the order of a docker job's steps. Two readings, because the two halves are different
-  // questions: the smoke has to be a step that CERTAINLY runs the script (conservative), and every step the
-  // shell MAY run `imagetools create` in has to be the last one (exact), or a re-point written as
-  // `echo x<U+00A0>#; docker buildx imagetools create ...` runs ahead of the smoke while this reads green.
-  const branchTagProblems = (steps: CiStep[]): string[] => {
-    const last = steps.length - 1;
-    const runs = (read: (run: string) => string): string[] => steps.map(step => read(step.run ?? ''));
-    const smoke = runs(executableLinesConservative).findIndex(run => run.includes('smoke-test-non-root.sh'));
-    const mayRepoint = runs(executableLines).flatMap((run, i) => (run.includes('imagetools create') ? [i] : []));
+  // What is wrong with the image build job. Nothing in it may give the image a name: no step that MAY run
+  // `imagetools create` (the exact reading, so a tagging written as `echo x<U+00A0>#; docker buildx
+  // imagetools create ...` is seen), no build that sets `push` or tags the image with anything but the local
+  // smoke tag, and exactly one build that pushes, by digest and for pushes only.
+  const dockerProblems = (steps: CiStep[]): string[] => {
     const found: string[] = [];
-    if (smoke === -1) found.push('no step runs the non-root smoke');
-    // Last, so every check added to this job gates the branch tag, not only the non-root smoke.
-    for (const i of mayRepoint) if (i !== last) found.push(`step ${i + 1} may re-point the branch tag, before the end`);
-    const retag = steps[last];
-    if (!executableLinesConservative(retag?.run ?? '').includes('imagetools create')) {
-      found.push('the last step does not re-point the branch tag');
-    } else if (smoke > -1 && smoke >= last) {
-      found.push('the smoke does not run before the re-point');
+    if (steps.some(step => executableLines(step.run ?? '').includes('imagetools create'))) {
+      found.push('a docker step may tag the image');
     }
-    if (!(retag?.if ?? '').includes("github.event_name == 'push'")) found.push('the re-point is not push only');
-    const run = executableLinesConservative(retag?.run ?? '');
-    if (!/git ls-remote/.test(run)) found.push('the re-point does not look up the branch head');
-    if (!/GITHUB_SHA/.test(run)) found.push('the re-point does not compare the commit');
+    const builds = steps
+      .filter(step => (step.uses ?? '').startsWith('docker/build-push-action'))
+      .map(step => (step.with ?? {}) as Record<string, string | boolean | undefined>);
+    for (const input of builds) {
+      if (input.push !== undefined) found.push('a build step sets push');
+      if (input.platforms !== undefined && input.platforms !== 'linux/${{ matrix.arch }}') {
+        found.push(`a build step builds ${String(input.platforms)}`);
+      }
+      if (input.tags !== undefined && !String(input.tags).startsWith('openwa-ci:')) {
+        found.push(`a build step tags ${String(input.tags)}`);
+      }
+      if (input.outputs !== undefined) {
+        const outputs = String(input.outputs);
+        if (!outputs.includes('push-by-digest=true')) found.push('a build step pushes by name');
+        if (!outputs.includes('name-canonical=true')) found.push('a build step names the pushed image');
+        if (!outputs.includes("github.event_name == 'push'")) found.push('a build step pushes on pull requests');
+      }
+    }
+    if (builds.filter(input => input.outputs !== undefined).length !== 1) found.push('not one build step pushes');
     return found;
   };
 
-  it('re-points the branch tag as the last step, after the smoke, on push, only at the branch head', () => {
-    expect(branchTagProblems(dockerSteps())).toEqual([]);
+  // The smoke tests run on the amd64 leg, against the image it loads: its own architecture. Each step that
+  // certainly runs one of the scripts carries exactly that condition, so none is skipped for amd64 and none
+  // runs on a leg that loaded no image.
+  const SMOKE_SCRIPTS = ['smoke-test-non-root.sh', 'smoke-test-engine-libs.sh'];
+  const smokeProblems = (steps: CiStep[]): string[] => {
+    const reads = steps.map(step => executableLinesConservative(step.run ?? ''));
+    return SMOKE_SCRIPTS.flatMap(script => {
+      const at = reads.flatMap((run, i) => (run.includes(script) ? [i] : []));
+      if (at.length === 0) return [`no step runs ${script}`];
+      return at
+        .filter(i => steps[i].if !== "matrix.arch == 'amd64'")
+        .map(i => `step ${i + 1} runs ${script} for ${steps[i].if ?? 'every leg'}`);
+    });
+  };
+
+  // Each architecture builds on a runner of its own kind. The expression is compared whole, so that no label
+  // can be swapped for a machine that outlives the job, which holds the registry token, and the matrix is
+  // exactly the two architectures: an `include` or an `exclude` would change what is built.
+  const RUNS_ON = "${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}";
+  const legProblems = (job: CiJob | undefined): string[] => {
+    const found: string[] = [];
+    if (job?.['runs-on'] !== RUNS_ON) found.push(`runs-on ${String(job?.['runs-on'])}`);
+    if (JSON.stringify(job?.strategy?.matrix) !== JSON.stringify({ arch: ['amd64', 'arm64'] })) {
+      found.push('the matrix is not amd64 and arm64');
+    }
+    return found;
+  };
+
+  // What is wrong with the steps of the publish job. Two readings, because the two halves are different
+  // questions: every step the shell MAY run `imagetools create` in has to be the last one (exact), or a tagging
+  // written as `echo x<U+00A0>#; docker buildx imagetools create ...` runs ahead of the head check while this
+  // reads green, and the last step has to be one that CERTAINLY runs it (conservative). That step tags the
+  // SHA first, then checks the index and the branch head, and only its last call gives the branch tag.
+  const publishStepProblems = (steps: CiStep[]): string[] => {
+    const last = steps.length - 1;
+    const found: string[] = [];
+    // Last, so every step added to this job gates the tagging.
+    steps.forEach((step, i) => {
+      if (i !== last && executableLines(step.run ?? '').includes('imagetools create')) {
+        found.push(`step ${i + 1} may tag the image, before the end`);
+      }
+    });
+    const run = executableLinesConservative(steps[last]?.run ?? '');
+    // Each call sits on one line, so the line from its start says what it does.
+    const calls: Array<{ at: number; text: string }> = [];
+    for (let at = run.indexOf('imagetools create'); at !== -1; at = run.indexOf('imagetools create', at + 1)) {
+      const end = run.indexOf('\n', at);
+      calls.push({ at, text: run.slice(at, end === -1 ? undefined : end) });
+    }
+    if (calls.length === 0) return [...found, 'the last step does not tag the image'];
+    const dryRuns = calls.filter(call => call.text.includes('--dry-run'));
+    const taggings = calls.filter(call => call.text.includes('--tag') && !call.text.includes('--dry-run'));
+    const check = run.indexOf('amd64,arm64');
+    const lookup = run.indexOf('git ls-remote');
+    if (taggings.length !== 2) {
+      found.push('the SHA tag and the branch tag are not given by a call each');
+    } else {
+      const [named, branch] = taggings;
+      // Nothing is named until the index has been built and read: `:<sha>` is for an image that lists both.
+      if (dryRuns.length !== 1 || dryRuns[0].at > named.at) {
+        found.push('the index is not built without a name before it is named');
+      } else if (check < dryRuns[0].at || check > named.at) {
+        found.push('the index is not checked for both architectures before it is named');
+      }
+      // The call that names the image first gives the SHA tag and nothing else, whatever else its line carries.
+      if (named.text.includes('GITHUB_REF_NAME')) found.push('the SHA tagging gives the branch tag');
+      if (lookup === -1) found.push('the tagging does not look up the branch head');
+      else if (lookup > branch.at) found.push('the branch head is looked up after the branch tagging');
+    }
+    if (!/GITHUB_SHA/.test(run)) found.push('the tagging does not compare the commit');
+    return found;
+  };
+
+  // Every gate before it, and pushes only. The condition is compared whole: `always() && ...` would run the
+  // job past a failed gate.
+  const publishJobProblems = (job: CiJob | undefined): string[] => {
+    const needs = ([] as string[]).concat(job?.needs ?? []);
+    const found = ['build', 'test-postgres', 'docker']
+      .filter(gate => !needs.includes(gate))
+      .map(gate => `publish does not wait for ${gate}`);
+    if (job?.if !== "github.event_name == 'push'") found.push('publish does not run for pushes only');
+    return found;
+  };
+
+  it('builds each architecture on a runner of its own kind, and names nothing', () => {
+    expect(legProblems(ci().jobs?.docker)).toEqual([]);
+    expect(dockerProblems(dockerSteps())).toEqual([]);
   });
 
-  // The same checks on copies of the steps as they ship, each edited the way a change would be.
-  it('refuses a re-point that runs before the smoke or is only named behind a #', () => {
-    const copy = (): CiStep[] => JSON.parse(JSON.stringify(dockerSteps())) as CiStep[];
-    const smokeAt = dockerSteps().findIndex(step => (step.run ?? '').includes('smoke-test-non-root.sh'));
-    const REPOINT = 'docker buildx imagetools create --tag ghcr.io/x/openwa:main ghcr.io/x/openwa@sha256:0';
+  it('runs both smoke tests on the amd64 leg', () => {
+    expect(smokeProblems(dockerSteps())).toEqual([]);
+  });
+
+  it('tags the image in the last step of a job that waits for every gate, for pushes only', () => {
+    expect(publishJobProblems(ci().jobs?.publish)).toEqual([]);
+    expect(publishStepProblems(publishSteps())).toEqual([]);
+  });
+
+  const TAGGING = 'docker buildx imagetools create --tag ghcr.io/x/openwa:${GITHUB_REF_NAME} ghcr.io/x/openwa:abc1234';
+
+  // The same checks on copies of the jobs as they ship, each edited the way a change would be.
+  it('refuses a publish job that tags early, only names the tagging behind a #, or stops waiting', () => {
     const early = (run: string): CiStep[] => {
-      const steps = copy();
-      steps.splice(smokeAt, 0, { run });
+      const steps = copyOf(publishSteps());
+      steps.splice(steps.length - 1, 0, { run });
       return steps;
     };
     // Each blank the shell reads as part of a word, and the line separator of YAML 1.1: the `#` after one is no
-    // comment, so the re-point after the `;` is a command that runs before the smoke.
+    // comment, so the tagging after the `;` is a command that runs before the head check.
     for (const blank of [...BLANK_LOOKALIKES, String.fromCharCode(0x2028)]) {
       const code = `U+${blank.charCodeAt(0).toString(16)}`;
-      expect([code, branchTagProblems(early(`echo x${blank}#; ${REPOINT}`))]).toEqual([
+      expect([code, publishStepProblems(early(`echo x${blank}#; ${TAGGING}`))]).toEqual([
         code,
-        [`step ${smokeAt + 1} may re-point the branch tag, before the end`],
+        [`step ${publishSteps().length} may tag the image, before the end`],
       ]);
     }
     // The same line behind a space is a comment: nothing runs, so the job is as it ships.
-    expect(branchTagProblems(early(`echo x # ${REPOINT}`))).toEqual([]);
-    // Only the exact reading finds a re-point that is named and not run, so the last step must run it.
-    const mention = copy();
-    mention[mention.length - 1].run = `echo x${BLANK_LOOKALIKES[0]}# ${REPOINT}\ngit ls-remote\n$GITHUB_SHA`;
-    expect(branchTagProblems(mention)).toEqual(['the last step does not re-point the branch tag']);
-    // A step after the re-point, and a re-point that no longer follows the smoke.
-    const appended = copy();
+    expect(publishStepProblems(early(`echo x # ${TAGGING}`))).toEqual([]);
+    // Only the exact reading finds a tagging that is named and not run, so the last step must run it.
+    const mention = copyOf(publishSteps());
+    mention[mention.length - 1].run = `echo x${BLANK_LOOKALIKES[0]}# ${TAGGING}\ngit ls-remote\n$GITHUB_SHA`;
+    expect(publishStepProblems(mention)).toEqual(['the last step does not tag the image']);
+    // A step after the tagging.
+    const appended = copyOf(publishSteps());
     appended.push({ run: 'echo done' });
-    expect(branchTagProblems(appended)).toEqual([
-      `step ${appended.length - 1} may re-point the branch tag, before the end`,
-      'the last step does not re-point the branch tag',
-      'the re-point is not push only',
-      'the re-point does not look up the branch head',
-      'the re-point does not compare the commit',
+    expect(publishStepProblems(appended)).toEqual([
+      `step ${appended.length - 1} may tag the image, before the end`,
+      'the last step does not tag the image',
     ]);
-    const swapped = copy();
-    swapped[smokeAt].run = 'echo skipped';
-    expect(branchTagProblems(swapped)).toEqual(['no step runs the non-root smoke']);
+    // The last step as a sequence of commands: the index built without a name and checked, the SHA tag, the
+    // head lookup, the branch tag.
+    const DRY_RUN = 'archs="$(docker buildx imagetools create --dry-run a b | jq -r x)"';
+    const CHECK = '[ "$archs" = "amd64,arm64" ] || exit 1';
+    const SHA_TAGGING = 'docker buildx imagetools create --tag a b c';
+    const LOOKUP = 'git ls-remote origin x';
+    const lastStep = (...lines: string[]): CiStep[] => {
+      const steps = copyOf(publishSteps());
+      steps[steps.length - 1].run = [...lines, 'echo $GITHUB_SHA'].join('\n');
+      return steps;
+    };
+    const problemsOf = (...lines: string[]): string[] => publishStepProblems(lastStep(...lines));
+    expect(problemsOf(DRY_RUN, CHECK, SHA_TAGGING, LOOKUP, TAGGING)).toEqual([]);
+    // The index is checked after it is named, before it is built, or not at all; or never built without a name.
+    const UNCHECKED = 'the index is not checked for both architectures before it is named';
+    const UNBUILT = 'the index is not built without a name before it is named';
+    expect(problemsOf(DRY_RUN, SHA_TAGGING, CHECK, LOOKUP, TAGGING)).toEqual([UNCHECKED]);
+    expect(problemsOf(CHECK, DRY_RUN, SHA_TAGGING, LOOKUP, TAGGING)).toEqual([UNCHECKED]);
+    expect(problemsOf(DRY_RUN, SHA_TAGGING, LOOKUP, TAGGING)).toEqual([UNCHECKED]);
+    expect(problemsOf(CHECK, SHA_TAGGING, LOOKUP, TAGGING)).toEqual([UNBUILT]);
+    expect(problemsOf(SHA_TAGGING, DRY_RUN, CHECK, LOOKUP, TAGGING)).toEqual([UNBUILT]);
+    // A head check that comes after the branch tag, or never comes.
+    expect(problemsOf(DRY_RUN, CHECK, SHA_TAGGING, TAGGING, LOOKUP)).toEqual([
+      'the branch head is looked up after the branch tagging',
+    ]);
+    expect(problemsOf(DRY_RUN, CHECK, SHA_TAGGING, TAGGING)).toEqual(['the tagging does not look up the branch head']);
+    // The branch tag given with the SHA tag, ahead of the head check.
+    const EARLY_BRANCH_TAG = 'docker buildx imagetools create --tag a --tag x:${GITHUB_REF_NAME} b c';
+    expect(problemsOf(DRY_RUN, CHECK, EARLY_BRANCH_TAG, LOOKUP, TAGGING)).toEqual([
+      'the SHA tagging gives the branch tag',
+    ]);
+    // One call that gives both names, or a third name.
+    const SPLIT = 'the SHA tag and the branch tag are not given by a call each';
+    expect(problemsOf(DRY_RUN, CHECK, EARLY_BRANCH_TAG, LOOKUP)).toEqual([SPLIT]);
+    expect(
+      problemsOf(DRY_RUN, CHECK, SHA_TAGGING, LOOKUP, TAGGING, 'docker buildx imagetools create --tag l a'),
+    ).toEqual([SPLIT]);
+    // A tagging that is only a dry run is no tagging, and the branch head has to be compared with the commit.
+    expect(
+      problemsOf(DRY_RUN, CHECK, 'docker buildx imagetools create --dry-run --tag a b c', LOOKUP, TAGGING),
+    ).toEqual([SPLIT]);
+    const uncompared = lastStep(DRY_RUN, CHECK, SHA_TAGGING, LOOKUP, TAGGING);
+    uncompared[uncompared.length - 1].run = (uncompared[uncompared.length - 1].run ?? '').replace('$GITHUB_SHA', '');
+    expect(publishStepProblems(uncompared)).toEqual(['the tagging does not compare the commit']);
+    // A job that stops waiting for a gate, or runs past a failed one.
+    for (const gate of ['build', 'test-postgres', 'docker']) {
+      const job = copyOf(ci().jobs?.publish) as CiJob;
+      job.needs = ([] as string[]).concat(job.needs ?? []).filter(need => need !== gate);
+      expect(publishJobProblems(job)).toEqual([`publish does not wait for ${gate}`]);
+    }
+    for (const condition of [
+      "always() && github.event_name == 'push'",
+      "github.event_name != 'pull_request'",
+      undefined,
+    ]) {
+      const job = copyOf(ci().jobs?.publish) as CiJob;
+      job.if = condition;
+      expect(publishJobProblems(job)).toEqual(['publish does not run for pushes only']);
+    }
+  });
+
+  it('refuses a docker job that names the image, loses a leg or skips a smoke test', () => {
+    const edited = (edit: (steps: CiStep[]) => void): CiStep[] => {
+      const steps = copyOf(dockerSteps());
+      edit(steps);
+      return steps;
+    };
+    const inputs = (step: CiStep | undefined): Record<string, unknown> => (step?.with ?? {}) as Record<string, unknown>;
+    const pusher = (steps: CiStep[]): CiStep | undefined => steps.find(step => 'outputs' in inputs(step));
+    const smokeAt = (steps: CiStep[], script: string): number =>
+      steps.findIndex(step => (step.run ?? '').includes(script));
+
+    // A step that tags: behind each blank the shell reads as part of a word the `#` is no comment, behind a
+    // space it is one and nothing runs.
+    for (const blank of [...BLANK_LOOKALIKES, String.fromCharCode(0x2028)]) {
+      const code = `U+${blank.charCodeAt(0).toString(16)}`;
+      const steps = edited(all => all.push({ run: `echo x${blank}#; ${TAGGING}` }));
+      expect([code, dockerProblems(steps)]).toEqual([code, ['a docker step may tag the image']]);
+    }
+    expect(dockerProblems(edited(all => all.push({ run: `echo x # ${TAGGING}` })))).toEqual([]);
+    // A build that names the image, or pushes by a name, or on a pull request.
+    expect(dockerProblems(edited(all => (inputs(pusher(all)).push = true)))).toEqual(['a build step sets push']);
+    expect(dockerProblems(edited(all => (inputs(pusher(all)).tags = 'ghcr.io/x/openwa:main')))).toEqual([
+      'a build step tags ghcr.io/x/openwa:main',
+    ]);
+    expect(
+      dockerProblems(edited(all => (inputs(pusher(all)).outputs = 'type=image,name=ghcr.io/x/openwa,push=true'))),
+    ).toEqual([
+      'a build step pushes by name',
+      'a build step names the pushed image',
+      'a build step pushes on pull requests',
+    ]);
+    expect(dockerProblems(edited(all => delete inputs(pusher(all)).outputs))).toEqual(['not one build step pushes']);
+    // A smoke test that runs on every leg, on the wrong one, or is only named behind a `#`.
+    for (const script of SMOKE_SCRIPTS) {
+      const at = smokeAt(dockerSteps(), script);
+      expect(smokeProblems(edited(all => delete all[at].if))).toEqual([`step ${at + 1} runs ${script} for every leg`]);
+      expect(smokeProblems(edited(all => (all[at].if = "matrix.arch == 'arm64'")))).toEqual([
+        `step ${at + 1} runs ${script} for matrix.arch == 'arm64'`,
+      ]);
+      expect(smokeProblems(edited(all => (all[at].run = `echo x${BLANK_LOOKALIKES[0]}# ./scripts/${script}`)))).toEqual(
+        [`no step runs ${script}`],
+      );
+    }
+    // A build for a platform the leg is not on.
+    expect(
+      dockerProblems(
+        edited(all => (inputs(all.find(step => 'platforms' in inputs(step)))['platforms'] = 'linux/arm64')),
+      ),
+    ).toEqual(['a build step builds linux/arm64']);
+    // A job that loses a leg, adds one through `include`, or builds on a machine of another name.
+    const MATRIX_PROBLEM = 'the matrix is not amd64 and arm64';
+    const withMatrix = (matrix: Record<string, unknown>): CiJob => {
+      const job = copyOf(ci().jobs?.docker) as CiJob;
+      job.strategy = { ...job.strategy, matrix };
+      return job;
+    };
+    expect(legProblems(withMatrix({ arch: ['amd64'] }))).toEqual([MATRIX_PROBLEM]);
+    expect(legProblems(withMatrix({ arch: ['amd64', 'arm64'], include: [{ arch: 'riscv64' }] }))).toEqual([
+      MATRIX_PROBLEM,
+    ]);
+    const selfHosted = copyOf(ci().jobs?.docker) as CiJob;
+    selfHosted['runs-on'] = "${{ matrix.arch == 'arm64' && 'self-hosted' || 'ubuntu-latest' }}";
+    expect(legProblems(selfHosted)).toEqual([`runs-on ${String(selfHosted['runs-on'])}`]);
+    const fixed = copyOf(ci().jobs?.docker) as CiJob;
+    fixed['runs-on'] = 'ubuntu-latest';
+    expect(legProblems(fixed)).toEqual(['runs-on ubuntu-latest']);
+  });
+
+  // A job or step that may fail without failing the run counts as passed for the jobs that wait for it: a
+  // gate that broke, an image build that broke or a smoke test that ran nothing would still let the tagging
+  // go ahead. Any value counts, `false` included, so that turning it on later is a change made here.
+  const softenedOf = (jobs: Record<string, CiJob> | undefined): string[] =>
+    Object.entries(jobs ?? {}).flatMap(([name, job]) => [
+      ...(job['continue-on-error'] !== undefined ? [`${name}: job`] : []),
+      ...(job.steps ?? []).flatMap((step, i) =>
+        step['continue-on-error'] !== undefined ? [`${name}: step ${i + 1}`] : [],
+      ),
+    ]);
+
+  it('lets no job or step fail without failing the run', () => {
+    expect(softenedOf(ci().jobs)).toEqual([]);
+    const jobs = copyOf(ci().jobs) as Record<string, CiJob>;
+    jobs.docker['continue-on-error'] = true;
+    (jobs.publish.steps ?? [])[0]['continue-on-error'] = '${{ true }}';
+    (jobs.test.steps ?? [])[1]['continue-on-error'] = false;
+    expect(softenedOf(jobs)).toEqual(['test: step 2', 'docker: job', 'publish: step 1']);
+  });
+
+  // The release build runs its builder stage on the amd64 runner, so the cache that the amd64 leg writes on
+  // main is the one that serves it. A release that reads another scope builds that stage cold.
+  it('reads the release build cache from the scope the amd64 leg writes', () => {
+    const cacheInputs = (steps: Step[] | undefined): Record<string, unknown> =>
+      (steps ?? [])
+        .filter(step => (step.uses ?? '').startsWith('docker/build-push-action'))
+        .map(step => (step.with ?? {}) as Record<string, unknown>)
+        .find(input => 'cache-to' in input) ?? {};
+    const released =
+      Object.values(workflowOf('release.yml').jobs ?? {})
+        .map(job => cacheInputs(job.steps))
+        .find(input => 'cache-from' in input) ?? {};
+    const written = cacheInputs(dockerSteps());
+    expect(String(written['cache-to']).replace('${{ matrix.arch }}', 'amd64')).toContain('scope=docker-amd64');
+    expect(released['cache-from']).toBe('type=gha,scope=docker-amd64');
+  });
+});
+
+/**
+ * A pull request that changes only documentation skips the jobs that never read a Markdown file. What
+ * matters is which jobs: `lint` and `test` hold checks and specs that read `docs/` and the changelog,
+ * `test-postgres` runs a spec that reads docs/05, and `audit` may not carry a condition at all. So the
+ * skip list is closed, and a job joins it through a decision here, after someone has checked what it reads.
+ */
+describe('ci.yml skips a documentation-only pull request past exactly the jobs that read no documentation', () => {
+  type SkipStep = Step & { id?: string };
+  type SkipJob = { needs?: string | string[]; if?: string; outputs?: Record<string, string>; steps?: SkipStep[] };
+  const workflow = (): { jobs?: Record<string, SkipJob> } => workflowOf('ci.yml');
+  const jobs = (): Record<string, SkipJob> => workflow().jobs ?? {};
+  const needsOf = (name: string): string[] => ([] as string[]).concat(jobs()[name]?.needs ?? []);
+  const SKIP = "needs.changes.outputs.docs_only != 'true'";
+  const SKIPPED = ['chart', 'dashboard', 'docker', 'scripts-smoke'];
+  const NEVER_SKIPPED = ['audit', 'changes', 'lint', 'test', 'test-postgres'];
+
+  it('finds the jobs it names', () => {
+    for (const name of [...SKIPPED, ...NEVER_SKIPPED, 'build', 'publish'])
+      expect([name, name in jobs()]).toEqual([name, true]);
+  });
+
+  it('conditions exactly the skipped jobs, each on the classifier alone and after it', () => {
+    const conditioned = Object.entries(jobs())
+      .filter(([, job]) => job.if !== undefined && job.if.includes('needs.changes'))
+      .map(([name]) => name)
+      .sort();
+    expect(conditioned).toEqual(SKIPPED);
+    for (const name of SKIPPED) {
+      expect([name, jobs()[name].if]).toEqual([name, SKIP]);
+      expect([name, needsOf(name).includes('changes')]).toEqual([name, true]);
+    }
+  });
+
+  it('never conditions a job that reads documentation, and starts those jobs with the run', () => {
+    for (const name of NEVER_SKIPPED) expect([name, jobs()[name].if]).toEqual([name, undefined]);
+    for (const name of ['audit', 'lint', 'test', 'test-postgres']) expect([name, needsOf(name)]).toEqual([name, []]);
+  });
+
+  // The image build waits for no gate: `publish` is where they are waited for. A `needs` on `build` or
+  // `test-postgres` here would put the build back behind the slowest gate.
+  it('starts the image build with the gates', () => {
+    expect(needsOf('docker')).toEqual(['changes']);
+  });
+
+  // A job whose need is skipped is skipped with it, so neither carries a condition of its own: one could keep
+  // the job running past a skipped gate.
+  it('lets build and publish skip with the jobs they wait for', () => {
+    expect(jobs().build.if).toBeUndefined();
+    for (const name of ['dashboard', 'scripts-smoke', 'chart'])
+      expect([name, needsOf('build').includes(name)]).toEqual([name, true]);
+    expect(needsOf('publish')).toContain('docker');
+  });
+
+  it('classifies the changed paths with the tested script, for pull requests only', () => {
+    const changes = jobs().changes;
+    expect(changes.outputs).toEqual({ docs_only: '${{ steps.paths.outputs.docs_only }}' });
+    const run = executableLinesConservative((changes.steps ?? []).find(step => step.id === 'paths')?.run ?? '');
+    expect(run).toContain('./scripts/ci-docs-only.sh');
+    expect(run).toContain('pull_request');
+    // The merge commit and both its parents have to be in the checkout for the diff to exist.
+    const checkout = (changes.steps ?? []).find(step => (step.uses ?? '').startsWith('actions/checkout'));
+    expect((checkout?.with as { 'fetch-depth'?: unknown } | undefined)?.['fetch-depth']).toBe(2);
+  });
+
+  // The `paths` step run for real, in a repository whose HEAD is a merge commit the way actions/checkout
+  // leaves one for a pull request: the base tip is its first parent and the pull request head its second.
+  // What the step writes to GITHUB_OUTPUT is what the skipped jobs read, so a wrong answer is a skipped job.
+  describe('the paths step, run in a merge commit', () => {
+    const CLASSIFIER = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'ci-docs-only.sh'), 'utf8');
+    const stepOf = (): string => (jobs().changes.steps ?? []).find(step => step.id === 'paths')?.run ?? '';
+    const made: string[] = [];
+    afterAll(() => made.forEach(dir => fs.rmSync(dir, { recursive: true, force: true })));
+
+    // The user's own git configuration (signing, hooks, rename detection) has no say in a scratch repository.
+    const isolated = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1' };
+    const git = (cwd: string, ...args: string[]): void => {
+      const identity = ['-c', 'user.name=ci', '-c', 'user.email=ci@example.test', '-c', 'commit.gpgsign=false'];
+      const result = spawnSync('git', [...identity, '-c', `core.hooksPath=${os.devNull}`, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: isolated,
+      });
+      if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+    };
+    type Files = Record<string, string>;
+    const commit = (repo: string, files: Files): void => {
+      for (const [file, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+        fs.writeFileSync(path.join(repo, file), content, { mode: file.endsWith('.sh') ? 0o755 : 0o644 });
+      }
+      git(repo, 'add', '--', ...Object.keys(files));
+      git(repo, 'commit', '-q', '-m', 'change');
+    };
+
+    // `main` is what the base branch gained after the pull request branched, `pr` what the pull request
+    // changes, `rename` a file the pull request moves.
+    const mergeCommit = (opts: { main?: Files; pr?: Files; rename?: [string, string] }): string => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-changes-'));
+      made.push(root);
+      const repo = path.join(root, 'repo');
+      fs.mkdirSync(repo);
+      git(repo, 'init', '-q');
+      git(repo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+      commit(repo, {
+        'docs/a.md': 'base\n',
+        'README.md': 'base\n',
+        'src/a.ts': 'base\n',
+        'scripts/ci-docs-only.sh': CLASSIFIER,
+      });
+      git(repo, 'checkout', '-q', '-b', 'pr');
+      if (opts.rename) {
+        git(repo, 'mv', ...opts.rename);
+        git(repo, 'commit', '-q', '-m', 'rename');
+      }
+      if (opts.pr) commit(repo, opts.pr);
+      git(repo, 'checkout', '-q', 'main');
+      if (opts.main) commit(repo, opts.main);
+      git(repo, 'merge', '-q', '--no-ff', '-m', 'merge', 'pr');
+      return repo;
+    };
+
+    // What the step wrote as `docs_only`, or undefined when it wrote nothing.
+    const classify = (repo: string, event = 'pull_request', run = stepOf()): string | undefined => {
+      const output = path.join(path.dirname(repo), 'output');
+      fs.writeFileSync(output, '');
+      spawnSync('bash', ['-e', '-c', run], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { ...isolated, GITHUB_EVENT_NAME: event, GITHUB_OUTPUT: output },
+      });
+      const line = fs
+        .readFileSync(output, 'utf8')
+        .split('\n')
+        .find(entry => entry.startsWith('docs_only='));
+      return line?.slice('docs_only='.length);
+    };
+
+    const CHANGED = 'changed\n';
+    const SLOW = 60_000;
+
+    it(
+      'reads a pull request that changes only documentation as documentation-only',
+      () => {
+        expect(classify(mergeCommit({ pr: { 'docs/a.md': CHANGED } }))).toBe('true');
+        expect(classify(mergeCommit({ pr: { 'README.md': CHANGED } }))).toBe('true');
+        expect(classify(mergeCommit({ pr: { 'docs/a b.md': CHANGED } }))).toBe('true');
+      },
+      SLOW,
+    );
+
+    it(
+      'reads any code path, a renamed one included, as a code change',
+      () => {
+        expect(classify(mergeCommit({ pr: { 'src/a.ts': CHANGED } }))).toBe('false');
+        expect(classify(mergeCommit({ pr: { 'docs/a.md': CHANGED, 'src/a.ts': CHANGED } }))).toBe('false');
+        expect(classify(mergeCommit({ pr: { 'scripts/ci-docs-only.sh': `${CLASSIFIER}\n` } }))).toBe('false');
+        // The code file is gone from its old path even though its content now sits under docs/.
+        expect(classify(mergeCommit({ rename: ['src/a.ts', 'docs/b.md'] }))).toBe('false');
+      },
+      SLOW,
+    );
+
+    // What counts is what the pull request changes, whatever its base branch gained in the meantime.
+    it(
+      'reads the pull request, not the commits its base branch gained since it branched',
+      () => {
+        expect(classify(mergeCommit({ main: { 'src/a.ts': CHANGED }, pr: { 'docs/a.md': CHANGED } }))).toBe('true');
+        expect(classify(mergeCommit({ main: { 'docs/a.md': CHANGED }, pr: { 'src/a.ts': CHANGED } }))).toBe('false');
+      },
+      SLOW,
+    );
+
+    it(
+      'runs everything when it cannot tell',
+      () => {
+        const docsOnly = { pr: { 'docs/a.md': CHANGED } };
+        // A push is never skipped, whatever its commit changes.
+        expect(classify(mergeCommit(docsOnly), 'push')).toBe('false');
+        // A pull request checkout that is not a merge commit.
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-changes-'));
+        made.push(root);
+        const repo = path.join(root, 'repo');
+        fs.mkdirSync(repo);
+        git(repo, 'init', '-q');
+        commit(repo, { 'docs/a.md': 'base\n', 'scripts/ci-docs-only.sh': CLASSIFIER });
+        expect(classify(repo)).toBe('false');
+        // A classifier that cannot run still lets the step finish with an answer.
+        const missing = mergeCommit(docsOnly);
+        fs.rmSync(path.join(missing, 'scripts', 'ci-docs-only.sh'));
+        expect(classify(missing)).toBe('false');
+      },
+      SLOW,
+    );
+
+    // Each edit is one a change could make to the step, and each has to give a wrong answer for the scenario
+    // aimed at it, so that those scenarios are shown to be able to see it.
+    it(
+      'is seen when the step diffs the wrong commits, follows renames, reads lines, or starts from true',
+      () => {
+        const mutants: Array<{
+          edit: [string, string];
+          repo: () => string;
+          event?: string;
+          wrong: string | undefined;
+        }> = [
+          {
+            edit: ['HEAD^1 HEAD', 'HEAD^2 HEAD'],
+            repo: () => mergeCommit({ main: { 'src/a.ts': CHANGED }, pr: { 'docs/a.md': CHANGED } }),
+            wrong: 'false',
+          },
+          {
+            edit: [' --no-renames', ''],
+            repo: () => mergeCommit({ rename: ['src/a.ts', 'docs/b.md'] }),
+            wrong: 'true',
+          },
+          { edit: [' -z', ''], repo: () => mergeCommit({ pr: { 'docs/a.md': CHANGED } }), wrong: 'false' },
+          {
+            edit: ['docs_only=false', 'docs_only=true'],
+            repo: () => mergeCommit({ pr: { 'docs/a.md': CHANGED } }),
+            event: 'push',
+            wrong: 'true',
+          },
+          {
+            edit: [' || docs_only=false', ''],
+            repo: () => {
+              const repo = mergeCommit({ pr: { 'docs/a.md': CHANGED } });
+              fs.rmSync(path.join(repo, 'scripts', 'ci-docs-only.sh'));
+              return repo;
+            },
+            wrong: undefined,
+          },
+        ];
+        for (const { edit, repo, event, wrong } of mutants) {
+          const mutated = stepOf().replace(edit[0], edit[1]);
+          expect([edit[0], mutated === stepOf()]).toEqual([edit[0], false]);
+          expect([edit[0], classify(repo(), event, mutated)]).toEqual([edit[0], wrong]);
+        }
+      },
+      SLOW,
+    );
   });
 });
 

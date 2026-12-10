@@ -8,20 +8,48 @@ on:
 
 env:
   NODE_VERSION: '22'
-  DOCKER_PLATFORMS: linux/amd64,linux/arm64
 
 permissions:
   contents: read
 
 # A new push to a pull request cancels that pull request's superseded run. Push runs each get a group
 # of their own (run_id), so pushes to main never queue behind or cancel one another and
-# every commit keeps its tests and its `:<sha>` image; the docker job's last step decides which of
+# every commit keeps its tests and its `:<sha>` image; the publish job's last step decides which of
 # them the branch tag follows.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 
 jobs:
+  # Tells the jobs that never read a Markdown file whether a pull request changed anything else, so a
+  # documentation-only change can skip them. `lint`, `audit`, `test` and `test-postgres` never skip: specs
+  # in `test` and `test-postgres` and checks in `lint` read `docs/` and the changelog, and the audit may
+  # not carry a condition. A push to `main` always reads `false`, so the merged result runs every job and
+  # keeps its image. The classifier errs toward running more: an empty or unreadable list, and any path it
+  # does not list, read `false`.
+  changes:
+    name: Changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+
+      # The merge commit a pull request run checks out has the base branch as its first parent, so the
+      # diff against it is what the pull request changes now, not what it changed when it was opened.
+      - name: Classify the changed paths
+        id: paths
+        run: |
+          set -euo pipefail
+          docs_only=false
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            docs_only="$(git diff --name-only --no-renames -z HEAD^1 HEAD | ./scripts/ci-docs-only.sh)" || docs_only=false
+          fi
+          echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -297,6 +325,8 @@ jobs:
     name: Dashboard
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -346,6 +376,8 @@ jobs:
     name: Shell scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -383,6 +415,8 @@ jobs:
     name: Helm chart and workflows
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -458,19 +492,30 @@ jobs:
           path: dist/
           retention-days: 7
 
+  # Starts with the gates rather than behind them: the image build used to begin only after `build`
+  # passed, which put its ten minutes after the slowest gate. Each architecture builds on a runner of
+  # its own kind, so arm64 is no longer emulated. Nothing here gives the image a name: on pushes each
+  # build pushes an untagged image by digest, and `publish` tags the pair once every gate has passed.
   docker:
     name: Docker Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    needs: [build, test-postgres]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    needs: [changes]
+    if: needs.changes.outputs.docs_only != 'true'
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    # One output per architecture: an output a leg leaves empty is not set, so the legs do not
+    # overwrite each other.
+    outputs:
+      digest_amd64: ${{ steps.digest.outputs.amd64 }}
+      digest_arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -488,33 +533,39 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ghcr.io/${{ github.repository }}
-          # SHA tag only. The branch tag (`:main`) is applied by the last step of this job,
-          # after the non-root smoke passes and only while this commit is still the branch head, so
-          # a slower run for an older commit cannot re-point it. `latest` is deliberately NOT set
-          # here: re-pointing it on every main push would bypass the boot-smoke → promote
-          # discipline in release.yml (a main-push image is build-gated only, never boot-tested).
-          # `latest` moves exclusively through the tested release path.
+          # Only the labels are used here; `publish` applies the tags. The rule stays so that the
+          # version label is the short SHA, as it was when this job tagged the image itself.
           tags: |
             type=sha,prefix=
 
-      - name: Build and optionally push
+      # The registry wants a lower-case name and the repository's name is not. The metadata step has
+      # already written the name that way into the tag, so the image is whatever precedes its colon.
+      - name: Name the image
+        id: image
+        env:
+          TAG: ${{ steps.meta.outputs.tags }}
+        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and optionally push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
+          platforms: linux/${{ matrix.arch }}
           # Fork pull requests receive a read-only token, so they validate both image architectures
-          # without publishing. Trusted branch pushes retain the existing GHCR publication behavior.
-          push: ${{ github.event_name == 'push' }}
-          platforms: ${{ env.DOCKER_PLATFORMS }}
-          tags: ${{ steps.meta.outputs.tags }}
+          # without publishing. Trusted branch pushes push each architecture by digest and give it no
+          # tag, so nothing can pull the image by name before `publish` has seen every gate pass.
+          outputs: ${{ github.event_name == 'push' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.image.outputs.name) || '' }}
           labels: ${{ steps.meta.outputs.labels }}
           # provenance is generated by default (build-push-action v7); pin it explicitly and opt into
           # an SBOM attestation so each published image carries an in-toto SLSA provenance + SBOM pair,
           # verifiable via `docker buildx imagetools inspect`.
           provenance: true
           sbom: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per architecture: each leg exports its cache when its build ends, and a
+          # shared scope would keep only the one that finished last.
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
           # Never serve the production stage's apt layer from cache on branch builds either: a
           # cached hit installs whatever the apt index held when the layer was first built, so a
           # `:main` image can ship OS packages Debian has since patched. The filter names a whole
@@ -523,20 +574,36 @@ jobs:
           # docker build carries the same line plus the incident record that motivated it.
           no-cache-filters: production
 
+      # Handed to `publish` as an output of this job. The shape is checked here, so a build that pushed
+      # nothing cannot reach the tagging step as an empty digest.
+      - name: Record the pushed digest
+        id: digest
+        if: github.event_name == 'push'
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the $ARCH build reported no image digest"; exit 1; }
+          echo "${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
       # The image carries no USER directive by design: docker-entrypoint.sh starts as root to fix
       # named-volume ownership, then drops with `exec gosu openwa`. Nothing verified that drop —
       # smoke-test-non-root.sh existed but no job ran it, so a change leaving Node on uid 0 passed
-      # every gate above and reached `latest`. Loaded single-arch from the same gha cache the
-      # multi-arch build just populated, so this reuses those layers rather than building twice.
+      # every gate above and reached `latest`. The amd64 leg loads its image from the layers the build
+      # above just made, so nothing is built twice, and runs the smoke tests on the runner's own
+      # architecture.
       - name: Load a single-arch image for the runtime smoke test
+        if: matrix.arch == 'amd64'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           load: true
           tags: openwa-ci:non-root-smoke
-          cache-from: type=gha
+          cache-from: type=gha,scope=docker-amd64
 
       - name: Verify the image drops from root to the openwa user
+        if: matrix.arch == 'amd64'
         env:
           OPENWA_SMOKE_IMAGE: openwa-ci:non-root-smoke
         run: ./scripts/smoke-test-non-root.sh
@@ -545,23 +612,71 @@ jobs:
       # whatsapp-web.js drives, so a broken Dockerfile patch or a missing library would otherwise
       # pass every gate. Hermetic: no network, no WhatsApp account.
       - name: Load both engine libraries in the image
+        if: matrix.arch == 'amd64'
         env:
           OPENWA_SMOKE_IMAGE: openwa-ci:non-root-smoke
         run: ./scripts/smoke-test-engine-libs.sh
 
-      # Re-point the branch tag at the image this run built, by digest. The head check sits seconds
-      # before the re-point rather than a whole build before it: a run whose commit has been
-      # superseded leaves the tag to the newer run.
-      - name: Move the branch tag to this image when it is still the branch head
-        if: github.event_name == 'push'
+  # The only place an image receives a name. It runs for pushes once every gate has passed: the build
+  # and PostgreSQL jobs, and both architectures' image builds with their smoke tests. So `:<sha>` still
+  # exists only for a commit whose whole pipeline was green. The branch tag (`:main`) follows in the
+  # last step, and only while this commit is still the branch head, so a slower run for an older commit
+  # cannot re-point it. `latest` is deliberately NOT set here: re-pointing it on every main push would
+  # bypass the boot-smoke → promote discipline in release.yml (a main-push image is build-gated only,
+  # never boot-tested). `latest` moves exclusively through the tested release path.
+  publish:
+    name: Publish image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build, test-postgres, docker]
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # SHA tag only; the branch tag is added below once the head check has passed.
+          tags: |
+            type=sha,prefix=
+
+      # Builds the index of the two architectures' images without a name and checks that it lists both,
+      # then gives it the SHA tag, and the branch tag too while this commit is still the branch head.
+      # The head check sits seconds before that last tagging rather than a whole build before it: a run
+      # whose commit has been superseded leaves the branch tag to the newer run.
+      - name: Tag the image, and move the branch tag when it is still the branch head
         env:
-          REPO: ${{ github.repository }}
-          DIGEST: ${{ steps.build.outputs.digest }}
+          SHA_TAG: ${{ steps.meta.outputs.tags }}
+          DIGEST_AMD64: ${{ needs.docker.outputs.digest_amd64 }}
+          DIGEST_ARM64: ${{ needs.docker.outputs.digest_arm64 }}
         run: |
           set -euo pipefail
+          for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build reported no image digest"; exit 1; }
+          done
+          image="${SHA_TAG%:*}"
+          sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
+          archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
+          [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }
+          docker buildx imagetools create --tag "$SHA_TAG" "${sources[@]}"
           head="$(git ls-remote origin "$GITHUB_REF" | cut -f1)"
-          if [ "$head" != "$GITHUB_SHA" ]; then
+          if [ "$head" = "$GITHUB_SHA" ]; then
+            docker buildx imagetools create --tag "${image}:${GITHUB_REF_NAME}" "$SHA_TAG"
+          else
             echo "::notice::$GITHUB_SHA is no longer the head of $GITHUB_REF_NAME ($head); leaving the branch tag alone"
-            exit 0
           fi
-          docker buildx imagetools create --tag "ghcr.io/${REPO,,}:${GITHUB_REF_NAME}" "ghcr.io/${REPO,,}@${DIGEST}"
