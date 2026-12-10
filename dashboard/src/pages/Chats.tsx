@@ -704,13 +704,21 @@ export function Chats() {
   // The same stamp for the page's own changes to a row (a pin, an archive, a mute, a mark as unread, a rename),
   // with what each changed: a refetch asked for before the change answers with the flags from before it, and
   // keeps these over them. One that was asked for after the change already carries it, so it drops the entry.
-  const patchedRowsRef = useRef(new Map<string, { request: number; patch: Partial<Chat> }>());
+  // The changes made while one request was the newest share an entry, so one list asked for before an earlier change
+  // and answering after a later one still keeps both.
+  const patchedRowsRef = useRef(new Map<string, { request: number; patch: Partial<Chat> }[]>());
   const rememberPatch = useCallback((chatId: string, patch: Partial<Chat>) => {
-    const held = patchedRowsRef.current.get(chatId);
-    // A request asked for since the held change already carries it: keeping it over that answer would undo what the
-    // answer says now (a read held over a count that grew after it).
-    const merged = held?.request === chatsRequestRef.current ? { ...held.patch, ...patch } : patch;
-    patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: merged });
+    const request = chatsRequestRef.current;
+    const held = patchedRowsRef.current.get(chatId) ?? [];
+    const last = held[held.length - 1];
+    // A request asked for since an earlier change already carries it: keeping that change over its answer would undo
+    // what the answer says now (a read held over a count that grew after it), so it stays an entry of its own.
+    patchedRowsRef.current.set(
+      chatId,
+      last?.request === request
+        ? [...held.slice(0, -1), { request, patch: { ...last.patch, ...patch } }]
+        : [...held, { request, patch }],
+    );
   }, []);
   // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
   const applyChatPatch = useCallback(
@@ -789,9 +797,12 @@ export function Chats() {
         const moved = (id: string) => (liveRowsRef.current.get(id) ?? 0) >= request;
         // The page's own changes this snapshot predates. Read before the updater, which React may run later.
         const patches = new Map<string, Partial<Chat>>();
-        for (const [id, entry] of patchedRowsRef.current) {
-          if (entry.request >= request) patches.set(id, entry.patch);
-          else patchedRowsRef.current.delete(id);
+        for (const [id, entries] of patchedRowsRef.current) {
+          const unanswered = entries.filter(entry => entry.request >= request);
+          if (unanswered.length) {
+            patchedRowsRef.current.set(id, unanswered);
+            patches.set(id, Object.assign({}, ...unanswered.map(entry => entry.patch)) as Partial<Chat>);
+          } else patchedRowsRef.current.delete(id);
         }
         const gone = new Set<string>();
         for (const [id, deletedAt] of deletedRowsRef.current) {
