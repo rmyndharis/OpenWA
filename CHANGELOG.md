@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
 - Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
+- CI: the image is built once per architecture, on a runner of that architecture and alongside the other jobs, and a `publish` job tags it as `:<sha>` and `:main` only after every job has passed.
+- CI: a pull request that changes only documentation skips the dashboard, shell script, chart and image jobs.
 
 ### Fixed
 

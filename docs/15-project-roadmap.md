@@ -734,7 +734,7 @@ cd dashboard && npm run lint && npm run format:check && npm run typecheck && npm
 `build` also waits on the `scripts-smoke` job (`shellcheck docker-entrypoint.sh scripts/*.sh` and
 `./scripts/smoke-test-backup-restore.sh`, which need `shellcheck` and `sqlite3`) and the `chart` job
 (`helm lint`, `helm template` + `kubeconform`, `npm run check:chart` and `actionlint`, all run through
-Docker), and `docker` waits on `test-postgres`. Run those locally when the release touches their files.
+Docker), and `publish`, which tags the image, waits on `test-postgres`. Run those locally when the release touches their files.
 
 ```bash
 # SECURITY.md and docs/15 only on a MINOR; the chart's own `version:` bumps a patch alongside `appVersion`.
