@@ -145,15 +145,29 @@ export class KeptInbound implements RecoveryRecord {
 
 /**
  * What a kept inbound record holds: a message to read again, the engine's copy of a message to write, a change of that
- * copy to apply (a delete, `blank`, an edit, `text`, or the removal of a conflicting copy, `remove`), the clear of what
- * an unlinked account left (`wipe`), a received status to store (`story`) or remove once its poster deleted it, the
- * replace of a forward placeholder by its send's echo (`forward`), or a chat's pin, mute, archive or deletion mark
- * (`chat-state`).
+ * copy to apply (a delete, `blank`, an edit, `text`, the removal of a conflicting copy, `remove`, or the server id a
+ * channel post was given, `server-id`), the clear of what an unlinked account left (`wipe`), a received status to
+ * store (`story`) or remove once its poster deleted it, the replace of a forward placeholder by its send's echo
+ * (`forward`), or a chat's pin, mute, archive or deletion mark (`chat-state`).
  */
 export type KeptInboundKind =
-  'message' | 'copy' | 'blank' | 'text' | 'remove' | 'wipe' | 'story' | 'story-removal' | 'forward' | 'chat-state';
+  | 'message'
+  | 'copy'
+  | 'blank'
+  | 'text'
+  | 'remove'
+  | 'server-id'
+  | 'wipe'
+  | 'story'
+  | 'story-removal'
+  | 'forward'
+  | 'chat-state';
 
-/** A record's key: a message by its own id, a copy by its message's, a change of a copy by both. */
+/**
+ * A record's key: a message by its own id, a copy by its message's, a change of a copy by both. The server id of a
+ * channel post is no change a message made, so it has a key of its own: the id of a change is the id of its message, which
+ * a sender picks.
+ */
 export const keptInboundKey = (sessionId: string, id: string, kind: KeptInboundKind, changeId?: string): string =>
   kind === 'message'
     ? `${sessionId}:inbound:${id}`
@@ -161,7 +175,7 @@ export const keptInboundKey = (sessionId: string, id: string, kind: KeptInboundK
       ? `${sessionId}:copy:${id}`
       : kind === 'wipe'
         ? `${sessionId}:wipe`
-        : kind === 'story' || kind === 'story-removal' || kind === 'forward'
+        : kind === 'story' || kind === 'story-removal' || kind === 'forward' || kind === 'server-id'
           ? `${sessionId}:${kind}:${id}`
           : kind === 'chat-state'
             ? `${sessionId}:chat-state:${id}:${changeId ?? ''}`
@@ -202,6 +216,7 @@ export function restoredKeptInbound(
     'blank',
     'text',
     'remove',
+    'server-id',
     'wipe',
     'story',
     'story-removal',

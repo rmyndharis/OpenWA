@@ -208,6 +208,7 @@ const FORGOTTEN_AT_UNLINK: ReadonlySet<KeptInboundKind> = new Set([
   'blank',
   'text',
   'remove',
+  'server-id',
   'chat-state',
 ]);
 
@@ -226,6 +227,10 @@ const KEPT_INBOUND_LOSS: Readonly<Record<KeptInboundKind, [string, string]>> = {
   remove: [
     'The removal of a stored copy a conflicting message left could not be kept any longer: the copy stays',
     'message_copy_remove_lost',
+  ],
+  'server-id': [
+    'The server id of a channel post could not be kept any longer: a delete of the post may be refused once the session engine is built again or the gateway restarts',
+    'message_copy_server_id_lost',
   ],
   story: [
     'A received status the database refused could not be kept any longer: it is not stored or announced',
@@ -889,7 +894,7 @@ export class MessageProjector {
   /** Keep an edit or delete of the engine's copy of a message the database refused, to apply it once it answers. */
   keepStoredChange(
     sessionId: string,
-    kept: { messageId: string; changeId: string; raw: string; kind: 'blank' | 'text' | 'remove' },
+    kept: { messageId: string; changeId: string; raw: string; kind: 'blank' | 'text' | 'remove' | 'server-id' },
   ): void {
     const { kind } = kept;
     const key = keptInboundKey(sessionId, kept.messageId, kind, kept.changeId);

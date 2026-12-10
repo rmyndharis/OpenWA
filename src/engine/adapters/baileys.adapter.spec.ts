@@ -2816,6 +2816,211 @@ describe('BaileysAdapter messaging', () => {
     expect(onMessageAck).toHaveBeenCalledWith('OUT5', 'delivered', undefined);
   });
 
+  // The library merges an acknowledgement that arrives while it still buffers the echo of a post into that echo, and no
+  // update follows: the echo is skipped as one of this session's own sends, so the id is read from it.
+  it('keeps the server id of a channel post whose acknowledgement the event buffer merged into its echo', async () => {
+    const post = { id: 'POST6', remoteJid: '120363@newsletter', fromMe: true };
+    const reviseStoredCopy = jest.fn();
+    fakeSock.sendMessage.mockResolvedValue({
+      key: { ...post },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    const adapter = await readyAdapter({ reviseStoredCopy });
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    fakeStore.update.mockClear();
+
+    fakeSock.fire('messages.upsert', {
+      type: 'append',
+      messages: [
+        {
+          key: { ...post, server_id: '7006' },
+          message: { conversation: 'hi' },
+          messageTimestamp: 1700000001,
+          status: 2,
+        },
+      ],
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(fakeStore.update).toHaveBeenCalledWith('db-uuid-1', 'POST6', expect.any(Function));
+    const change = (fakeStore.update.mock.calls[0] as unknown[])[2] as (stored: { key: object }) => {
+      key: { server_id?: string };
+    };
+    expect(change({ key: {} }).key.server_id).toBe('7006');
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
+    expect((reviseStoredCopy.mock.calls[0] as unknown[])[0]).toBe('POST6');
+  });
+
+  // A database that answers slowly, with a refusal, leaves the acknowledgement of a post to be handled while its write is
+  // still in flight: the copy kept names the id as it is known when the refusal comes, as nothing revises it after.
+  it('keeps a channel post the store refused after its acknowledgement was handled with the server id', async () => {
+    const post = { id: 'POST7', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredCopyRefused = jest.fn();
+    fakeSock.sendMessage.mockResolvedValue({
+      key: { ...post },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    const adapter = await readyAdapter({ onStoredCopyRefused });
+    fakeStore.put.mockClear();
+    let refuse!: (error: unknown) => void;
+    fakeStore.put.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7007' }, status: 2 } }]);
+
+    refuse(Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const [{ raw }] = onStoredCopyRefused.mock.calls[0] as [{ messageId: string; raw: string }];
+    expect((JSON.parse(raw) as { key: { server_id?: string } }).key.server_id).toBe('7007');
+  });
+
+  it('leaves a kept channel post copy that names a server id as it is when an acknowledgement names another', async () => {
+    const post = { id: 'POST8', remoteJid: '120363@newsletter', fromMe: true };
+    const reviseStoredCopy = jest.fn();
+    await readyAdapter({ reviseStoredCopy });
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7008' }, status: 2 } }]);
+
+    const [, revise] = reviseStoredCopy.mock.calls[0] as [string, (kept: string) => string];
+    const named = JSON.stringify({
+      key: { ...post, server_id: '7000' },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    expect(revise(named)).toBe(named);
+  });
+
+  // An acknowledgement the stored row already names, or one repeated, changes nothing: the row is not written again.
+  it('leaves the stored row of a channel post that already names the server id as it is', async () => {
+    const post = { id: 'POST9', remoteJid: '120363@newsletter', fromMe: true };
+    await readyAdapter();
+    fakeStore.update.mockClear();
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7009' }, status: 2 } }]);
+
+    expect(fakeStore.update).toHaveBeenCalledTimes(1);
+    const change = (fakeStore.update.mock.calls[0] as unknown[])[2] as (stored: {
+      key: { server_id?: string };
+    }) => { key: { server_id?: string } } | null;
+    expect(change({ key: {} })?.key.server_id).toBe('7009');
+    expect(change({ key: { server_id: '7009' } })).toBeNull();
+  });
+
+  // The database can refuse the rewrite of the row the acknowledgement names the id for: the adapter that saw it still
+  // knows the id, and a delete of the post reads it from there, as the library keeps it for its own socket only.
+  it('deletes a channel post for everyone with the server id the store refused to keep', async () => {
+    const post = { id: 'POST10', remoteJid: '120363@newsletter', fromMe: true };
+    const adapter = await readyAdapter();
+    fakeStore.getMessage.mockResolvedValue({
+      key: { ...post },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    fakeStore.update.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7010' }, status: 2 } }]);
+    await new Promise(resolve => setImmediate(resolve));
+    fakeSock.sendMessage.mockClear();
+    fakeSock.sendMessage.mockResolvedValue({ key: { id: 'REVOKE10' }, messageTimestamp: 1700000002 });
+
+    await adapter.deleteMessage('120363@newsletter', 'POST10', true);
+
+    expect(fakeSock.sendMessage).toHaveBeenCalledWith(
+      '120363@newsletter',
+      { delete: { ...post, server_id: '7010' } },
+      expect.anything(),
+    );
+  });
+
+  // And one the adapter never saw the acknowledgement of (a restart, or a replaced connection) reads it from the row, so
+  // the refused rewrite is kept to be written once the store answers, as a delete or an edit of a copy is.
+  it('keeps the server id of a channel post the store refused to rewrite, to write it once the store answers', async () => {
+    const post = { id: 'POST11', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredChangeRefused = jest.fn();
+    await readyAdapter({ onStoredChangeRefused });
+    fakeStore.update.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7011' }, status: 2 } }]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(onStoredChangeRefused).toHaveBeenCalledTimes(1);
+    const [kept] = onStoredChangeRefused.mock.calls[0] as [
+      { messageId: string; changeId: string; raw: string; kind: string },
+    ];
+    expect(kept).toMatchObject({ messageId: 'POST11', kind: 'server-id' });
+
+    const fresh = newAdapter();
+    await fresh.initialize({});
+    fakeStore.update.mockClear();
+    await fresh.restoreStoredChange(kept.raw);
+
+    expect(fakeStore.update).toHaveBeenCalledWith('db-uuid-1', 'POST11', expect.any(Function));
+    const change = (fakeStore.update.mock.calls[0] as unknown[])[2] as (stored: {
+      key: { server_id?: string };
+    }) => { key: { server_id?: string } } | null;
+    expect(change({ key: {} })?.key.server_id).toBe('7011');
+    expect(change({ key: { server_id: '7011' } })).toBeNull();
+  });
+
+  // A refusal that is not the database being unavailable is logged and nothing is kept, as for any other change.
+  it('keeps nothing of the server id of a channel post when the rewrite fails for another reason', async () => {
+    const post = { id: 'POST12', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredChangeRefused = jest.fn();
+    await readyAdapter({ onStoredChangeRefused });
+    fakeStore.update.mockRejectedValueOnce(new Error('Unexpected token'));
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7012' }, status: 2 } }]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(onStoredChangeRefused).not.toHaveBeenCalled();
+  });
+
+  // An unlink that overtakes the rewrite takes what the account wrote with it: nothing is kept for the next account.
+  it('keeps nothing of the server id of a channel post whose rewrite an unlink overtook', async () => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    try {
+      const post = { id: 'POST13', remoteJid: '120363@newsletter', fromMe: true };
+      const onStoredChangeRefused = jest.fn();
+      let loggedOut!: () => void;
+      const unlinked = new Promise<void>(resolve => (loggedOut = resolve));
+      const adapter = newAdapter();
+      await adapter.initialize(noopCallbacks({ onStoredChangeRefused, onDisconnected: () => loggedOut() }));
+      fakeSock.fire('connection.update', { connection: 'open' });
+      let refuse!: (error: Error) => void;
+      const writing = new Promise<void>(reached =>
+        fakeStore.update.mockImplementationOnce(() => {
+          reached();
+          return new Promise<void>((_resolve, reject) => (refuse = reject));
+        }),
+      );
+      fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7013' }, status: 2 } }]);
+      await writing;
+      fakeSock.fire('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 401 } } },
+      });
+      await unlinked;
+
+      refuse(Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNRESET' }));
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(onStoredChangeRefused).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+    }
+  });
+
   // The socket a send is handed to can be torn down while the library is still writing to it: a
   // stop or logout then answers 409 like any other interrupted send, not a raw Connection Closed 500.
   it('a send whose socket is torn down while it is in flight reads as not ready', async () => {

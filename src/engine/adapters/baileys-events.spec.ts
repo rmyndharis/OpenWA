@@ -4777,8 +4777,9 @@ describe('BaileysEvents channel post acknowledgement', () => {
     expect(messageId).toBe('POST1');
     const stored = { key: post, message: { conversation: 'hi' }, messageTimestamp: 1 } as WAMessage;
     expect(change(stored)).toEqual({ ...stored, key: { ...post, server_id: '7001' } });
+    // A copy that already names the id is left as it is, so the store does not write it again.
     const kept = { ...stored, key: { ...post, server_id: '7001' } };
-    expect(change(kept)).toBe(kept);
+    expect(change(kept)).toBeNull();
   });
 
   it('hands the server id an acknowledgement named to a copy stored after it, for a post it came before', () => {

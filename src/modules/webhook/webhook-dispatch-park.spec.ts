@@ -1742,6 +1742,12 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
         projector.keepStoredCopy(sessionId, { messageId: 'E-1', raw: copyOf('E-1') });
         projector.keepUnreadInbound(sessionId, { messageId: 'ENV-A', raw: 'A', targetId: 'E-1' });
         projector.keepStoredChange(sessionId, { messageId: 'E-1', changeId: 'RV-1', raw: 'blank', kind: 'blank' });
+        projector.keepStoredChange(sessionId, {
+          messageId: 'E-1',
+          changeId: 'server-id',
+          raw: 'id',
+          kind: 'server-id',
+        });
 
         projector.forgetKeptInbound(sessionId);
         await recover();
@@ -1785,6 +1791,7 @@ describe('Webhook events the database refused, kept until it answers (SQLite)', 
       ['blank', 'message_copy_blank_lost'],
       ['text', 'message_copy_edit_lost'],
       ['remove', 'message_copy_remove_lost'],
+      ['server-id', 'message_copy_server_id_lost'],
       ['wipe', 'message_store_wipe_lost'],
       ['story', 'status_ingest_lost'],
       ['story-removal', 'status_removal_lost'],

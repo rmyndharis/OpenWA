@@ -644,6 +644,50 @@ describe('What the database refused, across a restart', () => {
     expect(node.projector.isStoredCopyKept(sessionId, 'J-1')).toBe(false);
   });
 
+  it('keeps the place of a copy it revises: a change of its message is still applied after it, after a crash', async () => {
+    outage = 'on';
+    node.projector.keepStoredCopy(sessionId, { messageId: 'J-1', raw: '{"key":{"id":"J-1"}}' });
+    node.projector.keepStoredChange(sessionId, { messageId: 'J-1', changeId: 'RV-1', raw: 'blank', kind: 'blank' });
+    node.projector.keepStoredCopy(sessionId, { messageId: 'J-2', raw: '{"key":{"id":"J-2"}}' });
+    node.projector.reviseStoredCopy(sessionId, 'J-1', raw => raw.replace('"J-1"}', '"J-1","server_id":"7001"}'));
+    await settle();
+
+    await crash();
+    node = boot({ engine: false });
+    await recover();
+    const order: string[] = [];
+    node.engines.set(sessionId, {
+      redeliverInbound: jest.fn(),
+      restoreStoredCopy: jest.fn((raw: string) => Promise.resolve(order.push(`copy ${raw}`) > 0)),
+      restoreStoredChange: jest.fn((raw: string) => Promise.resolve(order.push(`change ${raw}`) > 0)),
+    } as unknown as IWhatsAppEngine);
+    await recover();
+    await recover();
+    await recover();
+
+    expect(order).toEqual([
+      'copy {"key":{"id":"J-1","server_id":"7001"}}',
+      'change blank',
+      'copy {"key":{"id":"J-2"}}',
+    ]);
+  });
+
+  it('goes on with the tries of a copy it revises: the third failed pass gives it up', async () => {
+    node.projector.keepStoredCopy(sessionId, { messageId: 'J-1', raw: '{"key":{"id":"J-1"}}' });
+    const restoreStoredCopy = jest.fn().mockRejectedValue(new Error('the copy cannot be written'));
+    node.engines.set(sessionId, { redeliverInbound: jest.fn(), restoreStoredCopy } as unknown as IWhatsAppEngine);
+    await recover();
+    await recover();
+    expect(restoreStoredCopy).toHaveBeenCalledTimes(2);
+
+    node.projector.reviseStoredCopy(sessionId, 'J-1', raw => raw.replace('"J-1"}', '"J-1","server_id":"7001"}'));
+    expect(node.projector.isStoredCopyKept(sessionId, 'J-1')).toBe(true);
+    await recover();
+
+    expect(restoreStoredCopy).toHaveBeenCalledTimes(3);
+    expect(node.projector.isStoredCopyKept(sessionId, 'J-1')).toBe(false);
+  });
+
   it('applies a delete of a stored copy the store refused before a crash, after the copy it waits for', async () => {
     outage = 'on';
     node.projector.keepStoredCopy(sessionId, { messageId: 'J-1', raw: 'copy' });
@@ -664,6 +708,64 @@ describe('What the database refused, across a restart', () => {
     await recover();
 
     expect(calls).toEqual(['copy copy', 'change blank']);
+  });
+
+  it('hands back the server id of a channel post the store refused before a crash, once its engine runs again', async () => {
+    outage = 'on';
+    node.projector.keepStoredChange(sessionId, {
+      messageId: 'J-1',
+      changeId: 'server-id',
+      raw: '{"messageId":"J-1","change":{"kind":"server-id","serverId":"7001"}}',
+      kind: 'server-id',
+    });
+    await settle();
+
+    await crash();
+    node = boot({ engine: false });
+    expect(node.projector.isChangeKept(sessionId, 'J-1')).toBe(true);
+    await recover();
+    const redeliverInbound = jest.fn();
+    const calls: string[] = [];
+    node.engines.set(sessionId, {
+      redeliverInbound,
+      restoreStoredChange: jest.fn((raw: string) => Promise.resolve(calls.push(raw) > 0)),
+    } as unknown as IWhatsAppEngine);
+    await recover();
+    await recover();
+
+    expect(calls).toEqual(['{"messageId":"J-1","change":{"kind":"server-id","serverId":"7001"}}']);
+    expect(redeliverInbound).not.toHaveBeenCalled();
+    expect(node.projector.isChangeKept(sessionId, 'J-1')).toBe(false);
+  });
+
+  it('keeps the server id of a channel post beside a change whose own message id reads server-id', async () => {
+    outage = 'on';
+    node.projector.keepStoredChange(sessionId, {
+      messageId: 'J-1',
+      changeId: 'server-id',
+      raw: 'the server id',
+      kind: 'server-id',
+    });
+    node.projector.keepStoredChange(sessionId, {
+      messageId: 'J-1',
+      changeId: 'server-id',
+      raw: 'the delete',
+      kind: 'remove',
+    });
+    await settle();
+
+    await crash();
+    node = boot({ engine: false });
+    await recover();
+    const calls: string[] = [];
+    node.engines.set(sessionId, {
+      redeliverInbound: jest.fn(),
+      restoreStoredChange: jest.fn((raw: string) => Promise.resolve(calls.push(raw) > 0)),
+    } as unknown as IWhatsAppEngine);
+    await recover();
+    await recover();
+
+    expect(calls).toEqual(['the server id', 'the delete']);
   });
 
   it('hides an unlinked account from the start after a crash, and clears it once the database answers, no engine run', async () => {
