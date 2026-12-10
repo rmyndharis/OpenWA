@@ -12,6 +12,7 @@ const {
   isApplied,
   MAP_FIND,
   HANDLER_FIND,
+  HANDLER_REPLACE,
   MARKER,
 } = require('./patch-baileys-status-ack');
 const pairing = require('./patch-baileys-pairing');
@@ -94,6 +95,34 @@ test('refuses a site that appears twice, writing nothing', t => {
   const { dir, file } = fakeBaileys(t, source);
   assert.throws(() => applyStatusAckPatch(dir), /expected exactly 1 status handler site .* found 2/);
   assert.equal(fs.readFileSync(file, 'utf8'), source);
+});
+
+test('a tree carrying the marker without both edits as this version writes them is refused, and reads as not applied', t => {
+  const keyed = "messageMutex.mutex(msg.key.remoteJid ?? '__no-chat__', async () => {";
+  const { dir, file } = fakeBaileys(t);
+  applyStatusAckPatch(dir);
+  const patched = fs.readFileSync(file, 'utf8');
+  const shapes = {
+    // The earlier version took no key, which the library's keyed mutex warns about and serialises every chat behind.
+    'a call of the mutex without a key': patched.replace(keyed, 'messageMutex.mutex(async () => {'),
+    // The offline map patched and the library's own registration kept.
+    'the library registration kept': patched.replace(HANDLER_REPLACE, HANDLER_FIND),
+    'a handler that answers with an error code': patched.replace(
+      'await sendMessageAck(node);',
+      'await sendMessageAck(node, 500);',
+    ),
+  };
+  for (const [shape, stale] of Object.entries(shapes)) {
+    assert.notEqual(stale, patched, shape);
+    fs.writeFileSync(file, stale);
+    assert.throws(
+      () => applyStatusAckPatch(dir),
+      /another shape than the one this version writes.*Reinstall @whiskeysockets\/baileys/s,
+      shape,
+    );
+    assert.equal(fs.readFileSync(file, 'utf8'), stale, shape);
+    assert.equal(isApplied(dir), false, shape);
+  }
 });
 
 test("the library's own handler alone reads as not applied, so the startup guard names the patch", t => {
