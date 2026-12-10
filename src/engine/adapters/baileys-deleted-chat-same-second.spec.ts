@@ -365,6 +365,45 @@ describe('Baileys chats deleted together by one chats.delete event', () => {
     expect(chatState.rows.size).toBe(0);
   });
 
+  it('dates a chat named by both its lid and its phone by the send held under one of them, under both', async () => {
+    const lidStore: LidMappingStore = {
+      getCached: () => undefined,
+      resolveLid: () => null,
+      lidsForPhone: phone => (phone === '628111' ? ['484848'] : []),
+      remember: () => Promise.resolve(true),
+    };
+    const OWN = '3EB0OWNSEND';
+    const covered = 1_799_990_000;
+    const chatState = new FakeChatStateStore();
+    const store = new BaileysSessionStore(lidStore, SID, chatState);
+    store.upsertChats([PHONE, LID].map(id => ({ id, conversationTimestamp: covered - 50 })));
+    // The session stamped its own send later than the phone dated the deletion that names it.
+    store.recordMessage(
+      {
+        key: { remoteJid: PHONE, fromMe: true, id: OWN },
+        messageTimestamp: covered + 2,
+        message: { conversation: OWN },
+      },
+      'text',
+    );
+    for (const id of [PHONE, LID]) {
+      store.noteSyncAction({
+        type: 'deleteChat',
+        id,
+        at: DELETED_AT_MS,
+        messageRange: { lastMessageTimestamp: covered, ...(id === PHONE ? { messages: [{ key: { id: OWN } }] } : {}) },
+        initial: false,
+      });
+    }
+    jest.spyOn(Date, 'now').mockReturnValue(DELETED_AT_MS);
+    store.removeChats([PHONE, LID]);
+    await settle();
+
+    for (const id of [PHONE, LID]) expect(store.chatDeletedAt(id)).toBe((covered + 2) * 1000);
+    expect(chatState.get(SID, PHONE)?.deletedAt).toBe((covered + 2) * 1000);
+    expect(chatState.get(SID, LID)?.deletedAt).toBe((covered + 2) * 1000);
+  });
+
   it.each([
     ['its lid', LID],
     ['its phone', PHONE],
@@ -613,6 +652,8 @@ describe('Baileys chat deletions and changes the app state dates', () => {
   const LID = '777333@lid';
   const LISTED = '628333@c.us';
   const LINKED_AT_MS = 1_800_000_000_000;
+  // The pin of a chat is the time it was made (epoch seconds).
+  const PINNED = 1_700_000_000;
   // The newest message the deletion covered (seconds), when the deletion was made, and when the gateway hears of it.
   const COVERED_SEC = 1_800_000_100;
   const DELETED_AT_MS = 1_800_000_200_000;
@@ -746,7 +787,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       await settle();
 
       expect(store.listChats()).toEqual([]);
-      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
       store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
       store.upsertChats([
         {
@@ -757,7 +798,44 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       ]);
       await settle();
       expect(store.listChats()).toEqual([]);
-      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('keeps the date of a send the session stamped later when the same deletion is applied again', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      const apply = () => {
+        store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+        store.removeChats([PHONE]);
+      };
+      apply();
+      apply();
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: (COVERED_SEC + 2) * 1000 });
+    });
+
+    it('dates a later deletion of a chat that a message re-created by its own time, not by the send of the one before', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      // Stamped far ahead of the phone's date, as a gateway clock far ahead of it would.
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 500), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 1, false), 'text');
+      await settle();
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+
+      store.noteSyncAction({
+        ...deletion(false, PHONE, DELETED_AT_MS + 120_000),
+        messageRange: { lastMessageTimestamp: COVERED_SEC + 100 },
+      });
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 100) * 1000);
     });
 
     it('still leaves a chat that holds a message the deletion did not name and the phone could not have covered', async () => {
@@ -769,6 +847,73 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
       expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
       expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it('still leaves a chat whose newer message from a contact a covered send, stamped later, hides from the preview', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 1, false), 'text');
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(COVERED_SEC * 1000 + 200, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it('persists a time that covers the newest message the session stamped later than the phone, for a restart to go by', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      // The row and this process say alike: a message of the chat stamped up to that send is the deleted chat's.
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      const restarted = new BaileysSessionStore(undefined, SID, fake);
+      restarted.seedStoredPreviews([{ chatId: PHONE, id: OWN, fromMe: true, timestamp: COVERED_SEC + 2 }]);
+      expect(restarted.listChats()).toEqual([]);
+      restarted.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      await settle();
+      expect(restarted.listChats()).toEqual([]);
+      expect(restarted.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists that time also for a send held only as a stored preview, as after a restart', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.seedStoredPreviews([{ chatId: PHONE, id: OWN, fromMe: true, timestamp: COVERED_SEC + 2 }]);
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists that time also for a send held under the other spelling of the chat', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.recordMessage(message(LID, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe((COVERED_SEC + 2) * 1000);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+    });
+
+    it('persists the time of the deletion when no message it named is held', async () => {
+      const store = listedChat();
+      store.noteSyncAction(covering(DELETED_AT_MS, ['3EB0NOTHELD']));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(fake.get(SID, PHONE)?.deletedAt).toBe(COVERED_SEC * 1000);
     });
   });
 
@@ -880,6 +1025,321 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       carried.removeChats([PHONE]);
       await settle();
       expect(carried.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+    });
+
+    // A collection synced late replays an account's actions one collection at a time, so the deletion of a chat can come
+    // in one flush and a pin, mute or archive an older action made of it in a later one.
+    it.each([
+      ['the same spelling', PHONE, PHONE],
+      ['the other spelling', LID, PHONE],
+      ['the other spelling, the lid second', PHONE, LID],
+    ])('hides the chat for a state of it a later flush brings, under %s', async (_label, deletedAs, stateOf) => {
+      const store = stranger();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.noteSyncAction(deletion(false, deletedAs, OLD_AT));
+      store.removeChats([deletedAs]);
+      store.noteSyncAction({ type: 'pin_v1', id: stateOf, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: stateOf, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ pinned: false, deletedAt: COVERED_SEC * 1000 });
+      expect(events).toEqual([]);
+    });
+
+    it('lists the chat for a state an action made after the deletion, as it was made on a chat that existed', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      store.removeChats([PHONE]);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT + 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT + 1000)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('forgets a deletion it kept once a later one of the chat was applied, which an older state cannot date back', async () => {
+      const store = stranger();
+      const older = { ...deletion(false, PHONE, OLD_AT), messageRange: { lastMessageTimestamp: COVERED_SEC - 3000 } };
+      // Kept, not applied: the chat was deleted before the link and the session holds nothing of it.
+      store.noteSyncAction(older);
+      store.removeChats([PHONE]);
+      // The chat is deleted again after the link.
+      store.noteSyncAction(deletion(false, PHONE, LINKED_AT_MS + 1000));
+      store.removeChats([PHONE]);
+      await settle();
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: COVERED_SEC * 1000 });
+    });
+
+    // The collection a reconnect resyncs is the one whose key was missing: the deletion's own collection is saved at its
+    // version and is not replayed, so the deletion is only known from before.
+    it('keeps the deletions it kept across the end of a socket of the same link', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      store.removeChats([PHONE]);
+      store.endSyncActions(false);
+      store.setLinkedAt(LINKED_AT_MS);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+    });
+
+    it('forgets them once the device is linked again, whose account state they are not', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      store.removeChats([PHONE]);
+      store.endSyncActions(false);
+      store.setLinkedAt(LINKED_AT_MS + 600_000);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+    });
+
+    it('keeps a deletion of the sync after a link of a chat it holds nothing of, for a state a later collection brings', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(true, PHONE, OLD_AT));
+      store.settleSyncedDeletions();
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ pinned: false, deletedAt: COVERED_SEC * 1000 });
+      expect(events).toEqual([]);
+    });
+
+    it('goes by the newest deletion it kept under the spellings of one chat', async () => {
+      const store = stranger();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT - 20_000));
+      store.removeChats([PHONE]);
+      store.noteSyncAction(deletion(false, LID, OLD_AT));
+      store.removeChats([LID]);
+      // Made between the two: the later deletion came after it, and covered it.
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 10_000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 10_000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+    });
+
+    it('applies a kept deletion for a state stamped as late as the deletion, and not for a state stamped after it', async () => {
+      const equal = stranger();
+      equal.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      equal.removeChats([PHONE]);
+      equal.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT });
+      equal.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT)]);
+      await settle();
+      expect(equal.listChats()).toEqual([]);
+      expect(equal.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+
+      // One field an older action set and one a newer: the newer one is a change made after the deletion, whichever
+      // the update's stamps alone say (only the older action was noted).
+      const mixed = stranger();
+      mixed.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      mixed.removeChats([PHONE]);
+      mixed.noteSyncAction({ type: 'mute', id: PHONE, at: OLD_AT - 1000 });
+      mixed.upsertChats([
+        {
+          ...datedBy({ id: PHONE, muteEndTime: -1 }, OLD_AT - 1000),
+          ...datedBy({ id: PHONE, pinned: PINNED }, OLD_AT + 1000),
+        },
+      ]);
+      await settle();
+      expect(mixed.chatDeletedAt(PHONE)).toBeNull();
+      expect(mixed.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('leaves a chat a history chunk listed after the deletion, newer than it, when an older state comes', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      store.removeChats([PHONE]);
+      store.upsertChats([{ id: PHONE, conversationTimestamp: COVERED_SEC + 100 }], true);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('leaves a chat a live update re-created, whose message is still on its way, when an older state comes', async () => {
+      const store = stranger();
+      store.noteSyncAction(deletion(false, PHONE, OLD_AT));
+      store.removeChats([PHONE]);
+      store.upsertChats([{ id: PHONE, unreadCount: 1 }]);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: OLD_AT - 1000 });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, OLD_AT - 1000)]);
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+
+      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 100, false), 'text');
+      await settle();
+      expect(store.listChats()).toMatchObject([{ id: LISTED, unreadCount: 1 }]);
+    });
+  });
+
+  // The buffer drops a chat's deletion for an update of the very same id that follows it in a flush, and keeps it for an
+  // update of another spelling of the chat: then the deletion arrives as well, and applies once, with its own date.
+  describe('a deletion and an older update of the other spelling of one chat, in one flush', () => {
+    const MUTED_AT = DELETED_AT_MS - 5000;
+    const twinned = () => {
+      const store = listedChat();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.noteSyncAction(deletion(false, LID, DELETED_AT_MS));
+      // The update comes first in the flush, then the deletion the buffer kept.
+      store.upsertChats([datedBy({ id: PHONE, muteEndTime: -1 }, MUTED_AT)]);
+      return store;
+    };
+
+    it('dates the deletion by the message it covered, as the event of the deletion itself does', async () => {
+      const store = twinned();
+      store.removeChats([LID]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null, deletedAt: COVERED_SEC * 1000 });
+    });
+
+    it('leaves a chat that holds a newer message listed, through the event of the deletion too', async () => {
+      const store = listedChat();
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.recordMessage(message(PHONE, '3EB0NEWER', COVERED_SEC + 30, false), 'text');
+      store.noteSyncAction(deletion(false, LID, DELETED_AT_MS));
+      store.upsertChats([datedBy({ id: PHONE, muteEndTime: -1 }, MUTED_AT)]);
+      store.removeChats([LID]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1 });
+    });
+  });
+
+  // The buffer releases a first-sync update ahead of its window's events and takes no deletion out of the window for it: the
+  // update can apply the deletion before the deletion's own event comes, which must date itself the same way.
+  describe('a first-sync update released ahead of the event of a deletion it follows', () => {
+    const MUTED_AT = DELETED_AT_MS - 5000;
+    const flush = (store: BaileysSessionStore) => {
+      store.noteSyncAction({ type: 'mute', id: PHONE, at: MUTED_AT, initial: true });
+      store.noteSyncAction(deletion(false));
+      store.upsertChats([firstSync({ id: PHONE, muteEndTime: -1 }, MUTED_AT)]);
+      store.removeChats([PHONE]);
+    };
+
+    it('dates the deletion by the message it covered, so a later message re-creates the chat', async () => {
+      const store = emptySession();
+      flush(store);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+
+      store.recordMessage(message(PHONE, '3EB0SENTAFTER', COVERED_SEC + 30), 'text');
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('leaves a chat that holds a newer message listed through the event of the deletion', async () => {
+      const store = listedChat();
+      store.recordMessage(message(PHONE, '3EB0NEWER', COVERED_SEC + 30, false), 'text');
+      flush(store);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('does not apply it again for a later update once a message of its own second re-created the chat', async () => {
+      const store = emptySession();
+      const earlier = COVERED_SEC * 1000 - 5000;
+      // Made within the second of the newest message it covered: a message of that second observed later is newer.
+      store.noteSyncAction({ ...deletion(false), at: COVERED_SEC * 1000 + 400 });
+      store.upsertChats([datedBy({ id: PHONE, muteEndTime: -1 }, earlier)]);
+      expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+
+      store.recordMessage(message(PHONE, '3EB0SAMESECOND', COVERED_SEC, false), 'text');
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, earlier)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('does not apply the deletion again for the next update of the chat', async () => {
+      const store = emptySession();
+      flush(store);
+      store.recordMessage(message(PHONE, '3EB0SENTAFTER', COVERED_SEC + 30), 'text');
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, MUTED_AT)]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('keeps the later date a send the session stamped gave the deletion, through the event of the deletion', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction({ type: 'mute', id: PHONE, at: MUTED_AT, initial: true });
+      store.noteSyncAction({
+        ...deletion(false),
+        messageRange: { lastMessageTimestamp: COVERED_SEC, messages: [{ key: { id: OWN } }] },
+      });
+      store.upsertChats([firstSync({ id: PHONE, muteEndTime: -1 }, MUTED_AT)]);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+
+      // The event no longer finds the send it named: the update dropped it with the chat.
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: (COVERED_SEC + 2) * 1000 });
+    });
+  });
+
+  // The mapping of a lid to its phone can arrive in the middle of a sync, after an action of the chat was noted under the
+  // lid and before the deletion is weighed against it.
+  describe('an action noted under a lid before its phone was mapped', () => {
+    const OLD_AT = LINKED_AT_MS - 60_000;
+
+    it('counts as a state of the chat the deletion of the sync after a link hides', async () => {
+      const store = emptySession();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.noteSyncAction({ type: 'mute', id: LID, at: OLD_AT - 1000, initial: true });
+      store.noteSyncAction(deletion(true, LID, OLD_AT));
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.settleSyncedDeletions();
+      store.upsertChats([firstSync({ id: LID, muteEndTime: -1 }, OLD_AT - 1000)]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+    });
+
+    it('counts as a change of the chat after the deletion, which the deletion did not cover', async () => {
+      const store = listedChat();
+      store.noteSyncAction({ type: 'pin_v1', id: LID, at: DELETED_AT_MS + 1000 });
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.noteSyncAction(deletion(false));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
     });
   });
 
@@ -1046,7 +1506,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
     it('is reported and kept as the echo of a write of the gateway, though the phone dates the link after it', async () => {
       const store = await afterChunk();
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'muteEndTime');
 
       store.upsertChats([chunkWith({ muteEndTime: -1 }, LINKED_AT_MS - 5_000)], true);
       await settle();
@@ -1077,6 +1537,33 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(events).toEqual([]);
       expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null });
     });
+
+    it.each([
+      [
+        'archive',
+        { archived: true },
+        { muteEndTime: -1 },
+        { chatId: LISTED, muted: true, muteExpiration: 0, archived: true },
+      ],
+      [
+        'mute',
+        { muteEndTime: -1 },
+        { archived: true },
+        { chatId: LISTED, muted: true, muteExpiration: 0, archived: true },
+      ],
+    ])(
+      'tells the whole state of the chat when the %s is the change and the chunk tells the other field',
+      async (_label, change, told, reported) => {
+        const store = listedChat();
+        store.setLinkedAt(LINKED_AT_MS);
+
+        store.upsertChats([Object.assign(chunkWith(change, LINKED_AT_MS + 60_000), told)], true);
+        await settle();
+
+        expect(events).toEqual([reported]);
+        expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1, archived: true });
+      },
+    );
   });
 
   describe('a chat the listing holds by its stored message only', () => {
@@ -1153,7 +1640,8 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     it('is reported as a change for a chat the gateway just wrote, and is the account state for any other', async () => {
       const own = listedChat();
       own.setLinkedAt(LINKED_AT_MS);
-      own.noteOwnChatWrite(PHONE);
+      own.noteOwnChatWrite(PHONE, 'muteEndTime');
+      own.noteOwnChatWrite(PHONE, 'archived');
       own.upsertChats([muteAndArchive()]);
       await settle();
       expect(events).toEqual([{ chatId: LISTED, muted: true, muteExpiration: 0, archived: true }]);
@@ -1168,7 +1656,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       const other = listedChat();
       other.upsertChats([{ id: OTHER, conversationTimestamp: COVERED_SEC - 50 }]);
       other.setLinkedAt(LINKED_AT_MS);
-      other.noteOwnChatWrite(PHONE);
+      other.noteOwnChatWrite(PHONE, 'archived');
       other.upsertChats([datedBy({ id: OTHER, archived: true }, SKEWED_AT)]);
       await settle();
       expect(events).toEqual([]);
@@ -1183,7 +1671,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         const store = listedChat();
         store.addLidMappings([{ lid: LID, pn: PHONE }]);
         store.setLinkedAt(LINKED_AT_MS);
-        store.noteOwnChatWrite(keyed);
+        store.noteOwnChatWrite(keyed, 'archived');
         store.upsertChats([datedBy({ id: echoed, archived: true }, SKEWED_AT)]);
         await settle();
         expect(events.map(event => event.archived)).toEqual([true]);
@@ -1196,11 +1684,45 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     ])('is a change only %s', async (_when, later, reported) => {
       const store = listedChat();
       store.setLinkedAt(LINKED_AT_MS);
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'archived');
       jest.spyOn(Date, 'now').mockReturnValue(ARRIVED_MS + later);
       store.upsertChats([datedBy({ id: PHONE, archived: true }, SKEWED_AT)]);
       await settle();
       expect(events).toEqual(reported);
+    });
+
+    it.each([
+      ['a mute', 'archived', { muteEndTime: -1 }],
+      ['an archive', 'muteEndTime', { archived: true }],
+      ['a mute', 'pinned', { muteEndTime: -1 }],
+    ] as const)(
+      'leaves %s an older action made as the account state when the write was of %s',
+      async (_, written, older) => {
+        const store = listedChat();
+        store.setLinkedAt(LINKED_AT_MS);
+        store.noteOwnChatWrite(PHONE, written);
+        store.upsertChats([datedBy({ id: PHONE, ...older }, SKEWED_AT)]);
+        await settle();
+        expect(events).toEqual([]);
+      },
+    );
+
+    it('applies a deletion an older action made as the account state when the gateway wrote an archive of the chat', async () => {
+      const store = listedChat();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.upsertChats([{ id: PHONE, archived: true }]);
+      await settle();
+      events.length = 0;
+
+      // The gateway archived the chat, which opens no window for a deletion: one an older action made is the account's
+      // state, quietly applied.
+      store.noteOwnChatWrite(PHONE, 'archived');
+      store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(events).toEqual([]);
     });
 
     it('hides a chat the gateway deleted as a deletion made now, and reports the state it clears', async () => {
@@ -1215,7 +1737,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         await settle();
         events.length = 0;
 
-        if (written) store.noteOwnChatWrite(PHONE);
+        if (written) store.noteOwnChatWrite(PHONE, 'deletion');
         store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
         store.removeChats([PHONE]);
         await settle();
@@ -1228,7 +1750,7 @@ describe('Baileys chat deletions and changes the app state dates', () => {
     it('marks a deletion the gateway wrote of a chat it holds nothing of, as a message it covered may still come', async () => {
       const store = emptySession();
       store.setLinkedAt(LINKED_AT_MS);
-      store.noteOwnChatWrite(PHONE);
+      store.noteOwnChatWrite(PHONE, 'deletion');
       store.noteSyncAction(deletion(false, PHONE, SKEWED_AT));
       store.removeChats([PHONE]);
       await settle();

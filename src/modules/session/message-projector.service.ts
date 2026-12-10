@@ -837,6 +837,23 @@ export class MessageProjector {
     this.keepInbound(key, sessionId, kept.messageId, kept.raw, 'copy', kept.messageId);
   }
 
+  /**
+   * Replace the copy kept for `messageId` with the one `revise` makes of it, once the engine knows more of the message
+   * than it did when the copy was kept (see keepStoredCopy). The copy goes on with its tries and keeps the time it was
+   * kept. A copy that landed, or one an unlink dropped, is not kept again.
+   */
+  reviseStoredCopy(sessionId: string, messageId: string, revise: (raw: string) => string): void {
+    const key = keptInboundKey(sessionId, messageId, 'copy');
+    const kept = this.recovery.get('receive', key);
+    if (!(kept instanceof KeptInbound)) return;
+    const raw = revise(kept.raw);
+    if (raw === kept.raw) return;
+    this.recovery.replace(
+      key,
+      new KeptInbound(key, sessionId, kept.messageId, raw, 'copy', kept.targetId, kept.since, this.inboundSteps),
+    );
+  }
+
   /** Keep the clear of what an unlinked account left in the engine's stores, refused by the database (see KeptInbound). */
   keepStoredWipe(sessionId: string, kept: { raw: string }): void {
     this.hideUnlinked(sessionId, kept.raw);

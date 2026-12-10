@@ -4781,6 +4781,36 @@ describe('BaileysEvents channel post acknowledgement', () => {
     expect(change(kept)).toBe(kept);
   });
 
+  it('hands the server id an acknowledgement named to a copy stored after it, for a post it came before', () => {
+    const events = new BaileysEvents(makeHost({ updateStoredMessage: jest.fn().mockResolvedValue(undefined) }));
+    events.handleMessagesUpdate(acknowledged('7001'));
+
+    const own = { key: post, message: { conversation: 'hi' }, messageTimestamp: 1 } as WAMessage;
+    expect(events.withServerId(own)).toEqual({ ...own, key: { ...post, server_id: '7001' } });
+    expect(own.key).not.toHaveProperty('server_id');
+    // Another message, one that already carries its id, and one with no id of its own are left as they are.
+    const other = { ...own, key: { ...post, id: 'POST2' } } as WAMessage;
+    expect(events.withServerId(other)).toBe(other);
+    const held = { ...own, key: { ...post, server_id: '7002' } } as WAMessage;
+    expect(events.withServerId(held)).toBe(held);
+    const keyless = { message: { conversation: 'hi' } } as WAMessage;
+    expect(events.withServerId(keyless)).toBe(keyless);
+  });
+
+  it('keeps the newest server ids only', () => {
+    const events = new BaileysEvents(makeHost({ updateStoredMessage: jest.fn().mockResolvedValue(undefined) }));
+    const limit = BaileysEvents.SERVER_ID_LIMIT;
+    for (let n = 0; n <= limit; n++) {
+      const key = { ...post, id: `POST${n}` };
+      events.handleMessagesUpdate([{ key, update: { key: { ...key, server_id: String(n) }, status: 2 } }]);
+    }
+
+    const post0 = { key: { ...post, id: 'POST0' } } as WAMessage;
+    const newest = { key: { ...post, id: `POST${limit}` } } as WAMessage;
+    expect(events.withServerId(post0)).toBe(post0);
+    expect(events.withServerId(newest).key.server_id).toBe(String(limit));
+  });
+
   it('writes nothing for an acknowledgement that names no server id', async () => {
     const updateStoredMessage = jest.fn().mockResolvedValue(undefined);
     const events = new BaileysEvents(makeHost({ updateStoredMessage }));

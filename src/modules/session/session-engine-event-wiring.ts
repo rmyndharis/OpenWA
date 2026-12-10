@@ -406,6 +406,10 @@ export class SessionEngineEventWiring {
         host.messages.keepStoredCopy(id, kept);
       },
       isStoredCopyKept: (messageId): boolean => host.messages.isStoredCopyKept(id, messageId),
+      reviseStoredCopy: (messageId, revise): void => {
+        if (!keeps()) return;
+        host.messages.reviseStoredCopy(id, messageId, revise);
+      },
       onStoredAccountCleared: (): void => {
         accountCleared = true;
         host.forgetRetired?.(id);

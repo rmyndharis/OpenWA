@@ -345,6 +345,8 @@ export interface BaileysEventsHost {
   putStoredMessage(msg: WAMessage): Promise<void> | undefined;
   /** Rewrite a stored message in place (see BaileysMessageStore.update); undefined without a store. */
   updateStoredMessage(messageId: string, change: (stored: WAMessage) => WAMessage | null): Promise<void> | undefined;
+  /** Rewrite the copy of a message the session keeps to be written once the database answers (see putStoredMessage). */
+  reviseKeptCopy?(messageId: string, revise: (raw: string) => string): void;
   /**
    * True exactly once for the id of a message this session sent through the API, whose library echo
    * is arriving; false for anything the session did not send (see OwnSendRegistry).
@@ -501,6 +503,12 @@ export class BaileysEvents {
 
   /** How many ids the record of deletes for everyone keeps before it forgets the oldest. */
   static readonly DELETED_FOR_EVERYONE_LIMIT = 5_000;
+
+  /** How many server ids of acknowledged channel posts are kept before the oldest is forgotten. */
+  static readonly SERVER_ID_LIMIT = 500;
+
+  /** The server id the acknowledgement of each channel post named, by message id (see {@link withServerId}). */
+  private readonly serverIds = new Map<string, string>();
 
   /**
    * Inbound messages still being processed, by id, with the key and content of the latest delivery, so
@@ -2553,8 +2561,24 @@ export class BaileysEvents {
     }
   }
 
+  /**
+   * `msg` with the server id an acknowledgement named for its id, when its own copy carries none. The acknowledgement
+   * of a channel post can be handled before the send that made the post returns, while there is no stored copy for
+   * {@link keepServerId} to change: the copy stored then takes the id from here.
+   */
+  withServerId(msg: WAMessage): WAMessage {
+    const serverId = msg.key?.id ? this.serverIds.get(msg.key.id) : undefined;
+    return serverId && !msg.key.server_id ? { ...msg, key: { ...msg.key, server_id: serverId } } : msg;
+  }
+
   /** Keep the server id WhatsApp gave a channel post on its stored copy, so a delete can name it after a reconnect. */
   private keepServerId(messageId: string, serverId: string): void {
+    this.serverIds.delete(messageId);
+    this.serverIds.set(messageId, serverId);
+    if (this.serverIds.size > BaileysEvents.SERVER_ID_LIMIT) {
+      const [oldest] = this.serverIds.keys();
+      this.serverIds.delete(oldest);
+    }
     const kept = this.host.updateStoredMessage(messageId, stored =>
       stored.key.server_id === serverId ? stored : { ...stored, key: { ...stored.key, server_id: serverId } },
     );
@@ -2564,6 +2588,23 @@ export class BaileysEvents {
         error: err instanceof Error ? err.message : String(err),
       }),
     );
+    // A copy the store refused is kept to be written later, with no stored one to change: it takes the id too, for an
+    // adapter that never saw this acknowledgement (after a restart, or a replaced connection) to write it with.
+    const lib = this.host.getLoadedLib?.();
+    if (!lib) return;
+    this.host.reviseKeptCopy?.(messageId, raw => {
+      try {
+        const copy = revivedInbound(lib, raw);
+        return copy.key.server_id ? raw : keptInboundRaw(lib, { ...copy, key: { ...copy.key, server_id: serverId } });
+      } catch (err) {
+        // A copy that cannot be read stays as it is: the updates after this one in the batch still need handling.
+        this.host.logger.warn('Failed to add the server id of a channel post to its kept copy', {
+          msgId: messageId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return raw;
+      }
+    });
   }
 
   /**

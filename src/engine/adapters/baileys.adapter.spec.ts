@@ -2698,6 +2698,124 @@ describe('BaileysAdapter messaging', () => {
     expect(res).toEqual({ id: 'OUT1', timestamp: 1700000001 });
   });
 
+  // A channel post's server id arrives with its acknowledgement, which can be handled before the send that made the post
+  // returns: no copy is stored to take it then, and a delete after a reconnect needs it.
+  it('stores a channel post with the server id its acknowledgement named before the send returned', async () => {
+    const post = { id: 'POST1', remoteJid: '120363@newsletter', fromMe: true };
+    fakeSock.sendMessage.mockImplementation(() => {
+      fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7001' }, status: 2 } }]);
+      return Promise.resolve({ key: { ...post }, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    });
+    const adapter = await readyAdapter();
+    fakeStore.put.mockClear();
+
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+
+    const stored = (fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }]>)
+      .map(([, message]) => message)
+      .filter(message => message.key.id === 'POST1');
+    expect(stored).toHaveLength(1);
+    expect(stored[0].key.server_id).toBe('7001');
+  });
+
+  // The copy of that post the store refused is kept to be written once it answers: it carries the server id as well, and
+  // so does one the acknowledgement named after the copy was kept.
+  it('keeps a channel post the store refused with the server id its acknowledgement named', async () => {
+    const post = { id: 'POST2', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredCopyRefused = jest.fn();
+    fakeSock.sendMessage.mockImplementation(() => {
+      fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7002' }, status: 2 } }]);
+      return Promise.resolve({ key: { ...post }, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    });
+    const adapter = await readyAdapter({ onStoredCopyRefused });
+    fakeStore.put.mockClear();
+    fakeStore.put.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    await new Promise(resolve => setImmediate(resolve));
+
+    const kept = (onStoredCopyRefused.mock.calls as Array<[{ messageId: string; raw: string }]>)
+      .map(([refused]) => refused)
+      .filter(refused => refused.messageId === 'POST2');
+    expect(kept).toHaveLength(1);
+    expect((JSON.parse(kept[0].raw) as { key: { server_id?: string } }).key.server_id).toBe('7002');
+  });
+
+  it('writes a kept copy of a channel post with the server id an acknowledgement named since', async () => {
+    const post = { id: 'POST3', remoteJid: '120363@newsletter', fromMe: true };
+    const adapter = await readyAdapter();
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7003' }, status: 2 } }]);
+    fakeStore.put.mockClear();
+
+    const kept = JSON.stringify({ key: post, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    await expect(adapter.restoreStoredCopy(kept, false, 1_786_000_000_000)).resolves.toBe(true);
+
+    const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }, Date]>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0][1].key).toMatchObject({ id: 'POST3', server_id: '7003' });
+  });
+
+  // An acknowledgement handled after the copy was kept names the id too: the kept copy is revised to carry it, for an
+  // adapter that never saw the acknowledgement (one a restart or a replaced connection made) to write it with the id.
+  it('revises the copy kept for a channel post with the server id an acknowledgement names after it', async () => {
+    const post = { id: 'POST4', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredCopyRefused = jest.fn();
+    const reviseStoredCopy = jest.fn();
+    fakeSock.sendMessage.mockResolvedValue({
+      key: { ...post },
+      message: { conversation: 'hi' },
+      messageTimestamp: 1700000001,
+    });
+    const adapter = await readyAdapter({ onStoredCopyRefused, reviseStoredCopy });
+    fakeStore.put.mockClear();
+    fakeStore.put.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    await new Promise(resolve => setImmediate(resolve));
+    const [{ raw }] = onStoredCopyRefused.mock.calls[0] as [{ messageId: string; raw: string }];
+    expect((JSON.parse(raw) as { key: { server_id?: string } }).key.server_id).toBeUndefined();
+
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7004' }, status: 2 } }]);
+
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
+    const [messageId, revise] = reviseStoredCopy.mock.calls[0] as [string, (kept: string) => string];
+    expect(messageId).toBe('POST4');
+    const revised = revise(raw);
+    expect((JSON.parse(revised) as { key: { server_id?: string } }).key.server_id).toBe('7004');
+    expect(revise(revised)).toBe(revised);
+
+    const fresh = newAdapter();
+    await fresh.initialize({});
+    fakeStore.put.mockClear();
+    await expect(fresh.restoreStoredCopy(revised, false, 1_786_000_000_000)).resolves.toBe(true);
+    const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }, Date]>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0][1].key).toMatchObject({ id: 'POST4', server_id: '7004' });
+  });
+
+  // A kept copy that cannot be read, so its revision throws, must not hold back the updates that follow it in a batch.
+  it('goes on with the other updates of a batch when a kept channel post copy cannot be revised', async () => {
+    const post = { id: 'POST5', remoteJid: '120363@newsletter', fromMe: true };
+    const onMessageAck = jest.fn();
+    const reviseStoredCopy = jest.fn((_messageId: string, revise: (raw: string) => string) => {
+      revise('{not json');
+    });
+    await readyAdapter({ onMessageAck, reviseStoredCopy });
+
+    expect(() =>
+      fakeSock.fire('messages.update', [
+        { key: post, update: { key: { ...post, server_id: '7005' }, status: 2 } },
+        { key: { id: 'OUT5' }, update: { status: 3 } },
+      ]),
+    ).not.toThrow();
+
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
+    expect(onMessageAck).toHaveBeenCalledWith('OUT5', 'delivered', undefined);
+  });
+
   // The socket a send is handed to can be torn down while the library is still writing to it: a
   // stop or logout then answers 409 like any other interrupted send, not a raw Connection Closed 500.
   it('a send whose socket is torn down while it is in flight reads as not ready', async () => {
@@ -10093,16 +10211,16 @@ describe('BaileysAdapter sendSeen + markUnread + deleteChat', () => {
 
   // The echo of such a write is dated by this machine and the link by the phone, so the session is told what is written.
   it.each([
-    ['archiveChat', (a: BaileysAdapter) => a.archiveChat('628111@s.whatsapp.net', true)],
-    ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@s.whatsapp.net', null)],
-    ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@s.whatsapp.net', true)],
-    ['deleteChat', (a: BaileysAdapter) => a.deleteChat('628111@s.whatsapp.net')],
-  ])('%s notes the chat in the session store before it writes', async (_name, write) => {
+    ['archiveChat', (a: BaileysAdapter) => a.archiveChat('628111@s.whatsapp.net', true), 'archived'],
+    ['muteChat', (a: BaileysAdapter) => a.muteChat('628111@s.whatsapp.net', null), 'muteEndTime'],
+    ['pinChat', (a: BaileysAdapter) => a.pinChat('628111@s.whatsapp.net', true), 'pinned'],
+    ['deleteChat', (a: BaileysAdapter) => a.deleteChat('628111@s.whatsapp.net'), 'deletion'],
+  ])('%s notes the chat in the session store before it writes', async (_name, write, field) => {
     const note = jest.spyOn(BaileysSessionStore.prototype, 'noteOwnChatWrite');
     try {
       const adapter = await readyWithMessage();
       await write(adapter);
-      expect(note).toHaveBeenCalledWith('628111@s.whatsapp.net');
+      expect(note).toHaveBeenCalledWith('628111@s.whatsapp.net', field);
     } finally {
       note.mockRestore();
     }
