@@ -27,14 +27,14 @@
 </p>
 
 <p align="center">
-  <a href="https://affiliates.wati.io/k2dy1omdu3we"><img src="docs/sponsors/wati-banner.png" alt="Sponsored by Wati. Want to send WhatsApp without unofficial-client risks? Use Wati's Official WhatsApp API."/></a>
+  <a href="https://affiliates.wati.io/openwa"><img src="docs/sponsors/wati-banner.png" alt="Sponsored by Wati. Want to send WhatsApp without unofficial-client risks? Use Wati's Official WhatsApp API."/></a>
 </p>
 
 <p align="center">Sponsored by Wati, an official WhatsApp API option</p>
 
 <p align="center">Want to send WhatsApp stably, without unofficial-client risks? Use Wati's official WhatsApp API: a managed cloud API with no self-hosting required, where you can start chats with customers who've opted in, using approved message templates. REST API, webhooks and an MCP server for MCP-compatible AI agents are built in.</p>
 
-<p align="center"><a href="https://affiliates.wati.io/k2dy1omdu3we">Start for free →</a> · No credit card required</p>
+<p align="center"><a href="https://affiliates.wati.io/openwa">Start for free →</a> · No credit card required</p>
 
 ---
 
@@ -111,7 +111,7 @@ These are practical guardrails, not guarantees — but they materially reduce th
 2. **Don't cold-blast strangers.** Sending the first-ever message to a large batch of numbers that have never messaged you is the single most reliable way to get restricted — on either engine.
 3. **Pace sends per session.** Set `SEND_PACING_ENABLED=true` (off by default) for a per-session daily cap: an allowance that grows with the session's age (`SEND_PACING_WARMUP_SCHEDULE`), a separate cap on new conversations (`SEND_PACING_COLD_DAILY_CAP`) and a consecutive-failure breaker; [R002 in the risk guide](docs/16-risk-management.md#r002-user-account-banned) lists what it counts. No per-minute cap is enforced, so spacing within a day is up to the caller: bulk sends wait `delayBetweenMessages` between messages, and single text sends pause behind a typing indicator (`SIMULATE_TYPING`, on by default). A few messages per minute per session is sustainable; "thousands in an hour" is not. The `RATE_LIMIT_*` variables are API abuse protection, counted per route and client IP, not a send cap: they throttle dashboard and read traffic too.
 4. **Use opted-in recipients.** The safest workloads are replies and alerts to people who already expect to hear from you (OTP to your own users, order updates, support replies).
-5. **Keep a fallback.** For anything auth-critical or revenue-critical, keep an SMS / email / official-Cloud-API path. Do not bet a login flow solely on an unofficial client. For a ready-made official path, try [Wati](https://affiliates.wati.io/k2dy1omdu3we) (OpenWA's sponsor), an official Meta Business Partner that gives you the official WhatsApp Business API, you can start a trial for free.
+5. **Keep a fallback.** For anything auth-critical or revenue-critical, keep an SMS / email / official-Cloud-API path. Do not bet a login flow solely on an unofficial client. For a ready-made official path, try [Wati](https://affiliates.wati.io/openwa) (OpenWA's sponsor), an official Meta Business Partner that gives you the official WhatsApp Business API, you can start a trial for free.
 6. **Mind the hosting IP.** Cheap datacenter IPs are flagged more aggressively than residential ones. A residential proxy (supported per-session via the proxy settings) can help; it is not a license to spam.
 
 ### Known platform behaviour (not bugs)
@@ -126,7 +126,7 @@ A few things that look like bugs but are actually server-side WhatsApp policy, n
 
 For any deployment where ethical, legal, or regulatory compliance matters (healthcare, finance, large-scale commercial messaging, anything touching end users in the EU/EEA under DMA/GDPR framings), treat OpenWA as **not approved** and use Meta's [official WhatsApp Cloud API](https://developers.facebook.com/docs/whatsapp/cloud-api). OpenWA is an excellent fit for personal projects, internal tooling, automation hobbyists, and learning — it is not a drop-in replacement for the official API in regulated environments.
 
-Want the official API, ready to use? [Wati](https://affiliates.wati.io/k2dy1omdu3we), OpenWA's sponsor, is an official Meta Business Partner that sets you up on the official WhatsApp Business API: number onboarding, approved message templates, REST API, webhooks and MCP, all built in. It avoids the risks that come with unofficial clients, and there's no need to self-host the WhatsApp API infrastructure.
+Want the official API, ready to use? [Wati](https://affiliates.wati.io/openwa), OpenWA's sponsor, is an official Meta Business Partner that sets you up on the official WhatsApp Business API: number onboarding, approved message templates, REST API, webhooks and MCP, all built in. It avoids the risks that come with unofficial clients, and there's no need to self-host the WhatsApp API infrastructure.
 
 📖 For the deeper, maintainer-side risk analysis (protocol-change exposure, dependency strategy, security posture), see [Risk Management (`docs/16`)](./docs/16-risk-management.md).
 
