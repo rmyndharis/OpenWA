@@ -918,7 +918,13 @@ export class BaileysSessionStore {
         const met = new Set([...spellings].flatMap(k => marks.get(k) ?? []));
         const stateKeys = [key, ...[...met].flatMap(m => m.stateKeys)];
         const dating = [...met].reduce<DeletionDating>(laterDeletion, datingByKey.get(key) ?? arrival);
-        const named = Math.max(namedAt.get(key) ?? 0, ...[...met].map(m => m.named));
+        // The same deletion applied again, as its own event after the update that applied it first, finds no message
+        // held under the id it named any more: the mark standing keeps the time of that send.
+        const standing = [...spellings].flatMap(k => {
+          const held = this.deletionMarks.get(k);
+          return held && !held.cleared ? held.named : [];
+        });
+        const named = Math.max(namedAt.get(key) ?? 0, ...[...met].map(m => m.named), ...standing);
         const mark: DeletionMark = { ...dating, order: this.messageOrder, stateKeys, named, cleared: false };
         for (const [k, m] of marks) if (met.has(m)) spellings.add(k);
         for (const k of spellings) marks.set(k, mark);
@@ -1134,9 +1140,10 @@ export class BaileysSessionStore {
    * {@link removeChats} dropped, of a chat the session held nothing of, waits under any spelling for the state of the
    * chat a later flush brings, the latest of the spellings' deletions dating it. An update that only app-state actions
    * made, none of them newer than the deletion, re-creates nothing: the deletion is applied, as though its
-   * `chats.delete` had come. A deletion reported as a change is applied once and its date stays for that event, which
-   * the buffer can still send after an update it released ahead of its window; a waiting one is dropped once the
-   * session holds something of the chat, which then is no longer the one it deleted.
+   * `chats.delete` had come. A deletion reported as a change is applied by the first such update, and its date stays
+   * for its own event, which the buffer can still send after an update it released ahead of its window and which
+   * applies it once more, to the mark that update left; a waiting one is dropped once the session holds something of
+   * the chat, which then is no longer the one it deleted.
    */
   private applyDroppedDeletion(r: Partial<Chat>, lidIndex?: Map<string, string[]>): void {
     if (!r.id || (!this.liveDeletions.size && !this.bygoneDeletions.size)) return;

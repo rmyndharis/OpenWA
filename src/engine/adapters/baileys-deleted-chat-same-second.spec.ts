@@ -801,6 +801,43 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
     });
 
+    it('keeps the date of a send the session stamped later when the same deletion is applied again', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      const apply = () => {
+        store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+        store.removeChats([PHONE]);
+      };
+      apply();
+      apply();
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: (COVERED_SEC + 2) * 1000 });
+    });
+
+    it('dates a later deletion of a chat that a message re-created by its own time, not by the send of the one before', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      // Stamped far ahead of the phone's date, as a gateway clock far ahead of it would.
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 500), 'text');
+      store.noteSyncAction(covering(DELETED_AT_MS, [OWN]));
+      store.removeChats([PHONE]);
+      store.recordMessage(message(PHONE, '3EB0THEIRS', COVERED_SEC + 1, false), 'text');
+      await settle();
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+
+      store.noteSyncAction({
+        ...deletion(false, PHONE, DELETED_AT_MS + 120_000),
+        messageRange: { lastMessageTimestamp: COVERED_SEC + 100 },
+      });
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 100) * 1000);
+    });
+
     it('still leaves a chat that holds a message the deletion did not name and the phone could not have covered', async () => {
       const store = listedChat();
       store.recordMessage(message(PHONE, '3EB0NEWER', COVERED_SEC + 2, false), 'text');
@@ -1253,6 +1290,26 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
       expect(store.chatDeletedAt(PHONE)).toBeNull();
       expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('keeps the later date a send the session stamped gave the deletion, through the event of the deletion', async () => {
+      const OWN = '3EB0OWNSEND';
+      const store = listedChat();
+      store.recordMessage(message(PHONE, OWN, COVERED_SEC + 2), 'text');
+      store.noteSyncAction({ type: 'mute', id: PHONE, at: MUTED_AT, initial: true });
+      store.noteSyncAction({
+        ...deletion(false),
+        messageRange: { lastMessageTimestamp: COVERED_SEC, messages: [{ key: { id: OWN } }] },
+      });
+      store.upsertChats([firstSync({ id: PHONE, muteEndTime: -1 }, MUTED_AT)]);
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+
+      // The event no longer finds the send it named: the update dropped it with the chat.
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBe((COVERED_SEC + 2) * 1000);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletedAt: (COVERED_SEC + 2) * 1000 });
     });
   });
 
