@@ -560,6 +560,69 @@ describe('ChatStateStoreService', () => {
     expect(svc.chatIds('s')).toEqual(['new']);
   });
 
+  describe('forgetSession drops what is kept for a session whose row is gone', () => {
+    it('no longer counts its rows all cached, so a miss reads the table again, and no other session', async () => {
+      const repo = makeRepo([
+        { sessionId: 's', chatId: 'a', archived: true },
+        { sessionId: 't', chatId: 'a', archived: true },
+      ]);
+      const svc = svcWith(repo);
+      await svc.refreshSession('s');
+      await svc.refreshSession('t');
+      svc.get('s', 'unknown');
+      svc.get('t', 'unknown');
+      await tick();
+      expect(repo.findOne).not.toHaveBeenCalled();
+
+      svc.forgetSession('s');
+      svc.get('s', 'unknown');
+      svc.get('t', 'unknown');
+      await tick();
+
+      expect(repo.findOne).toHaveBeenCalledTimes(1);
+      expect(repo.findOne.mock.calls[0][0]).toMatchObject({ where: { sessionId: 's' } });
+    });
+
+    it('drops the hide of an unlink kept for later, and no other session', async () => {
+      const repo = makeRepo([
+        { sessionId: 's', chatId: 'a', archived: true, updatedAt: new Date(1000) },
+        { sessionId: 't', chatId: 'a', archived: true, updatedAt: new Date(1000) },
+      ]);
+      const svc = svcWith(repo);
+      svc.hideUpTo('s', new Date(2000));
+      svc.hideUpTo('t', new Date(2000));
+      await svc.reload();
+      expect(svc.get('s', 'a')).toBeUndefined();
+      expect(svc.get('t', 'a')).toBeUndefined();
+
+      svc.forgetSession('s');
+      await svc.reload();
+
+      expect(svc.get('s', 'a')).toEqual(expect.objectContaining({ archived: true }));
+      expect(svc.get('t', 'a')).toBeUndefined();
+    });
+
+    it('drops the write count of a session with no write under way, and keeps that of one with a write in flight', async () => {
+      const repo = makeRepo();
+      const svc = svcWith(repo);
+      const counts = (): Map<string, unknown> =>
+        (svc as unknown as { sessionWrites: Map<string, unknown> }).sessionWrites;
+      await svc.remember('s', 'x', { pinned: true });
+      expect(counts().has('s')).toBe(true);
+      svc.forgetSession('s');
+      expect(counts().has('s')).toBe(false);
+
+      let release!: () => void;
+      repo.findOne.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve(undefined))));
+      const inFlight = svc.remember('t', 'y', { pinned: true });
+      await tick();
+      svc.forgetSession('t');
+      expect(counts().has('t')).toBe(true);
+      release();
+      await inFlight;
+    });
+  });
+
   it('forget swallows a repo error', async () => {
     const repo = makeRepo();
     repo.delete.mockRejectedValueOnce(new Error('SQLITE_BUSY'));

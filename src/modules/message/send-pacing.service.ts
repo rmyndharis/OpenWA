@@ -371,6 +371,14 @@ export class SendPacingService {
       encode: record => (record as SpellingRecord).spelling,
       decode: (_key, value) => (isSpelling(value) ? this.holdSpelling(value) : undefined),
     });
+    messageProjector?.onForgetSession?.(sessionId => this.forgetSession(sessionId));
+  }
+
+  /** Drop what this process keeps for a session whose row is gone: its breaker, admission hold and group tally. */
+  private forgetSession(sessionId: string): void {
+    this.breakers.delete(sessionId);
+    this.holds.delete(sessionId);
+    this.groupReachoutTally.delete(sessionId);
   }
 
   /**

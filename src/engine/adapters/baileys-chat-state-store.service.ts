@@ -621,6 +621,18 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
     }
   }
 
+  /**
+   * Drop what this process keeps in memory for a session whose row is gone, rows included (a committed delete, or an
+   * import that replaced the table without it): that all its rows are cached, the hide of an unlink kept for later, and
+   * its write count while no write is under way. The rows cached stay until the cap evicts them. Never for a session
+   * that still exists.
+   */
+  forgetSession(sessionId: string): void {
+    this.completeSessions.delete(sessionId);
+    this.clearedUpTo.delete(sessionId);
+    if (this.sessionWrites.get(sessionId)?.pending.size === 0) this.sessionWrites.delete(sessionId);
+  }
+
   /** Read a session's rows written up to `upTo` as absent, until clearSession deletes them (an unlink kept for later). */
   hideUpTo(sessionId: string, upTo: Date): void {
     for (const hides of [this.clearedUpTo, ...this.watchedHides]) {

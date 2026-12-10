@@ -274,14 +274,24 @@ export function revivedInbound(b: typeof BaileysLib, raw: string): WAMessage {
  * A change of the stored copy of a message, as data, so one the store refused can be kept and applied once it answers:
  * a delete blanks the copy, an edit sets its text, a removal drops a copy a conflicting delivery stored (`envelope` is
  * that delivery's key). Each is judged against the copy when it is applied, as `mayChange` judges it (`anyAuthor` is
- * its delete exemption), a removal by the key the copy still carries.
+ * its delete exemption), a removal by the key the copy still carries. The server id of a channel post (`server-id`) is
+ * no author's change: the copy takes it as it is.
  */
-export interface StoredChange {
+export type StoredChange = AuthoredChange | { kind: 'server-id'; serverId: string };
+
+/** A change of the stored copy of a message that a delivery made: judged against the copy as `mayChange` judges it. */
+interface AuthoredChange {
   kind: 'blank' | 'text' | 'remove';
   envelope: WAMessageKey;
   anyAuthor: boolean;
   body?: string;
 }
+
+/** What gives the stored copy of a channel post its server id: null for a copy that already names it. */
+const namingServerId =
+  (serverId: string) =>
+  (stored: WAMessage): WAMessage | null =>
+    stored.key.server_id === serverId ? null : { ...stored, key: { ...stored.key, server_id: serverId } };
 
 /** Whether a stored copy still carries the key of a delivery: its chat, its sender and its direction. */
 const sameDelivery = (stored: WAMessageKey | null | undefined, key: WAMessageKey): boolean =>
@@ -827,6 +837,10 @@ export class BaileysEvents {
    * then. A copy the store does not hold takes nothing. Throws while the store still refuses, so the caller keeps it.
    */
   async restoreStoredChange(messageId: string, change: StoredChange): Promise<void> {
+    if (change.kind === 'server-id') {
+      await this.host.updateStoredMessage(messageId, namingServerId(change.serverId));
+      return;
+    }
     if (change.kind === 'remove') {
       await this.host.removeStoredMessage(messageId, stored => sameDelivery(stored.key, change.envelope));
       return;
@@ -882,6 +896,8 @@ export class BaileysEvents {
         // The send returned about 100 ms ago (the buffer holds the upsert that long), so the message
         // already has its row, or its entry in the projector.
         if (mergedAck) this.handleMessagesUpdate([mergedAck]);
+        // A channel post's acknowledgement merged into this echo names its server id, and no update follows it.
+        if (msg.key.id && msg.key.server_id) this.keepServerId(msg.key.id, msg.key.server_id);
         this.host.logger.debug('Skipping the echo of a message this session sent', {
           msgId: msg.key.id ?? 'unknown',
           type: event.type,
@@ -2336,7 +2352,7 @@ export class BaileysEvents {
     b: typeof BaileysLib | undefined,
     messageId: string | null | undefined,
     changeId: string | null | undefined,
-    change: StoredChange,
+    change: AuthoredChange,
     resolve?: (jid: string) => string | null,
   ): void {
     if (!messageId) return;
@@ -2389,7 +2405,7 @@ export class BaileysEvents {
   /** What a change does to a stored copy it may change: null, leaving the copy as it is, for one it may not. */
   private storedChangeOf(
     b: typeof BaileysLib | undefined,
-    change: StoredChange,
+    change: AuthoredChange,
     resolve?: (jid: string) => string | null,
   ): (stored: WAMessage) => WAMessage | null {
     return stored => {
@@ -2579,15 +2595,26 @@ export class BaileysEvents {
       const [oldest] = this.serverIds.keys();
       this.serverIds.delete(oldest);
     }
-    const kept = this.host.updateStoredMessage(messageId, stored =>
-      stored.key.server_id === serverId ? stored : { ...stored, key: { ...stored.key, server_id: serverId } },
-    );
-    void kept?.catch((err: unknown) =>
+    const clears = this.host.accountClears?.();
+    const kept = this.host.updateStoredMessage(messageId, namingServerId(serverId));
+    void kept?.catch((err: unknown) => {
+      // A row the database could not rewrite is kept to be written once it answers, as a delete or an edit of the copy
+      // is: a delete of the post needs the id after a reconnect or a restart, when only the row holds it. Not for one an
+      // unlink overtook, which goes with the account.
+      if (isDatabaseUnavailable(err) && clears === this.host.accountClears?.() && this.host.keepStoredChange) {
+        this.host.logger.warn('Keeping the server id of a channel post, to write it once the store answers', {
+          msgId: messageId,
+          error: err instanceof Error ? err.message : String(err),
+          action: 'baileys_copy_change_kept',
+        });
+        this.host.keepStoredChange(messageId, 'server-id', { kind: 'server-id', serverId });
+        return;
+      }
       this.host.logger.warn('Failed to keep the server id of a channel post', {
         msgId: messageId,
         error: err instanceof Error ? err.message : String(err),
-      }),
-    );
+      });
+    });
     // A copy the store refused is kept to be written later, with no stored one to change: it takes the id too, for an
     // adapter that never saw this acknowledgement (after a restart, or a replaced connection) to write it with.
     const lib = this.host.getLoadedLib?.();

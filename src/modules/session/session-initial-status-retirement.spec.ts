@@ -112,7 +112,7 @@ describe('initial status replies after engine retirement', () => {
       dataSource as never,
       factory as never,
       registry,
-      {} as never,
+      { clear: jest.fn() } as never,
       {} as never,
       state as never,
       state as never,

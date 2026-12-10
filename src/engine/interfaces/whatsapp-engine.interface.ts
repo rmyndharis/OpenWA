@@ -1162,16 +1162,17 @@ export interface EngineEventCallbacks {
   reviseStoredCopy?: (messageId: string, revise: (raw: string) => string) => void;
   /**
    * Fired when a change of the engine's copy of `messageId` could not be written because the database could not answer
-   * (`changeId` names the message that made it; `kind` a delete, `blank`, an edit, `text`, or the removal of a copy a
-   * conflicting delivery stored, `remove`): `raw` is the change, for the session to keep and hand back once it answers,
-   * through the engine's InboundRedelivery. Fired too for a delete or edit a stop, a replaced connection or a destroy
-   * kept from reaching the copy, as they leave the account linked; not for one an unlink overtook. Baileys only.
+   * (`changeId` names the message that made it; `kind` a delete, `blank`, an edit, `text`, the removal of a copy a
+   * conflicting delivery stored, `remove`, or the server id a channel post was given, `server-id`): `raw` is the
+   * change, for the session to keep and hand back once it answers, through the engine's InboundRedelivery. Fired too
+   * for a delete or edit a stop, a replaced connection or a destroy kept from reaching the copy, as they leave the
+   * account linked; not for one an unlink overtook. Baileys only.
    */
   onStoredChangeRefused?: (kept: {
     messageId: string;
     changeId: string;
     raw: string;
-    kind: 'blank' | 'text' | 'remove';
+    kind: 'blank' | 'text' | 'remove' | 'server-id';
   }) => void;
   /**
    * Fired when the engine starts clearing the stored messages of an account it unlinked: what the session keeps to hand

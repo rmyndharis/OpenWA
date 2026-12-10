@@ -206,7 +206,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
           const callback = this.callbacks.onStoredCopyRefused;
           const current = clears === this.accountClears;
           if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
-            callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, copy) });
+            // The acknowledgement can be handled while the write is in flight, when no copy is kept for it to revise.
+            callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, this.events.withServerId(copy)) });
           }
           throw error;
         });
@@ -248,7 +249,11 @@ export class BaileysAdapter implements IWhatsAppEngine {
       chatJid: chatId => this.sessionStore.chatJid(chatId),
       forgetGroupMetadata: groupId => this.lifecycle.groupMetadata.invalidate(groupId),
       getEphemeralExpiration: chatId => this.sessionStore.getEphemeralExpiration(chatId),
-      getStoredMessage: messageId => this.config.messageStore?.getMessage(this.config.dbSessionId, messageId),
+      // A channel post's server id the store refused to keep is still known here, and a delete of the post needs it.
+      getStoredMessage: messageId =>
+        this.config.messageStore
+          ?.getMessage(this.config.dbSessionId, messageId)
+          .then(stored => (stored ? this.events.withServerId(stored) : stored)),
       keepUnreadInbound: (msg, targetId) => {
         const lib = this.lifecycle.loadedLib;
         const callback = this.callbacks.onInboundUnreadable;
