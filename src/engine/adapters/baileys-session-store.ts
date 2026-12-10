@@ -12,15 +12,36 @@ import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { baileysChatJid, baileysMessageText, droppedMessageTime } from './baileys-message-mapper';
 import type { StoredChatPreview } from './baileys-stored-chat-previews.service';
 
+/** A message of a chat that shows something, by the time it was stamped. */
+interface ShownMessage {
+  id: string;
+  timestamp: number;
+}
+
 interface LastMessage {
   key: WAMessageKey;
   timestamp: number;
   text: string;
+  /**
+   * The messages that show something among the stored rows this entry stands for, under any spelling of the chat, and
+   * the one heard live under a spelling only the mapping table pairs with it. The entry is the newest stored row, which
+   * can be one that shows nothing ({@link BaileysSessionStore.withUnshown}) or a send a deletion named, above an older
+   * message of the other spelling that it did not. An entry carries them, so that a cap that evicts it takes them too.
+   */
+  beneath?: ShownMessage[];
   type?: MessageType;
   /** The session dropped this message (STORE_EPHEMERAL_MESSAGES=false): no text of it is kept, an edit's included. */
   withheld?: true;
   /** Where the message stands in the order this session observed them, which settles a tie in `timestamp`. */
   order: number;
+}
+
+/** A message the session holds of a chat, as a deletion of the chat is weighed against it. */
+interface HeldMessage {
+  id?: string | null;
+  timestamp: number;
+  /** No text and no media, in a type the gateway cannot read: see {@link BaileysSessionStore.withUnshown}. */
+  unshown: boolean;
 }
 
 // Default per-map entry cap, matching the other per-session bounds (LID_MAPPING_CACHE_MAX,
@@ -76,6 +97,15 @@ function unarchivesOnly(update: Partial<Chat>): boolean {
     update.readOnly === false &&
     Object.keys(update).every(key => key === 'id' || key === 'conditional' || key === 'archived' || key === 'readOnly')
   );
+}
+
+/**
+ * The newest message a stored chat row stands for that shows something: the row itself, or the one it carries when the
+ * row is of a message that shows nothing (no text, in a type the gateway cannot read).
+ */
+function shownOf(row: StoredChatPreview): ShownMessage | undefined {
+  if (row.shown) return row.shown;
+  return row.type === 'unknown' && !row.body ? undefined : { id: row.id, timestamp: row.timestamp };
 }
 
 /**
@@ -447,6 +477,12 @@ const DELETED_STATE: ReportedState = {
   observed: ['muteEndTime', 'archived', 'pinned'],
 };
 
+/**
+ * Reads the newest message stored of each chat named, under the spelling it is named by, and of none the table holds no
+ * row of. A phone chat is named in both dialects its rows are filed in, and by each lid and phone the session pairs with it.
+ */
+export type StoredChatReader = (chatIds: string[]) => Promise<StoredChatPreview[]>;
+
 export class BaileysSessionStore {
   private readonly contacts: LruMap<string, BaileysContact>;
   private readonly chats: LruMap<string, StoredChat>;
@@ -464,7 +500,15 @@ export class BaileysSessionStore {
    * answering with the preview after an API reply sent nothing while the route reported success.
    * An evicted entry reads null, which the receipt path answers as "nothing known".
    */
-  private readonly lastInbound: LruMap<string, { key: WAMessageKey; timestamp: number; order: number }>;
+  private readonly lastInbound: LruMap<string, { key: WAMessageKey; timestamp: number; order: number; unshown?: true }>;
+  /**
+   * The newest message each chat holds that shows something, as live traffic brought it, kept beside the preview because
+   * the preview can be a message that shows none (no text, of a type the gateway cannot read). One a deletion of the chat
+   * did not name lists the chat, whatever such messages stand above it ({@link withUnshown}). What the stored rows show is
+   * carried by the entries that stand for them ({@link LastMessage.beneath}), not kept here: an entry per chat read from
+   * the table would crowd out the ones live messages left.
+   */
+  private readonly lastShown: LruMap<string, ShownMessage>;
   private messageOrder = 0;
   private readonly lidToPn: LruMap<string, string>;
   /**
@@ -539,12 +583,15 @@ export class BaileysSessionStore {
    *                       reconnect Baileys cannot resync (it only re-emits mutations newer than the
    *                       persisted app-state version, never an already-applied one).
    * @param onChatUpdate   told a chat's mute and archive state once a live change of either is written.
+   * @param readStored     optional read of the newest message the gateway stored of each chat asked for: what a chat the
+   *                       session holds no message of is weighed against once a deletion of it is dated ({@link weighStored}).
    */
   constructor(
     private readonly lidStore?: LidMappingStore,
     private readonly sessionId?: string,
     private readonly chatStateStore?: ChatStateStore,
     private readonly onChatUpdate?: (event: ChatUpdateEvent) => void,
+    private readonly readStored?: StoredChatReader,
   ) {
     // Mirrors LidMappingStoreService: a finite default, 0 opts back into unbounded, garbage falls back.
     const maxEntries = resolveNonNegativeIntEnv(
@@ -559,6 +606,7 @@ export class BaileysSessionStore {
     this.lastMessages = new LruMap(maxEntries);
     this.storedPreviews = new LruMap(maxEntries);
     this.lastInbound = new LruMap(maxEntries);
+    this.lastShown = new LruMap(maxEntries);
     this.lidToPn = new LruMap(maxEntries);
     // Double-keyed (raw + neutral JID per chat), so it needs two slots per chat to cover the same span.
     this.ephemeralByChat = new LruMap(maxEntries * 2);
@@ -633,9 +681,15 @@ export class BaileysSessionStore {
   seedStoredPreviews(rows: StoredChatPreview[]): void {
     const oldestFirst = [...rows].sort((a, b) => a.timestamp - b.timestamp);
     this.upsertContacts(oldestFirst.flatMap(r => (r.name ? [{ id: this.toEngineJid(r.chatId), notify: r.name }] : [])));
+    // Every row counts, not only the one that ends up as the preview: the older spelling of a chat can hold the message
+    // that shows something while the newer one holds a message that shows nothing.
+    const shownOfChat = new Map<string, ShownMessage[]>();
     for (const r of oldestFirst) {
       const key = this.toEngineJid(r.chatId);
       const participant = r.author ? this.toEngineJid(r.author) : undefined;
+      const shown = shownOf(r);
+      const beneath = shown ? [...(shownOfChat.get(key) ?? []), shown] : shownOfChat.get(key);
+      if (beneath) shownOfChat.set(key, beneath);
       this.storedPreviews.set(key, {
         key: { remoteJid: key, id: r.id, fromMe: r.fromMe, ...(participant ? { participant } : {}) },
         timestamp: r.timestamp,
@@ -643,8 +697,15 @@ export class BaileysSessionStore {
         text: r.body ?? '',
         type: r.type,
         order: 0,
+        ...(beneath ? { beneath } : {}),
       });
     }
+  }
+
+  /** Keep a message of the chat that shows something, when it is the newest the session knows of them. */
+  private noteShown(key: string, id: string, timestamp: number): void {
+    const held = this.lastShown.get(key);
+    if (!held || held.timestamp < timestamp) this.lastShown.set(key, { id, timestamp });
   }
 
   /**
@@ -906,31 +967,46 @@ export class BaileysSessionStore {
    *
    * A deletion the app state reported ({@link noteSyncAction}) is dated by the newest message it covered, so a
    * message sent after that one re-creates the chat; any other is dated on arrival. The row, and {@link chatDeletedAt}
-   * with it, goes by the later of that date and the time this session stamped a message the deletion named. A chat that
-   * holds such a message, or whose state changed after the deletion was made and before it was applied, is left as it
-   * is: the deletion did not cover it. A state change that reaches the store after the deletion was applied re-creates
-   * the chat ({@link stillDeleted}).
+   * with it, goes by the later of that date and the time this session stamped a message the deletion named. A message
+   * with no text, of a type the gateway cannot read, that the deletion did not name and that came before it was made
+   * counts as one it named, unless the chat holds a message that shows something ({@link withUnshown}). A chat that holds
+   * a message the deletion did not cover, or whose state changed after the deletion was made and before it was applied,
+   * is left as it is: the deletion did not cover it. A state change that reaches the store after the deletion was applied
+   * re-creates the chat ({@link stillDeleted}).
    * `quiet` leaves out the cleared mute or archive a deletion otherwise reports: one that is the account's
    * state ({@link settleSyncedDeletions}) changes nothing a client was told, nor does one made before this
    * device was linked ({@link madeBeforeLink}).
    */
-  removeChats(ids: string[] = [], dateOf = (id: string) => this.takeLiveDeletion(id), quiet = false): void {
+  removeChats(
+    ids: string[] = [],
+    dateOf = (id: string) => this.takeLiveDeletion(id),
+    quiet = false,
+    stored?: ReadonlyMap<string, LastMessage>,
+    // A phone's twins come from a walk of every lid mapping, which a batch of chats reads from one index instead.
+    lidIndex = ids.length ? this.lidKeysByPhone() : undefined,
+  ): void {
     const now = Date.now();
-    const dates = new Map(ids.map(id => [id, dateOf(id)] as const));
+    const dates = new Map(
+      ids.map(id => [id, this.withUnshown(dateOf(id), this.heldMessages(id, stored, lidIndex))] as const),
+    );
     // A deletion made before this device was linked, of a chat the session holds nothing of, has nothing to hide:
     // a late-synced collection replays every one the account ever made, and a row for each would only fill the table.
     const bygone = (id: string) =>
-      this.madeBeforeLink(dates.get(id)?.at, id, 'deletion') && !this.holds(id) && !this.hasStateAction(id);
+      this.madeBeforeLink(dates.get(id)?.at, id, 'deletion') &&
+      !this.holds(id, stored, lidIndex) &&
+      !this.hasStateAction(id, lidIndex);
+    const dated = new Map<string, ChatDeletionDate>();
     ids = ids.filter(id => {
-      if (this.usedSince(id, dates.get(id))) return false;
+      if (this.usedSince(id, dates.get(id), stored, lidIndex)) return false;
+      const date = dates.get(id);
+      if (date) dated.set(id, date);
       if (!bygone(id)) return true;
       // Not applied, but kept for a mute, archive or pin of the chat that an older action made and a later flush brings.
-      const date = dates.get(id);
       if (date) this.bygoneDeletions.set(id, date);
       return false;
     });
     // A deletion applied now is the chat's latest: an older one kept for it must not date it back.
-    for (const id of ids) for (const twin of this.chatTwins(id)) this.bygoneDeletions.delete(twin);
+    for (const id of ids) for (const twin of this.chatTwins(id, lidIndex)) this.bygoneDeletions.delete(twin);
     // A deletion that came with no date is dated on arrival, and a later message of that second is newer.
     const arrival: DeletionDating = { at: now, ordered: true, covered: NO_MESSAGE_IDS };
     const datingOf = (id: string): DeletionDating => {
@@ -939,19 +1015,20 @@ export class BaileysSessionStore {
         ? { at: date.bound, madeAt: date.at, ordered: date.ordered, covered: date.covered ?? NO_MESSAGE_IDS }
         : arrival;
     };
-    const keys = new Set(ids.flatMap(id => this.chatTwins(id)));
+    const keys = new Set(ids.flatMap(id => this.chatTwins(id, lidIndex)));
     const listed = new Set([...keys].filter(key => this.isListed(key)));
-    // This session dates its own sends by its own clock, so a message the deletion named can be stamped later than the
-    // phone's date for it. The chat is then deleted as of that send, in the row and in the mark alike. While this process
-    // holds the mark, a message of a contact is told by its time against the deletion's own date ({@link stillDeleted});
-    // the mark read back from the store after a restart carries the later time alone, which then dates it.
+    // The end of a deletion's range counts the messages the phone itself received or sent: one a linked device sent, as
+    // this gateway does, is named in the range but can be newer than that end. A message the deletion named is the deleted
+    // chat's, so the chat is deleted as of that send, in the row and in the mark alike. While this process holds the
+    // mark, a message of a contact is told by its time against the deletion's own date ({@link stillDeleted}); the mark
+    // read back from the store after a restart carries the later time alone, which then dates it.
     const namedAt = new Map<string, number>();
     for (const id of ids) {
       const covered = datingOf(id).covered;
       if (!covered.size) continue;
       const stateKey = this.stateKey(id);
-      for (const twin of this.chatTwins(id)) {
-        for (const held of [this.lastMessages.get(twin), this.storedPreviews.get(twin)]) {
+      for (const twin of this.chatTwins(id, lidIndex)) {
+        for (const held of [this.lastMessages.get(twin), this.storedPreviews.get(twin), stored?.get(twin)]) {
           if (held?.key.id && covered.has(held.key.id)) {
             namedAt.set(stateKey, Math.max(namedAt.get(stateKey) ?? 0, held.timestamp * 1000));
           }
@@ -964,6 +1041,9 @@ export class BaileysSessionStore {
       this.storedPreviews.delete(key);
       this.lastInbound.delete(key);
     }
+    // The messages the table stores of these chats are weighed once they are read ({@link weighStored}), against what is
+    // left of them in memory now.
+    if (!stored) this.weighStored(dated, quiet, lidIndex);
     if (keys.size && this.chatStateStore && this.sessionId) {
       // Each chat folds its own twins: one event can delete several chats.
       const twinsOf = new Map<string, Set<string>>();
@@ -971,7 +1051,7 @@ export class BaileysSessionStore {
       const reported = new Set<string>();
       for (const id of ids) {
         const key = this.stateKey(id);
-        twinsOf.set(key, new Set([...(twinsOf.get(key) ?? []), ...this.chatTwins(id)]));
+        twinsOf.set(key, new Set([...(twinsOf.get(key) ?? []), ...this.chatTwins(id, lidIndex)]));
         datingByKey.set(key, laterDeletion(datingByKey.get(key), datingOf(id)));
         if (!quiet && !this.madeBeforeLink(dates.get(id)?.at, id, 'deletion')) reported.add(key);
       }
@@ -989,6 +1069,8 @@ export class BaileysSessionStore {
       // whose spellings meet are one chat, named by its lid and its phone before the two resolve alike, and
       // dated by the later of their deletions.
       const marks = new Map<string, DeletionMark>();
+      // The spellings each of those marks stands under, so one that meets a mark takes them up without a walk of all.
+      const keysOf = new Map<DeletionMark, Set<string>>();
       for (const [key, twins] of twinsOf) {
         const spellings = new Set([key, ...twins, ...[...twins].map(twin => this.stateKey(twin))]);
         const met = new Set([...spellings].flatMap(k => marks.get(k) ?? []));
@@ -1010,8 +1092,11 @@ export class BaileysSessionStore {
           ...[...met, ...standing].filter(m => m.at === dating.at).map(m => m.order),
         );
         const mark: DeletionMark = { ...dating, order, stateKeys, named, cleared: false, recreated: false };
-        for (const [k, m] of marks) if (met.has(m)) spellings.add(k);
+        // The marks it meets are one with it: every spelling they stood under moves to the new one.
+        for (const m of met) for (const k of keysOf.get(m) ?? []) spellings.add(k);
         for (const k of spellings) marks.set(k, mark);
+        for (const m of met) keysOf.delete(m);
+        keysOf.set(mark, spellings);
       }
       for (const [k, mark] of marks) {
         this.deletionMarks.set(k, mark);
@@ -1131,19 +1216,209 @@ export class BaileysSessionStore {
    * Apply the deletions that are the account's state ({@link noteSyncAction}), quietly, to the chats this
    * session holds, or holds a mute, archive or pin of that the library releases once the history completes (see
    * {@link hasStateAction}): the resync that brought them ended, or the socket did. A chat it holds nothing of has
-   * nothing to hide, and a row marking each deletion the account ever made would only fill the table; its deletion is
-   * kept for a state of the chat that a collection synced later may bring ({@link applyDroppedDeletion}). Each
-   * is weighed against every change of its chat that resync reported, a later one meaning the chat was
-   * re-created since ({@link removeChats}).
+   * nothing to hide in memory: its deletion is kept for a state of the chat that a collection synced later may bring
+   * ({@link applyDroppedDeletion}) until it is applied, and weighed against the messages the table stores of it
+   * ({@link weighStored}), which a restart lists the chat by. Each is weighed against every change of its chat that
+   * resync reported, a later one meaning the chat was re-created since ({@link removeChats}).
    */
   settleSyncedDeletions(): void {
     const dates = this.syncedDeletions;
     if (!dates.size) return;
     this.syncedDeletions = new Map();
-    const held = [...dates.keys()].filter(id => this.holds(id) || this.hasStateAction(id));
+    const lidIndex = this.lidKeysByPhone();
+    const held = [...dates.keys()].filter(
+      id => this.holds(id, undefined, lidIndex) || this.hasStateAction(id, lidIndex),
+    );
     const heldIds = new Set(held);
-    for (const [id, date] of dates) if (!heldIds.has(id)) this.bygoneDeletions.set(id, date);
-    this.removeChats(held, id => dates.get(id), true);
+    const kept = new Map<string, ChatDeletionDate>();
+    for (const [id, date] of dates) {
+      if (heldIds.has(id)) continue;
+      this.bygoneDeletions.set(id, date);
+      kept.set(id, date);
+    }
+    this.removeChats(held, id => dates.get(id), true, undefined, lidIndex);
+    this.weighStored(kept, true, lidIndex);
+  }
+
+  /**
+   * Weigh dated deletions against the newest message the table stores of each chat. A session that started with no chat
+   * (a first link seeds none of the stored messages) holds none of them, and the next restart seeds them again and lists
+   * a chat by the newest, unless the row the deletion left is dated at least as late: the end of a deletion
+   * ({@link noteSyncAction}) is older than a message of the gateway's own that the phone named, and a chat the session
+   * held nothing of was kept in memory alone. Once the newest message stored under any spelling of each chat is read, the
+   * ones the session's mappings pair and the ones only the mapping table does, the deletion is applied again with it among
+   * the messages the session holds ({@link removeChats}): a message the deletion named dates the row, and a chat the
+   * table holds a message of is given one. Applying a deletion twice is what the mark standing for the chat is for. Only
+   * the newest message is looked at (and, when it shows nothing, the newest that shows something), as the listing seeds
+   * it, so a message the deletion did not cover that sits behind a newer one it did cover is not seen.
+   *
+   * A chat re-created while the table was read is left as it is: it was given a record, a message of the second the
+   * deletion ended in was observed after it, or an update waits for its message under the mark that stands for the chat.
+   * So is every chat when the read fails, outlasts its budget, or is cut short by an unlink or a stop: each keeps the row
+   * its first application gave it, and a chat the session holds nothing of, whose deletion was only kept, has none.
+   */
+  private weighStored(
+    deletions: ReadonlyMap<string, ChatDeletionDate>,
+    quiet: boolean,
+    mappings?: Map<string, string[]>,
+  ): void {
+    const read = this.readStored;
+    if (!read || !deletions.size || !this.chatStateStore || !this.sessionId) return;
+    const lidIndex = mappings ?? this.lidKeysByPhone();
+    // What the session holds as the deletions were applied: a record that comes after it, or a message of the deletion's
+    // second observed after it, is the chat re-created while the table is read.
+    const startOrder = this.messageOrder;
+    const recordsAtStart = new Set([...this.chats.entries()].map(([key]) => key));
+    const ids = [...deletions.keys()];
+    void (async () => {
+      const spellings = await this.persistedSpellings(ids, lidIndex);
+      // A send is filed under the dialect it was addressed in, so a phone chat is asked for under both.
+      const chatIds = [
+        ...new Set(
+          ids
+            .flatMap(id => [...this.chatTwins(id, lidIndex), ...(spellings.get(id) ?? [])])
+            .flatMap(k => [k, this.toNeutralJid(k)]),
+        ),
+      ];
+      let rows: StoredChatPreview[];
+      try {
+        rows = await read(chatIds);
+      } catch {
+        // The table cannot be read: the date the row already has stands.
+        return;
+      }
+      const newest = new Map<string, LastMessage>();
+      // A message that shows something counts for the chat whichever spelling it is filed under, so the entry kept for the
+      // chat, its newest row, carries it ({@link seedStoredPreviews}).
+      const shownOfChat = new Map<string, ShownMessage[]>();
+      for (const r of rows) {
+        const key = this.toEngineJid(r.chatId);
+        const shown = shownOf(r);
+        if (shown) shownOfChat.set(key, [...(shownOfChat.get(key) ?? []), shown]);
+        if ((newest.get(key)?.timestamp ?? -1) > r.timestamp) continue;
+        newest.set(key, {
+          key: { remoteJid: key, id: r.id, fromMe: r.fromMe },
+          timestamp: r.timestamp,
+          text: r.body ?? '',
+          type: r.type,
+          order: 0,
+        });
+      }
+      // A chat the session's mappings do not pair with its other spelling has the rows of that one stand for it.
+      for (const [id, others] of spellings) {
+        const own = this.toEngineJid(id);
+        for (const other of others) {
+          const live = this.lastShown.get(other);
+          const carried = [...(shownOfChat.get(other) ?? []), ...(live ? [live] : [])];
+          if (carried.length) shownOfChat.set(own, [...(shownOfChat.get(own) ?? []), ...carried]);
+          const row = newest.get(other);
+          if (!row || (newest.get(own)?.timestamp ?? -1) >= row.timestamp) continue;
+          newest.set(own, row);
+        }
+      }
+      for (const [key, beneath] of shownOfChat) {
+        const top = newest.get(key);
+        if (top) newest.set(key, { ...top, beneath });
+      }
+      const lidIndexNow = this.lidKeysByPhone();
+      // An update waits for the message it announces only while the mark that refused it stands for its chat
+      // ({@link recordMessage}); a mark made now would drop it.
+      const waiting = new Set(
+        [...this.heldChatUpdates.values()]
+          .filter(held => this.deletionMark(this.markKeys(held.chatId)) === held.mark)
+          .flatMap(held => this.chatTwins(held.chatId, lidIndexNow)),
+      );
+      const weighed = ids.filter(id => {
+        const date = deletions.get(id);
+        const twins = this.chatTwins(id, lidIndexNow);
+        if (!date || !twins.some(k => newest.has(k))) return false;
+        // Re-created while the table was read. A message of it newer than the deletion is weighed by the deletion itself
+        // ({@link usedSince}); a record, an update that waits for its message, and a message of the second the deletion
+        // ended in that was observed since ({@link stillDeleted}) are not.
+        const endSecond = Math.floor(date.bound / 1000);
+        return !twins.some(k => {
+          const last = this.lastMessages.get(k);
+          return (
+            (this.chats.has(k) && !recordsAtStart.has(k)) ||
+            waiting.has(k) ||
+            (date.ordered && !!last && last.order > startOrder && last.timestamp === endSecond)
+          );
+        });
+      });
+      if (weighed.length) this.removeChats(weighed, id => deletions.get(id), quiet, newest, lidIndexNow);
+    })();
+  }
+
+  /**
+   * The other spelling of each chat that only the mapping table pairs it with, for the chats the session's own mappings do
+   * not pair: the phone of a lid chat, the lids of a phone chat ({@link markDeleted} forgets the rows under them the same
+   * way). A table that cannot be read leaves the spellings the session knows.
+   */
+  private async persistedSpellings(ids: string[], lidIndex: Map<string, string[]>): Promise<Map<string, string[]>> {
+    const spellings = new Map<string, string[]>();
+    for (const id of ids) {
+      const parsed = parseWaId(id);
+      try {
+        if (parsed.kind === 'lid' && !this.resolvePhone(id)) {
+          const phone = await this.lidStore?.findPhoneForLid?.(id);
+          if (phone) spellings.set(id, [`${userPart(phone)}@s.whatsapp.net`]);
+        } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+          const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
+          if (lids.length)
+            spellings.set(
+              id,
+              lids.map(lid => `${lid}@lid`),
+            );
+        }
+      } catch {
+        // The table cannot be read; the spellings the session knows are asked for.
+      }
+    }
+    return spellings;
+  }
+
+  /**
+   * The deletion with the messages the phone is not known to hold counted among the ones it named: a message with no text,
+   * of a type the gateway cannot read, that came after the end of the deletion and before it was made. The app state names
+   * the messages the phone holds after that end, so one it does not name is taken to be one the phone never had, which
+   * the gateway keeps all the same. A message of any other kind leaves the chat listed, as does one from after the
+   * deletion was made, and so does one that shows something and that the deletion did not name, wherever it stands among
+   * the messages of no text: those are left as they are then. A deletion that names no time it was made at is taken as it is.
+   */
+  private withUnshown(date: ChatDeletionDate | undefined, held: HeldMessage[]): ChatDeletionDate | undefined {
+    const madeAt = date?.at;
+    if (!date || madeAt === undefined) return date;
+    const named = (m: HeldMessage) => !!m.id && date.covered?.has(m.id) === true;
+    if (held.some(m => !m.unshown && !named(m) && m.timestamp * 1000 > date.bound)) return date;
+    const unshown = held.flatMap(m =>
+      m.unshown && m.id && !named(m) && m.timestamp * 1000 > date.bound && m.timestamp * 1000 <= madeAt ? m.id : [],
+    );
+    return unshown.length ? { ...date, covered: new Set([...(date.covered ?? []), ...unshown]) } : date;
+  }
+
+  /**
+   * The messages the session holds of a chat under any spelling of it, and the ones `stored` stands for: the newest of
+   * each kind it keeps, and the newest of them that shows something. What the stored rows behind an entry show is read
+   * by {@link usedSince}, which a chat that holds one the deletion did not name is left to.
+   */
+  private heldMessages(
+    id: string,
+    stored?: ReadonlyMap<string, LastMessage>,
+    lidIndex?: Map<string, string[]>,
+  ): HeldMessage[] {
+    const of = (m: LastMessage | undefined): HeldMessage[] =>
+      m ? [{ id: m.key.id, timestamp: m.timestamp, unshown: m.type === 'unknown' && !m.text }] : [];
+    return this.chatTwins(id, lidIndex).flatMap(k => {
+      const inbound = this.lastInbound.get(k);
+      const shown = this.lastShown.get(k);
+      return [
+        ...of(this.lastMessages.get(k)),
+        ...of(this.storedPreviews.get(k)),
+        ...of(stored?.get(k)),
+        ...(inbound ? [{ id: inbound.key.id, timestamp: inbound.timestamp, unshown: inbound.unshown === true }] : []),
+        ...(shown ? [{ id: shown.id, timestamp: shown.timestamp, unshown: false }] : []),
+      ];
+    });
   }
 
   /**
@@ -1159,12 +1434,16 @@ export class BaileysSessionStore {
     this.liveDeletions.clear();
   }
 
-  /** Whether the session holds anything of the chat: a record, a message or preview, or a persisted state. */
-  private holds(id: string): boolean {
-    const twins = this.chatTwins(id);
+  /**
+   * Whether the session holds anything of the chat: a record, a message or preview, or a persisted state. `stored`
+   * stands for the newest messages the table holds, which the session did not seed ({@link weighStored}).
+   */
+  private holds(id: string, stored?: ReadonlyMap<string, LastMessage>, lidIndex?: Map<string, string[]>): boolean {
+    const twins = this.chatTwins(id, lidIndex);
     return (
-      twins.some(k => this.chats.has(k) || this.lastMessages.has(k) || this.storedPreviews.has(k)) ||
-      this.chatState(id, twins) !== undefined
+      twins.some(
+        k => this.chats.has(k) || this.lastMessages.has(k) || this.storedPreviews.has(k) || stored?.has(k) === true,
+      ) || this.chatState(id, twins, lidIndex) !== undefined
     );
   }
 
@@ -1173,8 +1452,8 @@ export class BaileysSessionStore {
    * history does not carry and releases it later, for the session to keep as the account's state: it would list the
    * chat the account deleted, so the deletion is applied to hide it.
    */
-  private hasStateAction(id: string): boolean {
-    return this.actionKeys(this.chatTwins(id)).some(k => this.stateActed.has(k));
+  private hasStateAction(id: string, lidIndex?: Map<string, string[]>): boolean {
+    return this.actionKeys(this.chatTwins(id, lidIndex)).some(k => this.stateActed.has(k));
   }
 
   /**
@@ -1374,20 +1653,29 @@ export class BaileysSessionStore {
    * Whether the chat was used after a dated deletion, so it did not cover the chat as it is: a message of it
    * held here is newer than the newest one the deletion covered, or a change of it was made after the deletion.
    */
-  private usedSince(id: string, date: ChatDeletionDate | undefined): boolean {
+  private usedSince(
+    id: string,
+    date: ChatDeletionDate | undefined,
+    stored?: ReadonlyMap<string, LastMessage>,
+    lidIndex?: Map<string, string[]>,
+  ): boolean {
     if (!date) return false;
-    const twins = this.chatTwins(id);
-    // A message the deletion named is covered, though this session stamped it later than the phone did: it dates its
-    // own sends by its own clock.
-    // The newest message of a contact too: a covered send stamped later takes the preview, though the contact's is newer
-    // than the deletion.
+    const twins = this.chatTwins(id, lidIndex);
+    // A message the deletion named is covered, though it can be newer than the end of its range: the range ends at the
+    // newest message the phone itself received or sent, and names the ones a linked device sent.
+    // The newest message of a contact too: a covered send newer than the end takes the preview, though the contact's is
+    // newer than the deletion. So is what the stored rows behind an entry show ({@link LastMessage.beneath}), which a
+    // covered send of the other spelling of the chat can stand above.
     const newest = Math.max(
       0,
-      ...twins.flatMap(k =>
-        [this.lastMessages.get(k), this.storedPreviews.get(k), this.lastInbound.get(k)].map(m =>
+      ...twins.flatMap(k => [
+        ...[this.lastMessages.get(k), this.storedPreviews.get(k), this.lastInbound.get(k), stored?.get(k)].map(m =>
           !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
         ),
-      ),
+        ...[this.storedPreviews.get(k), stored?.get(k)].flatMap(m =>
+          (m?.beneath ?? []).map(shown => (date.covered?.has(shown.id) ? 0 : shown.timestamp)),
+        ),
+      ]),
     );
     if (newest * 1000 > date.bound) return true;
     const at = date.at;
@@ -1602,6 +1890,12 @@ export class BaileysSessionStore {
         }
       }
     }
+    // A message with no text, of a type the gateway cannot read, shows nothing of the chat ({@link withUnshown}).
+    const unshown = type === 'unknown' && !baileysMessageText(msg.message);
+    if (!unshown && messageId) this.noteShown(key, messageId, timestamp);
+    // A message that adds none (it shows nothing, or has no id) keeps what the chat showed as recent as its own entries,
+    // so a cap takes both or neither.
+    else this.lastShown.get(key);
     if (!msg.key.fromMe) {
       const inbound = this.lastInbound.get(key);
       if (
@@ -1609,7 +1903,7 @@ export class BaileysSessionStore {
         inbound.timestamp < timestamp ||
         (inbound.timestamp === timestamp && this.followsOther(msg, order, inbound))
       ) {
-        this.lastInbound.set(key, { key: msg.key, timestamp, order });
+        this.lastInbound.set(key, { key: msg.key, timestamp, order, ...(unshown ? { unshown } : {}) });
       }
     }
     const existing = this.lastMessages.get(key);

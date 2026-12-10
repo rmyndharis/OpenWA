@@ -23,6 +23,12 @@ export interface StoredChatPreview {
    * (pushname), in a group the member who posted it. Absent when no received message carries one.
    */
   name?: string;
+  /**
+   * The newest message of the chat that shows something, when this one does not: no text, in a type the gateway cannot read.
+   * A deletion of the chat that did not name it leaves the chat listed, whatever such a message stands above it. Absent
+   * when this message shows something, and when the chat holds no other.
+   */
+  shown?: { id: string; timestamp: number };
 }
 
 /**
@@ -51,7 +57,24 @@ export interface StoredChatPreviewSource {
    * nothing.
    */
   latestPerChat(sessionId: string, ownIds: string[], limit: number): Promise<StoredChatPreview[]>;
+
+  /**
+   * The newest stored message of each chat in `chatIds`, by the rules of {@link latestPerChat} but with no name, newest
+   * chat first, for a chat the listing was not seeded with: a deletion the account made of it is weighed against what the
+   * table holds. A chat with no such row is left out. The ids are matched as written, so a phone chat is asked for under
+   * each dialect its rows may be filed in. A long list is read a statement at a time, and `abandoned`, asked before each,
+   * ends the read early: the rows read so far are answered.
+   */
+  latestOf?(
+    sessionId: string,
+    ownIds: string[],
+    chatIds: string[],
+    abandoned?: () => boolean,
+  ): Promise<StoredChatPreview[]>;
 }
+
+/** How many chats one statement looks up: well under the variable limit of either database. */
+const CHATS_PER_STATEMENT = 500;
 
 @Injectable()
 export class StoredChatPreviewService implements StoredChatPreviewSource {
@@ -60,10 +83,49 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
     private readonly repo: Repository<Message>,
   ) {}
 
+  /** The newest message of each of the session's chats, newest chat first, the newest chats up to `limit`. */
+  async latestPerChat(sessionId: string, ownIds: string[], limit: number): Promise<StoredChatPreview[]> {
+    if (!ownIds.length) return [];
+    return this.newest(
+      sessionId,
+      ownIds,
+      table => `SELECT l."chatId" FROM ${table} l
+         WHERE l."sessionId" = :sessionId AND l."timestamp" IS NOT NULL
+         GROUP BY l."chatId" ORDER BY MAX(l."timestamp") DESC${limit > 0 ? ` LIMIT ${Math.floor(limit)}` : ''}`,
+      {},
+    );
+  }
+
+  /** The same rows for the chats named, with no name, a statement for each {@link CHATS_PER_STATEMENT} of them. */
+  async latestOf(
+    sessionId: string,
+    ownIds: string[],
+    chatIds: string[],
+    abandoned?: () => boolean,
+  ): Promise<StoredChatPreview[]> {
+    if (!ownIds.length) return [];
+    const rows: StoredChatPreview[] = [];
+    for (let from = 0; from < chatIds.length; from += CHATS_PER_STATEMENT) {
+      if (abandoned?.()) break;
+      rows.push(
+        ...(await this.newest(
+          sessionId,
+          ownIds,
+          table => `SELECT DISTINCT l."chatId" FROM ${table} l
+         WHERE l."sessionId" = :sessionId AND l."chatId" IN (:...chatIds) AND l."timestamp" IS NOT NULL`,
+          { chatIds: chatIds.slice(from, from + CHATS_PER_STATEMENT) },
+          false,
+        )),
+      );
+    }
+    return rows.sort((a, b) => b.timestamp - a.timestamp);
+  }
+
   /**
    * Two steps, so the scan stays on `IDX_messages_session_chat_timestamp_id`. The candidate chats come
-   * from that index alone (session, chat and time), newest first; the winner of each chat is then looked
-   * up newest first in the same index, where the columns the index lacks are read for a few rows only.
+   * from that index alone (session, chat and time), newest chat first for the listing; the winner of each
+   * chat is then looked up newest first in the same index, where the columns the index lacks are read for
+   * a few rows only.
    * Filtering on `waMessageId` in the first step instead reads every row of the session (about 500 ms
    * for 500k rows on SQLite against about 45 ms, and better-sqlite3 blocks the event loop meanwhile).
    *
@@ -71,10 +133,16 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
    * (the #1891 rule). Rows of one second take the one stored last, as the stored lookup of a chat write
    * does; SQLite keeps `createdAt` to the second, so it breaks the tie by insertion order instead of by
    * the random id. The name comes from the newest received row of the chat, which need not be the newest
-   * row: a support chat usually ends with a reply.
+   * row: a support chat usually ends with a reply. A chat whose newest row shows nothing (no text, of a type
+   * the mapper cannot read) is answered with the newest one that does as well.
    */
-  async latestPerChat(sessionId: string, ownIds: string[], limit: number): Promise<StoredChatPreview[]> {
-    if (!ownIds.length) return [];
+  private async newest(
+    sessionId: string,
+    ownIds: string[],
+    candidates: (table: string) => string,
+    candidateParams: Record<string, unknown>,
+    withName = true,
+  ): Promise<StoredChatPreview[]> {
     const driver = this.repo.manager.connection.driver;
     const isPostgres = this.repo.manager.connection.options.type === 'postgres';
     const lastStored = isPostgres ? 'w."id"' : 'w."rowid"';
@@ -91,30 +159,58 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
       .split('.')
       .map(part => driver.escape(part))
       .join('.');
-    const [sql, params] = driver.escapeQueryWithParameters(
-      `SELECT m."chatId", m."waMessageId", m."direction", m."author", m."timestamp", m."body", m."type",
-         (
+    // A message that shows nothing: no text, in a type the mapper cannot read, which is how an envelope it cannot open is
+    // stored.
+    const unshown = (alias: string) =>
+      `${alias}."type" = 'unknown' AND (${alias}."body" IS NULL OR ${alias}."body" = '')`;
+    // What the newest message that does show something is, for a chat whose newest does not. The CASE keeps the lookup off
+    // every other chat, and it reads the rows newest first by the same index and stops at the first.
+    const shown = (column: 'waMessageId' | 'timestamp') => `CASE WHEN ${unshown('m')} THEN (
+           SELECT x."${column}" FROM ${table} x
+           WHERE x."sessionId" = :sessionId AND x."chatId" = c."chatId"
+             AND x."timestamp" IS NOT NULL AND x."waMessageId" IS NOT NULL
+             AND (CASE WHEN x."direction" = :incoming THEN x."to" ELSE x."from" END) IN (:...ownIds)
+             AND NOT (${unshown('x')})
+           ORDER BY x."timestamp" DESC, x."createdAt" DESC, ${isPostgres ? 'x."id"' : 'x."rowid"'} DESC
+           LIMIT 1
+         ) END`;
+    // The name is looked for in the received rows of the chat, newest first, so a chat with none that carries one (a chat
+    // of sends only) is read to its end. The read a deletion is weighed by has no use for it.
+    const name = withName
+      ? `(
            SELECT n."chatName" FROM ${table} n
            WHERE n."sessionId" = :sessionId AND n."chatId" = c."chatId" AND ${nDirection} = :incoming
              AND n."to" IN (:...ownIds) AND n."chatName" IS NOT NULL AND n."timestamp" IS NOT NULL
            ORDER BY n."timestamp" DESC
            LIMIT 1
-         ) AS "name"
-       FROM (
-         SELECT l."chatId" FROM ${table} l
-         WHERE l."sessionId" = :sessionId AND l."timestamp" IS NOT NULL
-         GROUP BY l."chatId" ORDER BY MAX(l."timestamp") DESC${limit > 0 ? ` LIMIT ${Math.floor(limit)}` : ''}
-       ) c
-       JOIN ${table} m ON m."id" = (
-         SELECT w."id" FROM ${table} w
+         )`
+      : 'NULL';
+    // The newest row that previews each candidate chat. PostgreSQL takes it as a lateral subquery, one index lookup per
+    // chat. Joined on `m."id" = (subquery)` instead it can hash the candidates against a scan of the whole table, as it
+    // does once a chat asked for holds a few thousand rows (about 0.5 s over 2 million rows, to look one busy chat up).
+    // SQLite has no lateral join, and its planner takes the index with the join as written.
+    const winner = (columns: string) => `SELECT ${columns} FROM ${table} w
          WHERE w."sessionId" = :sessionId AND w."chatId" = c."chatId"
            AND w."timestamp" IS NOT NULL AND w."waMessageId" IS NOT NULL
            AND (CASE WHEN w."direction" = :incoming THEN w."to" ELSE w."from" END) IN (:...ownIds)
          ORDER BY w."timestamp" DESC, w."createdAt" DESC, ${lastStored} DESC
-         LIMIT 1
-       )
+         LIMIT 1`;
+    const join = isPostgres
+      ? `CROSS JOIN LATERAL (${winner(
+          'w."chatId", w."waMessageId", w."direction", w."author", w."timestamp", w."body", w."type"',
+        )}) m`
+      : `JOIN ${table} m ON m."id" = (${winner('w."id"')})`;
+    const [sql, params] = driver.escapeQueryWithParameters(
+      `SELECT m."chatId", m."waMessageId", m."direction", m."author", m."timestamp", m."body", m."type",
+         ${name} AS "name",
+         ${shown('waMessageId')} AS "shownId",
+         ${shown('timestamp')} AS "shownAt"
+       FROM (
+         ${candidates(table)}
+       ) c
+       ${join}
        ORDER BY m."timestamp" DESC`,
-      { sessionId, ownIds, incoming: MessageDirection.INCOMING },
+      { ...candidateParams, sessionId, ownIds, incoming: MessageDirection.INCOMING },
     );
     // On SQLite the previewed columns come after the inline media of their message, so they are read off the main thread.
     const connection = this.repo.manager.connection;
@@ -122,6 +218,8 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
       Pick<Message, 'chatId' | 'waMessageId' | 'direction' | 'author' | 'body' | 'type'> & {
         timestamp: number | string;
         name: string | null;
+        shownId: string | null;
+        shownAt: number | string | null;
       }
     > = await (offThreadFile(connection)
       ? queryOffThread(connection, sql, params, 'previews')
@@ -136,6 +234,7 @@ export class StoredChatPreviewService implements StoredChatPreviewSource {
       ...(row.body ? { body: row.body } : {}),
       type: row.type as MessageType,
       ...(row.name ? { name: row.name } : {}),
+      ...(row.shownId && row.shownAt != null ? { shown: { id: row.shownId, timestamp: Number(row.shownAt) } } : {}),
     }));
   }
 }

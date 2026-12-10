@@ -135,6 +135,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
           this.logger.warn('chat.update consumer failed', { chatId: event.chatId, error: String(error) });
         }
       },
+      // The lifecycle delegate is built below: the read runs long after, when a deletion is dated.
+      chatIds => this.lifecycle.readStoredRows(chatIds),
     );
     // Constructed before messaging: the messaging delegate's own-send echo maps through
     // events.mapMessage (and the lifecycle delegate clears that same live-call cache on teardown).

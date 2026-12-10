@@ -1025,14 +1025,36 @@ adapter boundary — none silently stubs.
   until a newer message arrives, or a mute, archive, pin or unread mark is set on it after the
   deletion and reaches the gateway once the deletion was applied (the chat is listed with that
   state and without the messages the deletion covered, while the process that saw the deletion
-  runs), for as long as its deletion mark exists: an unlink removes the
-  marks, and a chat deleted before 0.27.0 has none, so such a chat is listed again while the gateway
-  still stores its messages. Limits: the read takes the `BAILEYS_SESSION_STORE_MAX_ENTRIES` chats
-  (default 5000) with the newest rows, and a chat that holds only another account's rows, or only
-  rows without a WhatsApp id, uses a slot and lists nothing; on PostgreSQL a start waits ten seconds
-  for the read at most, and lists as it did before chats were seeded when the read takes longer, while
-  on SQLite the read is one synchronous statement that holds the event loop until it ends, so the
-  start waits for all of it; a chat with no stored message (not kept under
+  runs), for as long as its deletion mark exists: an unlink removes the marks, and a chat deleted
+  before 0.27.0 has none, so such a chat is listed again while the gateway still stores its messages,
+  unless the sync of the next link replays its deletion. A deletion the phone made, also while the
+  session was unlinked, is weighed against the newest stored message of the chat, which a session that
+  starts with no chat does not hold: when the deletion names that message (the phone names the
+  gateway's own sends, and dates them after where its range ends), it dates the deletion, so the chat
+  stays out after a restart. A message of a type the gateway cannot read that carries no text, that the
+  deletion does not name and that is stamped after where its range ends and no later than when it was
+  made, counts as named too, taken for a message the phone does not hold, when the gateway holds it as
+  the deletion is applied or weighed (one that comes later lists the chat again, like any newer
+  message), unless the chat holds a message that shows something, under either spelling of it, which
+  the deletion does not name, newer than where the range ends; any other newer message the deletion
+  does not name leaves the chat listed. Only the newest stored message is looked at (and the newest that shows something, when
+  that one shows nothing), so a message the deletion does not name that sits behind a newer one it
+  names is not seen, and a message of that kind that the phone received only after the deletion is not
+  told apart. When that read fails, takes over ten seconds (a read SQLite makes on the main thread
+  cannot be given up, as for the start), or is overtaken by an unlink or a stop, each chat keeps the
+  row its first application gave it: none for
+  a chat the session holds nothing of, else one dated by where the phone's range ends (or by a message
+  the session holds, when later), so a chat whose newest stored message is newer than that, as a send
+  the deletion names is, comes back after a restart. Limits: the read takes the
+  `BAILEYS_SESSION_STORE_MAX_ENTRIES` chats (default 5000) with the newest rows, and a chat that holds
+  only another account's rows, or only rows without a WhatsApp id, uses a slot and lists nothing; a
+  start waits ten seconds for the read at most, and lists as it did before chats were seeded when the
+  read takes longer, which holds on PostgreSQL and on SQLite when the read runs on a thread of its own
+  (a file-backed database in WAL mode, the default), while the read is one synchronous statement that
+  holds the event loop until it ends, so the start waits for all of it, with
+  `SQLITE_JOURNAL_MODE=DELETE`, an in-memory database, a transaction open on the shared connection or a
+  restore holding it, and for a minute after a worker thread could not open the file or ended before it
+  answered; a chat with no stored message (not kept under
   `STORE_EPHEMERAL_MESSAGES=false`, or removed by retention) and no persisted state comes back when
   its next message arrives; `unreadCount` reads `0` until a message arrives, since nothing stored
   records it; a contact stored under both its phone and its lid lists as two rows, as the live

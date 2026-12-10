@@ -176,6 +176,179 @@ describe('StoredChatPreviewService', () => {
     expect((await service.latestPerChat(SESSION, OWN, 3)).map(p => p.chatId)).toEqual(['628111@c.us']);
   });
 
+  describe('latestOf', () => {
+    it('answers the newest message of each chat asked for, and of no other, for this session only', async () => {
+      await row({ chatId: '628111@c.us', body: 'older', timestamp: T - 50 });
+      await row({ chatId: '628111@c.us', body: 'newest', timestamp: T - 10 });
+      await row({ chatId: '9001@lid', body: 'sent', timestamp: T - 20, direction: MessageDirection.OUTGOING });
+      await row({ chatId: '628222@c.us', body: 'not asked for', timestamp: T });
+      await row({ chatId: '628111@c.us', sessionId: 'other', body: 'another session', timestamp: T + 99 });
+
+      const previews = await service.latestOf(SESSION, OWN, ['628111@c.us', '9001@lid', '628777@c.us']);
+
+      expect(withoutIds(previews)).toEqual([
+        { chatId: '628111@c.us', fromMe: false, timestamp: T - 10, body: 'newest', type: 'text' },
+        { chatId: '9001@lid', fromMe: true, timestamp: T - 20, body: 'sent', type: 'text' },
+      ]);
+    });
+
+    it('applies the rules of the listing: this account only, a WhatsApp id and a time, the row stored last of a second', async () => {
+      await row({ chatId: '628111@c.us', body: 'to the old number', timestamp: T, to: '628000@c.us' });
+      await row({ chatId: '628111@c.us', body: 'mine', timestamp: T - 5 });
+      await row({ chatId: '628111@c.us', body: 'failed send', timestamp: T, waMessageId: null as never });
+      await row({ chatId: '628222@c.us', body: 'first', timestamp: T });
+      await row({ chatId: '628222@c.us', body: null as never, type: 'revoked', timestamp: T });
+      await row({ chatId: '628333@c.us', body: 'never sent', timestamp: T, waMessageId: null as never });
+
+      const previews = await service.latestOf(SESSION, OWN, ['628111@c.us', '628222@c.us', '628333@c.us']);
+
+      expect(previews.map(p => [p.chatId, p.body ?? null, p.type])).toEqual([
+        ['628222@c.us', null, 'revoked'],
+        ['628111@c.us', 'mine', 'text'],
+      ]);
+      // The same row the listing seeds for each of those chats.
+      const listed = (await service.latestPerChat(SESSION, OWN, 0)).filter(p => p.chatId !== '628333@c.us');
+      expect(withoutIds(previews)).toEqual(withoutIds(listed));
+    });
+
+    it('answers no name for a chat, which only the listing has use for', async () => {
+      await row({ chatId: '628111@c.us', chatName: 'Alice' });
+
+      const [asked] = await service.latestOf(SESSION, OWN, ['628111@c.us']);
+      const [listed] = await service.latestPerChat(SESSION, OWN, 0);
+
+      expect(listed.name).toBe('Alice');
+      expect(asked.name).toBeUndefined();
+    });
+
+    it('answers nothing without a chat or an account to match', async () => {
+      await row({ chatId: '628111@c.us' });
+
+      await expect(service.latestOf(SESSION, OWN, [])).resolves.toEqual([]);
+      await expect(service.latestOf(SESSION, [], ['628111@c.us'])).resolves.toEqual([]);
+    });
+
+    it('answers a list longer than one statement can carry, one chat from each end', async () => {
+      await row({ chatId: '628000001@c.us', body: 'first', timestamp: T - 1 });
+      await row({ chatId: '628002500@c.us', body: 'last', timestamp: T });
+      const chatIds = Array.from({ length: 2500 }, (_, i) => `6280${String(i + 1).padStart(5, '0')}@c.us`);
+      const statements = jest.spyOn(repository.manager, 'query');
+
+      const previews = await service.latestOf(SESSION, OWN, chatIds);
+
+      expect(statements).toHaveBeenCalledTimes(5);
+
+      // Newest first across the statements, though the chats came from the two ends of the list.
+      expect(previews.map(p => [p.chatId, p.body])).toEqual([
+        ['628002500@c.us', 'last'],
+        ['628000001@c.us', 'first'],
+      ]);
+    });
+
+    it('stops before the next statement once it is told the read is abandoned, answering what it read', async () => {
+      await row({ chatId: '628000001@c.us', body: 'first', timestamp: T - 1 });
+      await row({ chatId: '628001001@c.us', body: 'second', timestamp: T });
+      const chatIds = Array.from({ length: 1500 }, (_, i) => `6280${String(i + 1).padStart(5, '0')}@c.us`);
+      const statements = jest.spyOn(repository.manager, 'query');
+      let asked = 0;
+
+      const previews = await service.latestOf(SESSION, OWN, chatIds, () => ++asked > 1);
+
+      expect(statements).toHaveBeenCalledTimes(1);
+      expect(asked).toBe(2);
+      expect(previews.map(p => p.body)).toEqual(['first']);
+    });
+
+    it('matches the ids as written, so a phone chat is found under each dialect it is filed in', async () => {
+      await row({ chatId: '628111@c.us', body: 'received', timestamp: T - 20 });
+      await row({
+        chatId: '628111@s.whatsapp.net',
+        body: 'sent',
+        timestamp: T - 10,
+        direction: MessageDirection.OUTGOING,
+      });
+
+      const neutral = await service.latestOf(SESSION, OWN, ['628111@c.us']);
+      const both = await service.latestOf(SESSION, OWN, ['628111@c.us', '628111@s.whatsapp.net']);
+
+      expect(neutral.map(p => p.chatId)).toEqual(['628111@c.us']);
+      expect(both.map(p => [p.chatId, p.body])).toEqual([
+        ['628111@s.whatsapp.net', 'sent'],
+        ['628111@c.us', 'received'],
+      ]);
+    });
+
+    // PostgreSQL reads the newest row of each chat through a lateral subquery. Joined on the subquery instead, it hashes
+    // the candidates against the whole table as soon as one chat asked for holds a few thousand rows.
+    (process.env.DATABASE_TYPE === 'postgres' ? it : it.skip)(
+      'looks each chat up through the index of its own on PostgreSQL, though a chat asked for holds thousands of rows',
+      async () => {
+        const options = db.options;
+        if (options.type !== 'postgres') throw new Error('PostgreSQL only');
+        const table = `"${options.schema}"."messages"`;
+        const columns = `("sessionId", "waMessageId", "chatId", "from", "to", "body", "type", "direction", "status", "timestamp", "createdAt")`;
+        await db.query(
+          `INSERT INTO ${table} ${columns}
+           SELECT '${SESSION}', 'n' || c || '-' || i, '62800' || c || '@c.us', '62800' || c || '@c.us', '628999@c.us', 'hi', 'text',
+                  'incoming', 'sent', ${T - 1_000_000} + c * 50 + i, to_timestamp(${T - 1_000_000} + c * 50 + i)
+           FROM generate_series(1, 500) c, generate_series(1, 20) i`,
+        );
+        await db.query(
+          `INSERT INTO ${table} ${columns}
+           SELECT '${SESSION}', 'hot' || i, '628555@c.us', '628555@c.us', '628999@c.us', 'busy', 'text',
+                  'incoming', 'sent', ${T - 5000} + i, to_timestamp(${T - 5000} + i)
+           FROM generate_series(1, 5000) i`,
+        );
+        await db.query(`ANALYZE ${table}`);
+        const logged: Parameters<typeof query>[] = [];
+        const query = repository.manager.query.bind(repository.manager);
+        jest.spyOn(repository.manager, 'query').mockImplementation((...args: Parameters<typeof query>) => {
+          logged.push(args);
+          return query<unknown>(...args);
+        });
+
+        const previews = await service.latestOf(SESSION, OWN, ['628555@c.us', '628555@s.whatsapp.net', '628001@c.us']);
+        const [[sql, params]] = logged;
+        const plan: Array<{ 'QUERY PLAN': string }> = await query(`EXPLAIN ${sql}`, params);
+        const steps = plan.map(step => step['QUERY PLAN']).join('\n');
+
+        expect(previews.map(p => p.chatId).sort()).toEqual(['628001@c.us', '628555@c.us']);
+        expect(steps).toMatch(
+          /Index Scan( Backward)? using "?IDX_messages_session_chat_timestamp_id"? on (\S+\.)?messages w\b/,
+        );
+        expect(steps).not.toMatch(/Seq Scan on (\S+\.)?messages [mw]\b/);
+      },
+    );
+
+    // The SQLite statement keeps the correlated join, so its own plan is held here; PostgreSQL's is held above.
+    (process.env.DATABASE_TYPE === 'postgres' ? it.skip : it)(
+      'looks each chat up by the session-chat-time index on SQLite, scanning none of the session',
+      async () => {
+        const logged: Parameters<typeof query>[] = [];
+        const query = repository.manager.query.bind(repository.manager);
+        jest.spyOn(repository.manager, 'query').mockImplementation((...args: Parameters<typeof query>) => {
+          logged.push(args);
+          return query<unknown>(...args);
+        });
+        await service.latestOf(SESSION, OWN, ['628111@c.us', '628222@c.us']);
+        const [[sql, params]] = logged;
+        const plan: Array<{ detail: string }> = await query(`EXPLAIN QUERY PLAN ${sql}`, params);
+
+        const steps = plan.map(step => step.detail);
+
+        expect(steps).toEqual(
+          expect.arrayContaining([
+            'SEARCH l USING COVERING INDEX IDX_messages_session_chat_timestamp_id (sessionId=? AND chatId=? AND timestamp>?)',
+            'SEARCH w USING INDEX IDX_messages_session_chat_timestamp_id (sessionId=? AND chatId=? AND timestamp>?)',
+            'SEARCH x USING INDEX IDX_messages_session_chat_timestamp_id (sessionId=? AND chatId=? AND timestamp>?)',
+          ]),
+        );
+        // The only scan is of the few candidate chats the first step selected.
+        expect(steps.filter(step => step.startsWith('SCAN '))).toEqual(['SCAN c']);
+      },
+    );
+  });
+
   it('takes the row stored last of a second, and reads a deleted one as revoked with no text', async () => {
     await row({ chatId: '628111@c.us', body: 'first', timestamp: T });
     await row({ chatId: '628111@c.us', body: null as never, type: 'revoked', timestamp: T });
@@ -190,6 +363,107 @@ describe('StoredChatPreviewService', () => {
         type: 'revoked',
       },
     ]);
+  });
+
+  // A message of a type the gateway cannot read that carries no text, which is how an envelope it cannot open is stored.
+  describe('a chat whose newest message shows nothing', () => {
+    const stub = { type: 'unknown', body: null as never };
+    const idsOf = (previews: StoredChatPreview[]) => previews.map(p => [p.chatId, p.id, p.shown]);
+
+    it('is answered with the newest message that shows something as well, in the listing and for a chat asked for', async () => {
+      await row({ chatId: '628111@c.us', waMessageId: 'TEXT1', body: 'older', timestamp: T - 50 });
+      await row({ chatId: '628111@c.us', waMessageId: 'TEXT2', body: 'real', timestamp: T - 20 });
+      await row({ chatId: '628111@c.us', waMessageId: 'TEXT3', body: 'real, stored after', timestamp: T - 20 });
+      await row({ chatId: '628111@c.us', waMessageId: 'STUB1', ...stub, timestamp: T });
+
+      const listed = await service.latestPerChat(SESSION, OWN, 0);
+      const asked = await service.latestOf(SESSION, OWN, ['628111@c.us']);
+
+      for (const previews of [listed, asked]) {
+        expect(previews).toHaveLength(1);
+        expect(previews[0]).toMatchObject({
+          id: 'STUB1',
+          type: 'unknown',
+          timestamp: T,
+          shown: { id: 'TEXT3', timestamp: T - 20 },
+        });
+      }
+    });
+
+    it('takes a message of type unknown with an empty body for one that shows nothing, as it does one with no body', async () => {
+      await row({ chatId: '628111@c.us', waMessageId: 'TEXT', body: 'real', timestamp: T - 20 });
+      await row({ chatId: '628111@c.us', waMessageId: 'STUB', ...stub, body: '', timestamp: T });
+
+      const asked = await service.latestOf(SESSION, OWN, ['628111@c.us']);
+
+      expect(idsOf(asked)).toEqual([['628111@c.us', 'STUB', { id: 'TEXT', timestamp: T - 20 }]]);
+    });
+
+    it('is answered with none when the newest message shows something, or no message of the chat does', async () => {
+      await row({ chatId: '628111@c.us', waMessageId: 'TEXT', body: 'hi', timestamp: T - 5 });
+      await row({ chatId: '628222@c.us', waMessageId: 'STUB1', ...stub, timestamp: T - 10 });
+      await row({ chatId: '628222@c.us', waMessageId: 'STUB2', ...stub, body: '', timestamp: T });
+
+      const previews = await service.latestPerChat(SESSION, OWN, 0);
+
+      expect(idsOf(previews)).toEqual([
+        ['628222@c.us', 'STUB2', undefined],
+        ['628111@c.us', 'TEXT', undefined],
+      ]);
+    });
+
+    it('counts a media message with no text, a deleted one and a send of the account as messages that show something', async () => {
+      await row({ chatId: '628111@c.us', waMessageId: 'IMAGE', type: 'image', body: null as never, timestamp: T - 30 });
+      await row({ chatId: '628111@c.us', waMessageId: 'STUB1', ...stub, timestamp: T });
+      await row({
+        chatId: '628222@c.us',
+        waMessageId: 'GONE',
+        type: 'revoked',
+        body: null as never,
+        timestamp: T - 30,
+      });
+      await row({ chatId: '628222@c.us', waMessageId: 'STUB2', ...stub, timestamp: T });
+      await row({
+        chatId: '628333@c.us',
+        waMessageId: 'SENT',
+        direction: MessageDirection.OUTGOING,
+        timestamp: T - 30,
+      });
+      await row({ chatId: '628333@c.us', waMessageId: 'STUB3', ...stub, timestamp: T });
+
+      const previews = await service.latestPerChat(SESSION, OWN, 0);
+
+      expect(Object.fromEntries(previews.map(p => [p.chatId, p.shown?.id]))).toEqual({
+        '628111@c.us': 'IMAGE',
+        '628222@c.us': 'GONE',
+        '628333@c.us': 'SENT',
+      });
+    });
+
+    it('leaves out of that what the listing leaves out: another account or session, no WhatsApp id, no time', async () => {
+      await row({ chatId: '628111@c.us', waMessageId: 'OLDER', body: 'from before', timestamp: T - 60 });
+      await row({
+        chatId: '628111@c.us',
+        waMessageId: 'OLDACCOUNT',
+        body: 'to it',
+        timestamp: T - 50,
+        to: '628000@c.us',
+      });
+      await row({ chatId: '628111@c.us', waMessageId: null as never, body: 'failed send', timestamp: T - 40 });
+      await row({ chatId: '628111@c.us', waMessageId: 'NOTIME', body: 'pending', timestamp: null as never });
+      await row({
+        chatId: '628111@c.us',
+        waMessageId: 'ELSE',
+        body: 'elsewhere',
+        timestamp: T - 20,
+        sessionId: 'other',
+      });
+      await row({ chatId: '628111@c.us', waMessageId: 'STUB', ...stub, timestamp: T });
+
+      const [preview] = await service.latestOf(SESSION, OWN, ['628111@c.us']);
+
+      expect(preview.shown).toEqual({ id: 'OLDER', timestamp: T - 60 });
+    });
   });
 
   // PostgreSQL keeps createdAt to the microsecond, so only SQLite has rows that tie on every column but the id.

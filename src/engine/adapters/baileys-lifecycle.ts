@@ -43,7 +43,7 @@ import {
   withoutNonContentOnlyFlush,
 } from './baileys-message-mapper';
 import { SESSION_STORE_MAP_CAP_DEFAULT, type BaileysSessionStore } from './baileys-session-store';
-import { ownAccountIds } from './baileys-stored-chat-previews.service';
+import { ownAccountIds, type StoredChatPreview } from './baileys-stored-chat-previews.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { chatKind, userPart } from '../identity/wa-id';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
@@ -55,6 +55,24 @@ import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
  * clock cannot fire until it has ended.
  */
 const STORED_PREVIEWS_READ_TIMEOUT_MS = 10_000;
+
+/** The read, or an error once it has taken {@link STORED_PREVIEWS_READ_TIMEOUT_MS}: a late answer is dropped. */
+async function withinStoredReadBudget<T>(read: Promise<T>): Promise<T> {
+  let giveUp: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<never>((_, reject) => {
+        giveUp = setTimeout(
+          () => reject(new Error(`no answer within ${STORED_PREVIEWS_READ_TIMEOUT_MS} ms`)),
+          STORED_PREVIEWS_READ_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(giveUp);
+  }
+}
 
 /** Linked-device identity shown in WhatsApp (Settings → Linked Devices). The OS platform is
  * operator-configurable via BAILEYS_BROWSER_NAME; defaults to 'Ubuntu' because some accounts reject a
@@ -295,6 +313,8 @@ export interface BaileysLifecycleHost {
   isStoredCopyKept?(messageId: string): boolean;
   /** The stored messages of the unlinked account are about to be cleared (see EngineEventCallbacks). */
   onStoredAccountCleared?(): void;
+  /** How many times the account was unlinked and its stored state cleared: a read begun before one is not the new account's. */
+  accountClears?(): number;
   /** The database refused that clear: it runs again up to `before` once it answers (see EngineEventCallbacks). */
   onStoredAccountWipeRefused?(before: Date): void;
   /** `628999:12@s.whatsapp.net` / `628999@s.whatsapp.net` -> `628999`. */
@@ -399,6 +419,8 @@ export class BaileysLifecycle {
   private socketProgress = newSocketProgress(false);
   /** Set by the first connect, which is the only one that may seed the listing from the stored messages. */
   private storedPreviewsRead = false;
+  /** The number of the account the credentials name once its link is complete, as of the latest connect. */
+  private accountPhone?: string;
   /** Lazily loaded @whiskeysockets/baileys module (ESM-only; loaded on first connect, not at boot). */
   private lib?: typeof BaileysLib;
   /** The session proxy's fetch dispatcher, built on first use and closed at teardown. */
@@ -596,9 +618,10 @@ export class BaileysLifecycle {
       // while no socket exists, so no message, edit or delete can come between the read and the seed. A first
       // link has no account yet and gets its chats from history sync, which the connect after the scan must
       // not race, so a connect that cannot seed still uses up the one read.
+      const me = state.creds.account ? state.creds.me?.id : undefined;
+      this.accountPhone = me ? userPart(me) : undefined;
       if (!this.storedPreviewsRead) {
         this.storedPreviewsRead = true;
-        const me = state.creds.account ? state.creds.me?.id : undefined;
         if (me) {
           await this.seedStoredPreviews(userPart(me));
           if (this.intentionalClose) {
@@ -1773,25 +1796,54 @@ export class BaileysLifecycle {
       process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES,
       SESSION_STORE_MAP_CAP_DEFAULT,
     );
-    let giveUp: ReturnType<typeof setTimeout> | undefined;
     try {
-      const rows = await Promise.race([
+      const rows = await withinStoredReadBudget(
         source.latestPerChat(this.host.config.dbSessionId, ownAccountIds(phone), limit),
-        new Promise<never>((_, reject) => {
-          giveUp = setTimeout(
-            () => reject(new Error(`no answer within ${STORED_PREVIEWS_READ_TIMEOUT_MS} ms`)),
-            STORED_PREVIEWS_READ_TIMEOUT_MS,
-          );
-        }),
-      ]);
+      );
       this.host.seedStoredPreviews(rows);
     } catch (err) {
       this.host.logger.warn('Could not read the stored chats; the chat list fills as messages arrive', {
         sessionId: this.host.config.sessionId,
         error: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+
+  /**
+   * The newest stored message of each chat asked for, of the account linked, which a deletion of the chat is weighed
+   * against once the session store dates it ({@link BaileysSessionStore.weighStored}): a session that started with no chat
+   * holds none of them. Read like the seed is, and answered with none when no account is known, when the read fails or
+   * outlasts the budget (the statements still to run are then dropped), or when the account was unlinked or the engine
+   * stopped while it was out: its rows belong to the account it was made for, and a stopped engine writes nothing more.
+   */
+  async readStoredRows(chatIds: string[]): Promise<StoredChatPreview[]> {
+    const source = this.host.config.storedChatPreviews;
+    const phone = this.accountPhone;
+    if (!source?.latestOf || !phone || !chatIds.length || this.intentionalClose) return [];
+    const clears = this.host.accountClears?.();
+    let over = false;
+    try {
+      const rows = await withinStoredReadBudget(
+        source.latestOf(
+          this.host.config.dbSessionId,
+          ownAccountIds(phone),
+          chatIds,
+          () => over || this.intentionalClose,
+        ),
+      );
+      return clears === this.host.accountClears?.() && !this.intentionalClose ? rows : [];
+    } catch (err) {
+      if (this.intentionalClose) return [];
+      this.host.logger.warn(
+        'Could not read the stored messages to date a chat deletion by; the chat may be listed again after a restart',
+        {
+          sessionId: this.host.config.sessionId,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      );
+      return [];
     } finally {
-      clearTimeout(giveUp);
+      over = true;
     }
   }
 

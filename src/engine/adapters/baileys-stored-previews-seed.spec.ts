@@ -25,6 +25,7 @@ describe('Baileys listing seeded from the stored messages', () => {
     const noCallback = (): undefined => undefined;
     const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
     const seedStoredPreviews = jest.fn();
+    let unlinks = 0;
     const host = {
       authPath: '/nonexistent/openwa-stored-previews-spec/session-1',
       logger,
@@ -36,6 +37,7 @@ describe('Baileys listing seeded from the stored messages', () => {
       },
       liveCalls: new Map(),
       seedStoredPreviews,
+      accountClears: () => unlinks,
       getOnStateChanged: noCallback,
       getOnError: noCallback,
     } as unknown as BaileysLifecycleHost;
@@ -54,7 +56,10 @@ describe('Baileys listing seeded from the stored messages', () => {
     const resolveVersion = jest.spyOn(resolver, 'resolve').mockResolvedValue([2, 3000, 1]);
     /** A connect after the first, as the reconnect after a QR scan or a dropped socket runs it. */
     const reconnect = (): Promise<void> => (lifecycle as unknown as { connectInner(): Promise<void> }).connectInner();
-    return { lifecycle, logger, seedStoredPreviews, makeWASocket, resolveVersion, reconnect };
+    const unlink = (): void => {
+      unlinks++;
+    };
+    return { lifecycle, logger, seedStoredPreviews, makeWASocket, resolveVersion, reconnect, unlink };
   }
 
   afterEach(() => {
@@ -172,6 +177,196 @@ describe('Baileys listing seeded from the stored messages', () => {
     }
   });
 
+  /**
+   * A deletion of a chat is weighed against the newest message the gateway stored of it, which a session that started
+   * with no chat does not hold: the lifecycle reads it for the account the credentials name, as the seed does.
+   */
+  describe('the stored messages a chat deletion is dated by', () => {
+    const asked = ['628111@c.us', '9001@lid'];
+    const own = ['628999@c.us', '628999@s.whatsapp.net', '628999'];
+
+    it('reads the rows of the chats asked for, for the account the credentials name', async () => {
+      const latestOf = jest.fn().mockResolvedValue(rows);
+      const { lifecycle } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+      await lifecycle.initialize();
+
+      await expect(lifecycle.readStoredRows(asked)).resolves.toEqual(rows);
+
+      expect(latestOf).toHaveBeenCalledWith('session-1', own, asked, expect.any(Function));
+      await lifecycle.destroy();
+    });
+
+    it('reads them after a first link too, which seeded nothing', async () => {
+      const latestPerChat = jest.fn().mockResolvedValue(rows);
+      const latestOf = jest.fn().mockResolvedValue(rows);
+      const creds: Record<string, unknown> = {};
+      const { lifecycle, reconnect } = engine(creds, { latestPerChat, latestOf });
+      await lifecycle.initialize();
+      await expect(lifecycle.readStoredRows(asked)).resolves.toEqual([]);
+      Object.assign(creds, linked); // the scan wrote the account
+      await reconnect();
+
+      await expect(lifecycle.readStoredRows(asked)).resolves.toEqual(rows);
+
+      expect(latestPerChat).not.toHaveBeenCalled();
+      expect(latestOf).toHaveBeenCalledTimes(1);
+      expect(latestOf).toHaveBeenCalledWith('session-1', own, asked, expect.any(Function));
+      await lifecycle.destroy();
+    });
+
+    it('answers none for an account not known yet, a source that cannot look chats up, and no chat', async () => {
+      const latestOf = jest.fn().mockResolvedValue(rows);
+      const unlinked = engine({ me: linked.me }, { latestPerChat: jest.fn(), latestOf });
+      await unlinked.lifecycle.initialize();
+      await expect(unlinked.lifecycle.readStoredRows(asked)).resolves.toEqual([]);
+      await unlinked.lifecycle.destroy();
+
+      const plain = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]) });
+      await plain.lifecycle.initialize();
+      await expect(plain.lifecycle.readStoredRows(asked)).resolves.toEqual([]);
+      await plain.lifecycle.destroy();
+
+      const empty = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+      await empty.lifecycle.initialize();
+      await expect(empty.lifecycle.readStoredRows([])).resolves.toEqual([]);
+      expect(latestOf).not.toHaveBeenCalled();
+      await empty.lifecycle.destroy();
+    });
+
+    it('answers none, and says so, when the read fails', async () => {
+      const latestOf = jest.fn().mockRejectedValue(new Error('SQLITE_BUSY'));
+      const { lifecycle, logger } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+      await lifecycle.initialize();
+
+      await expect(lifecycle.readStoredRows(asked)).resolves.toEqual([]);
+
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Could not read the stored messages/), {
+        sessionId: 'session-1',
+        error: 'SQLITE_BUSY',
+      });
+      await lifecycle.destroy();
+    });
+
+    it('drops the rows of a read an unlink overtook, which belong to the account it was made for', async () => {
+      let answer!: (value: StoredChatPreview[]) => void;
+      const latestOf = jest.fn(() => new Promise<StoredChatPreview[]>(resolve => (answer = resolve)));
+      const { lifecycle, unlink } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+      await lifecycle.initialize();
+
+      const read = lifecycle.readStoredRows(asked);
+      unlink();
+      answer(rows);
+
+      await expect(read).resolves.toEqual([]);
+      await lifecycle.destroy();
+    });
+
+    it('answers none, and says nothing, for an engine stopped while the read was out, however it ended', async () => {
+      let answer!: (value: StoredChatPreview[]) => void;
+      const answered = jest.fn(() => new Promise<StoredChatPreview[]>(resolve => (answer = resolve)));
+      const stopped = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf: answered });
+      await stopped.lifecycle.initialize();
+      const read = stopped.lifecycle.readStoredRows(asked);
+      await stopped.lifecycle.destroy();
+      answer(rows);
+      await expect(read).resolves.toEqual([]);
+
+      let refuse!: (error: Error) => void;
+      const refused = jest.fn(() => new Promise<StoredChatPreview[]>((_, reject) => (refuse = reject)));
+      const failing = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf: refused });
+      await failing.lifecycle.initialize();
+      const failed = failing.lifecycle.readStoredRows(asked);
+      await failing.lifecycle.destroy();
+      refuse(new Error('SQLITE_BUSY'));
+      await expect(failed).resolves.toEqual([]);
+
+      expect(stopped.logger.warn).not.toHaveBeenCalled();
+      expect(failing.logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('does not read at all once the engine is stopped', async () => {
+      const latestOf = jest.fn().mockResolvedValue(rows);
+      const { lifecycle } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+      await lifecycle.initialize();
+      await lifecycle.destroy();
+
+      await expect(lifecycle.readStoredRows(asked)).resolves.toEqual([]);
+
+      expect(latestOf).not.toHaveBeenCalled();
+    });
+
+    it('leaves no timer of its own running once the source has answered', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+      try {
+        const latestOf = jest.fn().mockResolvedValue(rows);
+        const { lifecycle } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+        await lifecycle.initialize();
+        const before = jest.getTimerCount();
+
+        await lifecycle.readStoredRows(asked);
+
+        expect(jest.getTimerCount()).toBe(before);
+        await lifecycle.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('lets the source stop between statements once the read has ended or outlasted its budget', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+      try {
+        const stops: Array<() => boolean> = [];
+        const latestOf = jest.fn((...args: unknown[]) => {
+          stops.push(args[3] as () => boolean);
+          return stops.length === 1 ? Promise.resolve(rows) : new Promise<StoredChatPreview[]>(() => undefined);
+        });
+        const { lifecycle } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+        await lifecycle.initialize();
+
+        await lifecycle.readStoredRows(asked);
+        expect(stops[0]()).toBe(true);
+
+        const slow = lifecycle.readStoredRows(asked);
+        expect(stops[1]()).toBe(false);
+        await jest.advanceTimersByTimeAsync(9_999);
+        expect(stops[1]()).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+        await slow;
+        expect(stops[1]()).toBe(true);
+
+        const stopping = lifecycle.readStoredRows(asked);
+        expect(stops[2]()).toBe(false);
+        await lifecycle.destroy();
+        expect(stops[2]()).toBe(true);
+        await jest.advanceTimersByTimeAsync(10_000);
+        await expect(stopping).resolves.toEqual([]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('gives up a read that takes over ten seconds', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick'] });
+      try {
+        const latestOf = jest.fn(() => new Promise<StoredChatPreview[]>(() => undefined));
+        const { lifecycle, logger } = engine(linked, { latestPerChat: jest.fn().mockResolvedValue([]), latestOf });
+        await lifecycle.initialize();
+
+        const read = lifecycle.readStoredRows(asked);
+        await jest.advanceTimersByTimeAsync(10_000);
+
+        await expect(read).resolves.toEqual([]);
+        expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Could not read the stored messages/), {
+          sessionId: 'session-1',
+          error: 'no answer within 10000 ms',
+        });
+        await lifecycle.destroy();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
+
   it('hands the rows to the session store the adapter lists from', () => {
     const adapter = new BaileysAdapter({ sessionId: 'session-1', dbSessionId: 'session-1', authDir: '/nonexistent' });
     const host = (adapter as unknown as { lifecycle: { host: BaileysLifecycleHost } }).lifecycle.host;
@@ -180,5 +375,27 @@ describe('Baileys listing seeded from the stored messages', () => {
 
     const store = (adapter as unknown as { sessionStore: { listChats(): { id: string }[] } }).sessionStore;
     expect(store.listChats().map(chat => chat.id)).toEqual(['628111@c.us']);
+  });
+  it('lets the session store the adapter lists from read the rows of the stored messages', async () => {
+    const latestOf = jest.fn().mockResolvedValue(rows);
+    const adapter = new BaileysAdapter({
+      sessionId: 'session-1',
+      dbSessionId: 'session-1',
+      authDir: '/nonexistent',
+      storedChatPreviews: { latestPerChat: jest.fn().mockResolvedValue([]), latestOf },
+    });
+    const lifecycle = (adapter as unknown as { lifecycle: { accountPhone?: string } }).lifecycle;
+    lifecycle.accountPhone = '628999';
+    const store = (adapter as unknown as { sessionStore: { readStored?: (ids: string[]) => Promise<unknown> } })
+      .sessionStore;
+
+    await expect(store.readStored?.(['628111@c.us'])).resolves.toEqual(rows);
+
+    expect(latestOf).toHaveBeenCalledWith(
+      'session-1',
+      ['628999@c.us', '628999@s.whatsapp.net', '628999'],
+      ['628111@c.us'],
+      expect.any(Function),
+    );
   });
 });
