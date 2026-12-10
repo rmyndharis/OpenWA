@@ -165,6 +165,11 @@ export class SessionEngineEventWiring {
     this.logger = deps.logger;
   }
 
+  /** Drop what this wiring keeps for a session whose row is gone (see SessionEngineControls.forgetSession). */
+  forget(sessionId: string): void {
+    this.lastChatUpdateAt.delete(sessionId);
+  }
+
   /**
    * `previousPhone` is the phone the session row carried when this engine started (null on a fresh
    * session), i.e. it had completed a link before. Its presence drives the relink warning below; its

@@ -86,6 +86,38 @@ describe('chat.update wiring', () => {
     expect(stamps(dispatch, 2)).toEqual([REPORTED_AT, REPORTED_AT + 1, REPORTED_AT]);
   });
 
+  it("forgets the times of a session whose row is gone, and no other session's", () => {
+    const dispatch = jest.fn();
+    const host = {
+      isLiveEngine: () => true,
+      ownsSession: () => true,
+      messages: {},
+      webhookService: { dispatch },
+      eventsGateway: { emitChatUpdate: jest.fn() },
+    } as unknown as SessionEngineWiringHost;
+    const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+    const first = wiring.buildCallbacks('sess-1', {} as IWhatsAppEngine, 'sess-1-name', host);
+    const other = wiring.buildCallbacks('sess-2', {} as IWhatsAppEngine, 'sess-2-name', host);
+    first.onChatUpdate?.(update);
+    first.onChatUpdate?.(update);
+    other.onChatUpdate?.(update);
+    other.onChatUpdate?.(update);
+
+    wiring.forget('sess-1');
+    first.onChatUpdate?.(update);
+    other.onChatUpdate?.(update);
+
+    // The first session starts over from the clock; the other goes on from its last time.
+    expect(stamps(dispatch, 2)).toEqual([
+      REPORTED_AT,
+      REPORTED_AT + 1,
+      REPORTED_AT,
+      REPORTED_AT + 1,
+      REPORTED_AT,
+      REPORTED_AT + 2,
+    ]);
+  });
+
   it('never stamps a time before the last one when the clock steps back', () => {
     const { cb, dispatch } = setup(true);
     const now = jest.spyOn(Date, 'now');
