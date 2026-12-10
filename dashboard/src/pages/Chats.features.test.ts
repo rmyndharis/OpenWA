@@ -2746,6 +2746,53 @@ for (const race of RELOAD_RACES) {
   });
 }
 
+test('a chat list asked for before a pin keeps it, though a mute was made after another list was asked for', async () => {
+  const { screen, fireEvent, waitFor, within } = rtl;
+  listGroup = true;
+  renderPage();
+  await screen.findByText('Alice');
+  // A list asked for before the pin, held back: it answers with the flags from before it.
+  const releaseFirst = hold('chats');
+  receiveEvent('message.edited', {
+    messageId: 'wamid.edit.first',
+    chatId: CHAT.id,
+    body: 'edited',
+    timestamp: 1_700_001_000,
+  });
+  await waitFor(() => assert.equal(chatListReads(), 2, 'the first edit did not ask for the list'));
+
+  pickRowAction('Alice', 'Pin chat');
+  await waitFor(() => assert.ok(screen.getByRole('img', { name: 'Pinned' }), 'the chat was not pinned'));
+
+  // Leaving a group asks for the list outside the realtime refetch, which waits for the list that is out. This one is
+  // asked for after the pin, so it carries it, and it is held back too.
+  aliceNow.pinned = true;
+  const releaseSecond = hold('chats');
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Team' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Leave group' }));
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Leave group' }));
+  await waitFor(() => assert.equal(chatListReads(), 3, 'leaving the group did not ask for the list'));
+
+  pickRowAction('Alice', 'Mute notifications');
+  await confirmDialog('Mute notifications');
+  await waitFor(() => assert.ok(screen.getByRole('img', { name: 'Muted' }), 'the chat was not muted'));
+
+  // The first list answers now, with the chat neither pinned nor muted.
+  aliceNow.pinned = false;
+  releaseFirst();
+  await settle();
+  await settle();
+  assert.ok(screen.getByRole('img', { name: 'Muted' }), 'the mute was undone');
+  assert.ok(screen.getByRole('img', { name: 'Pinned' }), 'the pin was undone by a list asked for before it');
+
+  aliceNow.pinned = true;
+  releaseSecond();
+  await settle();
+  await settle();
+  assert.ok(screen.getByRole('img', { name: 'Muted' }), 'the mute was undone by the second list');
+  assert.ok(screen.getByRole('img', { name: 'Pinned' }), 'the pin was undone by the second list');
+});
+
 test('a chat that writes again after its delete is listed by the list that message asks for', async () => {
   const { screen, waitFor } = rtl;
   window.sessionStorage.setItem('openwa_engine_type', 'whatsapp-web.js');
