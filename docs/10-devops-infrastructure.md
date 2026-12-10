@@ -275,7 +275,7 @@ start with it and wait for nothing; `dashboard`, `scripts-smoke`, `chart` and `d
 it, and skip when it reports a documentation-only change. `build` waits on `lint`, `audit`, `test`,
 `dashboard`, `scripts-smoke` and `chart` (`test-postgres` is not among them).
 
-`docker` does not wait for those gates, so its ten minutes overlap them instead of following the
+`docker` does not wait for those gates, so its build time overlaps them instead of following the
 slowest. It builds each architecture on a runner of its own architecture, and on push events pushes
 the image by digest under no tag. `publish` runs on push events only, after `build`, `test-postgres`
 and both `docker` builds, and is the only job that gives an image a name: `ghcr.io/<owner>/<repo>:<sha>`

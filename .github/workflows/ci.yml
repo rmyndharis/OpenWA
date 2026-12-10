@@ -46,7 +46,7 @@ jobs:
           set -euo pipefail
           docs_only=false
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
-            docs_only="$(git diff --name-only --no-renames -z HEAD^1 HEAD | ./scripts/ci-docs-only.sh)"
+            docs_only="$(git diff --name-only --no-renames -z HEAD^1 HEAD | ./scripts/ci-docs-only.sh)" || docs_only=false
           fi
           echo "docs_only=${docs_only}" >> "$GITHUB_OUTPUT"
 
@@ -497,8 +497,8 @@ jobs:
   # its own kind, so arm64 is no longer emulated. Nothing here gives the image a name: on pushes each
   # build pushes an untagged image by digest, and `publish` tags the pair once every gate has passed.
   docker:
-    name: Docker Build (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    name: Docker Build
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     needs: [changes]
     if: needs.changes.outputs.docs_only != 'true'
@@ -508,13 +508,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            runner: ubuntu-latest
-          - arch: arm64
-            platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        arch: [amd64, arm64]
     # One output per architecture: an output a leg leaves empty is not set, so the legs do not
     # overwrite each other.
     outputs:
@@ -544,17 +538,20 @@ jobs:
           tags: |
             type=sha,prefix=
 
-      # The registry wants a lower-case name and the repository's owner is not.
+      # The registry wants a lower-case name and the repository's name is not. The metadata step has
+      # already written the name that way into the tag, so the image is whatever precedes its colon.
       - name: Name the image
         id: image
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+        env:
+          TAG: ${{ steps.meta.outputs.tags }}
+        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
 
       - name: Build and optionally push by digest
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: linux/${{ matrix.arch }}
           # Fork pull requests receive a read-only token, so they validate both image architectures
           # without publishing. Trusted branch pushes push each architecture by digest and give it no
           # tag, so nothing can pull the image by name before `publish` has seen every gate pass.
@@ -622,8 +619,8 @@ jobs:
 
   # The only place an image receives a name. It runs for pushes once every gate has passed: the build
   # and PostgreSQL jobs, and both architectures' image builds with their smoke tests. So `:<sha>` still
-  # exists only for a commit whose whole pipeline was green. The branch tag (`:main`) moves in the same
-  # call, and only while this commit is still the branch head, so a slower run for an older commit
+  # exists only for a commit whose whole pipeline was green. The branch tag (`:main`) follows in the
+  # last step, and only while this commit is still the branch head, so a slower run for an older commit
   # cannot re-point it. `latest` is deliberately NOT set here: re-pointing it on every main push would
   # bypass the boot-smoke → promote discipline in release.yml (a main-push image is build-gated only,
   # never boot-tested). `latest` moves exclusively through the tested release path.
@@ -658,13 +655,12 @@ jobs:
           tags: |
             type=sha,prefix=
 
-      # Joins the two architectures' images into one index under the SHA tag, and under the branch tag
-      # too while this commit is the branch head. The head check sits seconds before the tagging rather
-      # than a whole build before it: a run whose commit has been superseded leaves the branch tag to
-      # the newer run.
+      # Builds the index of the two architectures' images without a name and checks that it lists both,
+      # then gives it the SHA tag, and the branch tag too while this commit is still the branch head.
+      # The head check sits seconds before that last tagging rather than a whole build before it: a run
+      # whose commit has been superseded leaves the branch tag to the newer run.
       - name: Tag the image, and move the branch tag when it is still the branch head
         env:
-          REPO: ${{ github.repository }}
           SHA_TAG: ${{ steps.meta.outputs.tags }}
           DIGEST_AMD64: ${{ needs.docker.outputs.digest_amd64 }}
           DIGEST_ARM64: ${{ needs.docker.outputs.digest_arm64 }}
@@ -673,12 +669,14 @@ jobs:
           for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build reported no image digest"; exit 1; }
           done
-          image="ghcr.io/${REPO,,}"
-          tags=(--tag "$SHA_TAG")
+          image="${SHA_TAG%:*}"
+          sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
+          archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
+          [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }
+          docker buildx imagetools create --tag "$SHA_TAG" "${sources[@]}"
           head="$(git ls-remote origin "$GITHUB_REF" | cut -f1)"
           if [ "$head" = "$GITHUB_SHA" ]; then
-            tags+=(--tag "${image}:${GITHUB_REF_NAME}")
+            docker buildx imagetools create --tag "${image}:${GITHUB_REF_NAME}" "$SHA_TAG"
           else
             echo "::notice::$GITHUB_SHA is no longer the head of $GITHUB_REF_NAME ($head); leaving the branch tag alone"
           fi
-          docker buildx imagetools create "${tags[@]}" "${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}"

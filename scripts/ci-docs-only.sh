@@ -9,30 +9,26 @@
 # chart README are read by gates that must run), not a workflow or a script.
 #
 # It errs toward running CI: an empty list, a record the input leaves without its NUL, and any path not
-# listed above all print `false`.
+# listed above all print `false`. It reads the whole list even after a code path has decided the answer: the
+# caller runs it under `pipefail`, and a producer left with output to write would die of SIGPIPE and fail
+# the step instead of reading `false`.
 set -euo pipefail
 
-path=
+docs=true
 seen=false
+path=
 while IFS= read -r -d '' path; do
   seen=true
   case "$path" in
     docs/*.md | .github/release-notes-sponsor.md) ;;
-    */*)
-      echo false
-      exit 0
-      ;;
+    */*) docs=false ;;
     *.md) ;;
-    *)
-      echo false
-      exit 0
-      ;;
+    *) docs=false ;;
   esac
 done
 
 # `read` leaves what it got in `path` when the input ends without a NUL, and empties it at a clean end.
 if [ -n "$path" ] || [ "$seen" = false ]; then
-  echo false
-else
-  echo true
+  docs=false
 fi
+echo "$docs"

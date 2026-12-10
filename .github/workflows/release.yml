@@ -559,7 +559,9 @@ jobs:
           # verifiable via `docker buildx imagetools inspect`.
           provenance: true
           sbom: true
-          cache-from: type=gha
+          # The builder stage always runs on this amd64 runner, so the cache the CI workflow's amd64 image
+          # build writes on main is the one that serves it.
+          cache-from: type=gha,scope=docker-amd64
           cache-to: type=gha,mode=max
           # Never serve the production stage's `apt-get update && apt-get upgrade && apt-get install` from cache. That
           # layer's cache key is its own command text, which does not change when Debian publishes a

@@ -90,6 +90,16 @@ test('a record the input leaves without its NUL reads false, whatever it names',
   assert.equal(classify(['docs/a.md', 'src/main.ts'], { terminated: false }), 'false');
 });
 
+// The changes job pipes `git diff -z` into the script under `pipefail`. A script that stops reading at the
+// first code path leaves git with output it can no longer write: git dies of SIGPIPE, the pipeline reports
+// that, and the step fails instead of reading `false`. The list has to outgrow every pipe buffer to show it.
+test('an early code path leaves a producer that still has output to write unharmed', () => {
+  const producer = "{ printf 'src/main.ts\\0'; seq 1 400000 | sed 's#^#docs/f#; s#$#.md#' | tr '\\n' '\\0'; }";
+  const result = spawnSync('bash', ['-o', 'pipefail', '-c', `${producer} | bash '${SCRIPT}'`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), 'false');
+});
+
 test('a path is read whole, with its spaces and newlines', () => {
   assert.equal(classify([' docs/a.md']), 'false');
   assert.equal(classify(['docs/a.md ']), 'false');
