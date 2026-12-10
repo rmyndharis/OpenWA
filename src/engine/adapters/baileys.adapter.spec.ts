@@ -2796,6 +2796,26 @@ describe('BaileysAdapter messaging', () => {
     expect(stored[0][1].key).toMatchObject({ id: 'POST4', server_id: '7004' });
   });
 
+  // A kept copy that cannot be read, so its revision throws, must not hold back the updates that follow it in a batch.
+  it('goes on with the other updates of a batch when a kept channel post copy cannot be revised', async () => {
+    const post = { id: 'POST5', remoteJid: '120363@newsletter', fromMe: true };
+    const onMessageAck = jest.fn();
+    const reviseStoredCopy = jest.fn((_messageId: string, revise: (raw: string) => string) => {
+      revise('{not json');
+    });
+    await readyAdapter({ onMessageAck, reviseStoredCopy });
+
+    expect(() =>
+      fakeSock.fire('messages.update', [
+        { key: post, update: { key: { ...post, server_id: '7005' }, status: 2 } },
+        { key: { id: 'OUT5' }, update: { status: 3 } },
+      ]),
+    ).not.toThrow();
+
+    expect(reviseStoredCopy).toHaveBeenCalledTimes(1);
+    expect(onMessageAck).toHaveBeenCalledWith('OUT5', 'delivered', undefined);
+  });
+
   // The socket a send is handed to can be torn down while the library is still writing to it: a
   // stop or logout then answers 409 like any other interrupted send, not a raw Connection Closed 500.
   it('a send whose socket is torn down while it is in flight reads as not ready', async () => {

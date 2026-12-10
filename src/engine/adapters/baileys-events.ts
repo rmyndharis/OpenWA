@@ -2593,8 +2593,17 @@ export class BaileysEvents {
     const lib = this.host.getLoadedLib?.();
     if (!lib) return;
     this.host.reviseKeptCopy?.(messageId, raw => {
-      const copy = revivedInbound(lib, raw);
-      return copy.key.server_id ? raw : keptInboundRaw(lib, { ...copy, key: { ...copy.key, server_id: serverId } });
+      try {
+        const copy = revivedInbound(lib, raw);
+        return copy.key.server_id ? raw : keptInboundRaw(lib, { ...copy, key: { ...copy.key, server_id: serverId } });
+      } catch (err) {
+        // A copy that cannot be read stays as it is: the updates after this one in the batch still need handling.
+        this.host.logger.warn('Failed to add the server id of a channel post to its kept copy', {
+          msgId: messageId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return raw;
+      }
     });
   }
 
