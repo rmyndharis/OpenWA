@@ -199,12 +199,14 @@ export class BaileysAdapter implements IWhatsAppEngine {
       // stop or a replaced connection unlinks nothing, so a copy refused across one is still kept.
       putStoredMessage: msg => {
         const clears = this.accountClears;
-        return this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
+        // A channel post whose acknowledgement was handled before this copy was stored takes its server id here.
+        const copy = this.events.withServerId(msg);
+        return this.config.messageStore?.put(this.config.dbSessionId, copy).catch((error: unknown) => {
           const lib = this.lifecycle.loadedLib;
           const callback = this.callbacks.onStoredCopyRefused;
           const current = clears === this.accountClears;
           if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
-            callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg) });
+            callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, copy) });
           }
           throw error;
         });
@@ -424,7 +426,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   async restoreStoredCopy(raw: string, revoked: boolean, keptAt: number): Promise<boolean> {
     const store = this.config.messageStore;
     if (!store) return true;
-    const msg = revivedInbound(await this.lifecycle.loadLib(), raw);
+    // A channel post's acknowledgement can have named its server id since the copy was kept.
+    const msg = this.events.withServerId(revivedInbound(await this.lifecycle.loadLib(), raw));
     const deleted = revoked || (!!msg.key.id && this.events.wasDeletedForEveryone(msg.key.id));
     await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg, new Date(keptAt));
     return true;

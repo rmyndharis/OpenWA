@@ -2698,6 +2698,65 @@ describe('BaileysAdapter messaging', () => {
     expect(res).toEqual({ id: 'OUT1', timestamp: 1700000001 });
   });
 
+  // A channel post's server id arrives with its acknowledgement, which can be handled before the send that made the post
+  // returns: no copy is stored to take it then, and a delete after a reconnect needs it.
+  it('stores a channel post with the server id its acknowledgement named before the send returned', async () => {
+    const post = { id: 'POST1', remoteJid: '120363@newsletter', fromMe: true };
+    fakeSock.sendMessage.mockImplementation(() => {
+      fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7001' }, status: 2 } }]);
+      return Promise.resolve({ key: { ...post }, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    });
+    const adapter = await readyAdapter();
+    fakeStore.put.mockClear();
+
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+
+    const stored = (fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }]>)
+      .map(([, message]) => message)
+      .filter(message => message.key.id === 'POST1');
+    expect(stored).toHaveLength(1);
+    expect(stored[0].key.server_id).toBe('7001');
+  });
+
+  // The copy of that post the store refused is kept to be written once it answers: it carries the server id as well, and
+  // so does one the acknowledgement named after the copy was kept.
+  it('keeps a channel post the store refused with the server id its acknowledgement named', async () => {
+    const post = { id: 'POST2', remoteJid: '120363@newsletter', fromMe: true };
+    const onStoredCopyRefused = jest.fn();
+    fakeSock.sendMessage.mockImplementation(() => {
+      fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7002' }, status: 2 } }]);
+      return Promise.resolve({ key: { ...post }, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    });
+    const adapter = await readyAdapter({ onStoredCopyRefused });
+    fakeStore.put.mockClear();
+    fakeStore.put.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+
+    await adapter.sendTextMessage('120363@newsletter', 'hi');
+    await new Promise(resolve => setImmediate(resolve));
+
+    const kept = (onStoredCopyRefused.mock.calls as Array<[{ messageId: string; raw: string }]>)
+      .map(([refused]) => refused)
+      .filter(refused => refused.messageId === 'POST2');
+    expect(kept).toHaveLength(1);
+    expect((JSON.parse(kept[0].raw) as { key: { server_id?: string } }).key.server_id).toBe('7002');
+  });
+
+  it('writes a kept copy of a channel post with the server id an acknowledgement named since', async () => {
+    const post = { id: 'POST3', remoteJid: '120363@newsletter', fromMe: true };
+    const adapter = await readyAdapter();
+    fakeSock.fire('messages.update', [{ key: post, update: { key: { ...post, server_id: '7003' }, status: 2 } }]);
+    fakeStore.put.mockClear();
+
+    const kept = JSON.stringify({ key: post, message: { conversation: 'hi' }, messageTimestamp: 1700000001 });
+    await expect(adapter.restoreStoredCopy(kept, false, 1_786_000_000_000)).resolves.toBe(true);
+
+    const stored = fakeStore.put.mock.calls as Array<[string, { key: { id: string; server_id?: string } }, Date]>;
+    expect(stored).toHaveLength(1);
+    expect(stored[0][1].key).toMatchObject({ id: 'POST3', server_id: '7003' });
+  });
+
   // The socket a send is handed to can be torn down while the library is still writing to it: a
   // stop or logout then answers 409 like any other interrupted send, not a raw Connection Closed 500.
   it('a send whose socket is torn down while it is in flight reads as not ready', async () => {

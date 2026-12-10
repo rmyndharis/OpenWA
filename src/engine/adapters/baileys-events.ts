@@ -502,6 +502,12 @@ export class BaileysEvents {
   /** How many ids the record of deletes for everyone keeps before it forgets the oldest. */
   static readonly DELETED_FOR_EVERYONE_LIMIT = 5_000;
 
+  /** How many server ids of acknowledged channel posts are kept before the oldest is forgotten. */
+  static readonly SERVER_ID_LIMIT = 500;
+
+  /** The server id the acknowledgement of each channel post named, by message id (see {@link withServerId}). */
+  private readonly serverIds = new Map<string, string>();
+
   /**
    * Inbound messages still being processed, by id, with the key and content of the latest delivery, so
    * an edit or delete of one waits for its store write, a delete can be checked against its target
@@ -2553,8 +2559,24 @@ export class BaileysEvents {
     }
   }
 
+  /**
+   * `msg` with the server id an acknowledgement named for its id, when its own copy carries none. The acknowledgement
+   * of a channel post can be handled before the send that made the post returns, while there is no stored copy for
+   * {@link keepServerId} to change: the copy stored then takes the id from here.
+   */
+  withServerId(msg: WAMessage): WAMessage {
+    const serverId = msg.key?.id ? this.serverIds.get(msg.key.id) : undefined;
+    return serverId && !msg.key.server_id ? { ...msg, key: { ...msg.key, server_id: serverId } } : msg;
+  }
+
   /** Keep the server id WhatsApp gave a channel post on its stored copy, so a delete can name it after a reconnect. */
   private keepServerId(messageId: string, serverId: string): void {
+    this.serverIds.delete(messageId);
+    this.serverIds.set(messageId, serverId);
+    if (this.serverIds.size > BaileysEvents.SERVER_ID_LIMIT) {
+      const [oldest] = this.serverIds.keys();
+      this.serverIds.delete(oldest);
+    }
     const kept = this.host.updateStoredMessage(messageId, stored =>
       stored.key.server_id === serverId ? stored : { ...stored, key: { ...stored.key, server_id: serverId } },
     );
