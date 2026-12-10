@@ -676,14 +676,21 @@ export class BaileysSessionStore {
         : existing.markCovered;
       this.chats.set(key, { ...existing, ...applied, id: key, ...(markCovered === undefined ? {} : { markCovered }) });
       // A change made after the link, which the event buffer merged into the chat of a history chunk, is a change and
-      // not the state the chunk tells. It goes first, so the chunk's own pass finds those fields told.
+      // not the state the chunk tells. The chunk tells the other fields first, so the change is reported over the
+      // chat's whole state, and the fields it changed are then found told.
       const changed = history ? this.changedSinceLink(applied) : [];
       if (changed.length) {
+        const told: Partial<Chat> = { ...applied };
         const live: Partial<Chat> = { id: r.id };
-        for (const field of changed) Object.assign(live, { [field]: applied[field] });
+        for (const field of changed) {
+          delete told[field];
+          Object.assign(live, { [field]: applied[field] });
+        }
+        this.persistChatState(r.id, told, lidIndex, source, setBeforeLink);
         this.persistChatState(r.id, live, lidIndex, 'live');
+      } else {
+        this.persistChatState(r.id, applied, lidIndex, source, setBeforeLink);
       }
-      this.persistChatState(r.id, applied, lidIndex, source, setBeforeLink);
       this.applyChatTimer(r.id, applied, lidIndex);
     }
   }

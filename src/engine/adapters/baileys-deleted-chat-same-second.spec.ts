@@ -1077,6 +1077,33 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(events).toEqual([]);
       expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null });
     });
+
+    it.each([
+      [
+        'archive',
+        { archived: true },
+        { muteEndTime: -1 },
+        { chatId: LISTED, muted: true, muteExpiration: 0, archived: true },
+      ],
+      [
+        'mute',
+        { muteEndTime: -1 },
+        { archived: true },
+        { chatId: LISTED, muted: true, muteExpiration: 0, archived: true },
+      ],
+    ])(
+      'tells the whole state of the chat when the %s is the change and the chunk tells the other field',
+      async (_label, change, told, reported) => {
+        const store = listedChat();
+        store.setLinkedAt(LINKED_AT_MS);
+
+        store.upsertChats([Object.assign(chunkWith(change, LINKED_AT_MS + 60_000), told)], true);
+        await settle();
+
+        expect(events).toEqual([reported]);
+        expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1, archived: true });
+      },
+    );
   });
 
   describe('a chat the listing holds by its stored message only', () => {
