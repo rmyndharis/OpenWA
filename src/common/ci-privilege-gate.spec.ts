@@ -560,7 +560,7 @@ describe('a job that can mint a publish credential pins global npm installs and 
         'npm_bundle_dir="$(npm root --global)/npm/node_modules"',
         `node -e "if (require(process.argv[1]).version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" "$npm_bundle_dir/undici/package.json"`,
         'npm_http_patch_dir=$(mktemp -d)',
-        'npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.1',
+        'npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.2',
         'rm -rf "$npm_bundle_dir/undici"',
         'mv "$npm_http_patch_dir/node_modules/undici" "$npm_bundle_dir/undici"',
         'rm -rf "$npm_http_patch_dir"',
@@ -1461,7 +1461,7 @@ describe('a job that can mint a publish credential pins global npm installs and 
     expectOutsideTemplate('js-sdk-release.yml', [
       ...(
         [
-          ['a floating HTTP client pin', 4, 'undici@6.29.1', 'undici@latest'],
+          ['a floating HTTP client pin', 4, 'undici@6.29.2', 'undici@latest'],
           ['HTTP client install scripts enabled', 4, ' --ignore-scripts', ''],
           ['removal outside the HTTP client package', 5, '"$npm_bundle_dir/undici"', '"$npm_bundle_dir"'],
         ] as const

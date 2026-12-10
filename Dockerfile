@@ -249,7 +249,7 @@ RUN npm ci --omit=dev --ignore-scripts \
 RUN npm install -g npm@12.2.1 && \
     node -e "if (require('/usr/local/lib/node_modules/npm/node_modules/undici/package.json').version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" && \
     npm_http_patch_dir=$(mktemp -d) && \
-    npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.1 && \
+    npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.2 && \
     rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
     mv "$npm_http_patch_dir/node_modules/undici" /usr/local/lib/node_modules/npm/node_modules/undici && \
     rm -rf "$npm_http_patch_dir" && \
