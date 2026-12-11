@@ -284,15 +284,23 @@ export function primeAlertTone(): void {
   if (context && context.state !== 'running') void context.resume().catch(() => undefined);
 }
 
+// How long a tab waits for its audio to start when asked outside a press.
+const TONE_START_WAIT_MS = 200;
+
 /**
- * Whether this tab can ring: its audio runs, or the page has been used, which lets it start. A tab nobody has touched
- * since it loaded (one restored in the background) stays silent, so it leaves the tone to a tab that can play it. A
- * browser that does not report use is let try.
+ * Whether this tab can ring: its audio runs, or starts when asked. A tab nobody has touched since it loaded (one
+ * restored in the background) is not asked, and Safari starts audio only from a press itself, so a tab that was used
+ * but whose audio no press here started stays suspended there: either way it leaves the tone to a tab that can play
+ * it. A browser that does not report use is asked.
  */
-export function canPlayAlertTone(): boolean {
-  if (audio?.state === 'running') return true;
+export async function canPlayAlertTone(): Promise<boolean> {
   const activation = typeof navigator === 'undefined' ? undefined : navigator.userActivation;
-  return activation ? activation.hasBeenActive : true;
+  if (audio?.state !== 'running' && activation && !activation.hasBeenActive) return false;
+  const context = audioContext();
+  if (!context) return false;
+  const running = () => context.state === 'running';
+  if (!running()) await waitAtMost(context.resume(), TONE_START_WAIT_MS);
+  return running();
 }
 
 /**

@@ -194,10 +194,12 @@ export function useMessageAlerts(
       const notify = !key || (await claimAlert(`openwa-message-alert:${key}`));
       if (!stillDue()) return;
       // The tone is claimed on its own, among the tabs that can play it: the tab that shows the notification may be one
-      // the browser keeps silent.
-      if (canPlayAlertTone() && (!key || (await claimAlert(`openwa-message-tone:${key}`))) && stillDue()) {
-        playAlertTone();
-      }
+      // the browser keeps silent. Checking can take a moment, which the notification does not wait for.
+      void (async () => {
+        if ((await canPlayAlertTone()) && (!key || (await claimAlert(`openwa-message-tone:${key}`))) && stillDue()) {
+          playAlertTone();
+        }
+      })();
       if (!notify || !stillDue() || notificationSupport() !== 'granted') return;
       try {
         // renotify: a later message of the chat replaces this notification and is announced again, where the browser

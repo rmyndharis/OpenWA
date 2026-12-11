@@ -75,11 +75,14 @@ class FakeNotification {
 
 class FakeAudioContext {
   static resumes = 0;
+  // Safari starts audio only from a press itself: asked outside one, the context stays suspended.
+  static stuck = false;
   state = 'suspended';
   currentTime = 0;
   destination = {};
   resume(): Promise<void> {
     FakeAudioContext.resumes += 1;
+    if (FakeAudioContext.stuck) return new Promise(() => undefined);
     this.state = 'running';
     return Promise.resolve();
   }
@@ -168,6 +171,7 @@ afterEach(async () => {
   delete (navigator as { locks?: unknown }).locks;
   delete (navigator as { userActivation?: unknown }).userActivation;
   FakeAudioContext.resumes = 0;
+  FakeAudioContext.stuck = false;
   resetAlertTone();
 });
 
@@ -837,6 +841,26 @@ test('a tab that lost the notification to another still rings, and one nobody ha
   assert.ok(
     !held.some(lock => lock.name === `openwa-message-tone:${SESSION_1.id}\u0000wamid.quiet`),
     'a tab that cannot ring took the tone from the others',
+  );
+});
+
+test('a used tab whose audio will not start outside a press leaves the tone to another, and still notifies', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const held = installLocks();
+  await renderChats();
+  // Clicked before the alerts were turned on in another tab, so no press here started the audio.
+  Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { hasBeenActive: true } });
+  FakeAudioContext.stuck = true;
+  deliver(ALICE.id, { id: 'wamid.stuck' });
+  await settled();
+  assert.equal(shown.length, 1, 'the notification waited for the audio to start');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  await settled();
+  assert.equal(notes.length, 0);
+  assert.ok(
+    !held.some(lock => lock.name === `openwa-message-tone:${SESSION_1.id}\u0000wamid.stuck`),
+    'a tab whose audio would not start took the tone from the others',
   );
 });
 
