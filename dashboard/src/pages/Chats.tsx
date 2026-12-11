@@ -727,11 +727,14 @@ export function Chats() {
       // just picked has none of until its own list lands.
       const lists = chatsBySessionRef.current;
       const list = lists.get(sessionId);
-      if (list)
-        lists.set(
-          sessionId,
-          list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
-        );
+      const patched = list?.map(c => (c.id === chatId ? { ...c, ...patch } : c));
+      if (patched) lists.set(sessionId, patched);
+      // A walk of the session's list still out read the chat before this change, so the change goes over its rows.
+      const walk = alertWalksRef.current.get(sessionId);
+      if (walk) {
+        walk.patches.push([chatId, patch]);
+        if (walk.held === list) walk.held = patched;
+      }
       if (sessionId !== selectedSessionRef.current) return;
       rememberPatch(chatId, patch);
       // The rows left on screen by a switch are another account's: a row of the same id there is that account's chat.
@@ -1109,6 +1112,11 @@ export function Chats() {
   // abandoned at the deadline and all when the page is left.
   const alertListLoadsRef = useRef(new Set<AbortController>());
   const alertListReloadsRef = useRef(new Map<string, ReloadCoalescer>());
+  // The walk out for each session: the list it found kept when it began, and the changes made to the session's chats
+  // since (applyChatPatch), which its rows predate.
+  const alertWalksRef = useRef(
+    new Map<string, { held: Chat[] | undefined; patches: Array<[chatId: string, patch: Partial<Chat>]> }>(),
+  );
   const reloadAlertList = useCallback((sessionId: string): Promise<boolean> => {
     let reload = alertListReloadsRef.current.get(sessionId);
     if (!reload) {
@@ -1118,21 +1126,29 @@ export function Chats() {
           deadline.addEventListener('abort', () => controller.abort(), { once: true });
           alertListLoadsRef.current.add(controller);
           const lists = chatsBySessionRef.current;
-          const held = lists.get(sessionId);
+          const walk = { held: lists.get(sessionId), patches: [] as Array<[string, Partial<Chat>]> };
+          alertWalksRef.current.set(sessionId, walk);
           const askedAt = Date.now();
           try {
             const rows = await sessionApi.getChats(sessionId, controller.signal);
-            // A session no longer alerting off screen keeps no list, and one handed over or changed while this walk was
-            // out (a visit, a mute or archive here or in another tab) is newer than what the walk read.
-            if (alertRoomsRef.current.has(sessionId) && lists.get(sessionId) === held) {
-              lists.set(sessionId, rows);
-              listLoadedAtRef.current.set(sessionId, askedAt);
+            // A session no longer alerting off screen keeps no list, and one handed over while this walk was out (a
+            // visit) is newer than what the walk read. A mute or archive made meanwhile, here, in another tab or
+            // elsewhere, is newer too and goes over the rows; one to a chat the rows lack leaves the list to be loaded
+            // again before a message is judged by it, as handleChatUpdate asks.
+            if (alertRoomsRef.current.has(sessionId) && lists.get(sessionId) === walk.held) {
+              const patch = (list: Chat[], [chatId, change]: [string, Partial<Chat>]) =>
+                list.map(c => (c.id === chatId ? { ...c, ...change } : c));
+              lists.set(sessionId, walk.patches.reduce(patch, rows));
+              if (walk.patches.every(([chatId]) => rows.some(c => c.id === chatId))) {
+                listLoadedAtRef.current.set(sessionId, askedAt);
+              } else listLoadedAtRef.current.delete(sessionId);
             }
             return true;
           } catch {
             return false;
           } finally {
             alertListLoadsRef.current.delete(controller);
+            if (alertWalksRef.current.get(sessionId) === walk) alertWalksRef.current.delete(sessionId);
           }
         },
         { deadlineMs: BACKGROUND_RELOAD_DEADLINE_MS },

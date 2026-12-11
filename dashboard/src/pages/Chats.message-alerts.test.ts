@@ -953,6 +953,26 @@ test('a list loaded for a session alerting off screen before a visit does not un
   assert.equal(shown.length, 0, 'a list loaded before the visit brought the archived chat back');
 });
 
+test('a list loaded for a session alerting off screen before a visit gives way to the list the visit loaded', async () => {
+  const walk = heldBack();
+  let calls = 0;
+  // Muted on the phone while the first list was out, with no frame for it: the visit's own list says so.
+  chatLists['session-2'] = () =>
+    ++calls === 1 ? walk.promise : Promise.resolve(json([{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }]));
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  const container = await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'message.received')));
+  await switchTo(container, /Second/, 'Carol at work');
+  await switchTo(container, /Main/, 'Alice');
+  walk.land(json([CAROL_ELSEWHERE]));
+  await settled();
+  deliver(CAROL.id, { body: 'muted before the visit' }, SESSION_2.id);
+  await settled();
+  await settled();
+  assert.equal(shown.length, 0, 'a list read before the visit replaced the one the visit loaded');
+});
+
 test('a chat archived or muted in another tab of this browser stays silent here, and a change here is told to them', async () => {
   routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => Promise.resolve(json({ success: true }));
   window.localStorage.setItem('openwa_message_alerts', '["session-1","session-2"]');
@@ -1217,6 +1237,100 @@ test('a change to a chat the list holds under no such id has the list loaded aga
   chatUpdate('99990002222@lid', { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
   deliver(CAROL_ELSEWHERE.id, { body: 'muted under another id' }, SESSION_2.id);
   await rtl.waitFor(() => assert.equal(loads2, 2));
+  await settled();
+  assert.equal(shown.length, 0);
+});
+
+/** Holds back each walk of the second session's chat list; `walks` are the walks asked for, in order. */
+function holdSecondSessionWalks(): Array<ReturnType<typeof heldBack>> {
+  const walks: Array<ReturnType<typeof heldBack>> = [];
+  chatLists['session-2'] = () => {
+    const walk = heldBack();
+    walks.push(walk);
+    return walk.promise;
+  };
+  return walks;
+}
+
+test('a chat unmuted elsewhere while the first list of a session alerting off screen loads rings', async () => {
+  const walks = holdSecondSessionWalks();
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(walks.length, 1));
+  // Unmuted on the phone while the list is out; the list answers with what it read before.
+  chatUpdate(CAROL.id, { muted: false, archived: false }, SESSION_2.id);
+  walks[0].land(json([{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }]));
+  await settled();
+  deliver(CAROL.id, { body: 'unmuted while the list loaded' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1, 'a chat unmuted while the list loaded stayed silent'));
+  assert.equal(walks.length, 1, 'the list was walked again');
+});
+
+test('a chat muted or archived elsewhere or in another tab while the first list of a session alerting off screen loads stays silent', async () => {
+  const DAVE_THERE: Chat = { ...MUTED, name: 'Dave at work', muted: false, muteExpiration: undefined };
+  const ALICE_THERE: Chat = { ...ALICE, name: 'Alice at work' };
+  const walks = holdSecondSessionWalks();
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(walks.length, 1));
+  const channel = new BroadcastChannel('openwa-chat-flags');
+  try {
+    chatUpdate(CAROL.id, { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+    channel.postMessage({ sessionId: SESSION_2.id, chatId: DAVE_THERE.id, patch: { archived: true } });
+    await settled();
+    walks[0].land(json([CAROL_ELSEWHERE, DAVE_THERE, ALICE_THERE]));
+    await settled();
+    deliver(CAROL.id, { body: 'muted while the list loaded' }, SESSION_2.id);
+    deliver(DAVE_THERE.id, { body: 'archived in the other tab' }, SESSION_2.id);
+    deliver(ALICE.id, { body: 'still on' }, SESSION_2.id);
+    await rtl.waitFor(() => assert.equal(shown.length, 1));
+    await settled();
+    assert.deepEqual(
+      shown.map(notice => notice.options.body),
+      ['still on'],
+    );
+  } finally {
+    channel.close();
+  }
+});
+
+test('a list loaded for a chat the kept list lacks is kept when another chat changes while it loads', async () => {
+  const QUIET: Chat = { ...MUTED, id: '15550005555@c.us', name: 'Frank at work' };
+  const walks = holdSecondSessionWalks();
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(walks.length, 1));
+  walks[0].land(json([CAROL_ELSEWHERE]));
+  await settled();
+  // A chat the list lacks, muted on the phone, writes; while its list loads, Carol is archived on the phone.
+  deliver(QUIET.id, { body: 'muted from the start' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(walks.length, 2));
+  chatUpdate(CAROL.id, { muted: false, archived: true }, SESSION_2.id);
+  walks[1].land(json([QUIET, CAROL_ELSEWHERE]));
+  await settled();
+  await settled();
+  deliver(CAROL.id, { body: 'archived while the list loaded' }, SESSION_2.id);
+  await settled();
+  assert.equal(shown.length, 0, 'a list loaded for a muted chat was dropped for a change to another');
+  assert.equal(walks.length, 2);
+});
+
+test('a change to a chat the first list holds under no such id, made while it loads, has it loaded again', async () => {
+  const walks = holdSecondSessionWalks();
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(walks.length, 1));
+  chatUpdate('99990002222@lid', { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+  walks[0].land(json([CAROL_ELSEWHERE]));
+  await settled();
+  deliver(CAROL.id, { body: 'muted under another id' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(walks.length, 2, 'a list read before the change was trusted'));
+  walks[1].land(json([{ ...CAROL_ELSEWHERE, muted: true, muteExpiration: 0 }]));
+  await settled();
   await settled();
   assert.equal(shown.length, 0);
 });
