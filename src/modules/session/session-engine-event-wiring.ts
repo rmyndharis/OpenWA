@@ -223,10 +223,10 @@ export class SessionEngineEventWiring {
     const owns = (): boolean => (host.ownsSession ? host.ownsSession(id) : true);
     // Set once this engine cleared its account's stores for an unlink: what it hands on after that is that account's.
     let accountCleared = false;
-    // A store write the database refused, handed on to land once it answers: kept from the live engine while this node
-    // owns the session, and from one this node retired with the account still linked (see keepsRetired), whose claim a
-    // stop may have handed back. Not from one evicted for a refused rebind, torn down by an unlink or a logout, of a
-    // deleted session, or of a claim lost to a peer.
+    // A store write the database refused, handed on to land once it answers, or a chat's state reported once its write
+    // landed: kept from the live engine while this node owns the session, and from one this node retired with the
+    // account still linked (see keepsRetired), whose claim a stop may have handed back. Not from one evicted for a
+    // refused rebind, torn down by an unlink or a logout, of a deleted session, or of a claim lost to a peer.
     const keeps = (): boolean =>
       !accountCleared && ((host.isLiveEngine(id, engine) && owns()) || host.keepsRetired?.(id, engine) === true);
     const persistStatus = (status: SessionStatus): void => {
@@ -464,7 +464,9 @@ export class SessionEngineEventWiring {
         void host.webhookService.dispatch(id, 'poll.vote', payload);
       },
       onChatUpdate: (event): void => {
-        if (!host.isLiveEngine(id, engine) || !owns()) return;
+        // Baileys reports a change once its write of the chat's state lands, which a retirement can come before, and
+        // never reports an applied change again: one from a retired engine kept for the session is its only report.
+        if (!keeps()) return;
         this.logger.debug(`Chat update: ${event.chatId} muted=${event.muted} archived=${event.archived}`, {
           sessionId: id,
           chatId: event.chatId,
