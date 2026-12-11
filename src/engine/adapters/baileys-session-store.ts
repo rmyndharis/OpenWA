@@ -1968,8 +1968,9 @@ export class BaileysSessionStore {
    * A message re-created a chat a deletion of the date `floor` had removed. Its rows no longer hold the deletion, and
    * the date stays as the floor of the chat's messages, on the row under its state key ({@link recreatedAtOf}). A chat
    * that holds the state an app-state action made since keeps it, its rows folded onto that key; any other starts
-   * clean, whatever its spellings' rows held, and its one row holds the floor alone. A chat that cannot be told under
-   * two spellings, a group or a channel, keeps no floor.
+   * clean, whatever its spellings' rows held, and its one row holds the floor alone. A group or a channel, which has no
+   * other spelling, keeps it too: an update from before the deletion is refused after a restart as well
+   * ({@link beforeDeletionSecond}).
    */
   private keepFloor(
     store: ChatStateStore,
@@ -1980,8 +1981,6 @@ export class BaileysSessionStore {
     keepState: boolean,
   ): void {
     const key = this.stateKey(jid);
-    // A chat with no second spelling has none to hold the floor against, and keeps no row for it.
-    const twinned = canBeTwinned(key);
     // The phone row of a lid whose phone is mapped to more than one lid is read by every holder, and stays.
     const shared = this.sharedPhoneOf(jid);
     if (shared) keys = keys.filter(k => k !== shared);
@@ -1990,14 +1989,13 @@ export class BaileysSessionStore {
         sid,
         key,
         keys.filter(k => k !== key),
-        twinned ? { deletedAt: null, deletionFloor: floor } : { deletedAt: null },
-        twinned,
+        { deletedAt: null, deletionFloor: floor },
       );
       return;
     }
     void store.forget(sid, keys);
     // The row clears the date itself: a forget the table refused must not leave the chat deleted after a restart.
-    if (twinned) void store.remember(sid, key, { deletedAt: null, deletionFloor: floor });
+    void store.remember(sid, key, { deletedAt: null, deletionFloor: floor });
   }
 
   /**

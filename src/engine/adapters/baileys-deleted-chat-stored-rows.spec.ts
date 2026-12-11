@@ -1375,20 +1375,47 @@ describe('Baileys chat deletions weighed against the messages the table stores',
       it.each([
         ['in the session that saw the deletion', false],
         ['after a restart', true],
-      ])('keeps no floor for a group a message re-created, %s', async (_label, restart) => {
-        const groupRow = row({ id: 'G-BEFORE', chatId: GROUP, timestamp: BOUND_SEC - 100, body: 'before' });
-        const first = linked([groupRow]);
-        first.seedStoredPreviews([groupRow]);
-        await synced(first, deletion({ id: GROUP }));
-        const second = restart ? new BaileysSessionStore(undefined, SID, fake) : first;
+      ])(
+        'keeps the floor of a group a message re-created, which lists nothing by itself, %s',
+        async (_label, restart) => {
+          const groupRow = row({ id: 'G-BEFORE', chatId: GROUP, timestamp: BOUND_SEC - 100, body: 'before' });
+          const first = linked([groupRow]);
+          first.seedStoredPreviews([groupRow]);
+          await synced(first, deletion({ id: GROUP }));
+          const second = restart ? new BaileysSessionStore(undefined, SID, fake) : first;
 
-        second.recordMessage(own('G-NEW', 9000, GROUP), 'text');
-        await settle();
+          second.recordMessage(own('G-NEW', 9000, GROUP), 'text');
+          await settle();
 
-        expect(fake.chatIds(SID)).toEqual([]);
-      });
+          expect(fake.chatIds(SID)).toEqual([GROUP]);
+          expect(fake.get(SID, GROUP)).toMatchObject({ deletedAt: null, deletionFloor: BOUND_SEC * 1000 });
+          expect(new BaileysSessionStore(undefined, SID, fake).listChats()).toEqual([]);
+        },
+      );
 
-      it('keeps no floor on the row of a group that holds a state, which the message leaves in place', async () => {
+      it.each([
+        ['in the session that saw the deletion', false],
+        ['after a restart', true],
+      ])(
+        'refuses an update of a group from before its deletion once a message re-created it, %s',
+        async (_label, restart) => {
+          const groupRow = row({ id: 'G-BEFORE', chatId: GROUP, timestamp: BOUND_SEC - 100, body: 'before' });
+          const first = linked([groupRow]);
+          first.seedStoredPreviews([groupRow]);
+          await synced(first, deletion({ id: GROUP }));
+          first.recordMessage(own('G-NEW', 9000, GROUP), 'text');
+          await settle();
+          const second = restart ? new BaileysSessionStore(undefined, SID, fake) : first;
+          if (restart) second.seedStoredPreviews([row({ id: 'G-NEW', chatId: GROUP, timestamp: BOUND_SEC + 9000 })]);
+
+          second.upsertChats([{ id: GROUP, conversationTimestamp: BOUND_SEC - 50, pinned: 1 }]);
+          await settle();
+
+          expect(second.listChats().find(chat => chat.id === GROUP)?.pinned).toBe(false);
+        },
+      );
+
+      it('keeps the floor on the row of a group that holds a state, which the message leaves in place', async () => {
         fake.rows.set(`${SID}|${GROUP}`, {
           muteEndTime: null,
           archived: true,
@@ -1400,8 +1427,11 @@ describe('Baileys chat deletions weighed against the messages the table stores',
         restarted.recordMessage(own('G-NEW', 9000, GROUP), 'text');
         await settle();
 
-        expect(fake.get(SID, GROUP)).toMatchObject({ archived: true, deletedAt: null });
-        expect(fake.get(SID, GROUP)?.deletionFloor ?? null).toBeNull();
+        expect(fake.get(SID, GROUP)).toMatchObject({
+          archived: true,
+          deletedAt: null,
+          deletionFloor: BOUND_SEC * 1000,
+        });
       });
     });
 
