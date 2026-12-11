@@ -141,6 +141,9 @@ export interface ChatStateRow {
   observed?: string | null;
   // Epoch ms WhatsApp deleted the chat; absent from an archive taken before the column existed.
   deletedAt?: number | null;
+  // Epoch ms of a deletion a message has since re-created the chat of; absent from an archive taken before the
+  // column existed.
+  deletionFloor?: number | null;
   updatedAt: string;
 }
 

@@ -29,7 +29,13 @@ class FakeChatStateStore implements ChatStateStore {
   remember(s: string, c: string, patch: Partial<ChatStateValue>, create = true): Promise<void> {
     // Same bookkeeping as the real store: a new row observes only what the patch carries, and a patch
     // that may not create one writes nothing when it only restates defaults.
-    const defaults: Partial<ChatStateValue> = { muteEndTime: null, archived: false, pinned: false };
+    const defaults: Partial<ChatStateValue> = {
+      muteEndTime: null,
+      archived: false,
+      pinned: false,
+      deletedAt: null,
+      deletionFloor: null,
+    };
     const restates = (Object.keys(patch) as ChatStateField[]).every(f => patch[f] === defaults[f]);
     if (!create && restates && !this.rows.has(this.key(s, c))) return Promise.resolve();
     const existing = this.rows.get(this.key(s, c)) ?? {
@@ -55,7 +61,7 @@ class FakeChatStateStore implements ChatStateStore {
     const found = twins.filter(t => this.rows.has(this.key(s, t)));
     if (!found.length) return this.remember(s, c, patch, create);
     const merged = mergeTwinStates([c, ...found].flatMap(t => this.get(s, t) ?? []));
-    const fields: ChatStateField[] = ['muteEndTime', 'archived', 'pinned', 'deletedAt'];
+    const fields: ChatStateField[] = ['muteEndTime', 'archived', 'pinned', 'deletedAt', 'deletionFloor'];
     const base = merged
       ? Object.fromEntries(fields.filter(f => !merged.observed || merged.observed.includes(f)).map(f => [f, merged[f]]))
       : {};
@@ -1185,13 +1191,16 @@ describe('BaileysSessionStore', () => {
       expect(s.lastInboundMessage('628111@c.us')).toBeNull();
       expect([...fake.rows.keys()]).toEqual([`sess-1\u0000${PHONE}`]);
       expect(fake.get('sess-1', PHONE)).toMatchObject({ pinned: false, deletedAt: expect.any(Number) as number });
-      expect(s.chatDeletedAt(LID)).toBe(fake.get('sess-1', PHONE)?.deletedAt);
-      // A later message re-creates the chat without the pin the deleted one carried, and the mark goes.
+      const deletedAt = fake.get('sess-1', PHONE)?.deletedAt;
+      expect(s.chatDeletedAt(LID)).toBe(deletedAt);
+      // A later message re-creates the chat without the pin the deleted one carried, and the date stays as the floor.
       const later = Math.ceil(Date.now() / 1000) + 60;
       s.recordMessage(msg(LID, 'NEW', later));
       expect(s.listChats().find(c => c.id === LID)).toEqual(expect.objectContaining({ pinned: false }));
-      expect(fake.rows.size).toBe(0);
-      expect(s.chatDeletedAt('628111@c.us')).toBeNull();
+      expect([...fake.rows.keys()]).toEqual([`sess-1\u0000${PHONE}`]);
+      expect(fake.get('sess-1', PHONE)).toMatchObject({ pinned: false, deletionFloor: deletedAt });
+      expect(fake.get('sess-1', PHONE)?.deletedAt ?? null).toBeNull();
+      expect(s.chatDeletedAt('628111@c.us')).toBe(deletedAt);
     });
 
     it('finds the lid twin through the persisted table as well', () => {
@@ -2140,11 +2149,13 @@ describe('BaileysSessionStore', () => {
         { id: PHONE, conversationTimestamp: 100, unreadCount: 1 },
       ]);
       expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, deletedAt: expect.any(Number) as number });
+      const deletedAt = fake.get(SID, PHONE)?.deletedAt;
       expect(s.listChats()).toEqual([]);
       // The update a new message brings can arrive before the message itself.
       const later = Math.ceil(Date.now() / 1000) + 60;
       s.upsertChats([{ id: PHONE, conversationTimestamp: later, unreadCount: 1 }]);
-      expect(fake.rows.size).toBe(0);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, deletionFloor: deletedAt });
+      expect(fake.get(SID, PHONE)?.deletedAt ?? null).toBeNull();
       expect(s.listChats()).toEqual([
         expect.objectContaining({ id: '628111@c.us', unreadCount: 1, timestamp: later, archived: false }),
       ]);
@@ -2162,11 +2173,15 @@ describe('BaileysSessionStore', () => {
       expect([...fake.rows.keys()]).toEqual([K(LID)]);
       // The newer message still dates the chat after the deletion.
       expect(s.listChats()).toEqual([expect.objectContaining({ id: '628111@c.us', timestamp: later })]);
-      expect(s.chatDeletedAt('628111@c.us')).toBe(fake.get(SID, LID)?.deletedAt);
-      // One under the lid, now filed under the phone, still reads the mark the lid row holds.
+      const deletedAt = fake.get(SID, LID)?.deletedAt;
+      expect(s.chatDeletedAt('628111@c.us')).toBe(deletedAt);
+      // One under the lid, now filed under the phone, still reads the mark the lid row holds: it moves to the row of the
+      // chat's state key, as the floor of the chat's messages.
       s.recordMessage({ key: { remoteJid: LID, fromMe: false, id: 'NEXT' }, messageTimestamp: later + 1 });
-      expect(fake.rows.size).toBe(0);
-      expect(s.chatDeletedAt('628111@c.us')).toBeNull();
+      expect([...fake.rows.keys()]).toEqual([K(PHONE)]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletionFloor: deletedAt });
+      expect(fake.get(SID, PHONE)?.deletedAt ?? null).toBeNull();
+      expect(s.chatDeletedAt('628111@c.us')).toBe(deletedAt);
     });
 
     it('lists a chat with a persisted state after a restart, before its next message', () => {

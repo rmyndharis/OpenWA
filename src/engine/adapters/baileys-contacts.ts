@@ -77,8 +77,9 @@ export interface BaileysContactsHost {
   /** Every spelling of one chat the session can connect: the id, its engine form, and its lid or phone twin. */
   chatTwins(jid: string): string[];
   /**
-   * When WhatsApp deleted the chat (epoch ms), under any of its spellings, or null when it did not or a
-   * message has re-created it since.
+   * The date (epoch ms) at or before which a message of the chat is the deleted chat's, under any of its spellings:
+   * when WhatsApp deleted it, and once a message has re-created it, the floor that deletion left. Null for a chat
+   * never deleted.
    */
   chatDeletedAt(chatId: string): number | null;
   /**

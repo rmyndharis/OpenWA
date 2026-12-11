@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The amd64 image moves from Chrome for Testing 158 to 159, so an amd64 rollback to 0.36.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); the arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases; Baileys sessions are unaffected.
 - WebSocket: an `unsubscribe` that names `events` leaves only the rooms of those events, and one whose `events` is not an array or names no recognized event is rejected with `INVALID_EVENTS`, where 0.36.0 ignored the field and left every room of the session; a client that relied on that sends no `events`, or `"*"`.
 - WebSocket: a key restricted to selected chats that subscribes with `"*"` while a blocked capability refuses some chat event joins one more room per allowed chat address form, for `chat.update`, so a subscription close to the 4096-room limit can be refused with `TOO_MANY_SUBSCRIPTIONS`.
+- Baileys: `chat_states` gains a nullable `deletionFloor` column, added by the migration `AddChatStateDeletionFloor1792500000000`; rolling back to 0.36.0 with the database kept lists a contact's chat deleted on the phone or through the API and re-created by a message as an empty chat when the gateway holds none of its messages, unless the migration is reverted first with `npm run migration:revert:prod` in the new image (see `docs/14-migration-guide.md`).
 
 ### Added
 
@@ -42,6 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a message the gateway cannot read, with no text, that came before a chat was deleted on the phone no longer lists the deleted chat again.
 - Baileys: a chat deletion is dated by the newest message it removed, so a message sent after it re-creates the chat however late it arrives.
 - Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards, until the gateway restarts.
+- Baileys: a chat deleted on the phone and re-created by a new message no longer lists its other spelling (phone or lid) with the last message from before the deletion, also after a restart and when the gateway learns of the deletion after that message.
+- Baileys: once a new message has re-created a contact's chat deleted on the phone, an update dated before the deletion no longer applies to it, and a read mark, clear or delete no longer keys a message from before the deletion.
 - Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, edit marks), where each deleted session left a small entry until a restart.
 
 ### Security

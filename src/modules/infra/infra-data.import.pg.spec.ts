@@ -165,12 +165,19 @@ describePostgres('InfraDataController.importData (postgres)', () => {
   });
 
   // A bigint column the export reads back as a string.
-  it('restores the deletion mark of a chat state', async () => {
+  it('restores the deletion mark and floor of a chat state', async () => {
     const states = ds.getRepository(ChatState);
-    await states.insert([{ sessionId: 's1', chatId: '628111@s.whatsapp.net', deletedAt: 1790000000000 }]);
+    await states.insert([
+      { sessionId: 's1', chatId: '628111@s.whatsapp.net', deletedAt: 1790000000000 },
+      { sessionId: 's1', chatId: '628222@s.whatsapp.net', deletionFloor: 1790000000500 },
+    ]);
     const dump = await controller.exportData().then(readExport);
     await expect(controller.importData(dump as never)).resolves.toMatchObject({ imported: true, warnings: [] });
     expect(await states.findOneBy({ chatId: '628111@s.whatsapp.net' })).toMatchObject({ deletedAt: 1790000000000 });
+    expect(await states.findOneBy({ chatId: '628222@s.whatsapp.net' })).toMatchObject({
+      deletedAt: null,
+      deletionFloor: 1790000000500,
+    });
   });
 
   // The runtime pool cancels a statement that outlives statement_timeout (30 s by default), and the
