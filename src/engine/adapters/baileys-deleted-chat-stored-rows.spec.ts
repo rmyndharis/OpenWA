@@ -1648,6 +1648,48 @@ describe('Baileys chat deletions weighed against the messages the table stores',
       expect(afterRestart(rows).sort()).toEqual([LISTED, LID].sort());
     });
 
+    describe('read for several chats at once', () => {
+      const LID2 = '777444@lid';
+      /** A table that answers nothing yet: each chat a lookup names is recorded. */
+      const pending = () => {
+        const findPhoneForLid = jest.fn<Promise<string | null>, [string]>(() => new Promise(() => undefined));
+        const lidStore: LidMappingStore = {
+          getCached: () => undefined,
+          resolveLid: () => null,
+          lidsForPhone: () => [],
+          findPhoneForLid,
+          findLidsForPhone: () => new Promise<string[]>(() => undefined),
+          remember: () => Promise.resolve(true),
+        };
+        return { lidStore, asked: () => findPhoneForLid.mock.calls.map(([jid]) => jid).sort() };
+      };
+
+      it('asks for the phone of every lid chat a deletion removes without waiting for the first', async () => {
+        const { lidStore, asked } = pending();
+        const store = linked([], null, lidStore);
+        for (const [jid, id] of [
+          [LID, 'A1'],
+          [LID2, 'B1'],
+        ]) {
+          store.recordMessage({ key: { remoteJid: jid, fromMe: false, id }, messageTimestamp: BOUND_SEC - 10 }, 'text');
+        }
+
+        store.removeChats([LID, LID2]);
+        await settle();
+
+        expect(asked()).toEqual([LID, LID2]);
+      });
+
+      it('asks for the phone of every lid chat a deletion is weighed for without waiting for the first', async () => {
+        const { lidStore, asked } = pending();
+        const store = linked([], undefined, lidStore);
+
+        await synced(store, deletion({ id: LID }), deletion({ id: LID2 }));
+
+        expect(asked()).toEqual([LID, LID2]);
+      });
+    });
+
     it('is not looked up in the table for a lid chat whose phone the session pairs itself', async () => {
       const rows = [sent('SENT1', 5000, LID)];
       const { lidStore, findPhoneForLid } = table({ [LID]: '628333' });

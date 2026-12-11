@@ -1208,22 +1208,26 @@ export class BaileysSessionStore {
         return folded;
       }),
     );
-    const extra = new Set<string>();
-    for (const id of ids) {
-      const parsed = parseWaId(id);
-      try {
-        // A phone mapped to more than one lid is no one holder's chat: its row and the other lid's are not this one's.
-        if (parsed.kind === 'lid') {
-          const phone = await this.lidStore?.findPhoneForLid?.(id);
-          if (phone && !this.mapsManyLids(userPart(phone))) extra.add(`${userPart(phone)}@s.whatsapp.net`);
-        } else if (parsed.kind === 'user') {
-          const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-          if (lids.length === 1 && !this.mapsManyLids(parsed.userPart)) extra.add(`${lids[0]}@lid`);
+    // Each chat's lookup is its own, so they run at once.
+    const found = await Promise.all(
+      ids.map(async (id): Promise<string[]> => {
+        const parsed = parseWaId(id);
+        try {
+          // A phone mapped to more than one lid is no one holder's chat: its row and the other lid's are not this one's.
+          if (parsed.kind === 'lid') {
+            const phone = await this.lidStore?.findPhoneForLid?.(id);
+            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
+          } else if (parsed.kind === 'user') {
+            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
+            if (lids.length === 1 && !this.mapsManyLids(parsed.userPart)) return [`${lids[0]}@lid`];
+          }
+        } catch {
+          // The table cannot be read; the keys the caches knew are already going.
         }
-      } catch {
-        // The table cannot be read; the keys the caches knew are already going.
-      }
-    }
+        return [];
+      }),
+    );
+    const extra = new Set(found.flat());
     await marked;
     const missed = [...extra].filter(k => !keys.has(k) && !twinsOf.has(k));
     if (!missed.length) return;
@@ -1429,27 +1433,26 @@ export class BaileysSessionStore {
    * way). A table that cannot be read leaves the spellings the session knows.
    */
   private async persistedSpellings(ids: string[], lidIndex: Map<string, string[]>): Promise<Map<string, string[]>> {
-    const spellings = new Map<string, string[]>();
-    for (const id of ids) {
-      const parsed = parseWaId(id);
-      try {
-        if (parsed.kind === 'lid' && !this.resolvePhone(id)) {
-          const phone = await this.lidStore?.findPhoneForLid?.(id);
-          if (phone && !this.mapsManyLids(userPart(phone))) spellings.set(id, [`${userPart(phone)}@s.whatsapp.net`]);
-        } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
-          const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
-          // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
-          if (lids.length === 1)
-            spellings.set(
-              id,
-              lids.map(lid => `${lid}@lid`),
-            );
+    // Each chat's lookup is its own, so they run at once; the answers keep the order of the chats.
+    const found = await Promise.all(
+      ids.map(async (id): Promise<string[]> => {
+        const parsed = parseWaId(id);
+        try {
+          if (parsed.kind === 'lid' && !this.resolvePhone(id)) {
+            const phone = await this.lidStore?.findPhoneForLid?.(id);
+            if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
+          } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
+            const lids = (await this.lidStore?.findLidsForPhone?.(parsed.userPart)) ?? [];
+            // A phone the table maps to more than one lid is no one holder's chat ({@link markDeleted}).
+            if (lids.length === 1) return lids.map(lid => `${lid}@lid`);
+          }
+        } catch {
+          // The table cannot be read; the spellings the session knows are asked for.
         }
-      } catch {
-        // The table cannot be read; the spellings the session knows are asked for.
-      }
-    }
-    return spellings;
+        return [];
+      }),
+    );
+    return new Map(ids.flatMap((id, i) => (found[i].length ? [[id, found[i]] as const] : [])));
   }
 
   /**
