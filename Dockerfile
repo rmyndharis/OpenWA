@@ -146,8 +146,10 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 # trust anchor with nothing to notice. Committed, it is reviewed once and diffable forever. It is not
 # the only such input: this stage re-fetches on every release build (release.yml's
 # `no-cache-filters: production` rebuilds it every tag, on both platforms), and npm and its Undici
-# below are pinned by version over TLS only, as is the amd64 Chrome for Testing archive, which has no
-# checksum.
+# below are pinned by version over TLS only. With no lockfile, npm checks each tarball against the
+# integrity in the registry metadata it fetched over that same TLS and checks no registry signature,
+# so it refuses a corrupted download but installs whatever a compromised registry or such a proxy
+# serves consistently. The amd64 Chrome for Testing archive is pinned by sha256 further down.
 # Verify with `gpg --show-keys --with-fingerprint scripts/pgdg-ACCC4CF8.asc`:
 #   B97B0AFC AA1A47F0 44F244A0 7FCC7D46 ACCC4CF8, uid "PostgreSQL Debian Repository".
 #
@@ -255,17 +257,26 @@ RUN npm install -g npm@12.2.1 && \
     rm -rf "$npm_http_patch_dir" && \
     npm cache clean --force
 
-# amd64: download Chrome for Testing via Puppeteer and symlink it.
+# amd64: download Chrome for Testing, check its sha256, unpack it where `puppeteer browsers install`
+# would (/opt/puppeteer/chrome/linux-<version>/), and symlink it. The image has no ca-certificates,
+# so curl trusts the root store Node bundles, the one puppeteer's own download used.
 # arm64: use Debian's chromium installed above (a choice; see the note at that install).
 # test -n guards against a future path mismatch failing loudly instead of shipping a broken image.
 #
-# The CfT version is pinned so a rebuild installs the same browser. Nothing bumps it for us:
+# The CfT version is pinned so a rebuild installs the same browser, and the archive's sha256 so it
+# installs the same bytes. `puppeteer browsers install` checks no hash and the CfT version lists
+# publish none, so without it a compromised download host or a TLS-intercepting proxy could put any
+# browser in the image, where no scan would see it. Nothing bumps the pin for us:
 # dependabot does not read this line, and the image scans cannot see the binary (no dpkg package owns
 # /opt/puppeteer), so a stale browser never fails a scan. To bump it, take the Stable version from
 # https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json, confirm it has
-# a linux64 chrome download in known-good-versions-with-downloads.json, and update the docs that
-# repeat this command (scripts/dockerfile-patchers.spec.js fails until they match). It may be newer
-# than the revision puppeteer-core pins; the arm64 image already runs whatever chromium Debian ships.
+# a linux64 chrome download in known-good-versions-with-downloads.json, and download that zip into an
+# empty directory. Check its size and md5 against the `content-length` and `x-goog-hash: md5=` that
+# `curl -sI <url>` returns (`openssl dgst -md5 -binary <zip> | base64` prints the md5 in that form),
+# then put its `sha256sum` below and the new version in the URL and the unpack directory. Update the
+# docs that repeat the download URL (scripts/dockerfile-patchers.spec.js fails until they match).
+# It may be newer than the revision puppeteer-core pins; the arm64 image already runs whatever
+# chromium Debian ships.
 # On an amd64 build, check that a session paired under the old browser still reconnects and that a
 # new whatsapp-web.js session reaches its QR code. A new major cannot be rolled back without
 # restoring sessions/ (an older Chrome deletes the IndexedDB a newer one opened), so give the bump a
@@ -273,8 +284,13 @@ RUN npm install -g npm@12.2.1 && \
 RUN if [ "$TARGETARCH" = arm64 ]; then \
         ln -s /usr/bin/chromium /usr/local/bin/puppeteer-chrome; \
     else \
-        mkdir -p /opt/puppeteer && \
-        PUPPETEER_CACHE_DIR=/opt/puppeteer ./node_modules/.bin/puppeteer browsers install 'chrome@159.0.8154.59' && \
+        node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
+        curl -fsSL --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
+            https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip && \
+        echo "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
+        mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.59 && \
+        unzip -q /tmp/chrome-linux64.zip -d /opt/puppeteer/chrome/linux-159.0.8154.59 && \
+        rm /tmp/chrome-linux64.zip /tmp/node-roots.pem && \
         chown -R openwa:openwa /opt/puppeteer && \
         chrome_path=$(find /opt/puppeteer/chrome/linux*/chrome-linux64/chrome | head -n 1) && \
         test -n "$chrome_path" && \
