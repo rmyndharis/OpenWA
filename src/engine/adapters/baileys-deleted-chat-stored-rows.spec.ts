@@ -1124,6 +1124,78 @@ describe('Baileys chat deletions weighed against the messages the table stores',
     });
   });
 
+  // The newest message of a chat the session holds is the one it goes by, whether a restart seeded it or this process
+  // heard it: a send the deletion did not name that sits behind a newer one it did name is not seen either way.
+  describe('a send of the gateway behind a newer send the deletion named', () => {
+    const own = (id: string, after: number, jid = PHONE): WAMessage => ({
+      key: { remoteJid: jid, fromMe: true, id },
+      messageTimestamp: BOUND_SEC + after,
+      message: { conversation: id },
+    });
+    const FIRST = sent('G1', 100);
+    const rows = [row({ id: 'OLD' }), FIRST, sent('G2', 200), sent('G3', 300)];
+
+    it.each([
+      ['a restart seeded', (store: BaileysSessionStore) => store.seedStoredPreviews([FIRST])],
+      ['this process heard', (store: BaileysSessionStore) => store.recordMessage(own('G1', 100), 'text')],
+    ])('is not seen when the first of the three sends is one %s', async (_label, first) => {
+      const store = linked(rows);
+      first(store);
+      store.recordMessage(own('G2', 200), 'text');
+      store.recordMessage(own('G3', 300), 'text');
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+
+      store.noteSyncAction(deletion({ initial: false, at: LINKED_AT_MS + 60_000 }, ['G3']));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(store.chatDeletedAt(PHONE)).toBe((BOUND_SEC + 300) * 1000);
+      expect(afterRestart(rows)).toEqual([]);
+    });
+
+    it('is not seen under the other spelling of the chat either', async () => {
+      const store = linked(rows);
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      store.seedStoredPreviews([FIRST]);
+      store.recordMessage(own('G2', 200, LID), 'text');
+      store.recordMessage(own('G3', 300, LID), 'text');
+
+      store.noteSyncAction(deletion({ initial: false, at: LINKED_AT_MS + 60_000 }, ['G3']));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(afterRestart(rows)).toEqual([]);
+    });
+
+    it('is a message of the chat all the same when no newer send of this process stands above it', async () => {
+      const store = linked(rows);
+      store.seedStoredPreviews([FIRST]);
+
+      store.noteSyncAction(deletion({ initial: false, at: LINKED_AT_MS + 60_000 }));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+
+    it('is still a message of the chat under a newer message this process heard that shows nothing', async () => {
+      const store = linked(rows);
+      store.seedStoredPreviews([row({ id: 'REAL', fromMe: true, timestamp: BOUND_SEC + 100, body: 'are you there?' })]);
+      store.recordMessage(
+        { key: { remoteJid: PHONE, fromMe: false, id: 'NOISE' }, messageTimestamp: BOUND_SEC + 200, message: {} },
+        'unknown',
+      );
+
+      store.noteSyncAction(deletion({ initial: false, at: LINKED_AT_MS + 60_000 }));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+    });
+  });
+
   describe('the reads it makes of the table', () => {
     it('asks once for every chat of a sync the session holds nothing of, under each spelling, and not at all for a deletion dated on arrival', async () => {
       const read = tableOf([]);

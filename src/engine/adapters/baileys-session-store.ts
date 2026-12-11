@@ -1426,17 +1426,33 @@ export class BaileysSessionStore {
   ): HeldMessage[] {
     const of = (m: LastMessage | undefined): HeldMessage[] =>
       m ? [{ id: m.key.id, timestamp: m.timestamp, unshown: m.type === 'unknown' && !m.text }] : [];
-    return this.chatTwins(id, lidIndex).flatMap(k => {
+    const twins = this.chatTwins(id, lidIndex);
+    return twins.flatMap(k => {
       const inbound = this.lastInbound.get(k);
       const shown = this.lastShown.get(k);
       return [
         ...of(this.lastMessages.get(k)),
-        ...of(this.storedPreviews.get(k)),
+        ...of(this.seededPreview(k, twins)),
         ...of(stored?.get(k)),
         ...(inbound ? [{ id: inbound.key.id, timestamp: inbound.timestamp, unshown: inbound.unshown === true }] : []),
         ...(shown ? [{ id: shown.id, timestamp: shown.timestamp, unshown: false }] : []),
       ];
     });
+  }
+
+  /**
+   * The newest message a restart seeded for a spelling of a chat, unless this process has since heard one under any
+   * spelling that shows something and is as new: that one is what the chat is gone by, as it would be had the process
+   * not restarted, and the seeded one sits behind it, where a message the deletion did not name is not looked at.
+   */
+  private seededPreview(key: string, twins: string[]): LastMessage | undefined {
+    const seeded = this.storedPreviews.get(key);
+    if (!seeded) return undefined;
+    const above = twins.some(twin => {
+      const live = this.lastMessages.get(twin);
+      return live !== undefined && !(live.type === 'unknown' && !live.text) && live.timestamp >= seeded.timestamp;
+    });
+    return above ? undefined : seeded;
   }
 
   /**
@@ -1686,14 +1702,17 @@ export class BaileysSessionStore {
     // covered send of the other spelling of the chat can stand above.
     const newest = Math.max(
       0,
-      ...twins.flatMap(k => [
-        ...[this.lastMessages.get(k), this.storedPreviews.get(k), this.lastInbound.get(k), stored?.get(k)].map(m =>
-          !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
-        ),
-        ...[this.storedPreviews.get(k), stored?.get(k)].flatMap(m =>
-          (m?.beneath ?? []).map(shown => (date.covered?.has(shown.id) ? 0 : shown.timestamp)),
-        ),
-      ]),
+      ...twins.flatMap(k => {
+        const seeded = this.seededPreview(k, twins);
+        return [
+          ...[this.lastMessages.get(k), seeded, this.lastInbound.get(k), stored?.get(k)].map(m =>
+            !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
+          ),
+          ...[seeded, stored?.get(k)].flatMap(m =>
+            (m?.beneath ?? []).map(shown => (date.covered?.has(shown.id) ? 0 : shown.timestamp)),
+          ),
+        ];
+      }),
     );
     if (newest * 1000 > date.bound) return true;
     const at = date.at;
