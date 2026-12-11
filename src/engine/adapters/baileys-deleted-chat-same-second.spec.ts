@@ -2476,15 +2476,15 @@ describe('Baileys chat deletions and changes the app state dates', () => {
         store.addLidMappings([{ lid: LID, pn: PHONE }, ...(twin ? [{ lid: OTHER_LID, pn: PHONE }] : [])]);
         writes(store, ECHO_AT, PHONE, 'muteEndTime');
         store.noteSyncAction({ type: 'mute', id: LID, at: ECHO_AT });
-        store.noteSyncAction(deletion(false, PHONE, DELETED_AT_MS));
-        store.removeChats([PHONE]);
+        store.noteSyncAction(deletion(false, LID, DELETED_AT_MS));
+        store.removeChats([LID]);
         await settle();
         return store;
       };
 
-      expect((await arrive(false)).chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      expect((await arrive(false)).chatDeletedAt(LID)).toBe(COVERED_SEC * 1000);
       // Two lids hold the phone, as a number the carrier reassigned does: the write may have been of the other's chat.
-      expect((await arrive(true)).chatDeletedAt(PHONE)).toBeNull();
+      expect((await arrive(true)).chatDeletedAt(LID)).toBeNull();
     });
   });
 
@@ -3585,5 +3585,170 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
     expect(store.chatDeletedAt(PHONE)).toBeNull();
     expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
+  });
+});
+
+/**
+ * A reassigned number: the old holder's lid and the new holder's lid both map to one phone. The two chats are two
+ * chats, so a deletion of one, and the message that re-creates the other, leave the other as it is, before and after a
+ * restart.
+ */
+describe('Baileys chat deletions of a phone two lids hold', () => {
+  const SID = 'sess-1';
+  const PHONE = '15550100001@s.whatsapp.net';
+  const LA = '39900313300001@lid';
+  const LB = '39900313300002@lid';
+  const BOTH = [
+    { lid: LA, pn: PHONE },
+    { lid: LB, pn: PHONE },
+  ];
+  // The newest message the deletion covered (seconds), when it was made, and when the gateway hears of it.
+  const COVERED_SEC = 1_800_000_100;
+  const MADE_MS = 1_800_000_200_000;
+  const ARRIVED_MS = 1_800_000_900_000;
+  const settle = (): Promise<unknown> => new Promise(resolve => setTimeout(resolve, 30));
+  const message = (chatId: string, id: string, atSec: number): WAMessage => ({
+    key: { remoteJid: chatId, fromMe: false, id },
+    messageTimestamp: atSec,
+    message: { conversation: id },
+  });
+  const deletion = (id: string) => ({
+    type: 'deleteChat',
+    id,
+    at: MADE_MS,
+    messageRange: { lastMessageTimestamp: COVERED_SEC },
+    initial: false,
+  });
+  const stored = (chatId: string, id: string, timestamp: number) => ({
+    chatId,
+    id,
+    fromMe: false,
+    timestamp,
+    body: id,
+    type: 'text' as const,
+  });
+  const A_OLD = stored(LA, '3EB0TESTMESSAGEA001', COVERED_SEC - 10);
+  const B_OLD = stored(LB, '3EB0TESTMESSAGEB001', COVERED_SEC - 20);
+  const B_NEW = stored(LB, '3EB0TESTMESSAGEB002', COVERED_SEC + 300);
+  const record = (store: BaileysSessionStore, row: ReturnType<typeof stored>) =>
+    store.recordMessage(message(row.chatId, row.id, row.timestamp), 'text');
+  const ids = (store: BaileysSessionStore) => store.listChats().map(chat => chat.id);
+
+  let fake: FakeChatStateStore;
+  beforeEach(() => {
+    fake = new FakeChatStateStore();
+    jest.spyOn(Date, 'now').mockReturnValue(ARRIVED_MS);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const session = (mappings = BOTH, lidStore?: LidMappingStore) => {
+    const store = new BaileysSessionStore(lidStore, SID, fake);
+    store.addLidMappings(mappings);
+    return store;
+  };
+  const deleteLa = async (store: BaileysSessionStore) => {
+    store.noteSyncAction(deletion(LA));
+    store.removeChats([LA]);
+    await settle();
+  };
+  const restarted = (rows: ReturnType<typeof stored>[], mappings = BOTH) => {
+    const store = session(mappings);
+    store.seedStoredPreviews(rows);
+    return store;
+  };
+
+  it.each([
+    ['in the session that saw the deletion', false],
+    ['after a restart', true],
+  ])("leaves the other holder's chat listed when one holder's chat is deleted, %s", async (_label, restart) => {
+    const first = session();
+    record(first, A_OLD);
+    record(first, B_OLD);
+    await deleteLa(first);
+    const store = restart ? restarted([A_OLD, B_OLD]) : first;
+
+    expect(ids(store)).toEqual([LB]);
+    expect(store.chatDeletedAt(LB)).toBeNull();
+    expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
+  });
+
+  it.each([
+    ['in the session that saw the deletion', false],
+    ['after a restart', true],
+  ])("keeps one holder's chat deleted when a message re-creates the other's, %s", async (_label, restart) => {
+    const first = session();
+    record(first, A_OLD);
+    record(first, B_OLD);
+    await deleteLa(first);
+    record(first, B_NEW);
+    await settle();
+    const store = restart ? restarted([A_OLD, B_NEW]) : first;
+
+    expect(ids(store)).toEqual([LB]);
+    expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
+    expect(store.listChats()[0]).toMatchObject({ lastMessage: B_NEW.id });
+  });
+
+  it("keeps the other holder's archive when one holder's chat is deleted", async () => {
+    const store = session();
+    record(store, A_OLD);
+    record(store, B_OLD);
+    store.upsertChats([{ id: LB, archived: true }]);
+    await settle();
+    await deleteLa(store);
+
+    expect(store.listChats()).toMatchObject([{ id: LB, archived: true }]);
+    expect(restarted([A_OLD, B_OLD]).listChats()).toMatchObject([{ id: LB, archived: true }]);
+  });
+
+  it("keeps a state stored under the phone when only the table pairs it with the other holder's lid", async () => {
+    // A row the phone holds from before it was known to have a second lid, which both holders read.
+    await fake.remember(SID, PHONE, { archived: true });
+    const lidStore: LidMappingStore = {
+      getCached: lid => (lid === '39900313300001' || lid === '39900313300002' ? '15550100001' : undefined),
+      resolveLid: () => null,
+      lidsForPhone: phone => (phone === '15550100001' ? ['39900313300001', '39900313300002'] : []),
+      findPhoneForLid: jid => Promise.resolve(jid === LA || jid === LB ? '15550100001' : null),
+      findLidsForPhone: phone => Promise.resolve(phone === '15550100001' ? ['39900313300001', '39900313300002'] : []),
+      remember: () => Promise.resolve(true),
+    };
+    const store = session([{ lid: LA, pn: PHONE }], lidStore);
+    record(store, A_OLD);
+    record(store, B_OLD);
+    await deleteLa(store);
+
+    expect(store.listChats()).toMatchObject([{ id: LB, archived: true }]);
+    expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
+  });
+
+  it('tells the phone of no one holder once the cap has evicted its second lid', () => {
+    process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '2';
+    try {
+      const store = session();
+      store.upsertChats([{ id: PHONE, ephemeralExpiration: 86_400 }]);
+      // A phone two lids hold names no one chat, so a send to it alone carries no timer.
+      expect(store.getEphemeralExpiration(PHONE)).toBeUndefined();
+      store.addLidMappings([
+        { lid: '39900313300003@lid', pn: '15550100002@s.whatsapp.net' },
+        { lid: '39900313300004@lid', pn: '15550100002@s.whatsapp.net' },
+      ]);
+
+      expect(store.getEphemeralExpiration(PHONE)).toBe(86_400);
+    } finally {
+      delete process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES;
+    }
+  });
+
+  it('keeps a deletion recorded under the phone before its second lid was known, once it is learned, after a restart', async () => {
+    const first = session([{ lid: LA, pn: PHONE }]);
+    record(first, A_OLD);
+    await deleteLa(first);
+    first.addLidMappings([{ lid: LB, pn: PHONE }]);
+    record(first, B_OLD);
+    await settle();
+
+    const store = restarted([A_OLD]);
+    expect(ids(store)).toEqual([]);
+    expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
   });
 });
