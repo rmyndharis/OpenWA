@@ -1027,6 +1027,7 @@ export class BaileysSessionStore {
       const used = date ? this.usedSince(id, date, stored, lidIndex) : null;
       if (date && used) {
         if (used === 'message') this.keepFloorOfUnapplied(id, date, stored, lidIndex);
+        this.resetStatesBefore(id, date.at, lidIndex);
         return false;
       }
       if (date) dated.set(id, date);
@@ -1641,6 +1642,7 @@ export class BaileysSessionStore {
           key: r.id,
           at: this.toUnixSeconds(r.conversationTimestamp),
         });
+        this.resetStatesBefore(r.id, live.at, lidIndex);
       }
       return live.at;
     }
@@ -2013,6 +2015,26 @@ export class BaileysSessionStore {
       mark.floor = Math.max(mark.floor ?? 0, floor);
     }
     if (standing < floor) void store.remember(sid, key, { deletionFloor: floor });
+  }
+
+  /**
+   * A deletion this session does not apply, as the chat was used after it ({@link usedSince}), was still made on the chat:
+   * a mute, archive or pin an app-state action set at or before `madeAt` is gone from the chat the phone shows, and is
+   * reset here too. Told by the time of the action that set each field, which the chat's records carry while this
+   * process holds them ({@link actionTimeOf}): a state whose action time is not known, as after a restart, stays.
+   */
+  private resetStatesBefore(id: string, madeAt: number | undefined, lidIndex?: Map<string, string[]>): void {
+    if (madeAt === undefined) return;
+    const records = this.ownTwins(id, lidIndex).flatMap(k => this.chats.get(k) ?? []);
+    const reset: Partial<Chat> = {};
+    for (const field of ['muteEndTime', 'archived', 'pinned'] as const) {
+      const times = records.flatMap(c => (c[field] ? (actionTimeOf(c, field) ?? []) : []));
+      if (times.length && Math.max(...times) <= madeAt)
+        Object.assign(reset, { [field]: field === 'archived' ? false : null });
+    }
+    if (!Object.keys(reset).length) return;
+    for (const c of records) this.chats.set(c.id!, { ...c, ...reset });
+    this.persistChatState(id, { id, ...reset }, lidIndex);
   }
 
   /**

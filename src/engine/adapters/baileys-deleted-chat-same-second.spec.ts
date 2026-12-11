@@ -1685,7 +1685,8 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
       expect(store.chatDeletedAt(PHONE)).toBeNull();
       expect(store.listChats().map(chat => chat.id)).toEqual([LISTED]);
-      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: -1 });
+      // The mute was set before the deletion was made, which reset it on the phone.
+      expect(fake.get(SID, PHONE)).toMatchObject({ muteEndTime: null });
     });
   });
 
@@ -3174,6 +3175,82 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
   // A message of the deletion's own second waits for its record, which may be newer, and its update is applied then:
   // over a record a state or a newer message made since, it must still leave out what the deletion reset.
+  // What the chat held from before the deletion was made is gone from the chat the phone shows, though a message that
+  // re-created it came first and leaves it listed.
+  describe('a state set before a deletion the session learns of after a message re-created the chat', () => {
+    const NEWER = COVERED_SEC + 300;
+    const NEW_ID = '3EB0TESTMESSAGE0002';
+    const stated = async (pinAt = DELETED_AT_MS - 40_000) => {
+      const store = listedChat();
+      store.recordMessage(message(PHONE, '3EB0TESTMESSAGE0001', COVERED_SEC - 10, false), 'text');
+      store.noteSyncAction({ type: 'archive', id: PHONE, at: DELETED_AT_MS - 50_000 });
+      store.upsertChats([datedBy({ id: PHONE, archived: true }, DELETED_AT_MS - 50_000)]);
+      store.noteSyncAction({ type: 'pin_v1', id: PHONE, at: pinAt });
+      store.upsertChats([datedBy({ id: PHONE, pinned: PINNED }, pinAt)]);
+      store.noteSyncAction({ type: 'mute', id: PHONE, at: DELETED_AT_MS - 30_000 });
+      store.upsertChats([datedBy({ id: PHONE, muteEndTime: -1 }, DELETED_AT_MS - 30_000)]);
+      await settle();
+      events.length = 0;
+      return store;
+    };
+    const newer = (store: BaileysSessionStore) => {
+      store.recordMessage(message(PHONE, NEW_ID, NEWER, false), 'text');
+      store.upsertChats([{ id: PHONE, conversationTimestamp: NEWER, unreadCount: 1 }]);
+    };
+
+    it('resets it when the deletion comes as its own event', async () => {
+      const store = await stated();
+      newer(store);
+      store.noteSyncAction(deletion(false));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toMatchObject([
+        { id: LISTED, archived: false, pinned: false, muted: false, lastMessage: NEW_ID },
+      ]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, pinned: false, muteEndTime: null });
+      expect(events).toEqual([{ chatId: LISTED, muted: false, archived: false }]);
+    });
+
+    it('resets it when the event buffer dropped the deletion for the update of that message', async () => {
+      const store = await stated();
+      store.noteSyncAction(deletion(false));
+      store.upsertChats([
+        {
+          id: PHONE,
+          conversationTimestamp: NEWER,
+          unreadCount: 1,
+          messages: [{ message: message(PHONE, NEW_ID, NEWER, false) }],
+        },
+      ]);
+      store.recordMessage(message(PHONE, NEW_ID, NEWER, false), 'text');
+      await settle();
+
+      expect(store.listChats()).toMatchObject([{ id: LISTED, archived: false, pinned: false, muted: false }]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: false, pinned: false, muteEndTime: null });
+    });
+
+    it('resets it when a state set after the deletion was made is what re-created the chat', async () => {
+      const store = await stated(DELETED_AT_MS + 1_000);
+      store.noteSyncAction(deletion(false));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.chatDeletedAt(PHONE)).toBeNull();
+      expect(store.listChats()).toMatchObject([{ id: LISTED, archived: false, pinned: true, muted: false }]);
+    });
+
+    it('keeps a state set after the deletion was made', async () => {
+      const store = await stated(DELETED_AT_MS + 1_000);
+      newer(store);
+      store.noteSyncAction(deletion(false));
+      store.removeChats([PHONE]);
+      await settle();
+
+      expect(store.listChats()).toMatchObject([{ id: LISTED, archived: false, pinned: true, muted: false }]);
+    });
+  });
+
   describe('the update of a message of the second of a deletion, held and applied over a record', () => {
     const MADE = COVERED_SEC * 1000 + 400;
     const held = async () => {
