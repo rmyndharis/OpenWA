@@ -206,7 +206,12 @@ export function claimAlert(name: string, holdMs: number = CLAIM_HOLD_MS): Promis
     locks
       .request(name, { ifAvailable: true }, lock => {
         resolve(lock !== null);
-        return lock ? new Promise<void>(release => setTimeout(release, holdMs)) : undefined;
+        if (!lock) return undefined;
+        return new Promise<void>(release => {
+          const timer = setTimeout(release, holdMs);
+          // A held claim must not keep a Node process open (the unit tests); a browser timer is a number.
+          if (typeof timer === 'object') (timer as { unref?: () => void }).unref?.();
+        });
       })
       .catch(() => resolve(true));
   });
