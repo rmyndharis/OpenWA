@@ -3306,6 +3306,22 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(store.listChats()).toMatchObject([{ id: LISTED, archived: false, pinned: true, muted: false }]);
     });
 
+    it("resets it quietly for a deletion that is the account's state, which changes nothing a client was told", async () => {
+      const store = listedChat();
+      store.setLinkedAt(LINKED_AT_MS);
+      store.recordMessage(message(PHONE, '3EB0TESTMESSAGE0001', COVERED_SEC - 10, false), 'text');
+      store.upsertChats([datedBy({ id: PHONE, archived: true }, LINKED_AT_MS - 100_000)]);
+      await settle();
+      newer(store);
+      store.noteSyncAction(deletion(true));
+      store.settleSyncedDeletions();
+      await settle();
+
+      expect(events).toEqual([]);
+      expect(store.listChats()).toMatchObject([{ id: LISTED, archived: false, lastMessage: NEW_ID }]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: false });
+    });
+
     it('keeps a state set after the deletion was made', async () => {
       const store = await stated(DELETED_AT_MS + 1_000);
       newer(store);

@@ -1033,7 +1033,7 @@ export class BaileysSessionStore {
       const used = date ? this.usedSince(id, date, stored, lidIndex) : null;
       if (date && used) {
         if (used === 'message') this.keepFloorOfUnapplied(id, date, stored, lidIndex);
-        this.resetStatesBefore(id, date.at, lidIndex);
+        this.resetStatesBefore(id, date.at, lidIndex, quiet || this.madeBeforeLink(date.at, id, 'deletion'));
         return false;
       }
       if (date) dated.set(id, date);
@@ -1658,7 +1658,7 @@ export class BaileysSessionStore {
           key: r.id,
           at: this.toUnixSeconds(r.conversationTimestamp),
         });
-        this.resetStatesBefore(r.id, live.at, lidIndex);
+        this.resetStatesBefore(r.id, live.at, lidIndex, this.madeBeforeLink(live.at, r.id, 'deletion'));
       }
       return live.at;
     }
@@ -2051,8 +2051,14 @@ export class BaileysSessionStore {
    * a mute, archive or pin an app-state action set at or before `madeAt` is gone from the chat the phone shows, and is
    * reset here too. Told by the time of the action that set each field, which the chat's records carry while this
    * process holds them ({@link actionTimeOf}): a state whose action time is not known, as after a restart, stays.
+   * `quiet` reports nothing, for a deletion that is the account's state ({@link removeChats}).
    */
-  private resetStatesBefore(id: string, madeAt: number | undefined, lidIndex?: Map<string, string[]>): void {
+  private resetStatesBefore(
+    id: string,
+    madeAt: number | undefined,
+    lidIndex: Map<string, string[]> | undefined,
+    quiet: boolean,
+  ): void {
     if (madeAt === undefined) return;
     const records = this.ownTwins(id, lidIndex).flatMap(k => this.chats.get(k) ?? []);
     const reset: Partial<Chat> = {};
@@ -2063,7 +2069,8 @@ export class BaileysSessionStore {
     }
     if (!Object.keys(reset).length) return;
     for (const c of records) this.chats.set(c.id!, { ...c, ...reset });
-    this.persistChatState(id, { id, ...reset }, lidIndex);
+    // A first-sync write changes a row that exists and reports nothing.
+    this.persistChatState(id, { id, ...reset }, lidIndex, quiet ? 'firstSync' : 'live');
   }
 
   /**
