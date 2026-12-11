@@ -3238,6 +3238,110 @@ describe('BaileysSessionStore chat updates (chat.update)', () => {
     await flush();
     expect(events).toEqual([]);
   });
+
+  // The patched library stamps each field an app-state action set with the action's time and value; one made before the
+  // device was linked is the account's state, which reports nothing, and one made after it is a change.
+  describe('a field an app-state action set, told by the link time', () => {
+    const LINKED_AT = 1_800_000_000_000;
+    const BEFORE = LINKED_AT - 60_000;
+    const AFTER = LINKED_AT + 60_000;
+    const stamped = <T extends object>(update: T, stamps: Record<string, { at: number; value: unknown }>): T => {
+      const out = { ...update } as Record<string | symbol, unknown>;
+      for (const [field, stamp] of Object.entries(stamps)) out[Symbol.for(`openwa.sync-action.${field}`)] = stamp;
+      return out as T;
+    };
+    const linkedStore = () => {
+      const s = newStore();
+      s.setLinkedAt(LINKED_AT);
+      return s;
+    };
+    afterEach(() => jest.restoreAllMocks());
+
+    it("keeps a state an action made before the link set as the account's, reporting nothing", async () => {
+      const s = linkedStore();
+      s.upsertChats([stamped({ id: PHONE, archived: true }, { archived: { at: BEFORE, value: true } })]);
+      await flush();
+
+      expect(events).toEqual([]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
+    });
+
+    it('takes an action made at the link time itself as a change', async () => {
+      const s = linkedStore();
+      s.upsertChats([stamped({ id: PHONE, archived: true }, { archived: { at: LINKED_AT, value: true } })]);
+      await flush();
+
+      expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: true }]);
+    });
+
+    it("takes a field an update changed since an action before the link set it as that update's change", async () => {
+      const s = linkedStore();
+      s.upsertChats([stamped({ id: PHONE, archived: true }, { archived: { at: BEFORE, value: false } })]);
+      await flush();
+
+      expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: true }]);
+    });
+
+    it('takes the echo of its own write as a change, though it is dated before the link the phone gave', async () => {
+      const s = linkedStore();
+      // The phone's clock runs ahead of this machine's: the write starts before the link time the phone gave.
+      jest.spyOn(Date, 'now').mockReturnValueOnce(BEFORE);
+      s.noteOwnChatWrite(PHONE, 'archived');
+      jest.restoreAllMocks();
+      s.upsertChats([stamped({ id: PHONE, archived: true }, { archived: { at: BEFORE, value: true } })]);
+      await flush();
+
+      expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: true }]);
+    });
+
+    it('reports a live field merged with one set before the link, and only that field', async () => {
+      const s = linkedStore();
+      const end = Date.now() + 3_600_000;
+      s.upsertChats([
+        stamped({ id: PHONE, archived: true, muteEndTime: end }, { archived: { at: BEFORE, value: true } }),
+      ]);
+      await flush();
+      expect(events).toEqual([{ chatId: '628111@c.us', muted: true, muteExpiration: end, archived: true }]);
+
+      // A pin is reported to no client: beside an archive or a mute set before the link, nothing is.
+      events.length = 0;
+      const other = '628222@s.whatsapp.net';
+      s.upsertChats([
+        stamped({ id: other, archived: true, pinned: 2 }, { archived: { at: BEFORE, value: true } }),
+        stamped({ id: other, muteEndTime: -1, pinned: 3 }, { muteEndTime: { at: BEFORE, value: -1 } }),
+      ]);
+      await flush();
+      expect(events).toEqual([]);
+      expect(fake.get(SID, other)).toMatchObject({ archived: true, muteEndTime: -1, pinned: true });
+    });
+
+    it('reports a change made after the link that the event buffer merged into the chat of a history chunk', async () => {
+      const s = linkedStore();
+      s.upsertChats([stamped(historyChat({ archived: true }), { archived: { at: AFTER, value: true } })], true);
+      await flush();
+
+      expect(events).toEqual([{ chatId: '628111@c.us', muted: false, archived: true }]);
+    });
+
+    it("keeps as the chunk's own a field a change after the link set and a later update replaced", async () => {
+      const s = linkedStore();
+      s.upsertChats([stamped(historyChat({ archived: true }), { archived: { at: AFTER, value: false } })], true);
+      await flush();
+
+      expect(events).toEqual([]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
+    });
+
+    it('writes a pin made after the link that a history chunk carries, over the one a write already set', async () => {
+      const s = linkedStore();
+      s.upsertChats([{ id: PHONE, pinned: null }]);
+      await flush();
+      s.upsertChats([stamped(historyChat({ pinned: 1 }), { pinned: { at: AFTER, value: 1 } })], true);
+      await flush();
+
+      expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true });
+    });
+  });
 });
 
 // WhatsApp writes every id in lower case and Baileys compares servers exactly, so `@G.US` was no group to it.

@@ -412,11 +412,26 @@ export function mapSendRefusal(error: unknown): unknown {
   return error;
 }
 
+/**
+ * The failure of a send whose socket the session replaced or dropped while the send ran (a reconnect, a stop or a
+ * logout); `mapped` is the same failure as the send maps it on a socket still in place. Baileys `end()` removes the
+ * close listeners before it closes the socket, so a lookup still pending rejects only at the library's 60 s query
+ * timeout, often after the swap. A failure that proves the write was never reached keeps its answer, so a keyed send
+ * frees its Idempotency-Key; any other may follow the write and is the not-ready 409 that says `lost`.
+ */
+export function failureAfterSwap(error: unknown, mapped: unknown, lost: string): unknown {
+  // An upload that failed on a socket since replaced or stopped still sent nothing: the write was never reached.
+  if (provesNothingSent(error)) return markNothingSent(new EngineNotReadyError());
+  // A throttle turned the request away before it ran, as it does on a socket still in place.
+  if (provesNothingSent(mapped) || mapped instanceof EngineThrottledError) return mapped;
+  return markOutcomeUnknown(new EngineNotReadyError(lost));
+}
+
 /** Baileys' message for a channel acknowledgement that carried an error: the Boom's status is WhatsApp's code. */
-const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
+export const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
 
 /** What Baileys says, before writing anything, of a channel delete that names no server id for the post. */
-const CHANNEL_DELETE_NEEDS_SERVER_ID = 'Channel deletes require the original server ID';
+export const CHANNEL_DELETE_NEEDS_SERVER_ID = 'Channel deletes require the original server ID';
 
 /**
  * The failure of a channel message edit or delete. Since Baileys 7.1 one waits for WhatsApp's acknowledgement AFTER
@@ -458,8 +473,8 @@ export function mapChannelChangeFailure(error: unknown): unknown {
  * anything to WhatsApp, and it spreads the caller's options last, so this stands in for its own. A failure of it (the
  * media host refusing every attempt) therefore sent nothing, and the error carries markNothingSent: a keyed send frees
  * its Idempotency-Key, a paced one gives its admission back, and the send breaker does not count it. The send's refusal
- * mapping still runs on the error, so a throttle or a closed connection answers as it does anywhere else and a timeout
- * of the media query stays unproven, as one of any other query does.
+ * mapping still runs on the error, so a throttle, a closed connection or a media query WhatsApp never answered
+ * (isUnansweredQuery: not sent) answers as it does anywhere else, and a WhatsApp 408 code stays unproven as elsewhere.
  */
 export function uploadBeforeRelay(sock: WASocket): WAMediaUploadFunction {
   return async (filePath, options) => {
@@ -1588,8 +1603,9 @@ export class BaileysMessaging {
    * one interrupted before it reached the socket; a failure on a socket still in place propagates. A swap
    * found before sock.sendMessage is called sent nothing, so that 409 carries markNothingSent, as does the 400
    * for a recipient WhatsApp reports unregistered; one found after the write was attempted carries
-   * markOutcomeUnknown, since the frame may already be on the wire. The send is not moved to the new socket: a
-   * logout followed by a relink to another account looks the same.
+   * markOutcomeUnknown, since the frame may already be on the wire, unless the failure proves the write was never
+   * reached (failureAfterSwap). The send is not moved to the new socket: a logout followed by a relink to another
+   * account looks the same.
    *
    * `content` may be a function, for content that costs work to build (a link preview image): it is
    * called after the recipient check, and its own errors are not send refusals.
@@ -1665,20 +1681,18 @@ export class BaileysMessaging {
           this.numberIdInFlight.delete(resolvedCacheKey);
         }
       }
-      // An upload that failed on a socket since replaced or stopped still sent nothing: the write was never reached.
-      if (this.host.getSocketOrNull() !== sock)
-        throw provesNothingSent(error)
-          ? markNothingSent(new EngineNotReadyError())
-          : markOutcomeUnknown(
-              new EngineNotReadyError(
-                'react' in message || 'delete' in message || 'edit' in message || 'pin' in message
-                  ? CONNECTION_LOST_DURING_MESSAGE_CHANGE
-                  : CONNECTION_LOST_DURING_SEND_MESSAGE,
-              ),
-            );
-      throw jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message)
-        ? mapChannelChangeFailure(error)
-        : mapSendRefusal(error);
+      const mapped =
+        jid.endsWith('@newsletter') && ('edit' in message || 'delete' in message)
+          ? mapChannelChangeFailure(error)
+          : mapSendRefusal(error);
+      if (this.host.getSocketOrNull() === sock) throw mapped;
+      throw failureAfterSwap(
+        error,
+        mapped,
+        'react' in message || 'delete' in message || 'edit' in message || 'pin' in message
+          ? CONNECTION_LOST_DURING_MESSAGE_CHANGE
+          : CONNECTION_LOST_DURING_SEND_MESSAGE,
+      );
     }
     // Mutations are announced by their library echo; no local callback replaces it.
     if (!('react' in message || 'delete' in message || 'edit' in message)) this.host.rememberOwnSend(sent?.key?.id);

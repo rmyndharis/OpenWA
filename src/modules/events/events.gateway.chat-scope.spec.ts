@@ -277,27 +277,42 @@ describe('chat-scoped WebSocket rooms', () => {
     // The socket holds nothing, so unsubscribing cannot make this fit: the reply names what each event
     // costs this key and the way out.
     const { message } = refused as { message: string };
-    expect(message).toContain('every event 900 subscriptions');
+    expect(message).toContain('every event 450 subscriptions');
     expect(message).toContain('name fewer events or use "*"');
     expect(message).not.toContain('unsubscribe');
   });
 
+  it('joins one room per allowed phone, which delivery reaches under either spelling', async () => {
+    const chats = Array.from({ length: 450 }, (_, index) => `62811${String(index).padStart(7, '0')}@c.us`);
+    // A blocked capability expands "*" to the permitted chat events, so each allowed chat costs one room per event.
+    current.blocked = { ...key('blocked', chats), deniedPermissions: ['messages:read'] } as ApiKey;
+    const client = socket('blocked');
+    clients.push(client);
+    await gateway.handleConnection(client as unknown as Socket);
+
+    expect(await subscribe(client)).toMatchObject({ type: 'subscribed' });
+    gateway.emitChatUpdate('s1', { chatId: '628110000007@s.whatsapp.net', muted: true, archived: false });
+    await flush();
+
+    expect(events(client).map(frame => frame.payload.event)).toEqual(['chat.update']);
+  });
+
   it('does not suggest "*" to a key whose allowlist alone is over the cap', async () => {
-    // A list stored before allowedChats was bounded: its address forms exceed what one socket may hold,
-    // so even one event never fits and only a shorter list helps.
-    const chats = Array.from({ length: 2100 }, (_, index) => `62811${String(index).padStart(7, '0')}@c.us`);
+    // A list stored before allowedChats was bounded: its chats exceed what one socket may hold, so even one event
+    // never fits and only a shorter list helps.
+    const chats = Array.from({ length: 4100 }, (_, index) => `62811${String(index).padStart(7, '0')}@c.us`);
     const restricted = await connect('restricted', chats);
     const refused = await subscribe(restricted, ['*']);
     expect(refused).toMatchObject({ type: 'error', code: 'TOO_MANY_SUBSCRIPTIONS' });
     const { message } = refused as { message: string };
-    expect(message).toContain('every event 4200 subscriptions');
+    expect(message).toContain('every event 4100 subscriptions');
     expect(message).toContain('shorten the allowlist');
     expect(message).not.toContain('use "*"');
     expect(message).not.toContain('unsubscribe');
   });
 
   it('tells a subscriber that is over the cap because of what it already holds to unsubscribe first', async () => {
-    const chats = Array.from({ length: 450 }, (_, index) => `62811${String(index).padStart(7, '0')}@c.us`);
+    const chats = Array.from({ length: 900 }, (_, index) => `62811${String(index).padStart(7, '0')}@c.us`);
     const restricted = await connect('restricted', chats);
     // The wildcard subscription holds 900 rooms; four more events add 3600, each frame within the cap alone.
     const fourEvents = ['message.received', 'message.sent', 'message.ack', 'message.revoked'];
@@ -781,7 +796,7 @@ describe('chat-scoped WebSocket rooms', () => {
     expect([...client.rooms].filter(room => room.startsWith('session:'))).toEqual([]);
     const many = await connect(
       'many',
-      Array.from({ length: 400 }, (_, i) => `${628100000000 + i}@c.us`),
+      Array.from({ length: 700 }, (_, i) => `${628100000000 + i}@c.us`),
     );
     const response = await subscribe(many, [
       'message.received',

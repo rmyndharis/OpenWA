@@ -11,54 +11,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Upgrade notes (behavior changes)
 
-- The amd64 image moves from Chrome for Testing 158 to 159, so an amd64 rollback to 0.36.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); the arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases; Baileys sessions are unaffected.
-- WebSocket: an `unsubscribe` that names `events` leaves only the rooms of those events, and one whose `events` is not an array or names no recognized event is rejected with `INVALID_EVENTS`, where 0.36.0 ignored the field and left every room of the session; a client that relied on that sends no `events`, or `"*"`.
-- WebSocket: a key restricted to selected chats that subscribes with `"*"` while a blocked capability refuses some chat event joins one more room per allowed chat address form, for `chat.update`, so a subscription close to the 4096-room limit can be refused with `TOO_MANY_SUBSCRIPTIONS`.
-- Baileys: `chat_states` gains a nullable `deletionFloor` column, added by the migration `AddChatStateDeletionFloor1792500000000`; rolling back to 0.36.0 with the database kept lists a contact's chat deleted on the phone or through the API and re-created by a message as an empty chat when the gateway holds none of its messages, unless the migration is reverted first with `npm run migration:revert:prod` in the new image (see `docs/14-migration-guide.md`).
+- The amd64 image moves from Chrome for Testing 158 to 159.
+- An amd64 rollback to 0.36.0 or earlier deletes the stored whatsapp-web.js logins (Baileys sessions are unaffected) unless `sessions/` is restored from a backup taken before the first start on 0.37.0 (see `docs/11-operational-runbooks.md`).
+- The arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases.
+- WebSocket: an `unsubscribe` that names `events` leaves only the rooms of those events, where 0.36.0 ignored the field and left every room of the session.
+- WebSocket: an `unsubscribe` whose `events` is not an array or names no recognized event is rejected with `INVALID_EVENTS`.
+- WebSocket: to leave every room of a session as before, send no `events`, or `"*"`.
+- WebSocket: a chat-restricted key whose `"*"` subscription is narrowed by a blocked chat event joins one more room per allowed group or privacy id, for `chat.update`.
+- WebSocket: such a subscription close to the 4096-room limit can therefore be refused with `TOO_MANY_SUBSCRIPTIONS`.
+- Baileys: the migration `AddChatStateDeletionFloor1792500000000` adds a nullable `deletionFloor` column to `chat_states`; before a rollback to 0.36.0 that keeps the database, run `npm run migration:revert:prod` in the 0.37.0 image, or 0.36.0 lists a chat deleted on the phone or through the API and re-created by a message as an empty chat when the gateway holds none of its messages (see `docs/14-migration-guide.md`).
+- Baileys: a rollback that imports a 0.37.0 data export into 0.36.0 skips `deletionFloor` and cannot be reverted, so restore the pre-upgrade backup without merging that export to avoid the empty chats (see `docs/14-migration-guide.md`).
+- Baileys: editing or deleting a channel message can take up to a minute to answer, so raise a client's request timeout above the SDKs' 30 s default.
+- Baileys: deleting a channel post made before 0.37.0 always answers `503`, since the gateway holds no server id for it.
 
 ### Added
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
-- WebSocket: `unsubscribe` takes an optional `events` list and then leaves only the rooms of those events, answering with the events it left; with `events` absent, `null` or empty it still leaves every room of the session, and a list that is not an array or names no recognized event is rejected with `INVALID_EVENTS`.
+- WebSocket: `unsubscribe` takes an optional `events` list and leaves only the rooms of those events, answering with the recognized events it named.
+- WebSocket: an `unsubscribe` with `events` absent, `null` or empty still leaves every room of the session.
 - Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines, with a `changedAt` time to order two updates that arrive out of order; the JavaScript, Python, Go and Java SDKs list the event name.
 
 ### Changed
 
 - Baileys engine: `@whiskeysockets/baileys` 7.0.0-rc14 to 7.1.1 and `libsignal` 6.0.0 to 7.0.0; the media stream, media signal and app-state patches are removed, as the library carries those fixes ([#2251](https://github.com/rmyndharis/OpenWA/issues/2251)). Thanks @ulises2k and @Purushotham-Prajapati-24.
-- Baileys: a send whose recipient lookup WhatsApp never answers fails with `503` after a minute, with nothing sent and a keyed send's `Idempotency-Key` freed.
-- Baileys: editing or deleting a channel message waits for WhatsApp's acknowledgement, answering `403` when WhatsApp refuses it and `503` when none arrives within a minute; deleting a post the gateway holds no server id of, such as one made before this version, answers `503` without sending anything.
+- Baileys: a send whose recipient lookup WhatsApp never answers fails with `503` within a minute, with nothing sent and a keyed send's `Idempotency-Key` freed.
+- Baileys: editing or deleting a channel message waits up to a minute for WhatsApp's acknowledgement.
+- Baileys: a channel message edit or delete answers `403` when WhatsApp refuses it and `503` when no acknowledgement arrives within a minute.
+- Baileys: deleting a channel post the gateway holds no server id of, such as one made before 0.37.0, answers `503` without sending anything.
 - Baileys: `scripts/patch-baileys-ciphertext-retry.js` lets a message that decrypts only on a retry update its chat and report its RSVP, which 7.1.1 skips as a repeat.
 - Baileys: `scripts/patch-baileys-status-ack.js` replaces the `<status>` handler the library now registers, keeping one plain ack for every outcome.
 - Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
+- WebSocket: a chat-restricted key takes one room per allowed phone number instead of two, so its connection can follow twice as many.
 - CI: the image is built once per architecture, on a native runner and alongside the other jobs; a `publish` job tags it `:<sha>` once every job has passed, and `:main` while the commit is the branch head.
 - CI: a pull request that changes only documentation skips the dashboard, shell script, chart, build and image jobs.
-- The amd64 image's Chrome for Testing 158.0.8127.107 to 159.0.8154.59, the current Stable, picking up the browser security fixes released since; the arm64 image keeps the chromium package Debian ships.
+- CI: the non-root and engine-library image smoke tests run on the arm64 build as well as the amd64 one.
+- Image (amd64): update Chrome for Testing from 158.0.8127.107 to 159.0.8154.59, for the browser security fixes released since.
 
 ### Fixed
 
 - Baileys: an RSVP from the event's own poster, the account's answer from its phone included, is reported as `event.response`; it was dropped in a 1:1 chat, and in a group when the RSVP did not name its poster.
 - Baileys: the mute and pin a newly linked account syncs for a chat its recent history does not carry are kept, and so is its archive while the account keeps chats archived; the chat is listed with them.
 - Baileys: a chat's mute, archive or pin change made while linking still synced is applied at once, not held until the chat's history arrives.
-- Baileys: a chunk of a full history sync no longer overwrites a chat's newer mute, archive or pin.
+- Baileys: a history sync chunk no longer overwrites a chat's newer mute, archive or pin, including a change that arrives just before the chunk.
+- Baileys: a contact's status no longer rewrites the stored lid pairing and session on every delivery, and a poster's new number is learned without a lookup.
 - whatsapp-web.js: a chat deleted on the phone or through the API no longer comes back as an empty chat in the chat list.
-- Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again, nor after a restart.
+- Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again, nor after a restart unless the read of its stored messages fails or takes over ten seconds.
 - Baileys: a message the gateway cannot read, with no text, that came before a chat was deleted on the phone no longer lists the deleted chat again.
-- Baileys: a chat deletion is dated by the newest message it removed, so a message sent after it re-creates the chat however late it arrives.
-- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards, until the gateway restarts.
+- Baileys: a message sent after the newest one a chat deletion removed or named re-creates the chat however late it arrives.
+- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards.
+- Baileys: once the gateway knows both holders of a reassigned phone number, deleting one holder's chat no longer hides or breaks the other's.
 - Baileys: a chat deleted on the phone and re-created by a new message no longer lists its other spelling (phone or lid) with the last message from before the deletion, also after a restart and when the gateway learns of the deletion after that message.
-- Baileys: once a new message has re-created a contact's chat deleted on the phone, an update dated before the deletion no longer applies to it, and a read mark, clear or delete no longer keys a message from before the deletion.
-- Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, edit marks), where each deleted session left a small entry until a restart.
+- Baileys: an update dated before a contact's chat deletion no longer applies to the chat once a new message has re-created it.
+- Baileys: a read mark, clear or delete of a re-created contact chat no longer keys a message from before its deletion.
+- Dashboard: a read followed by a pin, archive, mute or rename of the chat no longer hides the unread count of a newer message.
+- Dashboard: messages in a chat the list does not show reload the chat list at most once a minute, not once per message.
+- Baileys: a send, reaction, edit, delete, pin, status post or status delete that failed before anything was written, after a reconnect or stop, no longer answers that it may have happened, and frees its `Idempotency-Key`.
+- Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, failing-receiver marks, edit marks), where each deleted session left a small entry until a restart.
 
 ### Security
 
 - Baileys: a Signal session opened, closed or pruned is no longer printed to the process output.
 - Baileys: a retry receipt is answered only with a message the account sent.
 - Baileys: the Noise handshake checks that the server's certificate is for the key the server presents.
-- Baileys: a downloaded media file is checked against its MAC and fetched from WhatsApp media hosts only, redirects included; a file that fails the check or is cut short is not delivered with its message.
+- Baileys: a downloaded media file is fetched from WhatsApp media hosts only, redirects included.
+- Baileys: a downloaded media file that fails its MAC check or is cut short is not delivered with its message.
 - Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
-- Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
+- Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction.
+- `whatsapp-web.js` 1.34.8 pins `unzipper` 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
+- Image (amd64): the Chrome for Testing archive is checked against a pinned sha256 before it is unpacked.
 - Image: Node.js 22.23.5 to 22.24.0, a security release for the `http`, `http2`, `https`, `tls`, `crypto` and `permission` modules.
-- Image: patch npm's bundled Undici to 6.29.2 in the production image and the JavaScript SDK publishing toolchain, closing four advisories in its 6.29.1 copy, three of them high-severity (GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc, GHSA-5p8q-mfqp-v63m); npm is not on the request path.
+- Image: patch npm's bundled Undici to 6.29.2 in the production image and the JavaScript SDK publishing toolchain, closing four advisories, three of them high-severity (GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc, GHSA-5p8q-mfqp-v63m).
+- Image: npm and the Undici copy it bundles are not on the request path.
 - Image: CVE-2026-140118 and CVE-2026-140119 (`tar` 7.5.22) in the npm CLI's own bundle are accepted in `.trivyignore` until npm ships a fixed copy; npm is not on the request path.
 
 ### Dependencies

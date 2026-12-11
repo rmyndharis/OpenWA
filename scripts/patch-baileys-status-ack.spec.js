@@ -107,6 +107,11 @@ test('a tree carrying the marker without both edits as this version writes them 
     'a call of the mutex without a key': patched.replace(keyed, 'messageMutex.mutex(async () => {'),
     // The offline map patched and the library's own registration kept.
     'the library registration kept': patched.replace(HANDLER_REPLACE, HANDLER_FIND),
+    // The earlier version learned the poster's other address with no lock, and kept a stale pairing.
+    'a mapping block without the lock': patched.replace(
+      "await lidMigrationLocks.withLock({ namespace: 'lid-migration', id: alt }, async () => {",
+      'await (async () => {',
+    ),
     'a handler that answers with an error code': patched.replace(
       'await sendMessageAck(node);',
       'await sendMessageAck(node, 500);',

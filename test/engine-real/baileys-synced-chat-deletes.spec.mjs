@@ -57,7 +57,7 @@ async function resync(sock, mutations, { initial = false } = {}) {
     try {
       for (const mutation of mutations) lib.processSyncAction(mutation, sock.ev, sock.user, settings, quiet);
     } finally {
-      sock.ev.emit('openwa.sync-actions.done', {});
+      sock.ev.emit('openwa.sync-actions.done', { initial });
     }
   })();
   await until(() => !sock.ev.isBuffering(), 'the event buffer to flush');
@@ -151,6 +151,32 @@ for (const [path, initial] of [
     assert.ok(await listed(adapter));
   });
 }
+
+test('the sync after a link weighs its deletions at its own end, not at the end of a resync beside it', async t => {
+  const { adapter, sock } = await session(t);
+  await deliver(sock, text('M1', COVERED));
+  const settings = { accountSettings: sock.authState.creds.accountSettings };
+  let syncLowCollection;
+  const lowCollection = new Promise(resolve => (syncLowCollection = resolve));
+
+  // regular_high (the deletion) syncs, then a resync of another collection ends while the sync after the link still
+  // waits on regular_low, which holds an archive made after the deletion.
+  const syncAfterLink = sock.ev.createBufferedFunction(async () => {
+    try {
+      lib.processSyncAction(deletion(), sock.ev, sock.user, settings, quiet);
+      await lowCollection;
+      lib.processSyncAction(archive(true, DELETED_AT_MS + 1000), sock.ev, sock.user, settings, quiet);
+    } finally {
+      sock.ev.emit('openwa.sync-actions.done', { initial: true });
+    }
+  })();
+  sock.ev.emit('openwa.sync-actions.done', { initial: false });
+  syncLowCollection();
+  await syncAfterLink;
+  await until(() => !sock.ev.isBuffering(), 'the event buffer to flush');
+
+  assert.ok(await listed(adapter));
+});
 
 test('the sync after a link reports no mute or archive its deletions clear', async t => {
   const { adapter, sock, events } = await session(t);

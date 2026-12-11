@@ -296,9 +296,10 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
    * delivery to one of them first passes its session's gate in `degradedSessionGates`, which admits
    * at most `degradedSessionConcurrency` at a time, so one session's failing receivers cannot keep
    * filling the dispatch pool while healthy receivers keep all of it. The gate is consulted once, at
-   * admission: a delivery admitted before its webhook's first failure runs its retries ungated.
+   * admission: a delivery admitted before its webhook's first failure runs its retries ungated. Each id maps to its
+   * webhook's session, so the ids of a session whose row is gone go with it (see forgetSession).
    */
-  private readonly failingWebhooks = new Set<string>();
+  private readonly failingWebhooks = new Map<string, string>();
   private readonly degradedSessionGates = new Map<string, ConcurrencyLimiter>();
   private readonly degradedSessionConcurrency: number;
   /**
@@ -1422,6 +1423,14 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     this.failingWebhooks.delete(webhookId);
   }
 
+  /** Drop what this process keeps for a session whose row, and the webhooks with it, are gone. */
+  forgetSession(sessionId: string): void {
+    this.invalidateOptInSubscriptions(sessionId);
+    for (const [webhookId, session] of this.failingWebhooks) {
+      if (session === sessionId) this.failingWebhooks.delete(webhookId);
+    }
+  }
+
   /**
    * The ids of the session's active webhooks that name `event`, read at most once per
    * OPT_IN_SUBSCRIPTIONS_TTL_MS. A failed lookup is not cached and answers `[null]`, one delivery to every
@@ -2336,7 +2345,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         return true;
       } catch (error) {
         if (isAbortedBackoff(error, backoffSignal)) throw error;
-        this.markFailingWebhook(webhook.id);
+        this.markFailingWebhook(webhook.id, payload.sessionId);
         this.logger.error(`Webhook delivery failed for ${webhook.id}`, String(error), {
           webhookId: webhook.id,
           attempt,
@@ -2417,11 +2426,11 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     return recorded === null ? new UnrecordedWebhookFailure(LOST_COPY_ERROR) : error;
   }
 
-  private markFailingWebhook(webhookId: string): void {
+  private markFailingWebhook(webhookId: string, sessionId: string): void {
     this.failingWebhooks.delete(webhookId);
-    this.failingWebhooks.add(webhookId);
+    this.failingWebhooks.set(webhookId, sessionId);
     while (this.failingWebhooks.size > FAILING_WEBHOOKS_MAX) {
-      const oldest = this.failingWebhooks.values().next().value;
+      const oldest = this.failingWebhooks.keys().next().value;
       if (oldest === undefined) break;
       this.failingWebhooks.delete(oldest);
     }

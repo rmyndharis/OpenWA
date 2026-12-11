@@ -450,8 +450,9 @@ jobs:
           # Through the environment, not interpolated into the script: the value comes from the tag name.
           VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
-          # Extract the section for this version from CHANGELOG.md
-          NOTES=$(awk "/^## \[${VERSION}\]/{flag=1; next} /^## \[/{flag=0} flag" CHANGELOG.md)
+          # Extract the section for this version from CHANGELOG.md. The heading is compared as text, so a
+          # dot in the version matches only a dot.
+          NOTES=$(awk 'index($0, "## [" ENVIRON["VERSION"] "]") == 1 {flag=1; next} /^## \[/{flag=0} flag' CHANGELOG.md)
           if [ -z "$NOTES" ]; then
             NOTES="Release v${VERSION}"
           fi

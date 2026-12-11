@@ -169,6 +169,9 @@ const ALERT_LIST_WAIT_MS = 8_000;
 // and the gateway's default allows a client 1000 requests an hour, so the age is long enough for a busy session not to
 // spend it.
 const ALERT_LIST_MAX_AGE_MS = 10 * 60_000;
+// How long after a walk of a session's chat list failed, or answered without the chat a message asked for, no such
+// message walks it again.
+const WALK_RETRY_MS = 60_000;
 // The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
 const SESSION_EVENTS = [
   'message.received',
@@ -693,6 +696,65 @@ export function Chats() {
   const chatsLoadsRef = useRef(new Set<AbortController>());
   // When the list each session holds was asked for (the list on screen, or one kept for alerts), by the browser clock.
   const listLoadedAtRef = useRef(new Map<string, number>());
+  // A message in a chat its session's list lacks asks for the list to be walked again, which spends the gateway's rate
+  // limit the sidebar's own loads share. So for the list on screen and the lists kept for alerts alike, a chat still
+  // missing from a walk asked for after it starts no walk for WALK_RETRY_MS, and while the page holds a list for the
+  // session no message starts one for as long after a walk failed. Such a message is judged by the list in hand; with
+  // none, only a walk can tell a muted chat.
+  const walkAsksRef = useRef({ count: 0, bySession: new Map<string, Map<string, number>>() });
+  const walkFloorRef = useRef(new Map<string, { at: number; lacked: Set<string> }>());
+  // A failed walk: when it ended, and the count of asks when it began.
+  const walkFailedRef = useRef(new Map<string, { at: number; asks: number }>());
+  // The chats a chat.update named that the session's list lacked, each with the count of asks then. A walk begun before
+  // one may not have read that change unless its rows hold the chat, and the pause after a failed walk does not hold
+  // back the walk such a change asks for.
+  const listForcedRef = useRef(new Map<string, Map<string, number>>());
+  /** Whether a message in `chatId` may walk its session's list now; if so, it is noted as asked for. */
+  const mayWalkFor = useCallback((sessionId: string, chatId: string): boolean => {
+    const now = Date.now();
+    const failed = walkFailedRef.current.get(sessionId);
+    const forced = Math.max(0, ...(listForcedRef.current.get(sessionId)?.values() ?? []));
+    const paused = !!failed && now - failed.at < WALK_RETRY_MS && forced <= failed.asks;
+    if (paused && chatsBySessionRef.current.has(sessionId)) return false;
+    const floor = walkFloorRef.current.get(sessionId);
+    if (
+      floor?.at === listLoadedAtRef.current.get(sessionId) &&
+      now - (floor?.at ?? 0) < WALK_RETRY_MS &&
+      floor?.lacked.has(chatId)
+    ) {
+      return false;
+    }
+    const asks = walkAsksRef.current;
+    const asked = asks.bySession.get(sessionId) ?? new Map<string, number>();
+    if (!asked.has(chatId)) asked.set(chatId, ++asks.count);
+    asks.bySession.set(sessionId, asked);
+    return true;
+  }, []);
+  /**
+   * How a walk of a session's list ended: the rows it kept, or null when it failed. `asksBefore` is the count of asks
+   * when it began: the chats asked for by then that its rows lack, and those lacked before that still are, start no
+   * walk while this list is fresh.
+   */
+  const noteWalk = useCallback((sessionId: string, askedAt: number, asksBefore: number, rows: Chat[] | null) => {
+    if (!rows) {
+      walkFailedRef.current.set(sessionId, { at: Date.now(), asks: asksBefore });
+      return;
+    }
+    walkFailedRef.current.delete(sessionId);
+    const listed = new Set(rows.map(c => c.id));
+    const forced = [...(listForcedRef.current.get(sessionId) ?? [])];
+    if (!forced.some(([chatId, ask]) => ask > asksBefore && !listed.has(chatId))) {
+      listLoadedAtRef.current.set(sessionId, askedAt);
+    }
+    const lacked = new Set([...(walkFloorRef.current.get(sessionId)?.lacked ?? [])].filter(id => !listed.has(id)));
+    const asked = walkAsksRef.current.bySession.get(sessionId) ?? new Map<string, number>();
+    for (const [chatId, ask] of asked) {
+      if (ask > asksBefore) continue;
+      if (!listed.has(chatId)) lacked.add(chatId);
+      asked.delete(chatId);
+    }
+    walkFloorRef.current.set(sessionId, { at: askedAt, lacked });
+  }, []);
   const chatsRequestRef = useRef(0);
   const chatsAppliedRef = useRef(0);
   const chatsSessionRef = useRef('');
@@ -727,11 +789,14 @@ export function Chats() {
       // just picked has none of until its own list lands.
       const lists = chatsBySessionRef.current;
       const list = lists.get(sessionId);
-      if (list)
-        lists.set(
-          sessionId,
-          list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
-        );
+      const patched = list?.map(c => (c.id === chatId ? { ...c, ...patch } : c));
+      if (patched) lists.set(sessionId, patched);
+      // A walk of the session's list still out read the chat before this change, so the change goes over its rows.
+      const walk = alertWalksRef.current.get(sessionId);
+      if (walk) {
+        walk.patches.push([chatId, patch]);
+        if (walk.held === list) walk.held = patched;
+      }
       if (sessionId !== selectedSessionRef.current) return;
       rememberPatch(chatId, patch);
       // The rows left on screen by a switch are another account's: a row of the same id there is that account's chat.
@@ -778,6 +843,7 @@ export function Chats() {
       chatsLoadsRef.current.add(controller);
       const request = ++chatsRequestRef.current;
       const askedAt = Date.now();
+      const asksBefore = walkAsksRef.current.count;
       chatsSessionRef.current = sessionId;
       const stale = () =>
         controller.signal.aborted || sessionId !== chatsSessionRef.current || request < chatsAppliedRef.current;
@@ -792,7 +858,7 @@ export function Chats() {
         const data = await sessionApi.getChats(sessionId, controller.signal);
         if (stale()) return overtaken();
         chatsAppliedRef.current = request;
-        listLoadedAtRef.current.set(sessionId, askedAt);
+        noteWalk(sessionId, askedAt, asksBefore, data);
         setChatsFailure(null);
         // A live frame can move a row past the snapshot a background refetch was built from while it is
         // out. That row is kept, or its preview and unread badge would roll back until the next message.
@@ -832,6 +898,7 @@ export function Chats() {
         return true;
       } catch (err) {
         if (stale()) return overtaken();
+        noteWalk(sessionId, askedAt, asksBefore, null);
         // A background refetch only refreshes summaries: keep the list it would have replaced.
         if (background) return false;
         setChatsFailure(err instanceof Error ? err.message : '');
@@ -847,7 +914,7 @@ export function Chats() {
         if (!background && !controller.signal.aborted && sessionId === chatsSessionRef.current) setLoadingChats(false);
       }
     },
-    [],
+    [noteWalk],
   );
 
   // A reload walks every page of the list, and each live event the sidebar cannot apply locally asks for
@@ -1109,38 +1176,56 @@ export function Chats() {
   // abandoned at the deadline and all when the page is left.
   const alertListLoadsRef = useRef(new Set<AbortController>());
   const alertListReloadsRef = useRef(new Map<string, ReloadCoalescer>());
-  const reloadAlertList = useCallback((sessionId: string): Promise<boolean> => {
-    let reload = alertListReloadsRef.current.get(sessionId);
-    if (!reload) {
-      reload = createReloadCoalescer(
-        async deadline => {
-          const controller = new AbortController();
-          deadline.addEventListener('abort', () => controller.abort(), { once: true });
-          alertListLoadsRef.current.add(controller);
-          const lists = chatsBySessionRef.current;
-          const held = lists.get(sessionId);
-          const askedAt = Date.now();
-          try {
-            const rows = await sessionApi.getChats(sessionId, controller.signal);
-            // A session no longer alerting off screen keeps no list, and one handed over or changed while this walk was
-            // out (a visit, a mute or archive here or in another tab) is newer than what the walk read.
-            if (alertRoomsRef.current.has(sessionId) && lists.get(sessionId) === held) {
-              lists.set(sessionId, rows);
-              listLoadedAtRef.current.set(sessionId, askedAt);
+  // The walk out for each session: the list it found kept when it began, and the changes made to the session's chats
+  // since (applyChatPatch), which its rows predate.
+  const alertWalksRef = useRef(
+    new Map<string, { held: Chat[] | undefined; patches: Array<[chatId: string, patch: Partial<Chat>]> }>(),
+  );
+  const reloadAlertList = useCallback(
+    (sessionId: string): Promise<boolean> => {
+      let reload = alertListReloadsRef.current.get(sessionId);
+      if (!reload) {
+        reload = createReloadCoalescer(
+          async deadline => {
+            const controller = new AbortController();
+            deadline.addEventListener('abort', () => controller.abort(), { once: true });
+            alertListLoadsRef.current.add(controller);
+            const lists = chatsBySessionRef.current;
+            const walk = { held: lists.get(sessionId), patches: [] as Array<[string, Partial<Chat>]> };
+            alertWalksRef.current.set(sessionId, walk);
+            const askedAt = Date.now();
+            const asksBefore = walkAsksRef.current.count;
+            try {
+              const rows = await sessionApi.getChats(sessionId, controller.signal);
+              // A session no longer alerting off screen keeps no list, and one handed over while this walk was out (a
+              // visit) is newer than what the walk read. A mute or archive made meanwhile, here, in another tab or
+              // elsewhere, is newer too and goes over the rows; one to a chat the rows lack leaves the list to be loaded
+              // again before a message is judged by it, as handleChatUpdate asks.
+              if (alertRoomsRef.current.has(sessionId) && lists.get(sessionId) === walk.held) {
+                const patch = (list: Chat[], [chatId, change]: [string, Partial<Chat>]) =>
+                  list.map(c => (c.id === chatId ? { ...c, ...change } : c));
+                lists.set(sessionId, walk.patches.reduce(patch, rows));
+                if (walk.patches.every(([chatId]) => rows.some(c => c.id === chatId))) {
+                  noteWalk(sessionId, askedAt, asksBefore, rows);
+                } else listLoadedAtRef.current.delete(sessionId);
+              }
+              return true;
+            } catch {
+              noteWalk(sessionId, askedAt, asksBefore, null);
+              return false;
+            } finally {
+              alertListLoadsRef.current.delete(controller);
+              if (alertWalksRef.current.get(sessionId) === walk) alertWalksRef.current.delete(sessionId);
             }
-            return true;
-          } catch {
-            return false;
-          } finally {
-            alertListLoadsRef.current.delete(controller);
-          }
-        },
-        { deadlineMs: BACKGROUND_RELOAD_DEADLINE_MS },
-      );
-      alertListReloadsRef.current.set(sessionId, reload);
-    }
-    return reload.run();
-  }, []);
+          },
+          { deadlineMs: BACKGROUND_RELOAD_DEADLINE_MS },
+        );
+        alertListReloadsRef.current.set(sessionId, reload);
+      }
+      return reload.run();
+    },
+    [noteWalk],
+  );
   useEffect(() => {
     const loads = alertListLoadsRef.current;
     const reloads = alertListReloadsRef.current;
@@ -1152,7 +1237,8 @@ export function Chats() {
 
   // Announces a new message when its session has alerts on. Mute, archive and title come from the session's chat list;
   // a chat the list does not have yet, or a list older than ALERT_LIST_MAX_AGE_MS, waits, at most ALERT_LIST_WAIT_MS,
-  // for the list to be reloaded (`onScreenReload` is the reload the list on screen already runs for it).
+  // for the list to be reloaded (`onScreenReload` is the reload the list on screen already runs for it), unless
+  // mayWalkFor holds the walk back.
   const announceMessage = useCallback(
     (event: { sessionId: string; timestamp?: string }, msg: IncomingWsMessage, onScreenReload?: Promise<boolean>) => {
       const { sessionId } = event;
@@ -1185,7 +1271,11 @@ export function Chats() {
       const fresh = Date.now() - (listLoadedAtRef.current.get(sessionId) ?? 0) < ALERT_LIST_MAX_AGE_MS;
       // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one, one
       // in the chat on screen while the page has the focus) waits for no list.
-      if ((chat && fresh) || !shouldAlert(msg, { ...looking(), now })) {
+      if (
+        (chat && fresh) ||
+        !shouldAlert(msg, { ...looking(), now }) ||
+        (!onScreenReload && !mayWalkFor(sessionId, msg.chatId))
+      ) {
         judge(chat);
         return;
       }
@@ -1204,7 +1294,7 @@ export function Chats() {
         : reloadAlertList(sessionId);
       void waitAtMost(reloaded, ALERT_LIST_WAIT_MS).then(() => judge(listedChat()));
     },
-    [isAlertEnabled, alertMessage, reloadAlertList, reloadChatsInBackground, t],
+    [isAlertEnabled, alertMessage, mayWalkFor, reloadAlertList, reloadChatsInBackground, t],
   );
 
   const handleIncomingMessage = useCallback(
@@ -1280,10 +1370,12 @@ export function Chats() {
       liveRowsRef.current.set(newMsg.chatId, chatsRequestRef.current);
       const { needsSidebarRefetch } = applyIncomingToChatList(chatsRef.current, newMsg, listOptions);
       setChats(prevChats => applyIncomingToChatList(prevChats, newMsg, listOptions).chats);
-      announceMessage(event, newMsg, needsSidebarRefetch ? reloadChatsInBackground(selectedSessionId) : undefined);
+      const refetch = needsSidebarRefetch && mayWalkFor(selectedSessionId, newMsg.chatId);
+      announceMessage(event, newMsg, refetch ? reloadChatsInBackground(selectedSessionId) : undefined);
     },
     [
       selectedSessionId,
+      mayWalkFor,
       activeChat,
       canMarkRead,
       reloadChatsInBackground,
@@ -1504,14 +1596,30 @@ export function Chats() {
   );
 
   // A chat muted, unmuted, archived or unarchived anywhere changes the list that holds it at once. A list that holds no
-  // chat under that id is loaded again before a message is judged by it.
+  // chat under that id is loaded again before a message is judged by it. Deliveries are not ordered, so an update
+  // stamped at or before the last one applied to the chat is older, or a repeat, and changes nothing.
+  // The stamps are forgotten with the connection: a gateway that restarted with its clock set back stamps lower.
+  const chatUpdatedAtRef = useRef(new Map<string, number>());
+  // When a chat.update of each chat last arrived, by this browser's clock, which its tabs share.
+  const chatUpdateArrivedRef = useRef(new Map<string, number>());
   const handleChatUpdate = useCallback(
-    ({ sessionId, chatId, muted, muteExpiration, archived }: ChatUpdateEvent) => {
+    ({ sessionId, chatId, muted, muteExpiration, archived, changedAt }: ChatUpdateEvent) => {
+      chatUpdateArrivedRef.current.set(readKey(sessionId, chatId), Date.now());
+      if (changedAt !== undefined) {
+        const key = readKey(sessionId, chatId);
+        if (changedAt <= (chatUpdatedAtRef.current.get(key) ?? 0)) return;
+        chatUpdatedAtRef.current.set(key, changedAt);
+      }
       const list =
         sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
           ? chatsRef.current
           : chatsBySessionRef.current.get(sessionId);
-      if (!list?.some(chat => chat.id === chatId)) listLoadedAtRef.current.delete(sessionId);
+      if (!list?.some(chat => chat.id === chatId)) {
+        const forced = listForcedRef.current.get(sessionId) ?? new Map<string, number>();
+        forced.set(chatId, ++walkAsksRef.current.count);
+        listForcedRef.current.set(sessionId, forced);
+        listLoadedAtRef.current.delete(sessionId);
+      }
       applyChatPatch(sessionId, chatId, { muted, muteExpiration, archived });
     },
     [applyChatPatch],
@@ -1563,6 +1671,7 @@ export function Chats() {
     if (!isConnected) {
       sessionFeedRef.current.subscribedIds.clear();
       tooManyNotedRef.current = false;
+      chatUpdatedAtRef.current.clear();
       return;
     }
     subscribeSessionFeed({ subscribe }, sessionFeedRef.current, listedSessionIds ? listedSessionIds.split(',') : []);
@@ -2284,13 +2393,8 @@ export function Chats() {
   const stillOn = (sessionId: string) => sessionId === selectedSessionRef.current;
 
   const renameChat = useCallback(
-    (sessionId: string, chatId: string, name: string) => {
-      if (sessionId !== selectedSessionRef.current) return;
-      rememberPatch(chatId, { name });
-      setChats(prev => prev.map(c => (c.id === chatId ? { ...c, name } : c)));
-      setActiveChat(prev => (prev?.id === chatId ? { ...prev, name } : prev));
-    },
-    [rememberPatch],
+    (sessionId: string, chatId: string, name: string) => applyChatPatch(sessionId, chatId, { name }),
+    [applyChatPatch],
   );
 
   // Several chat routes answer HTTP 200 with `{ success: false }` when the engine declined to act (WhatsApp
@@ -2317,7 +2421,11 @@ export function Chats() {
     }
     channel.onmessage = event => {
       const change = readChatFlagsChange(event.data);
-      if (change) applyChatPatch(change.sessionId, change.chatId, change.patch);
+      if (!change) return;
+      // Another tab's answer asked for before a change of the chat arrived here is older than that change.
+      const arrived = chatUpdateArrivedRef.current.get(readKey(change.sessionId, change.chatId)) ?? 0;
+      if (change.since !== undefined && arrived > change.since) return;
+      applyChatPatch(change.sessionId, change.chatId, change.patch);
     };
     chatFlagsRef.current = channel;
     return () => {
@@ -2326,10 +2434,18 @@ export function Chats() {
     };
   }, [applyChatPatch]);
 
-  const patchChat = (sessionId: string, chatId: string, patch: Partial<Chat>) => {
+  const patchChat = (sessionId: string, chatId: string, patch: Partial<Chat>, since?: number) => {
     applyChatPatch(sessionId, chatId, patch);
-    const change = chatFlagsChange(sessionId, chatId, patch);
+    const change = chatFlagsChange(sessionId, chatId, patch, since);
     if (change) chatFlagsRef.current?.postMessage(change);
+  };
+  // A chat.update for the chat that lands while a mute or archive asked for here is out is newer than its answer, or is
+  // that change's own report, so the answer then changes nothing, here or in the other tabs. The answer carries no time
+  // of its own to order it by.
+  const unchangedSince = (sessionId: string, chatId: string) => {
+    const key = readKey(sessionId, chatId);
+    const at = chatUpdatedAtRef.current.get(key);
+    return () => chatUpdatedAtRef.current.get(key) === at;
   };
 
   const handleMarkUnread = async (chat: Chat) => {
@@ -2380,12 +2496,14 @@ export function Chats() {
 
   const handleToggleArchive = (chat: Chat) => {
     const sessionId = selectedSessionId;
+    const askedAt = Date.now();
+    const unchanged = unchangedSince(sessionId, chat.id);
     return sessionApi
       .archiveChat(sessionId, chat.id, !chat.archived)
       .then(expectSuccess)
       .then(() => {
         showSuccessToast(t(chat.archived ? 'chats.rowActions.unarchived' : 'chats.rowActions.archived'));
-        patchChat(sessionId, chat.id, { archived: !chat.archived });
+        if (unchanged()) patchChat(sessionId, chat.id, { archived: !chat.archived }, askedAt);
       })
       .catch(failWith('chats.rowActions.archiveFailed'));
   };
@@ -2399,14 +2517,19 @@ export function Chats() {
         : duration === 'always'
           ? MUTE_FOREVER
           : Date.now() + (duration === '8h' ? 8 * 3_600_000 : 7 * 86_400_000);
+    const askedAt = Date.now();
+    const unchanged = unchangedSince(sessionId, chat.id);
     setDialogRunning(chat);
     try {
       expectSuccess(await sessionApi.muteChat(sessionId, chat.id, until));
       // The list reports an indefinite mute as expiry 0.
-      patchChat(sessionId, chat.id, {
-        muted: until !== null,
-        muteExpiration: until === null ? undefined : duration === 'always' ? 0 : until,
-      });
+      if (unchanged()) {
+        const patch = {
+          muted: until !== null,
+          muteExpiration: until === null ? undefined : duration === 'always' ? 0 : until,
+        };
+        patchChat(sessionId, chat.id, patch, askedAt);
+      }
       setMuteDialogChat(open => (open === chat ? null : open));
     } catch (err) {
       failWith('chats.rowActions.muteFailed')(err);

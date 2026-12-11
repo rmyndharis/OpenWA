@@ -100,21 +100,29 @@ export interface ChatFlagsChange {
   sessionId: string;
   chatId: string;
   patch: Partial<Pick<Chat, 'muted' | 'muteExpiration' | 'archived'>>;
+  /** When the change was asked for, by the browser clock the tabs share. */
+  since?: number;
 }
 
 /** The mute and archive in a change to a chat, or null when it changes neither. */
-export function chatFlagsChange(sessionId: string, chatId: string, patch: Partial<Chat>): ChatFlagsChange | null {
+export function chatFlagsChange(
+  sessionId: string,
+  chatId: string,
+  patch: Partial<Chat>,
+  since?: number,
+): ChatFlagsChange | null {
   const flags: ChatFlagsChange['patch'] = {};
   if ('muted' in patch) flags.muted = patch.muted;
   if ('muteExpiration' in patch) flags.muteExpiration = patch.muteExpiration;
   if ('archived' in patch) flags.archived = patch.archived;
-  return Object.keys(flags).length > 0 ? { sessionId, chatId, patch: flags } : null;
+  if (Object.keys(flags).length === 0) return null;
+  return { sessionId, chatId, patch: flags, ...(since === undefined ? {} : { since }) };
 }
 
 /** A change another tab told, or null for anything else; a field of another type is dropped. */
 export function readChatFlagsChange(data: unknown): ChatFlagsChange | null {
   if (!data || typeof data !== 'object') return null;
-  const { sessionId, chatId, patch } = data as Record<string, unknown>;
+  const { sessionId, chatId, patch, since } = data as Record<string, unknown>;
   if (typeof sessionId !== 'string' || typeof chatId !== 'string' || !patch || typeof patch !== 'object') return null;
   const { muted, muteExpiration, archived } = patch as Record<string, unknown>;
   const kept: Partial<Chat> = {};
@@ -124,7 +132,7 @@ export function readChatFlagsChange(data: unknown): ChatFlagsChange | null {
     kept.muteExpiration = muteExpiration;
   }
   if (typeof archived === 'boolean') kept.archived = archived;
-  return chatFlagsChange(sessionId, chatId, kept);
+  return chatFlagsChange(sessionId, chatId, kept, typeof since === 'number' ? since : undefined);
 }
 
 /** What `pending` settles with, or undefined once `ms` have passed without it. */
@@ -206,7 +214,12 @@ export function claimAlert(name: string, holdMs: number = CLAIM_HOLD_MS): Promis
     locks
       .request(name, { ifAvailable: true }, lock => {
         resolve(lock !== null);
-        return lock ? new Promise<void>(release => setTimeout(release, holdMs)) : undefined;
+        if (!lock) return undefined;
+        return new Promise<void>(release => {
+          const timer = setTimeout(release, holdMs);
+          // A held claim must not keep a Node process open (the unit tests); a browser timer is a number.
+          if (typeof timer === 'object') (timer as { unref?: () => void }).unref?.();
+        });
       })
       .catch(() => resolve(true));
   });
@@ -279,15 +292,23 @@ export function primeAlertTone(): void {
   if (context && context.state !== 'running') void context.resume().catch(() => undefined);
 }
 
+// How long a tab waits for its audio to start when asked outside a press.
+const TONE_START_WAIT_MS = 200;
+
 /**
- * Whether this tab can ring: its audio runs, or the page has been used, which lets it start. A tab nobody has touched
- * since it loaded (one restored in the background) stays silent, so it leaves the tone to a tab that can play it. A
- * browser that does not report use is let try.
+ * Whether this tab can ring: its audio runs, or starts when asked. A tab nobody has touched since it loaded (one
+ * restored in the background) is not asked, and Safari starts audio only from a press itself, so a tab that was used
+ * but whose audio no press here started stays suspended there: either way it leaves the tone to a tab that can play
+ * it. A browser that does not report use is asked.
  */
-export function canPlayAlertTone(): boolean {
-  if (audio?.state === 'running') return true;
+export async function canPlayAlertTone(): Promise<boolean> {
   const activation = typeof navigator === 'undefined' ? undefined : navigator.userActivation;
-  return activation ? activation.hasBeenActive : true;
+  if (audio?.state !== 'running' && activation && !activation.hasBeenActive) return false;
+  const context = audioContext();
+  if (!context) return false;
+  const running = () => context.state === 'running';
+  if (!running()) await waitAtMost(context.resume(), TONE_START_WAIT_MS);
+  return running();
 }
 
 /**

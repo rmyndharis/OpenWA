@@ -378,7 +378,7 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
 
   /** Drop what this process caches for a session whose row, and the webhooks with it, are gone. */
   forgetSession(sessionId: string): void {
-    this.delivery.invalidateOptInSubscriptions(sessionId);
+    this.delivery.forgetSession(sessionId);
   }
 
   async test(sessionId: string, webhookId: string): Promise<{ success: boolean; statusCode?: number; error?: string }> {

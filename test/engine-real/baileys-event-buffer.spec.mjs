@@ -9,7 +9,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FakeChatStateStore, lib, startSession, until } from './support/baileys-session.mjs';
+import { FakeChatStateStore, lib, quiet, startSession, until } from './support/baileys-session.mjs';
 
 const GROUP = '120363000000000001@g.us';
 const OTHER_GROUP = '120363000000000002@g.us';
@@ -268,3 +268,81 @@ test("a new link's pairing state replaces what an earlier link left, and its own
   await settled();
   assert.equal(chatStateStore.get('real-session', PEER_CHAT)?.archived, false);
 });
+
+/**
+ * A change made on the phone after the link, dated by the patched library (scripts/patch-baileys-sync-actions.js), and
+ * a chunk of the chat's full history in one buffer window: the library merges the change into the chunk, and the change
+ * is newer than what the chunk tells, whichever of the two reached the buffer first. A change from a state the session
+ * never held (an unmute of a chat first seen in the chunk) is kept but not told.
+ */
+const LINKED_SEC = 1_765_500_000;
+const AFTER_LINK_MS = (LINKED_SEC + 60) * 1000;
+function syncAction(index, value) {
+  const wire = lib.proto.SyncActionValue.encode(lib.proto.SyncActionValue.fromObject(value)).finish();
+  return { index, syncAction: lib.proto.SyncActionData.create({ value: lib.proto.SyncActionValue.decode(wire) }) };
+}
+const madeAfterLink = {
+  mute: syncAction(['mute', PEER_CHAT], {
+    timestamp: AFTER_LINK_MS,
+    muteAction: { muted: true, muteEndTimestamp: -1 },
+  }),
+  unmute: syncAction(['mute', PEER_CHAT], { timestamp: AFTER_LINK_MS, muteAction: { muted: false } }),
+  archive: syncAction(['archive', PEER_CHAT], { timestamp: AFTER_LINK_MS, archiveChatAction: { archived: true } }),
+};
+const fullHistoryChunk = state => ({
+  chats: [{ id: PEER_CHAT, conversationTimestamp: 1_700_000_000, ...state }],
+  contacts: [],
+  messages: [],
+  syncType: 2,
+  progress: 50,
+});
+// How the adapter names the chat it lists and reports.
+const PEER_CHAT_LISTED = PEER_CHAT.replace('@s.whatsapp.net', '@c.us');
+const UNMUTED = { muteEndTime: null, archived: false };
+const MUTED = { muteEndTime: -1, archived: false };
+for (const [label, chunk, steps, [muted, archived], told] of [
+  [
+    'a mute after the chunk',
+    UNMUTED,
+    ['chunk', 'mute'],
+    [true, false],
+    [{ muted: true, muteExpiration: 0, archived: false }],
+  ],
+  [
+    'a mute before the chunk',
+    UNMUTED,
+    ['mute', 'chunk'],
+    [true, false],
+    [{ muted: true, muteExpiration: 0, archived: false }],
+  ],
+  ['an unmute before the chunk', MUTED, ['unmute', 'chunk'], [false, false], []],
+  [
+    'a mute before and an archive after the chunk',
+    UNMUTED,
+    ['mute', 'chunk', 'archive'],
+    [true, true],
+    [{ muted: true, muteExpiration: 0, archived: true }],
+  ],
+])
+  test(`${label}: a change made after the link wins over the history chunk one buffer window merges it into`, async t => {
+    const reported = [];
+    const { adapter, sock } = await startSession(t, {
+      chatStateStore: new FakeChatStateStore(),
+      callbacks: { onChatUpdate: event => reported.push(event) },
+    });
+    sock.authState.creds.account = { details: lib.proto.ADVDeviceIdentity.encode({ timestamp: LINKED_SEC }).finish() };
+    sock.ev.emit('connection.update', { connection: 'open' });
+    sock.ev.buffer();
+    for (const step of steps) {
+      if (step === 'chunk') sock.ev.emit('messaging-history.set', fullHistoryChunk(chunk));
+      else lib.processSyncAction(madeAfterLink[step], sock.ev, sock.user, undefined, quiet);
+    }
+    sock.ev.flush();
+    const expected = JSON.stringify([[PEER_CHAT_LISTED, muted, archived]]);
+    await until(async () => JSON.stringify(await listedState(adapter)) === expected, `the chat listed as ${expected}`);
+    await settled();
+    assert.deepEqual(
+      reported,
+      told.map(change => ({ chatId: PEER_CHAT_LISTED, ...change })),
+    );
+  });

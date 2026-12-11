@@ -227,7 +227,7 @@
       "unsupported": "Bu tarayıcı bildirim gösteremediğinden yalnızca ses çalar.",
       "insecure": "Tarayıcı bildirimleri için panelin HTTPS üzerinden veya localhost üzerinde açılması gerektiğinden yalnızca ses çalar."
     },
-    "tooManySubscriptions": "Bazı canlı güncellemeler ve uyarılar eksik: bu anahtarın izin verilen sohbet listesi tek bir bağlantı için çok uzun. Listeyi kısaltın veya diğer oturumların uyarılarını kapatın.",
+    "tooManySubscriptions": "Bazı canlı güncellemeler ve uyarılar eksik: bu bağlantı çok fazla oturumu takip ediyor. Diğer oturumların uyarılarını kapatın veya oturum sayısını azaltın.",
     "clearSearch": "Aramayı temizle",
     "filters": {
       "label": "Sohbetleri filtrele",

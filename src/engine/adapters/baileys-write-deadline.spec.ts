@@ -173,11 +173,8 @@ describe('Baileys 7.1 query waitForMessage timeouts', () => {
         groups({ groupAcceptInvite: jest.fn().mockRejectedValue(queryTimedOut()) }, 500).joinGroupViaInviteCode('INV'),
     ],
     [
-      'a profile picture read',
-      () =>
-        contacts({ profilePictureUrl: jest.fn().mockRejectedValue(queryTimedOut()) }, 500).getProfilePicture(
-          '628111@c.us',
-        ),
+      'a profile write',
+      () => contacts({ updateProfileName: jest.fn().mockRejectedValue(queryTimedOut()) }, 500).setProfileName('Ada'),
     ],
     [
       'a blocklist read',

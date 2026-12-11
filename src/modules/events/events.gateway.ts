@@ -1078,7 +1078,11 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     if (joining.length === 0) {
       return this.createError('SUBSCRIPTION_CANCELLED', 'Subscription was cancelled', requestId);
     }
-    const chats = chatRestricted ? [...this.chatScope.scopeFor(subscriberKey)!.allowed] : undefined;
+    // One room per chat: delivery emits to the room of every spelling of a chat, and a phone's `@c.us` one is always
+    // among them, so an `@s.whatsapp.net` room would only count against the cap.
+    const chats = chatRestricted
+      ? [...this.chatScope.scopeFor(subscriberKey)!.allowed].filter(id => !id.endsWith('@s.whatsapp.net'))
+      : undefined;
     // A socket holds every room it asks for, so events x chats rooms that exceed the cap can never fit.
     // Refused here, before the names are built: a large allowlist made each refused frame cost real time.
     // No amount of unsubscribing makes that fit, so the reply names the cost per event, not the generic text.

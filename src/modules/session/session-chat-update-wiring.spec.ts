@@ -22,13 +22,15 @@ describe('chat.update wiring', () => {
   const stamps = (mock: jest.Mock, index: number): number[] =>
     mock.mock.calls.map((call: unknown[]) => (call[index] as { changedAt: number }).changedAt);
 
-  const setup = (live: boolean, owns = true) => {
+  /** `keptRetired`: the lifecycle retired the engine while it owned the session, with the account still linked. */
+  const setup = (live: boolean, owns = true, keptRetired = false) => {
     const dispatch = jest.fn();
     const emitChatUpdate = jest.fn();
     const host = {
       isLiveEngine: () => live,
       ownsSession: () => owns,
-      messages: {},
+      ...(keptRetired ? { keepsRetired: () => true, forgetRetired: jest.fn() } : {}),
+      messages: { forgetKeptInbound: jest.fn() },
       webhookService: { dispatch },
       eventsGateway: { emitChatUpdate },
     } as unknown as SessionEngineWiringHost;
@@ -158,6 +160,39 @@ describe('chat.update wiring', () => {
   it('publishes nothing for a session another node owns', () => {
     const { cb, dispatch, emitChatUpdate } = setup(true, false);
 
+    cb.onChatUpdate?.(update);
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(emitChatUpdate).not.toHaveBeenCalled();
+  });
+
+  // Baileys reports a change once its write of the chat's state lands, which can be after a stop, a shutdown, a
+  // terminal failure or a reconnect took the engine out of the registry, and it never reports an applied change again.
+  it.each([
+    ['still holds the claim', true],
+    ['handed the claim back on a stop', false],
+  ])('publishes a change reported by an engine retired while this node %s', (_label, owns) => {
+    const { cb, dispatch, emitChatUpdate } = setup(false, owns, true);
+
+    cb.onChatUpdate?.(update);
+    cb.onChatUpdate?.({ chatId: update.chatId, muted: false, archived: true });
+
+    const second = { sessionId: 'sess-1', chatId: update.chatId, muted: false, archived: true };
+    expect(dispatch.mock.calls).toEqual([
+      ['sess-1', 'chat.update', { sessionId: 'sess-1', ...update, changedAt: REPORTED_AT }],
+      ['sess-1', 'chat.update', { ...second, changedAt: REPORTED_AT + 1 }],
+    ]);
+    expect(stamps(emitChatUpdate, 1)).toEqual([REPORTED_AT, REPORTED_AT + 1]);
+  });
+
+  // An unlink clears the account's stores first: a change reported after that is the unlinked account's.
+  it.each([
+    ['a live engine', true],
+    ['a retired engine', false],
+  ])('publishes nothing from %s once it cleared the stores of the account it unlinked', (_label, live) => {
+    const { cb, dispatch, emitChatUpdate } = setup(live, true, true);
+
+    cb.onStoredAccountCleared?.();
     cb.onChatUpdate?.(update);
 
     expect(dispatch).not.toHaveBeenCalled();

@@ -12,8 +12,10 @@ const FIELDS: ChatStateField[] = ['muteEndTime', 'archived', 'pinned', 'deletedA
 
 /**
  * Durable chat app-state Baileys cannot re-deliver on reconnect. `muteEndTime` is canonical epoch ms.
- * `deletedAt` is the epoch ms WhatsApp deleted the chat, null (or absent) when it was not. `deletionFloor` is the
- * epoch ms of a deletion a message has since re-created the chat of, the floor of the chat's messages.
+ * `deletedAt` is the epoch ms the chat's deletion is dated by (the newest message it covered, or a later send it
+ * named), null (or absent) when the chat is not deleted. `deletionFloor` is the
+ * epoch ms of a deletion a message has since re-created the chat of, the floor of the chat's messages, or, beside an
+ * equal `deletedAt`, of one a state action re-created it from without a message.
  * `updatedAt` (epoch ms) is when the row last changed, when known; it is read, never written by a patch.
  * `observed` lists the fields the row has seen a value for, the others holding their default; undefined
  * on a row written before the list was kept, which counts its set fields as seen. Like `updatedAt`, a

@@ -364,6 +364,8 @@ class FakeAudioContext {
   static made = 0;
   static notes: number[] = [];
   static failResume = false;
+  // Safari starts audio only from a press itself: asked outside one, the context stays suspended.
+  static stuckResume = false;
   state: 'running' | 'suspended' = 'suspended';
   currentTime = 0;
   destination = {};
@@ -372,6 +374,7 @@ class FakeAudioContext {
   }
   resume(): Promise<void> {
     if (FakeAudioContext.failResume) return Promise.reject(new Error('NotAllowedError'));
+    if (FakeAudioContext.stuckResume) return new Promise(() => undefined);
     this.state = 'running';
     return Promise.resolve();
   }
@@ -392,6 +395,7 @@ beforeEach(() => {
   FakeAudioContext.made = 0;
   FakeAudioContext.notes = [];
   FakeAudioContext.failResume = false;
+  FakeAudioContext.stuckResume = false;
 });
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -407,20 +411,34 @@ test('the tone is two notes made with Web Audio, once for messages that arrive t
   assert.equal(FakeAudioContext.made, 1);
 });
 
-test('a tab can ring once its audio runs or the page has been used; one never used does not try', async () => {
+test('a tab can ring once its audio runs or starts when asked; one never used, or whose audio will not start, does not', async () => {
   install('window', { AudioContext: FakeAudioContext });
-  install('navigator', {});
-  // A browser that does not say whether the page was used: the tab tries, as it always did.
-  assert.equal(canPlayAlertTone(), true);
   install('navigator', { userActivation: { hasBeenActive: false } });
-  assert.equal(canPlayAlertTone(), false, 'a tab nobody has touched claimed the tone it cannot play');
+  assert.equal(await canPlayAlertTone(), false, 'a tab nobody has touched claimed the tone it cannot play');
+  // Used before, but the browser starts audio only from a press itself, or refuses it.
   install('navigator', { userActivation: { hasBeenActive: true } });
-  assert.equal(canPlayAlertTone(), true);
+  FakeAudioContext.stuckResume = true;
+  assert.equal(await canPlayAlertTone(), false, 'a tab whose audio stayed suspended claimed the tone');
+  FakeAudioContext.stuckResume = false;
+  FakeAudioContext.failResume = true;
+  assert.equal(await canPlayAlertTone(), false, 'a tab whose audio was refused claimed the tone');
+  FakeAudioContext.failResume = false;
+  assert.equal(await canPlayAlertTone(), true);
+  // A browser that does not say whether the page was used: the tab asks.
+  resetAlertTone();
+  install('navigator', {});
+  assert.equal(await canPlayAlertTone(), true);
   // Audio started by a press, even in a browser that forgets the press, plays.
+  resetAlertTone();
   install('navigator', { userActivation: { hasBeenActive: false } });
   primeAlertTone();
   await settle();
-  assert.equal(canPlayAlertTone(), true);
+  assert.equal(await canPlayAlertTone(), true);
+  // No Web Audio at all: nothing to ring with.
+  resetAlertTone();
+  install('window', {});
+  install('navigator', {});
+  assert.equal(await canPlayAlertTone(), false, 'a tab with no audio claimed the tone');
 });
 
 test('the tone is silent where the browser lets no sound play, and never rings late', async () => {
@@ -446,4 +464,14 @@ test('the tone is silent where the browser lets no sound play, and never rings l
     },
   });
   assert.doesNotThrow(() => playAlertTone(Date.now()));
+});
+
+test('a change told to other tabs keeps when it was asked for', () => {
+  const change = chatFlagsChange('s', 'c', { archived: true }, 1_786_000_000_000);
+  assert.equal(change?.since, 1_786_000_000_000);
+  assert.deepEqual(readChatFlagsChange(structuredClone(change)), change);
+  assert.equal(
+    readChatFlagsChange({ sessionId: 's', chatId: 'c', patch: { archived: true }, since: 'x' })?.since,
+    undefined,
+  );
 });

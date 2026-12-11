@@ -2283,19 +2283,32 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
     return found;
   };
 
-  // The smoke tests run on the amd64 leg, against the image it loads: its own architecture. Each step that
-  // certainly runs one of the scripts carries exactly that condition, so none is skipped for amd64 and none
-  // runs on a leg that loaded no image.
+  // The smoke tests run on both legs, each against the image it loads for its own architecture: the arm64
+  // image's browser is Debian's chromium and the amd64 one is Chrome for Testing, so a pass on one leg says
+  // nothing about the other. The one step that loads the image and every step that certainly runs one of the
+  // scripts carry no condition, and the load reads the cache scope its own leg's build writes.
   const SMOKE_SCRIPTS = ['smoke-test-non-root.sh', 'smoke-test-engine-libs.sh'];
   const smokeProblems = (steps: CiStep[]): string[] => {
+    const inputs = (step: CiStep | undefined): Record<string, unknown> => (step?.with ?? {}) as Record<string, unknown>;
+    const buildCache = inputs(steps.find(step => 'outputs' in inputs(step)))['cache-from'];
+    const loads = steps.flatMap((step, i) => (inputs(step).load === true ? [i] : []));
+    const found = loads.length === 1 ? [] : ['not one step loads the smoke image'];
+    for (const i of loads) {
+      if (steps[i].if !== undefined) found.push(`step ${i + 1} loads the smoke image only for ${steps[i].if}`);
+      const cache = inputs(steps[i])['cache-from'];
+      if (cache !== buildCache) found.push(`step ${i + 1} reads the cache ${String(cache)}`);
+    }
     const reads = steps.map(step => executableLinesConservative(step.run ?? ''));
-    return SMOKE_SCRIPTS.flatMap(script => {
-      const at = reads.flatMap((run, i) => (run.includes(script) ? [i] : []));
-      if (at.length === 0) return [`no step runs ${script}`];
-      return at
-        .filter(i => steps[i].if !== "matrix.arch == 'amd64'")
-        .map(i => `step ${i + 1} runs ${script} for ${steps[i].if ?? 'every leg'}`);
-    });
+    return [
+      ...found,
+      ...SMOKE_SCRIPTS.flatMap(script => {
+        const at = reads.flatMap((run, i) => (run.includes(script) ? [i] : []));
+        if (at.length === 0) return [`no step runs ${script}`];
+        return at
+          .filter(i => steps[i].if !== undefined)
+          .map(i => `step ${i + 1} runs ${script} only for ${steps[i].if}`);
+      }),
+    ];
   };
 
   // Each architecture builds on a runner of its own kind. The expression is compared whole, so that no label
@@ -2372,7 +2385,7 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
     expect(dockerProblems(dockerSteps())).toEqual([]);
   });
 
-  it('runs both smoke tests on the amd64 leg', () => {
+  it('runs both smoke tests on each leg, against the image that leg loads', () => {
     expect(smokeProblems(dockerSteps())).toEqual([]);
   });
 
@@ -2505,17 +2518,29 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
       'a build step pushes on pull requests',
     ]);
     expect(dockerProblems(edited(all => delete inputs(pusher(all)).outputs))).toEqual(['not one build step pushes']);
-    // A smoke test that runs on every leg, on the wrong one, or is only named behind a `#`.
+    // A smoke test that skips a leg, or is only named behind a `#`.
     for (const script of SMOKE_SCRIPTS) {
       const at = smokeAt(dockerSteps(), script);
-      expect(smokeProblems(edited(all => delete all[at].if))).toEqual([`step ${at + 1} runs ${script} for every leg`]);
-      expect(smokeProblems(edited(all => (all[at].if = "matrix.arch == 'arm64'")))).toEqual([
-        `step ${at + 1} runs ${script} for matrix.arch == 'arm64'`,
-      ]);
+      for (const arch of ['amd64', 'arm64']) {
+        expect(smokeProblems(edited(all => (all[at].if = `matrix.arch == '${arch}'`)))).toEqual([
+          `step ${at + 1} runs ${script} only for matrix.arch == '${arch}'`,
+        ]);
+      }
       expect(smokeProblems(edited(all => (all[at].run = `echo x${BLANK_LOOKALIKES[0]}# ./scripts/${script}`)))).toEqual(
         [`no step runs ${script}`],
       );
     }
+    // An image loaded for one leg only, from the other leg's cache, or not at all.
+    const loadAt = dockerSteps().findIndex(step => inputs(step).load === true);
+    expect(smokeProblems(edited(all => (all[loadAt].if = "matrix.arch == 'amd64'")))).toEqual([
+      `step ${loadAt + 1} loads the smoke image only for matrix.arch == 'amd64'`,
+    ]);
+    expect(smokeProblems(edited(all => (inputs(all[loadAt])['cache-from'] = 'type=gha,scope=docker-amd64')))).toEqual([
+      `step ${loadAt + 1} reads the cache type=gha,scope=docker-amd64`,
+    ]);
+    expect(smokeProblems(edited(all => delete inputs(all[loadAt]).load))).toEqual([
+      'not one step loads the smoke image',
+    ]);
     // A build for a platform the leg is not on.
     expect(
       dockerProblems(

@@ -590,20 +590,19 @@ jobs:
       # The image carries no USER directive by design: docker-entrypoint.sh starts as root to fix
       # named-volume ownership, then drops with `exec gosu openwa`. Nothing verified that drop —
       # smoke-test-non-root.sh existed but no job ran it, so a change leaving Node on uid 0 passed
-      # every gate above and reached `latest`. The amd64 leg loads its image from the layers the build
+      # every gate above and reached `latest`. Each leg loads its image from the layers the build
       # above just made, so nothing is built twice, and runs the smoke tests on the runner's own
-      # architecture.
+      # architecture: arm64 runs Debian's chromium and amd64 Chrome for Testing, so neither leg's pass
+      # vouches for the other.
       - name: Load a single-arch image for the runtime smoke test
-        if: matrix.arch == 'amd64'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           load: true
           tags: openwa-ci:non-root-smoke
-          cache-from: type=gha,scope=docker-amd64
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
 
       - name: Verify the image drops from root to the openwa user
-        if: matrix.arch == 'amd64'
         env:
           OPENWA_SMOKE_IMAGE: openwa-ci:non-root-smoke
         run: ./scripts/smoke-test-non-root.sh
@@ -612,7 +611,6 @@ jobs:
       # whatsapp-web.js drives, so a broken Dockerfile patch or a missing library would otherwise
       # pass every gate. Hermetic: no network, no WhatsApp account.
       - name: Load both engine libraries in the image
-        if: matrix.arch == 'amd64'
         env:
           OPENWA_SMOKE_IMAGE: openwa-ci:non-root-smoke
         run: ./scripts/smoke-test-engine-libs.sh
