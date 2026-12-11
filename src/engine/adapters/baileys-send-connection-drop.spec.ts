@@ -62,7 +62,7 @@ describe('Baileys send on a connection that closed before the message was writte
   ])('reports %s as a send that handed nothing to WhatsApp', async (_label, failure) => {
     const { delegate, sock } = messaging(failure);
 
-    const error: unknown = await delegate.sendTextMessage('207948726362210@lid', 'hello').then(
+    const error: unknown = await delegate.sendTextMessage('39900313309999@lid', 'hello').then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
@@ -86,7 +86,7 @@ describe('Baileys send on a connection that closed before the message was writte
   it('reports a recipient lookup WhatsApp never answered as a send that handed nothing to WhatsApp', async () => {
     const { delegate } = messaging(unanswered());
 
-    const error: unknown = await delegate.sendTextMessage('207948726362210@lid', 'hello').then(
+    const error: unknown = await delegate.sendTextMessage('39900313309999@lid', 'hello').then(
       () => undefined,
       (rejection: unknown) => rejection,
     );
@@ -105,7 +105,7 @@ describe('Baileys send on a connection that closed before the message was writte
   ])('leaves %s with its unknown outcome', async (_label, failure) => {
     const { delegate } = messaging(failure);
 
-    const error: unknown = await delegate.sendTextMessage('207948726362210@lid', 'hello').then(
+    const error: unknown = await delegate.sendTextMessage('39900313309999@lid', 'hello').then(
       () => undefined,
       (rejection: unknown) => rejection,
     );

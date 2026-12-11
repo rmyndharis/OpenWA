@@ -161,9 +161,9 @@ describe('BaileysMessaging number check of an id that names no phone', () => {
   it.each([
     '120363401234567890@g.us',
     '120363401234567890@newsletter',
-    '159442138038327@lid',
-    '159442138038327@LID',
-    '159442138038327:99@hosted.lid',
+    '39900313309999@lid',
+    '39900313309999@LID',
+    '39900313309999:99@hosted.lid',
     '6281234567890@nohost',
     // An agent other than `.0` is not the account, and the digits of the whole user part are another number.
     '6281234567890.1@c.us',
