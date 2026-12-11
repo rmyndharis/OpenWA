@@ -173,7 +173,7 @@ This is the patch visibility the matrix cells refer to. Every patch is engine-sp
 ships upstream #201832 natively and Baileys 7.1.1 bounds `resyncAppState` retries upstream, so
 neither engine carries a column-wide patch. "Patch-dependent" below means a patch
 this row needs specifically, which is usually marked in the row and, for the one that covers a whole
-class of rows (🔧¹⁰) and for 🔧¹³, stated in the table instead.
+class of rows (🔧¹⁰) and for 🔧¹³, 🔧¹⁹ and 🔧²¹, stated in the table instead.
 
 | Patch                           | Matrix rows that depend on it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -193,7 +193,7 @@ class of rows (🔧¹⁰) and for 🔧¹³, stated in the table instead.
 | 🔧²⁰ retried message processing | No row. Every **baileys** message that decrypts only after a CIPHERTEXT stub, which WhatsApp delivers again once the socket asks: without it the message still reaches `message.received`, but an RSVP in it is never reported as `event.response`, and its chat's unread count, unarchive (`chat.update`) and disappearing-messages setting do not change. No cell's outcome changes.                                                                                                                                                                             |
 | 🔧²¹ dated sync actions         | `getChats` on **baileys**, and `chat.update`: without it a chat deleted on the phone while the session was unlinked stays listed after the link, a deletion is dated on arrival (a message sent after it but delivered in the same reconnect counts as deleted, and a deletion a snapshot replays hides its chat until the next message), and a collection synced after the link's own sync reports the mute and archive the account already had as changes. Not row-marked; recorded here.                                                                        |
 
-Rows that are ✅ on **both** engines where one side is patch-dependent: `initialize` (🔧⁴ and 🔧¹⁸ wwjs),
+Rows that are ✅ on **both** engines where a side is patch-dependent: `initialize` (🔧⁴ and 🔧¹⁸ wwjs),
 `requestPairingCode` (🔧¹⁸ wwjs),
 `sendTextMessage` (🔧³ wwjs), `postTextStatus` / `postImageStatus` / `postVideoStatus` /
 `postVoiceStatus` (🔧² wwjs), `removeParticipants` / `promoteParticipants` / `demoteParticipants`
@@ -1025,7 +1025,8 @@ adapter boundary — none silently stubs.
   until a newer message arrives, or a mute, archive, pin or unread mark is set on it after the
   deletion and reaches the gateway once the deletion was applied (the chat is listed with that
   state and without the messages the deletion covered, while the process that saw the deletion
-  runs), for as long as its deletion mark exists: an unlink removes the marks, and a chat deleted
+  runs and has not dropped its mark, which the oldest go first past
+  `BAILEYS_SESSION_STORE_MAX_ENTRIES`), for as long as its deletion mark exists: an unlink removes the marks, and a chat deleted
   before 0.27.0 has none, so such a chat is listed again while the gateway still stores its messages,
   unless the sync of the next link replays its deletion. A deletion the phone made, also while the
   session was unlinked, is weighed against the newest stored message of the chat, which a session that
@@ -1094,7 +1095,7 @@ adapter boundary — none silently stubs.
   Baileys applies the write locally and the deleted chat would be listed again. Such a chat is not
   listed, and the four writes and a `sendSeen` without message ids resolve `false`, until a newer
   message re-creates it. A deletion is dated by the newest message it covered (🔧²¹), so a message
-  sent after that one re-creates the chat however late it is delivered, and a chat that holds one is left listed. A mute, archive, pin or unread mark set on the chat after the deletion was made lists it again too, with that state and without the messages the deletion covered, none of which keys a write of it, when the gateway hears of it once it has applied the deletion; one it hears of in the same sync as the deletion, or before it, leaves the chat listed as it was. An unmute, unarchive, unpin or read made after the deletion does not list it, nor does a change the gateway itself wrote: the library dates the echo of a write by the time the write started, so a change the account makes within a second of such a write of the same field of the same chat is taken for that echo. A restart forgets when the deletion was made, so afterwards only a newer message lists the chat again. A send keeps the chat's disappearing timer; for a phone the gateway maps to more than one lid (a reassigned number), a send addressed to that phone alone goes without one, since the timer cannot be told apart between the two holders. A chat id not spelled the way the engine keys chats (`<id>@g.us`,
+  sent after that one re-creates the chat however late it is delivered, and a chat that holds one is left listed. A mute, archive, pin or unread mark set on the chat after the deletion was made lists it again too, with that state and without the messages the deletion covered, none of which keys a write of it, when the gateway hears of it once it has applied the deletion; one it hears of in the same sync as the deletion, or before it, leaves the chat listed as it was. An unmute, unarchive, unpin or read made after the deletion does not list it, nor does a change the gateway itself wrote: the library dates the echo of a write by the time the write started, so a change the account makes within a second of such a write of the same field of the same chat is taken for that echo. A restart forgets when the deletion was made, and so does a mark that the cap on `BAILEYS_SESSION_STORE_MAX_ENTRIES` drops, the oldest first, so afterwards only a newer message lists the chat again. A send keeps the chat's disappearing timer; for a phone the gateway maps to more than one lid (a reassigned number), a send addressed to that phone alone goes without one, since the timer cannot be told apart between the two holders. A chat id not spelled the way the engine keys chats (`<id>@g.us`,
   `<lid>@lid` or a phone jid, in any case, with no device suffix), such as a bare
   number, is served only by a message in memory: without one, the four writes and a `sendSeen` without
   message ids resolve `false`. With no usable message, clear and delete resolve `false`, and archive
@@ -1427,9 +1428,9 @@ adapter sources — re-derive the same way when anything changes:
 - Of the 205 ✅ cells, **10 wwjs cells carry an explicit patch dependency** (4 × 🔧² status send,
   1 × 🔧³ channel link preview, 1 × 🔧⁴ ready-sync (`initialize`, which also needs 🔧¹⁸), 1 × 🔧¹⁸
   signed-out login page (`requestPairingCode`), 3 × 🔧⁷ participant arity) and one baileys cell
-  does (1 × 🔧⁶ newsletter-create parse); neither column carries a column-wide patch, and three
-  cross-cutting Baileys patches (🔧¹² pairing refresh, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges)
-  apply across sessions rather than to single interface rows.
+  does (1 × 🔧⁶ newsletter-create parse); neither column carries a column-wide patch, and four
+  cross-cutting Baileys patches (🔧¹² pairing refresh, 🔧¹⁵ status stanza ack, 🔧¹⁶ event buffer merges,
+  🔧²⁰ retried message processing) apply across sessions rather than to single interface rows.
 - REST caller's view: **91** engine-neutral (89 + 2 store-backed status reads), **15** Baileys-only,
   **10** wwjs-only; `sendCatalog` (unavailable on both engines) is not exposed; four of the 91
   (`probeLiveness`, `getPhoneNumber`, `getPushName`, `checkNumberExists`) are ⚙️ internal and have no route.
