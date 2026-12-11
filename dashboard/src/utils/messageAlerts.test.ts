@@ -465,3 +465,13 @@ test('the tone is silent where the browser lets no sound play, and never rings l
   });
   assert.doesNotThrow(() => playAlertTone(Date.now()));
 });
+
+test('a change told to other tabs keeps when it was asked for', () => {
+  const change = chatFlagsChange('s', 'c', { archived: true }, 1_786_000_000_000);
+  assert.equal(change?.since, 1_786_000_000_000);
+  assert.deepEqual(readChatFlagsChange(structuredClone(change)), change);
+  assert.equal(
+    readChatFlagsChange({ sessionId: 's', chatId: 'c', patch: { archived: true }, since: 'x' })?.since,
+    undefined,
+  );
+});

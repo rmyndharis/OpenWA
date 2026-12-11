@@ -100,21 +100,29 @@ export interface ChatFlagsChange {
   sessionId: string;
   chatId: string;
   patch: Partial<Pick<Chat, 'muted' | 'muteExpiration' | 'archived'>>;
+  /** When the change was asked for, by the browser clock the tabs share. */
+  since?: number;
 }
 
 /** The mute and archive in a change to a chat, or null when it changes neither. */
-export function chatFlagsChange(sessionId: string, chatId: string, patch: Partial<Chat>): ChatFlagsChange | null {
+export function chatFlagsChange(
+  sessionId: string,
+  chatId: string,
+  patch: Partial<Chat>,
+  since?: number,
+): ChatFlagsChange | null {
   const flags: ChatFlagsChange['patch'] = {};
   if ('muted' in patch) flags.muted = patch.muted;
   if ('muteExpiration' in patch) flags.muteExpiration = patch.muteExpiration;
   if ('archived' in patch) flags.archived = patch.archived;
-  return Object.keys(flags).length > 0 ? { sessionId, chatId, patch: flags } : null;
+  if (Object.keys(flags).length === 0) return null;
+  return { sessionId, chatId, patch: flags, ...(since === undefined ? {} : { since }) };
 }
 
 /** A change another tab told, or null for anything else; a field of another type is dropped. */
 export function readChatFlagsChange(data: unknown): ChatFlagsChange | null {
   if (!data || typeof data !== 'object') return null;
-  const { sessionId, chatId, patch } = data as Record<string, unknown>;
+  const { sessionId, chatId, patch, since } = data as Record<string, unknown>;
   if (typeof sessionId !== 'string' || typeof chatId !== 'string' || !patch || typeof patch !== 'object') return null;
   const { muted, muteExpiration, archived } = patch as Record<string, unknown>;
   const kept: Partial<Chat> = {};
@@ -124,7 +132,7 @@ export function readChatFlagsChange(data: unknown): ChatFlagsChange | null {
     kept.muteExpiration = muteExpiration;
   }
   if (typeof archived === 'boolean') kept.archived = archived;
-  return chatFlagsChange(sessionId, chatId, kept);
+  return chatFlagsChange(sessionId, chatId, kept, typeof since === 'number' ? since : undefined);
 }
 
 /** What `pending` settles with, or undefined once `ms` have passed without it. */

@@ -787,7 +787,8 @@ that session's list at once and is passed to the profile's other dashboard tabs
 `chat.update` and changes the list as well, and one for a chat the list holds under another id has
 the list reloaded before the next message is judged. An update stamped (`changedAt`) no later than
 the last one applied to the chat changes nothing, and a late answer to a mute or archive made on the
-page changes nothing when a `chat.update` of the chat arrived while it was out. A list older than ten
+page changes nothing, here or in the other tabs, when a `chat.update` of the chat arrived while it
+was out. A list older than ten
 minutes is reloaded before a message is judged by it, for a change whose frame was lost with the
 connection still up. Not announced:
 the account's own messages (`fromMe`), a deleted message, a call entry (whatsapp-web.js reports a

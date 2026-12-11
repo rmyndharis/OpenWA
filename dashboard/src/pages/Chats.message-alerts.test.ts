@@ -1072,7 +1072,9 @@ test('a chat archived or muted in another tab of this browser stays silent here,
     rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Alice' }));
     rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
     await rtl.waitFor(() => assert.equal(heard.length, 1));
-    assert.deepEqual(heard[0], { sessionId: SESSION_1.id, chatId: ALICE.id, patch: { archived: true } });
+    const { since, ...told } = heard[0] as { since?: number };
+    assert.deepEqual(told, { sessionId: SESSION_1.id, chatId: ALICE.id, patch: { archived: true } });
+    assert.equal(typeof since, 'number', 'the answer does not say when it was asked for');
   } finally {
     channel.close();
   }
@@ -1630,4 +1632,75 @@ test('a flag change that lands while a list is loading does not bring back a rea
   hold.land(json(rows));
   await rtl.screen.findByText('Erin', { selector: '.chat-item-name' });
   assert.equal(unreadBadge('Carol'), '1', 'the read made before the new message was held over the list');
+});
+
+test('a list on screen asked for before a change to a chat it holds under another id is loaded again for the next message', async () => {
+  const walks: Array<ReturnType<typeof heldBack>> = [];
+  let loads1 = 0;
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    if (loads1 === 1) return Promise.resolve(json([ALICE, CAROL, MUTED]));
+    const walk = heldBack();
+    walks.push(walk);
+    return walk.promise;
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  await settled();
+  deliver(UNLISTED, { body: 'from a chat the list lacks' });
+  await rtl.waitFor(() => assert.equal(walks.length, 1));
+  // While that load is out, a mute names a listed chat by another id.
+  chatUpdate('99990002222@lid', { muted: true, muteExpiration: 0, archived: false });
+  walks[0].land(json([ALICE, CAROL, MUTED]));
+  await settled();
+  deliver(CAROL.id, { body: 'after the change' });
+  await rtl.waitFor(() => assert.equal(walks.length, 2, 'the list read before the change was trusted'));
+});
+
+test('a change to a chat the list holds under another id has it loaded again within a minute of a failed load', async () => {
+  let loads2 = 0;
+  let failing = false;
+  chatLists['session-2'] = () => {
+    loads2 += 1;
+    return Promise.resolve(failing ? json({ message: 'engine busy' }, 500) : json([CAROL_ELSEWHERE]));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(loads2, 1));
+  await settled();
+  failing = true;
+  deliver(UNLISTED, { body: 'a load that fails' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(loads2, 2));
+  await settled();
+  failing = false;
+  chatUpdate('99990002222@lid', { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'after the change' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(loads2, 3, 'the failed load held back the one the change asks for'));
+});
+
+test('a mute another tab asked for before a change that arrived here changes nothing here', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  await settled();
+  const channel = new BroadcastChannel('openwa-chat-flags');
+  try {
+    const askedAt = Date.now() - 1_000;
+    chatUpdate(CAROL.id, { muted: false, archived: false });
+    const patch = { muted: true, muteExpiration: 0 };
+    channel.postMessage({ sessionId: SESSION_1.id, chatId: CAROL.id, patch, since: askedAt });
+    await settled();
+    deliver(CAROL.id, { body: 'still unmuted' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1, "the other tab's older answer muted the chat"));
+    // One asked for after the change arrived applies.
+    channel.postMessage({ sessionId: SESSION_1.id, chatId: CAROL.id, patch, since: Date.now() + 1_000 });
+    await settled();
+    deliver(CAROL.id, { body: 'muted by the other tab' });
+    await settled();
+    assert.equal(shown.length, 1);
+  } finally {
+    channel.close();
+  }
 });
