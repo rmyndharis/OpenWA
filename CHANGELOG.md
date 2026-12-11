@@ -10,11 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes (behavior changes)
 
 - The amd64 image moves from Chrome for Testing 158 to 159, so an amd64 rollback to 0.36.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); the arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases; Baileys sessions are unaffected.
+- WebSocket: an `unsubscribe` that names `events` leaves only the rooms of those events, and one whose `events` is not an array or names no recognized event is rejected with `INVALID_EVENTS`, where 0.36.0 ignored the field and left every room of the session; a client that relied on that sends no `events`, or `"*"`.
+- WebSocket: a key restricted to selected chats that subscribes with `"*"` while a blocked capability refuses some chat event joins one more room per allowed chat address form, for `chat.update`, so a subscription close to the 4096-room limit can be refused with `TOO_MANY_SUBSCRIPTIONS`.
 
 ### Added
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
-- WebSocket: `unsubscribe` takes an optional `events` list and then leaves only the rooms of those events; with `events` absent, `null` or empty it still leaves every room of the session.
+- WebSocket: `unsubscribe` takes an optional `events` list and then leaves only the rooms of those events, answering with the events it left; with `events` absent, `null` or empty it still leaves every room of the session, and a list that is not an array or names no recognized event is rejected with `INVALID_EVENTS`.
 - Report a chat's mute and archive changes as a `chat.update` webhook and WebSocket event on both engines, with a `changedAt` time to order two updates that arrive out of order; the JavaScript, Python, Go and Java SDKs list the event name.
 
 ### Changed
