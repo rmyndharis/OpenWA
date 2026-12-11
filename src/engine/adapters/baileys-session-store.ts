@@ -1057,14 +1057,20 @@ export class BaileysSessionStore {
       }
       // A muted or archived chat reads as neither once deleted (the reset below), which a client holding it is told,
       // under each spelling it was listed under, else its state key, as a chat listed by its persisted state is.
-      const cleared = [...twinsOf].flatMap(([key, twins]) => {
-        if (!reported.has(key)) return [];
+      const told = new Set<string>();
+      const clearedBy = new Map<string, string[]>();
+      for (const [key, twins] of twinsOf) {
+        if (!reported.has(key)) continue;
         const before = this.reportedState(key, [...twins]);
-        if (!before.archived && !this.isMuted(before.muteEndTime)) return [];
+        if (!before.archived && !this.isMuted(before.muteEndTime)) continue;
         const spellings = [...new Set([key, ...twins])].filter(k => listed.has(k));
-        return spellings.length ? spellings : [key];
-      });
-      const clearedIds = [...new Set(cleared.map(k => this.toNeutralJid(k)))];
+        const named = (spellings.length ? spellings : [key]).map(k => this.toNeutralJid(k));
+        clearedBy.set(
+          key,
+          [...new Set(named)].filter(id => !told.has(id)),
+        );
+        for (const id of named) told.add(id);
+      }
       // One mark per chat, so a message re-creating one chat of the event leaves the others deleted. Entries
       // whose spellings meet are one chat, named by its lid and its phone before the two resolve alike, and
       // dated by the later of their deletions.
@@ -1103,23 +1109,26 @@ export class BaileysSessionStore {
         // The persisted state is reset below, so a change once a message re-creates the chat starts from none.
         this.reportedStates.set(k, DELETED_STATE);
       }
-      const written = this.markDeleted(this.chatStateStore, this.sessionId, ids, keys, twinsOf, key => {
-        const mark = marks.get(key);
-        return mark ? deletedTime(mark) : now;
-      });
       const onChatUpdate = this.onChatUpdate;
-      if (!onChatUpdate || !clearedIds.length) {
-        void written;
-        return;
-      }
-      const report = () => {
-        for (const chatId of clearedIds) onChatUpdate({ chatId, muted: false, archived: false });
-      };
       // Reported once the reset lands, like a change; a failed reset still surfaces as it did.
-      void written.then(report, (error: unknown) => {
-        report();
-        throw error;
-      });
+      const report =
+        onChatUpdate && clearedBy.size
+          ? (key: string) => {
+              for (const chatId of clearedBy.get(key) ?? []) onChatUpdate({ chatId, muted: false, archived: false });
+            }
+          : undefined;
+      void this.markDeleted(
+        this.chatStateStore,
+        this.sessionId,
+        ids,
+        keys,
+        twinsOf,
+        key => {
+          const mark = marks.get(key);
+          return mark ? deletedTime(mark) : now;
+        },
+        report,
+      );
     }
   }
 
@@ -1141,16 +1150,25 @@ export class BaileysSessionStore {
     keys: Set<string>,
     twinsOf: Map<string, Set<string>>,
     deletedAtOf: (key: string) => number,
+    reported?: (key: string) => void,
   ): Promise<void> {
     const marked = Promise.all(
-      [...twinsOf].map(([key, twins]) =>
-        store.fold(
+      [...twinsOf].map(([key, twins]) => {
+        const folded = store.fold(
           sessionId,
           key,
           [...twins].filter(k => !twinsOf.has(k)),
           { muteEndTime: null, archived: false, pinned: false, deletedAt: deletedAtOf(key) },
-        ),
-      ),
+        );
+        // Told as this chat's own row lands, not once the mapping table has been read and the other chats written: a
+        // change of the chat after the deletion is told when its write lands behind this one, and must come after it.
+        if (reported)
+          void folded.then(
+            () => reported(key),
+            () => reported(key),
+          );
+        return folded;
+      }),
     );
     const extra = new Set<string>();
     for (const id of ids) {
