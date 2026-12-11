@@ -1062,8 +1062,8 @@ adapter boundary — none silently stubs.
   spelling holds a message that re-created it, which a chat re-created under 0.36.0 or earlier does not
   get, as its deletion left no date); and when the chat states outgrow
   `BAILEYS_CHAT_STATE_CACHE_MAX`, a deleted chat, or a re-created one whose row keeps the floor of its
-  deletion, whose state row was not cached can show in the first listing after the start, and is left
-  out once that row is read.
+  deletion, whose state row is not cached, after the start or once the cache evicted it, can show in a
+  listing, and is left out once that row is read.
   A first link gets its chats from history sync instead. The transient reconnects Baileys runs on
   its own keep the list. whatsapp-web.js reads WhatsApp Web's own chat list and is unaffected.
 - **`getContactStatus` / `getContactStatuses` (wwjs).** `Status.type` is the `text|image|video|voice`
