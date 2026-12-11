@@ -68,6 +68,9 @@ class FakeNotification {
   set onclick(handler: () => void) {
     this.record.onclick = handler;
   }
+  get tag(): string {
+    return this.record.options.tag ?? '';
+  }
   close(): void {
     this.record.closed = true;
   }
@@ -741,6 +744,33 @@ test('a message deleted for everyone takes its notification back, also in a sess
     shown.map(notice => notice.closed),
     [true, true],
   );
+});
+
+// Chromium knows a notification by its tag, so closing one a later message of the chat replaced closes the later one.
+// What the browser does is not modeled here: the page must not close a replaced notification at all.
+test('a message deleted after a later one of its chat leaves the later notification up, wherever it shows', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const held = installLocks();
+  await renderChats();
+  deliver(CAROL.id, { id: 'wamid.first', body: 'first' });
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  deliver(CAROL.id, { id: 'wamid.second', body: 'second' });
+  await rtl.waitFor(() => assert.equal(shown.length, 2));
+  revoke('wamid.first', CAROL.id);
+  assert.equal(shown[0].closed, false, 'the notification the second message replaced was closed');
+  revoke('wamid.second', CAROL.id);
+  assert.equal(shown[1].closed, true);
+
+  // Another tab shows the next message of the chat: this tab's older notification is replaced all the same.
+  deliver(CAROL.id, { id: 'wamid.third', body: 'third' });
+  await rtl.waitFor(() => assert.equal(shown.length, 3));
+  held.push({ name: `openwa-message-alert:${SESSION_1.id}\u0000wamid.fourth`, mode: 'exclusive' });
+  deliver(CAROL.id, { id: 'wamid.fourth', body: 'fourth' });
+  await settled();
+  assert.equal(shown.length, 3);
+  revoke('wamid.third', CAROL.id);
+  assert.equal(shown[2].closed, false, "the notification replaced by another tab's was closed");
 });
 
 test('a notification clicked while its session loads is dropped once another session is picked', async () => {

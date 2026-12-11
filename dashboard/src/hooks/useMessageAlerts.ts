@@ -68,6 +68,9 @@ export function useMessageAlerts(
   // Messages deleted for everyone, so one deleted before its alert went out never goes out.
   const withdrawn = useRef(new Set<string>());
   const shown = useRef(new Map<string, Notification>());
+  // The newest message announced in each chat, by notification tag, whichever tab shows it: an older one's notification
+  // was replaced by it, and Chromium knows a notification by its tag, so closing the older one would close it.
+  const newestByTag = useRef(new Map<string, string>());
   const onOpenRef = useRef<typeof onOpen | null>(onOpen);
   // An alert still waiting (for a chat list, a lock or a claim) when the page is left is dropped.
   const mounted = useRef(true);
@@ -189,8 +192,14 @@ export function useMessageAlerts(
       seen.current.add(key);
       if (seen.current.size > SEEN_MAX) seen.current.delete(seen.current.values().next().value as string);
     }
+    const tag = alertTag(messageSessionId, chatId);
     void (async () => {
       if (await isLockHeld(attendedLockName(messageSessionId, chatId))) return;
+      newestByTag.current.delete(tag);
+      newestByTag.current.set(tag, key);
+      if (newestByTag.current.size > SEEN_MAX) {
+        newestByTag.current.delete(newestByTag.current.keys().next().value as string);
+      }
       const notify = !key || (await claimAlert(`openwa-message-alert:${key}`));
       if (!stillDue()) return;
       // The tone is claimed on its own, among the tabs that can play it: the tab that shows the notification may be one
@@ -206,7 +215,7 @@ export function useMessageAlerts(
         // supports it (Chromium); elsewhere it is replaced in place.
         const options: NotificationOptions & { renotify?: boolean } = {
           body,
-          tag: alertTag(messageSessionId, chatId),
+          tag,
           dir: 'auto',
           renotify: true,
         };
@@ -234,7 +243,8 @@ export function useMessageAlerts(
       if (withdrawn.current.size > SEEN_MAX) {
         withdrawn.current.delete(withdrawn.current.values().next().value as string);
       }
-      shown.current.get(key)?.close();
+      const notice = shown.current.get(key);
+      if (notice && newestByTag.current.get(notice.tag) === key) notice.close();
       shown.current.delete(key);
     }
   }, []);
