@@ -3421,7 +3421,10 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       store.recordMessage(message(PHONE, '3EB0LATE', COVERED_SEC - 5, false), 'text');
       await settle();
 
-      expect(store.listChats()).toMatchObject([{ id: LISTED, pinned: true, timestamp: 0 }]);
+      // Dated by the action that re-created it, as it holds no message to be dated by.
+      expect(store.listChats()).toMatchObject([
+        { id: LISTED, pinned: true, timestamp: Math.floor((DELETED_AT_MS + 1000) / 1000) },
+      ]);
       expect(store.listChats()[0].lastMessage).toBeUndefined();
     });
 
@@ -3444,8 +3447,13 @@ describe('Baileys chat deletions and changes the app state dates', () => {
 
       it('stays listed with its state and without the stored message the deletion covered', async () => {
         await recreated();
+        // The time of the action is not kept: the time the row was last written stands for it.
+        const writtenAt = Math.floor((fake.get(SID, PHONE)?.updatedAt ?? 0) / 1000);
 
-        expect(restart().listChats()).toMatchObject([{ id: LISTED, pinned: true, lastMessage: undefined }]);
+        expect(writtenAt).toBeGreaterThan(0);
+        expect(restart().listChats()).toMatchObject([
+          { id: LISTED, pinned: true, lastMessage: undefined, timestamp: writtenAt },
+        ]);
       });
 
       it('lists once though both spellings hold a stored message the deletion covered', async () => {
@@ -3630,7 +3638,9 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       store.upsertChats([Object.assign(datedBy({ id: PHONE, pinned: PINNED }, PIN_AT), lateMessage())]);
       await settle();
 
-      expect(store.listChats()).toMatchObject([{ id: LISTED, pinned: true, unreadCount: 0, timestamp: 0 }]);
+      expect(store.listChats()).toMatchObject([
+        { id: LISTED, pinned: true, unreadCount: 0, timestamp: Math.floor(PIN_AT / 1000) },
+      ]);
       expect(store.listChats()[0].lastMessage).toBeUndefined();
       expect(store.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
       expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true });

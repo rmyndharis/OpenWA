@@ -2887,7 +2887,10 @@ export class BaileysSessionStore {
           .filter(r => r.unreadCount != null)
           .sort((a, b) => this.toUnixSeconds(b.conversationTimestamp) - this.toUnixSeconds(a.conversationTimestamp))[0]
           ?.unreadCount ?? 0,
-      timestamp: preview?.timestamp ?? Math.max(...records.map(r => this.toUnixSeconds(r.conversationTimestamp))),
+      timestamp:
+        preview?.timestamp ??
+        (Math.max(...records.map(r => this.toUnixSeconds(r.conversationTimestamp))) ||
+          (floor !== null ? this.stateDatedAt(records, st) : 0)),
       lastMessage: preview?.text,
       lastMessageType: preview?.type,
       archived: st ? st.archived : (c.archived ?? false),
@@ -2896,6 +2899,20 @@ export class BaileysSessionStore {
       muted: this.isMuted(st ? st.muteEndTime : c.muteEndTime),
       muteExpiration: this.muteExpirationMs(st ? st.muteEndTime : c.muteEndTime),
     };
+  }
+
+  /**
+   * When a chat a state re-created, which holds no message, last had its state set (epoch seconds): by the newest action
+   * of its records' mute, archive and pin ({@link actionTimeOf}), else by when its row was last written, as after a
+   * restart, which keeps no action's time.
+   */
+  private stateDatedAt(records: Chat[], st: ChatStateValue | undefined): number {
+    const acted = records.flatMap(r =>
+      (['muteEndTime', 'archived', 'pinned'] as const).flatMap(field =>
+        r[field] ? (actionTimeOf(r, field) ?? []) : [],
+      ),
+    );
+    return Math.floor(Math.max(0, ...acted, ...(acted.length ? [] : [st?.updatedAt ?? 0])) / 1000);
   }
 
   /**
