@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- The amd64 image moves from Chrome for Testing 158 to 159, so an amd64 rollback to 0.36.0 or earlier crosses a browser major and deletes the stored whatsapp-web.js logins unless `sessions/` is restored from a backup taken before the first start on this release (see `docs/11-operational-runbooks.md`); the arm64 image runs the chromium Debian ships when it is built, whose major can differ between releases; Baileys sessions are unaffected.
+
 ### Added
 
 - Dashboard: Chats can announce new incoming messages with a tone and a browser notification, turned on per session with the bell in the chat list header; a click opens the message in its session ([#2233](https://github.com/rmyndharis/OpenWA/issues/2233)). Thanks @nniejadlik.
@@ -23,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: `scripts/patch-baileys-sync-actions.js` passes on the date of each app-state chat action and the messages a chat deletion covered, which 7.1.1 drops.
 - CI: the image is built once per architecture, on a native runner and alongside the other jobs; a `publish` job tags it `:<sha>` once every job has passed, and `:main` while the commit is the branch head.
 - CI: a pull request that changes only documentation skips the dashboard, shell script, chart, build and image jobs.
+- The amd64 image's Chrome for Testing 158.0.8127.107 to 159.0.8154.59, the current Stable, picking up the browser security fixes released since; the arm64 image keeps the chromium package Debian ships.
 
 ### Fixed
 
@@ -45,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a downloaded media file is checked against its MAC and fetched from WhatsApp media hosts only, redirects included; a file that fails the check or is cut short is not delivered with its message.
 - Baileys on Windows: a backslash in a key id is mapped in the auth file name like a slash.
 - Override `unzipper` to `^0.12.5` (0.12.5 installed), closing GHSA-2756-j7rr-9464, a path traversal on archive extraction; `whatsapp-web.js` 1.34.8 pins 0.12.3 for its `RemoteAuth` strategy, which OpenWA does not use.
+- Image: Node.js 22.23.5 to 22.24.0, a security release for the `http`, `http2`, `https`, `tls`, `crypto` and `permission` modules.
 - Image: patch npm's bundled Undici to 6.29.2 in the production image and the JavaScript SDK publishing toolchain, closing four advisories in its 6.29.1 copy, three of them high-severity (GHSA-fgj4-8x8v-fqhm, GHSA-h5rf-4xrf-76mc, GHSA-5p8q-mfqp-v63m); npm is not on the request path.
 
 ## [0.36.0] - 2026-12-08
