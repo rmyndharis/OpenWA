@@ -12,6 +12,7 @@ const {
   isApplied,
   SITES,
   CHAT_SITES,
+  DATED_SITES,
   GROUPS_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
@@ -19,6 +20,7 @@ const {
   CHAT_UPDATE_FIND,
   MARKER,
   CHAT_MARKER,
+  DATED_MARKER,
 } = require('./patch-baileys-event-buffer');
 
 /**
@@ -31,11 +33,13 @@ const {
 const BUFFER = path.join('lib', 'Utils', 'event-buffer.js');
 const INSTALLED = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys', BUFFER);
 
-const ALL_SITES = [...SITES, ...CHAT_SITES];
-// The real chats.update case reads each update's condition, as the fake does in one line.
+const ALL_SITES = [...SITES, ...CHAT_SITES, ...DATED_SITES];
+// The real chats.update case reads each update's condition, as the fake does in one line; the real absorb is a function.
 const CONDITION_READ =
   '                const conditionMatches = update.conditional ? update.conditional(data) : true;\n';
-const shape = () => `'use strict';\n${ALL_SITES.map(([, find]) => find).join('\n')}\n${CONDITION_READ}`;
+const ABSORB_FUNCTION = '    function absorbingChatUpdate(existing) {\n';
+const shape = () =>
+  `'use strict';\n${ALL_SITES.map(([, find]) => find).join('\n')}\n${CONDITION_READ}${ABSORB_FUNCTION}`;
 
 function fakeBaileys(t, source = shape()) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-event-buffer-'));
@@ -54,6 +58,7 @@ test('patched: every site rewritten once and marked once', t => {
   const patched = fs.readFileSync(file, 'utf8');
   assert.equal(count(patched, MARKER), 1);
   assert.equal(count(patched, CHAT_MARKER), 1);
+  assert.equal(count(patched, DATED_MARKER), 1);
   for (const [label, , replace] of ALL_SITES) {
     assert.equal(count(patched, replace), 1, label);
   }
@@ -102,7 +107,8 @@ test('stands down on a library that keeps every event itself, writing nothing an
     skipped: true,
     reason:
       'the library already keeps every buffered group update, history pair and RSVP; ' +
-      'the library has no first-sync chat updates waiting on their chats',
+      'the library has no first-sync chat updates waiting on their chats; ' +
+      'the library merges no held chat update into a chunk of its chat',
   });
   assert.equal(fs.readFileSync(file, 'utf8'), UPSTREAM);
   assert.equal(isApplied(dir), true);
@@ -137,20 +143,33 @@ test('a missing file is an error, and an unreadable tree reads as applied', t =>
   assert.equal(isApplied(dir), true);
 });
 
-test('a buffer patched before the chat part existed gets the chat part alone', t => {
-  let source = shape();
-  for (const [, find, replace] of SITES) source = source.replace(find, () => replace);
-  const { dir, file } = fakeBaileys(t, source);
-  assert.equal(isApplied(dir), false);
-  assert.deepEqual(applyEventBufferPatch(dir), {
-    note: 'the event buffer releases the first-sync chat updates no chunk settles',
+for (const [label, applied, note] of [
+  [
+    'the chat parts existed gets those parts alone',
+    SITES,
+    'the event buffer releases the first-sync chat updates no chunk settles; ' +
+      'a dated change of a chat wins over the history chunk the event buffer merges it into',
+  ],
+  [
+    'the dated part existed gets that part alone',
+    [...SITES, ...CHAT_SITES],
+    'a dated change of a chat wins over the history chunk the event buffer merges it into',
+  ],
+]) {
+  test(`a buffer patched before ${label}`, t => {
+    let source = shape();
+    for (const [, find, replace] of applied) source = source.replace(find, () => replace);
+    const { dir, file } = fakeBaileys(t, source);
+    assert.equal(isApplied(dir), false);
+    assert.deepEqual(applyEventBufferPatch(dir), { note });
+    const patched = fs.readFileSync(file, 'utf8');
+    assert.equal(count(patched, MARKER), 1);
+    assert.equal(count(patched, CHAT_MARKER), 1);
+    assert.equal(count(patched, DATED_MARKER), 1);
+    for (const [site, , replace] of ALL_SITES) assert.equal(count(patched, replace), 1, site);
+    assert.equal(isApplied(dir), true);
   });
-  const patched = fs.readFileSync(file, 'utf8');
-  assert.equal(count(patched, MARKER), 1);
-  assert.equal(count(patched, CHAT_MARKER), 1);
-  for (const [label, , replace] of ALL_SITES) assert.equal(count(patched, replace), 1, label);
-  assert.equal(isApplied(dir), true);
-});
+}
 
 test('a library with no conditional chat updates gets the first part alone', t => {
   const source = `'use strict';\n${SITES.map(([, find]) => find).join('\n')}\n`;
@@ -175,6 +194,7 @@ function pristineInstalled() {
   for (const [marker, sites] of [
     [MARKER, SITES],
     [CHAT_MARKER, CHAT_SITES],
+    [DATED_MARKER, DATED_SITES],
   ]) {
     if (source.includes(marker)) {
       for (const [, find, replace] of sites) source = source.replace(replace, () => find);
@@ -336,6 +356,8 @@ const ranged = id => data => {
   if (chat) return 100 >= Number(chat.lastMessageRecvTimestamp || 0);
 };
 const chunk = chats => ({ chats, contacts: [], messages: [], syncType: 3, progress: 50 });
+// A mute an app-state action set, dated as scripts/patch-baileys-sync-actions.js dates it.
+const datedMute = () => ({ muteEndTime: -1, [Symbol.for('openwa.sync-action.muteEndTime')]: { at: 1, value: -1 } });
 const recentDone = ['messaging-history.status', { syncType: 3, status: 'complete', explicit: true }];
 
 const CHAT_SCENARIOS = [
@@ -439,6 +461,42 @@ const CHAT_SCENARIOS = [
     patched: [
       ['update', [{ id: CHAT, archived: true, firstSync: true }]],
       ['update', [{ id: CHAT, muteEndTime: -1 }]],
+    ],
+  },
+  {
+    label: 'a dated change held before its chunk over the chunk, and an undated one under it',
+    steps: () => [
+      {
+        window: [
+          ['chats.update', [{ id: CHAT, ...datedMute() }]],
+          ['chats.update', [{ id: PEER, muteEndTime: -1 }]],
+          [
+            'messaging-history.set',
+            chunk([
+              { id: CHAT, conversationTimestamp: 1, muteEndTime: null },
+              { id: PEER, conversationTimestamp: 1, muteEndTime: null },
+            ]),
+          ],
+        ],
+      },
+    ],
+    pristine: [
+      [
+        'history',
+        [
+          { id: CHAT, conversationTimestamp: 1, ...datedMute(), muteEndTime: null },
+          { id: PEER, conversationTimestamp: 1, muteEndTime: null },
+        ],
+      ],
+    ],
+    patched: [
+      [
+        'history',
+        [
+          { id: CHAT, conversationTimestamp: 1, ...datedMute() },
+          { id: PEER, conversationTimestamp: 1, muteEndTime: null },
+        ],
+      ],
     ],
   },
   {

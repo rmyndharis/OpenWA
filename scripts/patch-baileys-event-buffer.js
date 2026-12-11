@@ -24,6 +24,8 @@
  *     sync: after a restart it is gone. Meanwhile a live update of the chat merges into the waiting one
  *     and waits with it, a second waiting update of the chat overwrites the first, and a waiting update
  *     overwrites a live one of its window.
+ *  5. A history chunk merged with a held update of its chat overwrites the update's fields, so a mute,
+ *     archive or pin made on the phone after the link that reaches the buffer before the chunk is lost.
  *
  * The patch keeps the updates of a group as an ordered list (flattened when the batch is emitted, so
  * the order within a group holds while groups keep the order they first appeared in), concatenates the
@@ -40,15 +42,19 @@
  * default). One whose condition is bound to a message range cannot be checked without its chat and is
  * dropped, which is all the library's waiting came to.
  *
- * Exact and self-disabling, like the other patchers, in two parts with a marker each: the five sites
- * of the first three fixes, and the six of the fourth. A part's sites are all or nothing, an unknown
- * shape fails rather than shipping unpatched, and a part the library carries itself is left alone (the
- * first three: a groups.update case without the first-wins guard, and a buffer that handles
- * lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat updates at all). A
- * library that carries only some of the first three fails, as an unknown shape. A buffer patched before
- * the fourth fix existed gets the fourth alone.
+ * A field of a held update that an app-state action set, dated by patch-baileys-sync-actions.js, wins
+ * over its chunk's value; every other field keeps the library's merge.
  *
- * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.1.1 still loses all four.
+ * Exact and self-disabling, like the other patchers, in three parts with a marker each: the five sites
+ * of the first three fixes, the six of the fourth, and the one of the fifth. A part's sites are all or
+ * nothing, an unknown shape fails rather than shipping unpatched, and a part the library carries itself
+ * is left alone (the first three: a groups.update case without the first-wins guard, and a buffer that
+ * handles lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat updates at
+ * all; the fifth: a buffer that merges no held chat update into a chunk). A library that carries only
+ * some of the first three fails, as an unknown shape. A buffer patched before a later part existed gets
+ * the parts it lacks alone.
+ *
+ * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.1.1 still loses all five.
  */
 'use strict';
 
@@ -276,6 +282,18 @@ const CHAT_SITES = [
   ['handover release', HANDOVER_FIND, HANDOVER_REPLACE],
 ];
 
+const DATED_MARKER = 'OpenWA: a dated change of a chat wins over its history chunk';
+
+const DATED_ABSORB_FIND = '                Object.assign(existing, concatChats(update, existing));\n';
+const DATED_ABSORB_REPLACE = `                // ${DATED_MARKER}.
+                // A field an app-state action set (dated by scripts/patch-baileys-sync-actions.js) is newer than the
+                // chunk's value for it; every other field keeps the library's merge, and so does an update with no dates.
+                const dated = Object.fromEntries(Object.keys(update).filter(field => update[Symbol.for('openwa.sync-action.' + field)]).map(field => [field, update[field]]));
+                Object.assign(existing, concatChats(update, existing), dated);
+`;
+
+const DATED_SITES = [['dated chat absorb', DATED_ABSORB_FIND, DATED_ABSORB_REPLACE]];
+
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 
 /** A site that replaces its line, so a library that fixes it no longer has the line; an insertion keeps its line either way. */
@@ -312,6 +330,13 @@ const PARTS = [
     carriesFix: carriesChatFix,
     upstream: 'the library has no first-sync chat updates waiting on their chats',
     note: 'the event buffer releases the first-sync chat updates no chunk settles',
+  },
+  {
+    marker: DATED_MARKER,
+    sites: DATED_SITES,
+    carriesFix: source => !/\babsorbingChatUpdate\b/.test(source),
+    upstream: 'the library merges no held chat update into a chunk of its chat',
+    note: 'a dated change of a chat wins over the history chunk the event buffer merges it into',
   },
 ];
 
@@ -386,6 +411,7 @@ module.exports = {
   isApplied,
   SITES,
   CHAT_SITES,
+  DATED_SITES,
   GROUPS_FIND,
   GROUP_LIST_FIND,
   HISTORY_FIND,
@@ -394,4 +420,5 @@ module.exports = {
   CHAT_UPDATE_FIND,
   MARKER,
   CHAT_MARKER,
+  DATED_MARKER,
 };
