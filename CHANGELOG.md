@@ -66,7 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a read mark, clear or delete of a re-created contact chat no longer keys a message from before its deletion.
 - Dashboard: a read followed by a pin, archive, mute or rename of the chat no longer hides the unread count of a newer message.
 - Dashboard: messages in a chat the list does not show reload the chat list at most once a minute, not once per message.
-- Baileys: a send or status post that failed before anything was written, after a reconnect or stop, no longer answers that it may have been sent, and frees its `Idempotency-Key`.
+- Baileys: a send, reaction, edit, delete, pin, status post or status delete that failed before anything was written, after a reconnect or stop, no longer answers that it may have happened, and frees its `Idempotency-Key`.
 - Sessions: deleting a session, or importing data that replaces the sessions, drops the state the gateway kept in memory for it (liveness probes, send pacing, cached webhook subscriptions, failing-receiver marks, edit marks), where each deleted session left a small entry until a restart.
 
 ### Security
