@@ -4,6 +4,7 @@ import { BadRequestException } from '@nestjs/common';
 import {
   CONNECTION_LOST_DURING_STATUS_POST,
   CONNECTION_LOST_DURING_STATUS_REVOKE,
+  failureAfterSwap,
   mapSendRefusal,
   resolveMediaBuffer,
   uploadBeforeRelay,
@@ -11,7 +12,6 @@ import {
 import { describeAudio, describeVideo } from './baileys-audio-probe';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { markNothingSent, markOutcomeUnknown, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { BAILEYS_QUERY_BUDGET_MS } from './baileys-query-deadline';
 
 /** How long WhatsApp keeps a status up. */
@@ -54,8 +54,8 @@ export class BaileysStatus {
 
   /**
    * Send to `status@broadcast`. A send that fails after a stop or logout has torn its socket down is
-   * not ready (409), as a chat send is, and says what `lost` says about the post or the revoke; a failure on a socket
-   * still in place propagates. A proxied
+   * not ready (409), as a chat send is, and says what `lost` says about the post or the revoke, unless the failure
+   * proves the write was never reached; a failure on a socket still in place propagates. A proxied
    * session's media upload gets a deadline, as a chat send's does (BaileysMessaging.uploadTimeoutMs).
    */
   private async sendStatus(
@@ -72,11 +72,8 @@ export class BaileysStatus {
       return await sock.sendMessage('status@broadcast', content, sendOptions);
     } catch (error) {
       // As a chat send: the write may already be on the wire, unless the failure proves it was never reached.
-      if (this.host.getSocketOrNull() !== sock)
-        throw provesNothingSent(error)
-          ? markNothingSent(new EngineNotReadyError())
-          : markOutcomeUnknown(new EngineNotReadyError(lost));
-      throw mapSendRefusal(error);
+      const mapped = mapSendRefusal(error);
+      throw this.host.getSocketOrNull() === sock ? mapped : failureAfterSwap(error, mapped, lost);
     }
   }
 
