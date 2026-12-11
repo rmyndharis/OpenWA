@@ -777,14 +777,19 @@ rooms: when a join is refused for that, a toast says once per connection that so
 alerts are missing. Mute,
 archive and title come from the session's chat list: the list on screen, the one last on screen for
 the session just left, or one the page loads for a session that alerts off screen. A message is
-judged at once only when the list has its chat and was loaded less than ten minutes before; otherwise
-it waits, at most 8 seconds, for the list to be reloaded, and is then judged by what the list holds.
+judged at once when the list has its chat and was loaded less than ten minutes before; otherwise it
+waits, at most 8 seconds, for the list to be reloaded, and is then judged by what the list holds. One
+whose chat a reload less than a minute before did not list, or one that would reload within a minute
+of a failed reload while the page holds a list for the session, is judged by that list at once.
 A mute or archive made on the page, also one answered after a switch to another session, changes
 that session's list at once and is passed to the profile's other dashboard tabs
 (`BroadcastChannel`); one made elsewhere (the phone, another browser, the API) arrives as
 `chat.update` and changes the list as well, and one for a chat the list holds under another id has
-the list reloaded before the next message is judged. A list older than ten minutes is still reloaded
-before a message is judged by it, for a change whose frame was lost with the connection still up. Not announced:
+the list reloaded before the next message is judged. An update stamped (`changedAt`) no later than
+the last one applied to the chat changes nothing, and a late answer to a mute or archive made on the
+page changes nothing when a `chat.update` of the chat arrived while it was out. A list older than ten
+minutes is reloaded before a message is judged by it, for a change whose frame was lost with the
+connection still up. Not announced:
 the account's own messages (`fromMe`), a deleted message, a call entry (whatsapp-web.js reports a
 missed call as a message, Baileys does not), a status or channel post, one dated more than five
 minutes before the gateway relayed it (a catch-up after a gap; the gateway's time is used, so a
@@ -795,14 +800,14 @@ and any still waiting when the Chats page is left. Edits, reactions, acks and hi
 events and never alert. The notification is titled as the list titles the chat and shows the text
 (cut at 120 characters as displayed, so an emoji is never split), or for media the message type, not
 the caption. It is tagged per session and chat, so a later one for the chat replaces it, and a
-message deleted for everyone closes it; `renotify` makes the replacement alert again, which only
+message deleted for everyone closes it while it is the chat's newest; `renotify` makes the replacement alert again, which only
 Chromium browsers support. A click focuses the window and opens the message the way a search result
 does, switching to its session when another is selected. The tone is two notes generated with Web
 Audio, so nothing is fetched and the gateway CSP needs no change. A browser lets a page play sound
 only once it has been used: while any session is on, the page's first press or key press starts the
 tone's audio (Safari requires that to happen inside the gesture), and a tab never used does not try
 to sound. Where the Web Locks API is available, one tab claims each message's notification and one
-of the tabs that can play sound claims its tone, so several open tabs alert once, and the tab
+of the tabs whose audio is running claims its tone, so several open tabs alert once, and the tab
 showing a chat with the focus holds a shared lock on it, which the other tabs check before they
 alert. Chrome on Android shows no notification (it requires a service worker, which the dashboard
 does not register).

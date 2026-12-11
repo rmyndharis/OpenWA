@@ -53,10 +53,10 @@ export class ChatState {
   observed!: string | null;
 
   /**
-   * Epoch MILLISECONDS WhatsApp deleted the chat (on the phone, or through the API), else null. WhatsApp
-   * keeps nothing of a deleted chat while the gateway keeps its stored messages, so the row stays with
-   * its state reset and this set: a message from before it neither keys a chat write nor brings the chat
-   * back. A later message re-creates the chat on WhatsApp: this clears, and `deletionFloor` keeps the date.
+   * Epoch MILLISECONDS the chat's deletion (on the phone, or through the API) is dated by, else null: the newest
+   * message it covered, or a later send it named; when it was made is kept in memory only. WhatsApp keeps nothing of
+   * a deleted chat while the gateway keeps its stored messages, so the row stays with its state reset and this set: a
+   * message from before it neither keys a chat write nor brings the chat back. A later message re-creates the chat on WhatsApp: this clears, and `deletionFloor` keeps the date.
    */
   @Column({
     type: 'bigint',

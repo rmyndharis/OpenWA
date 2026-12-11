@@ -158,7 +158,9 @@
 > connection broke, possibly after the request was sent; a TLS certificate the forwarding
 > node does not trust also lands here, with the cause code in its warning log): the owner
 > may already have carried it out, so a non-idempotent call such as a message send must not
-> be repeated blindly on either.
+> be repeated blindly on either. On Baileys, a send whose recipient lookup goes unanswered, or a channel
+> message edit or delete waiting for WhatsApp's acknowledgement, can take the library's own 60 s, so with the
+> default `SESSION_PROXY_TIMEOUT_MS` the forwarding node may answer `504` before the owner's `503`.
 >
 > **The owner lookup can fail first.** A node with `NODE_URL` reads a session's owner before it routes any
 > request for the session. When the database cannot serve that read for the moment (a dropped, refused or timed-out
