@@ -772,9 +772,9 @@ page's `message.received` handler. Besides the session on screen, the page joins
 `message.revoked` and `chat.update` of every other session that is on, for as long as the Chats page
 is open; only a change of that set joins or leaves a room, and leaving the screen of a session that
 is on leaves only the rooms of its other events (an `unsubscribe` that names `events`, see
-[06](./06-api-specification.md)), so no message falls in between. A chat-restricted key holds a room
-per allowed chat for each event, and a connection holds at most 4096 rooms: when a join is refused
-for that, a toast says once per connection that some live updates and alerts are missing. Mute,
+[06](./06-api-specification.md)), so no message falls in between. A connection holds at most 4096
+rooms: when a join is refused for that, a toast says once per connection that some live updates and
+alerts are missing. Mute,
 archive and title come from the session's chat list: the list on screen, the one last on screen for
 the session just left, or one the page loads for a session that alerts off screen. A message is
 judged at once only when the list has its chat and was loaded less than ten minutes before; otherwise
