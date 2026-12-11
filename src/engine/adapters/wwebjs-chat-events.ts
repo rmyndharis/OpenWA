@@ -166,7 +166,9 @@ function handleArchive(host: WwebjsChatEventsHost, chat: Chat | undefined, currS
       chatId,
       muted,
       ...(muteExpiration === undefined ? {} : { muteExpiration }),
-      archived: Boolean(currState),
+      // From the chat the library read again after the change, as the mute flags are: its events for two quick
+      // changes can arrive out of order, and the event's own flag would then report the older one last.
+      archived: Boolean(chat.archived ?? currState),
     });
   } catch (error) {
     host.logger.error('Error processing a chat_archived event', String(error));

@@ -72,6 +72,19 @@ describe('whatsapp-web.js chat_archived (chat.update)', () => {
     ]);
   });
 
+  // The library reads the chat again before it raises the event, so two quick changes can arrive out of order.
+  it('reports the archive flag the chat holds when the events of two changes arrive out of order', () => {
+    const { client, onChatUpdate } = setup();
+
+    client.emit('chat_archived', chat({ archived: false }), false, true);
+    client.emit('chat_archived', chat({ archived: false }), true, false);
+
+    expect(onChatUpdate.mock.calls).toEqual([
+      [{ chatId: '628111@c.us', muted: false, archived: false }],
+      [{ chatId: '628111@c.us', muted: false, archived: false }],
+    ]);
+  });
+
   it('reports nothing for a state the archive did not change, or a chat the library could not read', () => {
     const { client, logger, onChatUpdate } = setup();
 
