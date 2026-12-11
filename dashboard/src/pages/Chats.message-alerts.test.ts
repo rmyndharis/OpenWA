@@ -964,6 +964,25 @@ test('a chat the list on screen lacks rings as soon as the reload for it fails',
   assert.equal(waits.length, 1);
 });
 
+test('a contact saved in a session left before the save answered titles its alerts there', async () => {
+  const save = heldBack();
+  routes[`/api/sessions/${SESSION_1.id}/contacts/${encodeURIComponent(CAROL.id)}`] = () => save.promise;
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  const container = await renderChats();
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol' }));
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Save contact' }));
+  const dialog = await rtl.screen.findByRole('dialog');
+  rtl.fireEvent.change(rtl.within(dialog).getByLabelText('First name'), { target: { value: 'Caroline' } });
+  rtl.fireEvent.click(dialog.querySelector('.modal-footer button:last-child') as HTMLElement);
+  await switchTo(container, /Second/, 'Carol at work');
+  save.land(json({ success: true }));
+  await settled();
+  deliver(CAROL.id, { body: 'saved over there' }, SESSION_1.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  assert.equal(shown[0].title, 'Caroline', 'the alert kept the name from before the save');
+});
+
 test('a chat archived in a session left before the archive answered stays silent there', async () => {
   const archive = heldBack();
   routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => archive.promise;

@@ -2365,13 +2365,8 @@ export function Chats() {
   const stillOn = (sessionId: string) => sessionId === selectedSessionRef.current;
 
   const renameChat = useCallback(
-    (sessionId: string, chatId: string, name: string) => {
-      if (sessionId !== selectedSessionRef.current) return;
-      rememberPatch(chatId, { name });
-      setChats(prev => prev.map(c => (c.id === chatId ? { ...c, name } : c)));
-      setActiveChat(prev => (prev?.id === chatId ? { ...prev, name } : prev));
-    },
-    [rememberPatch],
+    (sessionId: string, chatId: string, name: string) => applyChatPatch(sessionId, chatId, { name }),
+    [applyChatPatch],
   );
 
   // Several chat routes answer HTTP 200 with `{ success: false }` when the engine declined to act (WhatsApp
