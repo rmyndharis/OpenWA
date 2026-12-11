@@ -232,7 +232,7 @@ function revoke(id: string, chatId: string, sessionId = SESSION_1.id, revokedId 
 /** Delivers a chat's mute and archive state as the gateway pushes it after a change made anywhere. */
 function chatUpdate(
   chatId: string,
-  state: { muted: boolean; muteExpiration?: number; archived: boolean },
+  state: { muted: boolean; muteExpiration?: number; archived: boolean; changedAt?: number },
   sessionId = SESSION_1.id,
 ): void {
   rtl.act(() => {
@@ -1247,6 +1247,68 @@ test('a chat muted for the session picked while its list loads does not mute the
   await screen.findByText('Carol', { selector: '.chat-item-name' });
   assert.equal(screen.queryAllByRole('img', { name: 'Muted' }).length, 1, 'only Dave is muted in the first session');
   nextList.land(json([CAROL_ELSEWHERE]));
+});
+
+test('a chat.update stamped before one already applied to the chat changes nothing', async () => {
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  chatUpdate(CAROL.id, { muted: true, muteExpiration: 0, archived: false, changedAt: 1_786_000_000_002 });
+  // The unmute before it, delivered late, and a repeat of the mute.
+  chatUpdate(CAROL.id, { muted: false, archived: false, changedAt: 1_786_000_000_001 });
+  chatUpdate(CAROL.id, { muted: false, archived: false, changedAt: 1_786_000_000_002 });
+  deliver(CAROL.id, { body: 'muted by the newest update' });
+  deliver(ALICE.id, { body: 'still on' });
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['still on'],
+  );
+});
+
+test('an archive or mute answered after a newer change of the chat arrived from elsewhere does not undo it', async () => {
+  const archive = heldBack();
+  routes[`/api/sessions/${SESSION_1.id}/chats/archive`] = () => archive.promise;
+  window.localStorage.setItem('openwa_message_alerts', '["session-1"]');
+  permission = 'granted';
+  await renderChats();
+  const channel = new BroadcastChannel('openwa-chat-flags');
+  const heard: unknown[] = [];
+  channel.onmessage = event => heard.push(event.data);
+  try {
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol' }));
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Archive chat' }));
+    // The archive lands on the engine and is reported, then the chat is unarchived on the phone, before the answer.
+    chatUpdate(CAROL.id, { muted: false, archived: true, changedAt: 1_786_000_000_001 });
+    chatUpdate(CAROL.id, { muted: false, archived: false, changedAt: 1_786_000_000_002 });
+    archive.land(json({ success: true }));
+    await rtl.screen.findByText('Chat archived');
+    deliver(CAROL.id, { body: 'unarchived on the phone' });
+    await rtl.waitFor(() => assert.equal(shown.length, 1, 'the late answer archived the chat again'));
+    await settled();
+    assert.deepEqual(heard, [], 'the late answer was told to the other tabs');
+
+    // The same for a mute: unmuted on the phone while the mute's answer was out.
+    const mute = heldBack();
+    routes[`/api/sessions/${SESSION_1.id}/chats/mute`] = () => mute.promise;
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Actions for Carol' }));
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Mute notifications' }));
+    const dialog = await rtl.screen.findByRole('dialog');
+    rtl.fireEvent.click(rtl.within(dialog).getByLabelText('Always'));
+    rtl.fireEvent.click(rtl.within(dialog).getByRole('button', { name: 'Mute notifications' }));
+    chatUpdate(CAROL.id, { muted: true, muteExpiration: 0, archived: false, changedAt: 1_786_000_000_003 });
+    chatUpdate(CAROL.id, { muted: false, archived: false, changedAt: 1_786_000_000_004 });
+    mute.land(json({ success: true }));
+    await settled();
+    await settled();
+    deliver(CAROL.id, { body: 'unmuted on the phone' });
+    await rtl.waitFor(() => assert.equal(shown.length, 2, 'the late answer muted the chat again'));
+    await settled();
+    assert.deepEqual(heard, [], 'the late answer was told to the other tabs');
+  } finally {
+    channel.close();
+  }
 });
 
 test('a chat muted, archived or unmuted elsewhere decides the next alert at once, with no reload', async () => {

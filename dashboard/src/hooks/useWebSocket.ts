@@ -94,6 +94,8 @@ export interface ChatUpdateEvent {
   // When the mute ends (epoch ms), 0 for one with no end; absent when the chat is not muted.
   muteExpiration?: number;
   archived: boolean;
+  // When the gateway reported the change (epoch ms), which orders two updates of one chat.
+  changedAt?: number;
 }
 
 /** Ack frame answering a client `subscribe` request (`{type: 'subscribed'}`). */
@@ -496,6 +498,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
             muted: data.muted,
             muteExpiration: typeof data.muteExpiration === 'number' ? data.muteExpiration : undefined,
             archived: data.archived,
+            changedAt: typeof data.changedAt === 'number' ? data.changedAt : undefined,
           });
           break;
         case 'message.ack':

@@ -776,13 +776,27 @@ test('a chat.update frame reaches the page with the state it names, and one with
       }),
     );
 
-  push({ chatId: '15550001111@c.us', muted: true, muteExpiration: 0, archived: false });
-  push({ chatId: '15550001111@c.us', muted: false, muteExpiration: 'soon', archived: true });
+  push({ chatId: '15550001111@c.us', muted: true, muteExpiration: 0, archived: false, changedAt: 1_786_000_000_001 });
+  push({ chatId: '15550001111@c.us', muted: false, muteExpiration: 'soon', archived: true, changedAt: 'now' });
   push({ chatId: '15550001111@c.us', muted: 'yes', archived: false });
   push({ chatId: '', muted: false, archived: false });
   push({ muted: false, archived: false });
   assert.deepEqual(updates, [
-    { sessionId: 's1', chatId: '15550001111@c.us', muted: true, muteExpiration: 0, archived: false },
-    { sessionId: 's1', chatId: '15550001111@c.us', muted: false, muteExpiration: undefined, archived: true },
+    {
+      sessionId: 's1',
+      chatId: '15550001111@c.us',
+      muted: true,
+      muteExpiration: 0,
+      archived: false,
+      changedAt: 1_786_000_000_001,
+    },
+    {
+      sessionId: 's1',
+      chatId: '15550001111@c.us',
+      muted: false,
+      muteExpiration: undefined,
+      archived: true,
+      changedAt: undefined,
+    },
   ]);
 });

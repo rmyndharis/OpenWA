@@ -1585,9 +1585,17 @@ export function Chats() {
   );
 
   // A chat muted, unmuted, archived or unarchived anywhere changes the list that holds it at once. A list that holds no
-  // chat under that id is loaded again before a message is judged by it.
+  // chat under that id is loaded again before a message is judged by it. Deliveries are not ordered, so an update
+  // stamped at or before the last one applied to the chat is older, or a repeat, and changes nothing.
+  // The stamps are forgotten with the connection: a gateway that restarted with its clock set back stamps lower.
+  const chatUpdatedAtRef = useRef(new Map<string, number>());
   const handleChatUpdate = useCallback(
-    ({ sessionId, chatId, muted, muteExpiration, archived }: ChatUpdateEvent) => {
+    ({ sessionId, chatId, muted, muteExpiration, archived, changedAt }: ChatUpdateEvent) => {
+      if (changedAt !== undefined) {
+        const key = readKey(sessionId, chatId);
+        if (changedAt <= (chatUpdatedAtRef.current.get(key) ?? 0)) return;
+        chatUpdatedAtRef.current.set(key, changedAt);
+      }
       const list =
         sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
           ? chatsRef.current
@@ -1644,6 +1652,7 @@ export function Chats() {
     if (!isConnected) {
       sessionFeedRef.current.subscribedIds.clear();
       tooManyNotedRef.current = false;
+      chatUpdatedAtRef.current.clear();
       return;
     }
     subscribeSessionFeed({ subscribe }, sessionFeedRef.current, listedSessionIds ? listedSessionIds.split(',') : []);
@@ -2407,6 +2416,14 @@ export function Chats() {
     const change = chatFlagsChange(sessionId, chatId, patch);
     if (change) chatFlagsRef.current?.postMessage(change);
   };
+  // A chat.update for the chat that lands while a mute or archive asked for here is out is newer than its answer, or is
+  // that change's own report, so the answer then changes nothing, here or in the other tabs. The answer carries no time
+  // of its own to order it by.
+  const unchangedSince = (sessionId: string, chatId: string) => {
+    const key = readKey(sessionId, chatId);
+    const at = chatUpdatedAtRef.current.get(key);
+    return () => chatUpdatedAtRef.current.get(key) === at;
+  };
 
   const handleMarkUnread = async (chat: Chat) => {
     const sessionId = selectedSessionId;
@@ -2456,12 +2473,13 @@ export function Chats() {
 
   const handleToggleArchive = (chat: Chat) => {
     const sessionId = selectedSessionId;
+    const unchanged = unchangedSince(sessionId, chat.id);
     return sessionApi
       .archiveChat(sessionId, chat.id, !chat.archived)
       .then(expectSuccess)
       .then(() => {
         showSuccessToast(t(chat.archived ? 'chats.rowActions.unarchived' : 'chats.rowActions.archived'));
-        patchChat(sessionId, chat.id, { archived: !chat.archived });
+        if (unchanged()) patchChat(sessionId, chat.id, { archived: !chat.archived });
       })
       .catch(failWith('chats.rowActions.archiveFailed'));
   };
@@ -2475,14 +2493,17 @@ export function Chats() {
         : duration === 'always'
           ? MUTE_FOREVER
           : Date.now() + (duration === '8h' ? 8 * 3_600_000 : 7 * 86_400_000);
+    const unchanged = unchangedSince(sessionId, chat.id);
     setDialogRunning(chat);
     try {
       expectSuccess(await sessionApi.muteChat(sessionId, chat.id, until));
       // The list reports an indefinite mute as expiry 0.
-      patchChat(sessionId, chat.id, {
-        muted: until !== null,
-        muteExpiration: until === null ? undefined : duration === 'always' ? 0 : until,
-      });
+      if (unchanged()) {
+        patchChat(sessionId, chat.id, {
+          muted: until !== null,
+          muteExpiration: until === null ? undefined : duration === 'always' ? 0 : until,
+        });
+      }
       setMuteDialogChat(open => (open === chat ? null : open));
     } catch (err) {
       failWith('chats.rowActions.muteFailed')(err);
