@@ -6,13 +6,13 @@ socket. Security matters here, and we appreciate responsible disclosure.
 
 ## Supported versions
 
-Security fixes land on the latest minor release (currently 0.36.x). Older minor
+Security fixes land on the latest minor release (currently 0.37.x). Older minor
 lines receive no backports — please upgrade older deployments.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.36.x  | :white_check_mark: |
-| < 0.36  | :x:                |
+| 0.37.x  | :white_check_mark: |
+| < 0.37  | :x:                |
 
 ## Reporting a vulnerability
 
