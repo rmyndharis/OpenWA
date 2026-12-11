@@ -1859,7 +1859,17 @@ export class BaileysSessionStore {
     const store = this.chatStateStore;
     const sid = this.sessionId;
     const row = store && sid ? mergeTwinStates(keys.flatMap(k => store.get(sid, k) ?? [])) : undefined;
-    return row?.deletedAt && stateRecreation(row) ? row.deletedAt : null;
+    return row?.deletedAt && this.recreatedByState(keys, row) ? row.deletedAt : null;
+  }
+
+  /**
+   * Whether a state action re-created the chat since its deletion, as its rows say ({@link stateRecreation}): a holder of
+   * a reassigned number by its own row, as the phone's is shared ({@link floorKeys}).
+   */
+  private recreatedByState(keys: string[], merged: ChatStateValue | undefined): boolean {
+    const own = this.floorKeys(keys);
+    if (own === keys || !own.length) return stateRecreation(merged);
+    return stateRecreation(this.sessionId ? this.chatStateStore?.get(this.sessionId, own[0]) : undefined);
   }
 
   /** The mark of the chat's latest deletion: two stand when the lid and the phone were not paired as it was made. */
@@ -1914,16 +1924,25 @@ export class BaileysSessionStore {
         // apply to it: one of a message at or before the deletion does not.
         if (!mark.recreated && this.actedSince(mark, update)) {
           mark.recreated = true;
-          // Kept on the row too, queued behind the deletion that wrote its date: a restart reads the chat by that pair.
-          void store.remember(sid, this.stateKey(jid), { deletionFloor: deletedTime(mark) });
+          // Kept on the row too, behind the deletion's own write under whichever of its keys it went: a restart reads
+          // the chat by that pair. A holder of a reassigned number keeps both dates on its own row, which a later write
+          // of the phone's row cannot part.
+          const key = this.stateKey(jid);
+          const shared = this.sharedPhoneOf(jid);
+          const date = deletedTime(mark);
+          void store.fold(
+            sid,
+            key,
+            mark.stateKeys.filter(k => k !== key && k !== shared),
+            shared ? { deletedAt: date, deletionFloor: date } : { deletionFloor: date },
+          );
         }
         return !mark.recreated || timestamp !== 0 || !!messageId;
       }
       mark.cleared = true;
       mark.floor = Math.min(deletedTime(mark), timestamp * 1000 - 1);
       // Named rather than read back: the mark may not have reached the store yet, and the writes queue behind it.
-      const keys = [...new Set([...mark.stateKeys, ...lookup])];
-      this.keepFloor(store, sid, jid, keys, mark.floor, mark.recreated, timestamp * 1000);
+      this.keepFloor(store, sid, jid, [...new Set([...mark.stateKeys, ...lookup])], mark.floor, mark.recreated);
       return false;
     }
     const rows = lookup.flatMap(k => {
@@ -1943,7 +1962,7 @@ export class BaileysSessionStore {
     // The mark resets the state it writes, so a state beside the date is one a state action made after the deletion
     // re-created the chat with, which a restart left in its row alone: the updates of its state that follow apply, as
     // they do while the mark stands, and a message keeps it.
-    const stated = stateRecreation(merged);
+    const stated = this.recreatedByState(lookup, merged);
     if (timestamp * 1000 <= deletedAt) return !stated || timestamp !== 0 || !!messageId;
     // A lid whose phone is mapped to more than one lid takes the floor of its own row's deletion alone: the one it reads
     // under the phone may be another holder's.
@@ -1956,7 +1975,6 @@ export class BaileysSessionStore {
       rows.map(r => r.k),
       floor,
       stated,
-      timestamp * 1000,
     );
     return false;
   }
@@ -1987,7 +2005,6 @@ export class BaileysSessionStore {
     keys: string[],
     floor: number | null,
     keepState: boolean,
-    at: number,
   ): void {
     const key = this.stateKey(jid);
     // The phone row of a lid whose phone is mapped to more than one lid is read by every holder, and keeps its state.
@@ -1997,9 +2014,9 @@ export class BaileysSessionStore {
     if (shared) {
       keys = keys.filter(k => k !== shared);
       const own = this.deletionMarks.get(key);
-      const there = store.get(sid, shared)?.deletedAt;
-      if (own && own === this.deletionMarks.get(shared) && there && there < at) {
-        void store.remember(sid, shared, { deletedAt: null, deletionFloor: null });
+      // Queued behind the deletion's own write, so neither a write still waiting nor a row the cache dropped is missed.
+      if (own && own === this.deletionMarks.get(shared)) {
+        void store.remember(sid, shared, { deletedAt: null, deletionFloor: null }, false);
       }
     }
     if (keepState) {
@@ -2883,7 +2900,8 @@ export class BaileysSessionStore {
     // this process: that chat is listed, but a message sent before the deletion, delivered late, is the deleted chat's
     // and previews nothing. Without such a state a record carrying no message is a state update, and proves no chat.
     const mark = this.deletionMark(stateKeys);
-    const floor = deletedAt !== null && (mark ? mark.recreated : stateRecreation(st)) ? deletedAt : null;
+    const floor =
+      deletedAt !== null && (mark ? mark.recreated : this.recreatedByState(stateKeys, st)) ? deletedAt : null;
     const recreatedAt = deletedAt === null ? this.recreatedAtOf(stateKeys, st?.deletionFloor) : null;
     // A chat a message re-created, whose own record shows a time since the deletion while the message is not recorded
     // yet, or was never stored, previews nothing of what the deletion removed.
