@@ -1090,6 +1090,72 @@ test('a change answered while the next session loads, with the rows left on scre
   await screen.findByText('Carol at work', { selector: '.chat-item-name' });
 });
 
+test('a chat muted or unmuted elsewhere while the session picked loads its list decides the next alert', async () => {
+  const nextList = heldBack();
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  const container = await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'chat.update')));
+  await settled();
+  // The alerts loaded the second session's list; the page picks it and its own list is on the way.
+  chatLists['session-2'] = () => nextList.promise;
+  const { within, fireEvent, screen } = rtl;
+  fireEvent.click(container.querySelector('.session-switcher-btn') as HTMLElement);
+  fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Second/ }));
+  await rtl.waitFor(() => assert.match(container.querySelector('.session-switcher-btn')?.textContent ?? '', /Second/));
+
+  // The rows on screen are still the first session's, so the change belongs to the list kept for the session picked.
+  chatUpdate(CAROL_ELSEWHERE.id, { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'muted while the list loaded' }, SESSION_2.id);
+  await settled();
+  assert.equal(shown.length, 0, 'a chat muted while the list loaded rang');
+  chatUpdate(CAROL_ELSEWHERE.id, { muted: false, archived: false }, SESSION_2.id);
+  deliver(CAROL_ELSEWHERE.id, { body: 'unmuted while the list loaded' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['unmuted while the list loaded'],
+  );
+  nextList.land(json([CAROL_ELSEWHERE]));
+  await screen.findByText('Carol at work', { selector: '.chat-item-name' });
+});
+
+test('a chat muted for the session picked while its list loads does not mute the same contact of the session left', async () => {
+  // Both accounts talk to Carol, under the same id. The first session's rows stay on screen until the second one's land.
+  const nextList = heldBack();
+  const backList = heldBack();
+  window.localStorage.setItem('openwa_message_alerts', '["session-1","session-2"]');
+  permission = 'granted';
+  const container = await renderChats();
+  await rtl.waitFor(() => assert.ok(joinedFor(SESSION_2.id, 'chat.update')));
+  await settled();
+  const { within, fireEvent, screen } = rtl;
+  const pick = async (option: RegExp, label: RegExp) => {
+    fireEvent.click(container.querySelector('.session-switcher-btn') as HTMLElement);
+    fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: option }));
+    await rtl.waitFor(() => assert.match(container.querySelector('.session-switcher-btn')?.textContent ?? '', label));
+  };
+  chatLists['session-2'] = () => nextList.promise;
+  await pick(/Second/, /Second/);
+  chatUpdate(CAROL_ELSEWHERE.id, { muted: true, muteExpiration: 0, archived: false }, SESSION_2.id);
+
+  // Back on the first session, whose own list is on the way: the rows it left are its own again, as they were.
+  chatLists['session-1'] = () => backList.promise;
+  await pick(/Main/, /Main/);
+  deliver(CAROL.id, { body: 'to the first session again' }, SESSION_1.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  await settled();
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['to the first session again'],
+  );
+  backList.land(json([ALICE, CAROL, MUTED]));
+  await screen.findByText('Carol', { selector: '.chat-item-name' });
+  assert.equal(screen.queryAllByRole('img', { name: 'Muted' }).length, 1, 'only Dave is muted in the first session');
+  nextList.land(json([CAROL_ELSEWHERE]));
+});
+
 test('a chat muted, archived or unmuted elsewhere decides the next alert at once, with no reload', async () => {
   let loads1 = 0;
   let loads2 = 0;

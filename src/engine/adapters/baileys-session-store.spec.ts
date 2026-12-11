@@ -3073,6 +3073,79 @@ describe('BaileysSessionStore chat updates (chat.update)', () => {
     expect(events).toEqual([{ chatId: '628111@c.us', muted: true, muteExpiration: 0, archived: false }]);
   });
 
+  // The mapping table answers a lookup late: a deletion's reset has landed by then, a later change has not been told yet.
+  it('tells a deleted chat reset before a later archive of the chat, though the mapping table answers late', async () => {
+    let answer: (lids: string[]) => void = () => undefined;
+    const lidStore = {
+      getCached: jest.fn(() => undefined),
+      resolveLid: jest.fn(() => null),
+      lidsForPhone: jest.fn(() => []),
+      findPhoneForLid: jest.fn(() => Promise.resolve(null)),
+      findLidsForPhone: jest.fn(() => new Promise<string[]>(resolve => (answer = resolve))),
+      remember: jest.fn(() => Promise.resolve(true)),
+    };
+    const s = new BaileysSessionStore(lidStore, SID, fake, event => events.push(event));
+    s.upsertChats([{ id: PHONE, name: 'Alice', conversationTimestamp: 100, archived: true }]);
+    await flush();
+    events.length = 0;
+
+    s.removeChats([PHONE]);
+    await flush();
+    expect(lidStore.findLidsForPhone).toHaveBeenCalled();
+    // The chat is re-created and archived again while the deletion still waits on the table.
+    s.recordMessage({
+      key: { remoteJid: PHONE, fromMe: false, id: 'NEW' },
+      message: { conversation: 'hi' },
+      messageTimestamp: Math.ceil(Date.now() / 1000) + 60,
+    });
+    s.upsertChats([{ id: PHONE, archived: true }]);
+    await flush();
+    answer([]);
+    await flush();
+
+    expect(events).toEqual([
+      { chatId: '628111@c.us', muted: false, archived: false },
+      { chatId: '628111@c.us', muted: false, archived: true },
+    ]);
+  });
+
+  it('tells each deleted chat reset as its own write lands, not once every chat of the event is written', async () => {
+    const OTHER = '628222@s.whatsapp.net';
+    const slow = new FakeChatStateStore();
+    const fold = slow.fold.bind(slow);
+    let land: () => void = () => undefined;
+    slow.fold = (s, c, twins, patch, create) =>
+      c === OTHER
+        ? new Promise<void>(resolve => (land = () => resolve(fold(s, c, twins, patch, create))))
+        : fold(s, c, twins, patch, create);
+    const s = newStore(slow);
+    s.upsertChats([
+      { id: PHONE, name: 'Alice', conversationTimestamp: 100, archived: true },
+      { id: OTHER, name: 'Bob', conversationTimestamp: 100, archived: true },
+    ]);
+    await flush();
+    events.length = 0;
+
+    s.removeChats([PHONE, OTHER]);
+    await flush();
+    // The first chat is re-created and archived again while the write of the other is still queued.
+    s.recordMessage({
+      key: { remoteJid: PHONE, fromMe: false, id: 'NEW' },
+      message: { conversation: 'hi' },
+      messageTimestamp: Math.ceil(Date.now() / 1000) + 60,
+    });
+    s.upsertChats([{ id: PHONE, archived: true }]);
+    await flush();
+    expect(events).toEqual([
+      { chatId: '628111@c.us', muted: false, archived: false },
+      { chatId: '628111@c.us', muted: false, archived: true },
+    ]);
+
+    land();
+    await flush();
+    expect(events.slice(2)).toEqual([{ chatId: '628222@c.us', muted: false, archived: false }]);
+  });
+
   // A first-sync update the event buffer released without its chat still carries Baileys' condition.
   const firstSync = (update: NonNullable<Parameters<BaileysSessionStore['upsertChats']>[0]>[number]) =>
     Object.assign({ ...update }, { conditional: () => undefined });

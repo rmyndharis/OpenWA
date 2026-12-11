@@ -723,17 +723,19 @@ export function Chats() {
   // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
   const applyChatPatch = useCallback(
     (sessionId: string, chatId: string, patch: Partial<Chat>) => {
-      if (sessionId !== selectedSessionRef.current) {
-        const lists = chatsBySessionRef.current;
-        const list = lists.get(sessionId);
-        if (list)
-          lists.set(
-            sessionId,
-            list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
-          );
-        return;
-      }
+      // The kept list is the one a message of the session is judged by while its rows are not on screen, which a session
+      // just picked has none of until its own list lands.
+      const lists = chatsBySessionRef.current;
+      const list = lists.get(sessionId);
+      if (list)
+        lists.set(
+          sessionId,
+          list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
+        );
+      if (sessionId !== selectedSessionRef.current) return;
       rememberPatch(chatId, patch);
+      // The rows left on screen by a switch are another account's: a row of the same id there is that account's chat.
+      if (listedSessionRef.current !== sessionId) return;
       setChats(prev => prev.map(c => (c.id === chatId ? { ...c, ...patch } : c)));
       setActiveChat(prev => (prev?.id === chatId ? { ...prev, ...patch } : prev));
     },
@@ -1487,8 +1489,8 @@ export function Chats() {
     [relistSessions],
   );
   // Only the '*' refusal is kept: frames handled before a render keep the last, and another error must not hide it.
-  // A chat-restricted key needs a room per chat for every event it follows, and a connection holds at most 4096: a
-  // subscribe refused for that is said once per connection, since no retry can fit it.
+  // A connection holds at most 4096 rooms: a subscribe refused for that is said once per connection, since no retry
+  // can fit it.
   const tooManyNotedRef = useRef(false);
   const handleServerError = useCallback(
     (frame: { code: string }) => {
@@ -1627,8 +1629,7 @@ export function Chats() {
 
   // The threads cache at staleTime: Infinity, and this session's events were not delivered while
   // another session was selected or the page was away. Mark them stale on a mount or a session switch
-  // so the open one refetches and the others do when opened, with or without a live feed (a
-  // chat-restricted key gets only its chats' message events).
+  // so the open one refetches and the others do when opened, with or without a live feed.
   useEffect(() => {
     if (selectedSessionId) void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
   }, [selectedSessionId, queryClient]);

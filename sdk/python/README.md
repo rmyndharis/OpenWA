@@ -88,7 +88,8 @@ though the gateway may still complete the request: retry a send only with the sa
 is draining or short of a dependency, or, on Baileys, WhatsApp throttled (code 429) or timed out
 (code 408) the request. Back off and retry later instead of at once, because repeating a throttled
 request straight away prolongs the throttle; a catalog 503 can persist because WhatsApp may never
-answer that query, so bound any retry. A 429 from the global rate limiter lifts when its window
+answer that query, and so can the 503 of deleting a channel post made before the gateway kept its
+server id, so bound any retry. A 429 from the global rate limiter lifts when its window
 expires (seconds for the per-second tier, up to an hour for the hourly tier by default), and
 `.retry_after_seconds` carries its `Retry-After` header. A 429 whose `.code` is
 `"SEND_PACING_LIMITED"` is usually not transient: do not retry it before `.retry_after_seconds`,

@@ -1057,14 +1057,20 @@ export class BaileysSessionStore {
       }
       // A muted or archived chat reads as neither once deleted (the reset below), which a client holding it is told,
       // under each spelling it was listed under, else its state key, as a chat listed by its persisted state is.
-      const cleared = [...twinsOf].flatMap(([key, twins]) => {
-        if (!reported.has(key)) return [];
+      const told = new Set<string>();
+      const clearedBy = new Map<string, string[]>();
+      for (const [key, twins] of twinsOf) {
+        if (!reported.has(key)) continue;
         const before = this.reportedState(key, [...twins]);
-        if (!before.archived && !this.isMuted(before.muteEndTime)) return [];
+        if (!before.archived && !this.isMuted(before.muteEndTime)) continue;
         const spellings = [...new Set([key, ...twins])].filter(k => listed.has(k));
-        return spellings.length ? spellings : [key];
-      });
-      const clearedIds = [...new Set(cleared.map(k => this.toNeutralJid(k)))];
+        const named = (spellings.length ? spellings : [key]).map(k => this.toNeutralJid(k));
+        clearedBy.set(
+          key,
+          [...new Set(named)].filter(id => !told.has(id)),
+        );
+        for (const id of named) told.add(id);
+      }
       // One mark per chat, so a message re-creating one chat of the event leaves the others deleted. Entries
       // whose spellings meet are one chat, named by its lid and its phone before the two resolve alike, and
       // dated by the later of their deletions.
@@ -1103,23 +1109,26 @@ export class BaileysSessionStore {
         // The persisted state is reset below, so a change once a message re-creates the chat starts from none.
         this.reportedStates.set(k, DELETED_STATE);
       }
-      const written = this.markDeleted(this.chatStateStore, this.sessionId, ids, keys, twinsOf, key => {
-        const mark = marks.get(key);
-        return mark ? deletedTime(mark) : now;
-      });
       const onChatUpdate = this.onChatUpdate;
-      if (!onChatUpdate || !clearedIds.length) {
-        void written;
-        return;
-      }
-      const report = () => {
-        for (const chatId of clearedIds) onChatUpdate({ chatId, muted: false, archived: false });
-      };
       // Reported once the reset lands, like a change; a failed reset still surfaces as it did.
-      void written.then(report, (error: unknown) => {
-        report();
-        throw error;
-      });
+      const report =
+        onChatUpdate && clearedBy.size
+          ? (key: string) => {
+              for (const chatId of clearedBy.get(key) ?? []) onChatUpdate({ chatId, muted: false, archived: false });
+            }
+          : undefined;
+      void this.markDeleted(
+        this.chatStateStore,
+        this.sessionId,
+        ids,
+        keys,
+        twinsOf,
+        key => {
+          const mark = marks.get(key);
+          return mark ? deletedTime(mark) : now;
+        },
+        report,
+      );
     }
   }
 
@@ -1141,16 +1150,25 @@ export class BaileysSessionStore {
     keys: Set<string>,
     twinsOf: Map<string, Set<string>>,
     deletedAtOf: (key: string) => number,
+    reported?: (key: string) => void,
   ): Promise<void> {
     const marked = Promise.all(
-      [...twinsOf].map(([key, twins]) =>
-        store.fold(
+      [...twinsOf].map(([key, twins]) => {
+        const folded = store.fold(
           sessionId,
           key,
           [...twins].filter(k => !twinsOf.has(k)),
           { muteEndTime: null, archived: false, pinned: false, deletedAt: deletedAtOf(key) },
-        ),
-      ),
+        );
+        // Told as this chat's own row lands, not once the mapping table has been read and the other chats written: a
+        // change of the chat after the deletion is told when its write lands behind this one, and must come after it.
+        if (reported)
+          void folded.then(
+            () => reported(key),
+            () => reported(key),
+          );
+        return folded;
+      }),
     );
     const extra = new Set<string>();
     for (const id of ids) {
@@ -1408,17 +1426,33 @@ export class BaileysSessionStore {
   ): HeldMessage[] {
     const of = (m: LastMessage | undefined): HeldMessage[] =>
       m ? [{ id: m.key.id, timestamp: m.timestamp, unshown: m.type === 'unknown' && !m.text }] : [];
-    return this.chatTwins(id, lidIndex).flatMap(k => {
+    const twins = this.chatTwins(id, lidIndex);
+    return twins.flatMap(k => {
       const inbound = this.lastInbound.get(k);
       const shown = this.lastShown.get(k);
       return [
         ...of(this.lastMessages.get(k)),
-        ...of(this.storedPreviews.get(k)),
+        ...of(this.seededPreview(k, twins)),
         ...of(stored?.get(k)),
         ...(inbound ? [{ id: inbound.key.id, timestamp: inbound.timestamp, unshown: inbound.unshown === true }] : []),
         ...(shown ? [{ id: shown.id, timestamp: shown.timestamp, unshown: false }] : []),
       ];
     });
+  }
+
+  /**
+   * The newest message a restart seeded for a spelling of a chat, unless this process has since heard one under any
+   * spelling that shows something and is as new: that one is what the chat is gone by, as it would be had the process
+   * not restarted, and the seeded one sits behind it, where a message the deletion did not name is not looked at.
+   */
+  private seededPreview(key: string, twins: string[]): LastMessage | undefined {
+    const seeded = this.storedPreviews.get(key);
+    if (!seeded) return undefined;
+    const above = twins.some(twin => {
+      const live = this.lastMessages.get(twin);
+      return live !== undefined && !(live.type === 'unknown' && !live.text) && live.timestamp >= seeded.timestamp;
+    });
+    return above ? undefined : seeded;
   }
 
   /**
@@ -1668,14 +1702,17 @@ export class BaileysSessionStore {
     // covered send of the other spelling of the chat can stand above.
     const newest = Math.max(
       0,
-      ...twins.flatMap(k => [
-        ...[this.lastMessages.get(k), this.storedPreviews.get(k), this.lastInbound.get(k), stored?.get(k)].map(m =>
-          !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
-        ),
-        ...[this.storedPreviews.get(k), stored?.get(k)].flatMap(m =>
-          (m?.beneath ?? []).map(shown => (date.covered?.has(shown.id) ? 0 : shown.timestamp)),
-        ),
-      ]),
+      ...twins.flatMap(k => {
+        const seeded = this.seededPreview(k, twins);
+        return [
+          ...[this.lastMessages.get(k), seeded, this.lastInbound.get(k), stored?.get(k)].map(m =>
+            !m || (m.key.id && date.covered?.has(m.key.id)) ? 0 : m.timestamp,
+          ),
+          ...[seeded, stored?.get(k)].flatMap(m =>
+            (m?.beneath ?? []).map(shown => (date.covered?.has(shown.id) ? 0 : shown.timestamp)),
+          ),
+        ];
+      }),
     );
     if (newest * 1000 > date.bound) return true;
     const at = date.at;

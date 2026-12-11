@@ -63,8 +63,9 @@ the request right now: the path to WhatsApp failed, the gateway is draining or
 short of a dependency, or, on Baileys, WhatsApp throttled (code 429) or timed
 out (code 408) the request. Back off and retry later instead of at once, because
 repeating a throttled request straight away prolongs the throttle; a catalog 503
-can persist because WhatsApp may never answer that query, so bound any retry. A
-429 from the global rate limiter lifts when its window expires (seconds for the
+can persist because WhatsApp may never answer that query, and so can the 503 of
+deleting a channel post made before the gateway kept its server id, so bound any
+retry. A 429 from the global rate limiter lifts when its window expires (seconds for the
 per-second tier, up to an hour for the hourly tier by default), and
 `.retryAfterSeconds` carries its `Retry-After` header, never above 2147483 seconds (about 24.8 days),
 so that `retryAfterSeconds * 1000` is always a valid `setTimeout` delay. A 429 whose `.code` is
