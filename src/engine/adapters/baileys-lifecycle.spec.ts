@@ -543,7 +543,10 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     const action = { type: 'deleteChat', id: '628111@s.whatsapp.net', at: 1_765_000_000_123, initial: true };
 
     sock.ev.emit('openwa.sync-action', action);
-    sock.ev.emit('openwa.sync-actions.done', {});
+    // Another resync, which runs beside the sync after a link (a server_sync, the adapter's own on open), ends first.
+    sock.ev.emit('openwa.sync-actions.done', { initial: false });
+    expect(settleSyncedDeletions).not.toHaveBeenCalled();
+    sock.ev.emit('openwa.sync-actions.done', { initial: true });
 
     expect(noteSyncAction).toHaveBeenCalledWith(action);
     expect(settleSyncedDeletions).toHaveBeenCalledTimes(1);

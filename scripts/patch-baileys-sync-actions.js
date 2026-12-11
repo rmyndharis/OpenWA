@@ -23,9 +23,10 @@
  * `Symbol.for('openwa.sync-action.<field>')`, which a merge or a spread keeps and Object.keys does not list. One
  * per field, because the event buffer merges the updates of one chat: a field another update changed since still
  * carries the action's value, which no longer matches it. It also emits `openwa.sync-actions.done` when a
- * resync ends, however it ends, so the deletions of the sync after a link are applied once every action of
- * that sync is known. Neither event is buffered: they reach the listener before the buffered events of the
- * same sync.
+ * resync ends, however it ends, with whether it is the sync after a link (`initial`), so the deletions of that
+ * sync are applied once every action of it is known, and not when another resync, which runs beside it (the
+ * patch mutex is per collection), ends first. Neither event is buffered: they reach the listener before the
+ * buffered events of the same sync.
  *
  * Exact and self-disabling like the other patchers: both sites are written together or not at all, and an
  * unknown shape fails rather than shipping unpatched. Retire once Baileys reports a deletion's range and
@@ -72,7 +73,7 @@ const RESYNC_REPLACE = `    const resyncAppState = ev.createBufferedFunction(asy
         }
         finally {
             // OpenWA: every action of this resync has been reported.
-            ev.emit('openwa.sync-actions.done', {});
+            ev.emit('openwa.sync-actions.done', { initial: isInitialSync });
         }
     });
 `;

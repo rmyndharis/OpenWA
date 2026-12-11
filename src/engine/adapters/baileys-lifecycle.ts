@@ -915,12 +915,14 @@ export class BaileysLifecycle {
         });
         // A deletion the app state reports carries the newest message it covered (scripts/patch-baileys-sync-actions.js).
         // Unbuffered, so it is in before the chats.delete of the same sync; one of the sync after a link has none, and
-        // is applied when its resync ends.
+        // is applied when that resync ends. Another resync can end first while it still waits on a later collection.
         const syncActions = sock.ev as unknown as UntypedEmitter;
         syncActions.on('openwa.sync-action', (action: Parameters<BaileysSessionStore['noteSyncAction']>[0]) =>
           this.host.noteSyncAction?.(action),
         );
-        syncActions.on('openwa.sync-actions.done', () => this.host.settleSyncedDeletions?.());
+        syncActions.on('openwa.sync-actions.done', (end?: { initial?: boolean }) => {
+          if (end?.initial) this.host.settleSyncedDeletions?.();
+        });
         // The same events keep the group metadata cache honest: a membership change, a (re)join, a settings
         // change or a whole-metadata snapshot drops that group, so the next send reads it again.
         sock.ev.on('group-participants.update', event => {

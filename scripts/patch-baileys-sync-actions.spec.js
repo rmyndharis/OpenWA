@@ -146,6 +146,34 @@ test('a missing file is an error, and an unreadable tree reads as applied', t =>
   assert.equal(isApplied(root), true);
 });
 
+test('a resync reports its end with whether it is the sync after a link, however it ends', async () => {
+  // Resyncs run side by side (the patch mutex is per collection), so only the end of the sync after a link may settle
+  // its deletions: another resync can end while it still waits on a later collection.
+  const done = [];
+  const ev = { createBufferedFunction: fn => fn, emit: (event, data) => done.push([event, data]) };
+  const sync = async name => {
+    if (name === 'broken') throw new Error('collection failed');
+  };
+  const resyncAppState = new Function(
+    'ev',
+    'appStateConnection',
+    'isAppStateConnectionActive',
+    'appStatePatchMutex',
+    'syncAppStateCollection',
+    `${RESYNC_REPLACE}return resyncAppState;`,
+  )(ev, {}, () => true, { mutex: (name, run) => run() }, sync);
+
+  await resyncAppState(['regular_high', 'regular_low'], true);
+  await resyncAppState(['regular'], false);
+  await assert.rejects(resyncAppState(['broken'], true), /collection failed/);
+
+  assert.deepEqual(done, [
+    ['openwa.sync-actions.done', { initial: true }],
+    ['openwa.sync-actions.done', { initial: false }],
+    ['openwa.sync-actions.done', { initial: true }],
+  ]);
+});
+
 /** The installed module as the library ships it, whether or not this tree has been patched already. */
 function pristineInstalled(relative, find, replace) {
   const source = fs.readFileSync(path.join(INSTALLED, relative), 'utf8');
