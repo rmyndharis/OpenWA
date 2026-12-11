@@ -383,6 +383,91 @@ for (const [name, attrs, type] of [
       assert.equal(errors.length, 0);
     },
   );
+// The poster's other address is learned under handleMessage's lock for that address, and stored and migrated only when
+// the store holds another pairing. It is read from the store alone: a status is never retried, so a lookup with
+// WhatsApp that fails must not cost it. A PN-addressed status carries the number in `participant`, the lid in
+// `participant_lid`.
+const POSTER_PN = '5511999999999@s.whatsapp.net';
+const NEW_PN = '5511888888888@s.whatsapp.net';
+function pnAddressed(status, attrs = {}) {
+  const { participant_pn, ...rest } = { ...status.attrs, participant: NEW_PN, participant_lid: POSTER, ...attrs };
+  return { ...status, attrs: rest };
+}
+function countMappingWrites(sock) {
+  const calls = [];
+  const repository = sock.signalRepository;
+  const { lidMapping } = repository;
+  const store = lidMapping.storeLIDPNMappings.bind(lidMapping);
+  const migrate = repository.migrateSession.bind(repository);
+  lidMapping.storeLIDPNMappings = pairs => (calls.push(['store', pairs]), store(pairs));
+  repository.migrateSession = (...args) => (calls.push(['migrate', ...args]), migrate(...args));
+  return calls;
+}
+test('a <status> whose poster now has another number moves the stored pairing to it', { timeout: 10000 }, async t => {
+  const failedLookup = (auth, logger) =>
+    makeLibSignalRepository(auth, logger, async () => {
+      throw new Error('fixture lookup failed');
+    });
+  const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys(), makeSignalRepository: failedLookup });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  const upserts = collectUpserts(sock);
+  await sock.signalRepository.lidMapping.storeLIDPNMappings([{ lid: POSTER, pn: POSTER_PN }]);
+  const calls = countMappingWrites(sock);
+  deliver(sock.ws, pnAddressed(await postedStatus('fixture status')));
+  await until(() => acks.length > 0, 'the ack');
+  await until(() => upserts.length > 0, 'the status message');
+  assert.deepEqual(calls, [
+    ['store', [{ lid: POSTER, pn: NEW_PN }]],
+    ['migrate', NEW_PN, POSTER],
+  ]);
+  assert.equal(await sock.signalRepository.lidMapping.getPNForLID(POSTER), '5511888888888:0@s.whatsapp.net');
+  assert.equal(errors.length, 0);
+});
+for (const [name, stored, address] of [
+  ['a LID-addressed', POSTER_PN, status => status],
+  ['a PN-addressed', NEW_PN, status => pnAddressed(status)],
+])
+  test(`${name} <status> whose poster pairing is already stored stores and migrates nothing`, async t => {
+    const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+    creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+    const acks = collectAcks(server);
+    const upserts = collectUpserts(sock);
+    await sock.signalRepository.lidMapping.storeLIDPNMappings([{ lid: POSTER, pn: stored }]);
+    const calls = countMappingWrites(sock);
+    deliver(sock.ws, address(await postedStatus('fixture status')));
+    await until(() => acks.length > 0, 'the ack');
+    await until(() => upserts.length > 0, 'the status message');
+    assert.deepEqual(calls, []);
+    assert.equal(errors.length, 0);
+  });
+test('statuses of one poster learn its address one at a time', { timeout: 10000 }, async t => {
+  const { sock, creds, server, errors } = await boot(t, { keys: memoryKeys() });
+  creds.me = { id: 'fixture@s.whatsapp.net', name: 'fixture' };
+  const acks = collectAcks(server);
+  const { lidMapping } = sock.signalRepository;
+  const stores = [];
+  let release;
+  const gate = new Promise(resolve => (release = resolve));
+  const store = lidMapping.storeLIDPNMappings.bind(lidMapping);
+  lidMapping.storeLIDPNMappings = async pairs => {
+    stores.push(pairs);
+    if (stores.length === 1) await gate;
+    return store(pairs);
+  };
+  const first = pnAddressed(await postedStatus('first'), { id: 'fixture-status-1' });
+  const second = pnAddressed(await postedStatus('second'), { id: 'fixture-status-2' });
+  deliver(sock.ws, first);
+  deliver(sock.ws, second);
+  await until(() => stores.length > 0, 'the first store');
+  await settle();
+  assert.equal(stores.length, 1, 'the second status stored its pairing while the first was still storing');
+  release();
+  await until(() => acks.length === 2, 'both acks');
+  // The second found the pairing the first stored.
+  assert.equal(stores.length, 1);
+  assert.equal(errors.length, 0);
+});
 test(
   'a <status> that does not decrypt is acknowledged with no error code and delivers nothing',
   { timeout: 10000 },

@@ -80,19 +80,18 @@ const MAP_REPLACE = `    // ${MARKER}.
         if (isJidStatusBroadcast(node.attrs.from) && node.attrs.participant) {
             try {
                 const { fullMessage: msg, decrypt } = decryptMessageNode(node, authState.creds.me.id, authState.creds.me.lid || '', signalRepository, logger);
-                // As handleMessage does: learn the poster's other address, so a session kept under it is found
+                // As handleMessage does: learn the poster's other address under the same per-address lock, and store
+                // and migrate only when the stored pairing differs. Unlike handleMessage it reads the store alone: a
+                // status is never retried, so it must not wait on, or fail with, a lookup of an unknown number.
                 const alt = msg.key.remoteJidAlt;
                 if (alt) {
-                    if (jidDecode(alt)?.server === 'lid') {
-                        if (!(await signalRepository.lidMapping.getPNForLID(alt))) {
-                            await signalRepository.lidMapping.storeLIDPNMappings([{ lid: alt, pn: msg.key.participant }]);
-                            await signalRepository.migrateSession(msg.key.participant, alt);
+                    await lidMigrationLocks.withLock({ namespace: 'lid-migration', id: alt }, async () => {
+                        const [lid, pn] = jidDecode(alt)?.server === 'lid' ? [alt, msg.key.participant] : [msg.key.participant, alt];
+                        if (!areJidsSameUser(await signalRepository.lidMapping.getPNForLID(lid), pn)) {
+                            await signalRepository.lidMapping.storeLIDPNMappings([{ lid, pn }]);
+                            await signalRepository.migrateSession(pn, lid);
                         }
-                    }
-                    else {
-                        await signalRepository.lidMapping.storeLIDPNMappings([{ lid: msg.key.participant, pn: alt }]);
-                        await signalRepository.migrateSession(alt, msg.key.participant);
-                    }
+                    });
                 }
                 await messageMutex.mutex(msg.key.remoteJid ?? '__no-chat__', async () => {
                     await decrypt();
