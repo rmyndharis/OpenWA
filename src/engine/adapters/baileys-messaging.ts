@@ -473,8 +473,8 @@ export function mapChannelChangeFailure(error: unknown): unknown {
  * anything to WhatsApp, and it spreads the caller's options last, so this stands in for its own. A failure of it (the
  * media host refusing every attempt) therefore sent nothing, and the error carries markNothingSent: a keyed send frees
  * its Idempotency-Key, a paced one gives its admission back, and the send breaker does not count it. The send's refusal
- * mapping still runs on the error, so a throttle or a closed connection answers as it does anywhere else and a timeout
- * of the media query stays unproven, as one of any other query does.
+ * mapping still runs on the error, so a throttle, a closed connection or a media query WhatsApp never answered
+ * (isUnansweredQuery: not sent) answers as it does anywhere else, and a WhatsApp 408 code stays unproven as elsewhere.
  */
 export function uploadBeforeRelay(sock: WASocket): WAMediaUploadFunction {
   return async (filePath, options) => {
