@@ -101,8 +101,8 @@ Start workflows when WhatsApp events occur.
 | `call.received`                                   | Call ringing, not reliable on whatsapp-web.js | Auto-reject + auto-reply bots                |
 
 > [!NOTE]
-> `chat.update` (a chat muted or archived, or undone) is delivered by the gateway but is not an option of the
-> Trigger Node yet: node 1.13.0 and earlier do not list it.
+> `chat.update` (a chat muted or archived, or undone) is an option of the Trigger Node from node 1.14.0;
+> 1.13.0 and earlier do not list it.
 
 > [!NOTE]
 > The three call-outcome events fire on Baileys only: whatsapp-web.js has no call-outcome event, so a
