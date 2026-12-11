@@ -3177,6 +3177,72 @@ describe('Baileys chat deletions and changes the app state dates', () => {
   // over a record a state or a newer message made since, it must still leave out what the deletion reset.
   // What the chat held from before the deletion was made is gone from the chat the phone shows, though a message that
   // re-created it came first and leaves it listed.
+  // The table read that pairs a deleted chat's lid with its phone is awaited: the lid can be mapped meanwhile, and the
+  // writes of the chat then go to its phone, which the table names as the other spelling to forget.
+  describe('a chat written while the table that pairs its spellings is read', () => {
+    let answer: (phone: string | null) => void = () => undefined;
+    const lidStore: LidMappingStore = {
+      getCached: () => undefined,
+      resolveLid: () => null,
+      lidsForPhone: () => [],
+      findPhoneForLid: () => new Promise<string | null>(resolve => (answer = resolve)),
+      findLidsForPhone: () => Promise.resolve([]),
+      remember: () => Promise.resolve(true),
+    };
+    const deletedUnpaired = () => {
+      fake = new FakeChatStateStore();
+      const store = new BaileysSessionStore(lidStore, SID, fake, event => events.push(event));
+      store.recordMessage(message(LID, '3EB0TESTMESSAGE0001', COVERED_SEC - 10, false), 'text');
+      store.noteSyncAction(deletion(false, LID, DELETED_AT_MS));
+      store.removeChats([LID]);
+      store.addLidMappings([{ lid: LID, pn: PHONE }]);
+      return store;
+    };
+
+    it('keeps the state an action made after the deletion and the floor a message left', async () => {
+      const store = deletedUnpaired();
+      store.noteSyncAction({ type: 'pin_v1', id: LID, at: DELETED_AT_MS + 1000 });
+      store.upsertChats([datedBy({ id: LID, pinned: PINNED }, DELETED_AT_MS + 1000)]);
+      store.recordMessage(message(LID, '3EB0TESTMESSAGE0002', COVERED_SEC + 300, false), 'text');
+      answer('628333');
+      await settle();
+
+      expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true, deletionFloor: COVERED_SEC * 1000 });
+      expect(store.listChats()).toMatchObject([{ id: LID, pinned: true }]);
+    });
+
+    it('keeps the deletion a state an action made after it re-created the chat with', async () => {
+      const store = deletedUnpaired();
+      store.noteSyncAction({ type: 'pin_v1', id: LID, at: DELETED_AT_MS + 1000 });
+      store.upsertChats([datedBy({ id: LID, pinned: PINNED }, DELETED_AT_MS + 1000)]);
+      answer('628333');
+      await settle();
+
+      expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true, deletedAt: COVERED_SEC * 1000 });
+    });
+
+    it('keeps the chat deleted when nothing was written meanwhile, over what the phone held before', async () => {
+      const store = deletedUnpaired();
+      // What the chat held under its phone before the deletion, which only the table paired with its lid then.
+      await fake.remember(SID, PHONE, { archived: true });
+      fake.rows.get(`${SID}\u0000${PHONE}`)!.updatedAt = 1;
+      answer('628333');
+      await settle();
+
+      expect(store.listChats()).toEqual([]);
+      expect(mergeTwinStates([PHONE, LID].flatMap(k => fake.get(SID, k) ?? []))).toMatchObject({
+        archived: false,
+        deletedAt: COVERED_SEC * 1000,
+      });
+      const restarted = new BaileysSessionStore(undefined, SID, fake);
+      restarted.addLidMappings([{ lid: LID, pn: PHONE }]);
+      restarted.seedStoredPreviews([
+        { chatId: LID, id: '3EB0TESTMESSAGE0001', fromMe: false, timestamp: COVERED_SEC - 10 },
+      ]);
+      expect(restarted.listChats()).toEqual([]);
+    });
+  });
+
   describe('a state set before a deletion the session learns of after a message re-created the chat', () => {
     const NEWER = COVERED_SEC + 300;
     const NEW_ID = '3EB0TESTMESSAGE0002';

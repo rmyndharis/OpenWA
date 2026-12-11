@@ -1189,6 +1189,7 @@ export class BaileysSessionStore {
     deletedAtOf: (key: string) => number,
     reported?: (key: string) => void,
   ): Promise<void> {
+    const keyOf = new Map(ids.map(id => [id, this.stateKey(id)]));
     const marked = Promise.all(
       [...twinsOf].map(([key, twins]) => {
         const folded = store.fold(
@@ -1226,16 +1227,22 @@ export class BaileysSessionStore {
     await marked;
     const missed = [...extra].filter(k => !keys.has(k) && !twinsOf.has(k));
     if (!missed.length) return;
-    await store.forget(sessionId, missed);
-    // A message that re-created a chat while the table was read left the floor of the deletion on the row of the chat's
-    // state key ({@link keepFloor}), and that forget took it with the rows of the chat's other spellings.
-    for (const id of ids) {
+    // A lid mapped to its phone while the table was read moves the chat's state key to the phone the table names: the
+    // writes of the chat since went there, folding the deletion's row in ({@link keepFloor}, {@link persistChatState}).
+    // The row is folded there rather than forgotten, so it keeps what they wrote, and when nothing was written it takes
+    // the deletion over what the phone held before.
+    const moved = new Map<string, string>();
+    for (const [id, was] of keyOf) {
       const key = this.stateKey(id);
-      const mark = this.deletionMark(this.markKeys(id));
-      if (mark?.cleared && mark.floor !== undefined && missed.includes(key) && canBeTwinned(key)) {
-        await store.remember(sessionId, key, { deletedAt: null, deletionFloor: mark.floor });
-      }
+      if (key !== was && missed.includes(key)) moved.set(key, was);
     }
+    await Promise.all([
+      store.forget(
+        sessionId,
+        missed.filter(k => !moved.has(k)),
+      ),
+      ...[...moved].map(([key, was]) => store.fold(sessionId, key, [was], {}, false)),
+    ]);
   }
 
   /**
