@@ -2562,20 +2562,21 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
   });
 
   // The release build runs its builder stage on the amd64 runner, so the cache that the amd64 leg writes on
-  // main is the one that serves it. A release that reads another scope builds that stage cold.
-  it('reads the release build cache from the scope the amd64 leg writes', () => {
-    const cacheInputs = (steps: Step[] | undefined): Record<string, unknown> =>
+  // main is the one that serves it. A release that reads another scope builds that stage cold, and one that
+  // writes a cache of its own spends the export on a scope no later run restores.
+  it('reads the release build cache from the scope the amd64 leg writes, and writes none', () => {
+    const buildInputs = (steps: Step[] | undefined): Record<string, unknown>[] =>
       (steps ?? [])
         .filter(step => (step.uses ?? '').startsWith('docker/build-push-action'))
-        .map(step => (step.with ?? {}) as Record<string, unknown>)
-        .find(input => 'cache-to' in input) ?? {};
+        .map(step => (step.with ?? {}) as Record<string, unknown>);
     const released =
       Object.values(workflowOf('release.yml').jobs ?? {})
-        .map(job => cacheInputs(job.steps))
+        .flatMap(job => buildInputs(job.steps))
         .find(input => 'cache-from' in input) ?? {};
-    const written = cacheInputs(dockerSteps());
+    const written = buildInputs(dockerSteps()).find(input => 'cache-to' in input) ?? {};
     expect(String(written['cache-to']).replace('${{ matrix.arch }}', 'amd64')).toContain('scope=docker-amd64');
     expect(released['cache-from']).toBe('type=gha,scope=docker-amd64');
+    expect(released['cache-to']).toBeUndefined();
   });
 });
 
