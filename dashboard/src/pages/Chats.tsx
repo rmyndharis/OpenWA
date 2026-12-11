@@ -1604,12 +1604,12 @@ export function Chats() {
   const chatUpdateArrivedRef = useRef(new Map<string, number>());
   const handleChatUpdate = useCallback(
     ({ sessionId, chatId, muted, muteExpiration, archived, changedAt }: ChatUpdateEvent) => {
-      chatUpdateArrivedRef.current.set(readKey(sessionId, chatId), Date.now());
       if (changedAt !== undefined) {
         const key = readKey(sessionId, chatId);
         if (changedAt <= (chatUpdatedAtRef.current.get(key) ?? 0)) return;
         chatUpdatedAtRef.current.set(key, changedAt);
       }
+      chatUpdateArrivedRef.current.set(readKey(sessionId, chatId), Date.now());
       const list =
         sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
           ? chatsRef.current
