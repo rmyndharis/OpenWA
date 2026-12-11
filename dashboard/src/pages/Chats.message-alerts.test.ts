@@ -1335,6 +1335,103 @@ test('a change to a chat the first list holds under no such id, made while it lo
   assert.equal(shown.length, 0);
 });
 
+// A chat the lists hold under another id (its phone), named here by its privacy id.
+const UNLISTED = '39900313309999@lid';
+
+/** Runs `deliverNext` with the browser clock `ms` ahead. */
+function later<T>(ms: number, deliverNext: () => T): T {
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + ms;
+  try {
+    return deliverNext();
+  } finally {
+    Date.now = realDateNow;
+  }
+}
+
+test('messages in a chat the list of a session alerting off screen lacks walk the list once until it ages out', async () => {
+  let loads2 = 0;
+  chatLists['session-2'] = () => {
+    loads2 += 1;
+    return Promise.resolve(json([CAROL_ELSEWHERE]));
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(loads2, 1));
+  await settled();
+  for (let sent = 1; sent <= 5; sent += 1) {
+    deliver(UNLISTED, { body: `message ${sent}` }, SESSION_2.id);
+    await rtl.waitFor(() => assert.equal(shown.length, sent));
+  }
+  assert.equal(loads2, 2, 'each message in a chat the list lacks walked the list again');
+  later(10 * 60_000 + 1_000, () => deliver(UNLISTED, { body: 'ten minutes on' }, SESSION_2.id));
+  await rtl.waitFor(() => assert.equal(shown.length, 6));
+  assert.equal(loads2, 3, 'a list ten minutes old was not walked again');
+});
+
+test('messages in a chat the list on screen lacks walk it once, and none for a minute after a walk failed', async () => {
+  let loads1 = 0;
+  let failing = false;
+  chatLists['session-1'] = () => {
+    loads1 += 1;
+    return Promise.resolve(failing ? json({ message: 'engine busy' }, 500) : json([ALICE, CAROL, MUTED]));
+  };
+  await renderChats();
+  await settled();
+  const before = loads1;
+  for (let sent = 1; sent <= 5; sent += 1) {
+    deliver(UNLISTED, { body: `message ${sent}` });
+    await settled();
+    await settled();
+  }
+  assert.equal(loads1, before + 1, 'each message in a chat the list lacks walked the list again');
+
+  failing = true;
+  deliver('15550004444@c.us', { body: 'a new chat' });
+  await rtl.waitFor(() => assert.equal(loads1, before + 2));
+  await settled();
+  for (let sent = 1; sent <= 3; sent += 1) {
+    deliver('15550004444@c.us', { body: `again ${sent}` });
+    await settled();
+    await settled();
+  }
+  assert.equal(loads1, before + 2, 'a message walked the list again right after a walk failed');
+  later(61_000, () => deliver('15550004444@c.us', { body: 'a minute on' }));
+  await rtl.waitFor(() => assert.equal(loads1, before + 3));
+});
+
+test('after a walk of the list of a session alerting off screen fails, messages are judged by the list in hand for a minute', async () => {
+  let loads2 = 0;
+  let failing = false;
+  chatLists['session-2'] = () => {
+    loads2 += 1;
+    return Promise.resolve(
+      failing ? json({ message: 'engine busy' }, 500) : json([CAROL_ELSEWHERE, { ...MUTED, name: 'Dave at work' }]),
+    );
+  };
+  window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
+  permission = 'granted';
+  await renderChats();
+  await rtl.waitFor(() => assert.equal(loads2, 1));
+  await settled();
+  failing = true;
+  deliver('15550004444@c.us', { body: 'the walk fails' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 1));
+  assert.equal(loads2, 2);
+  deliver('15550005555@c.us', { body: 'another new chat' }, SESSION_2.id);
+  deliver(MUTED.id, { body: 'muted in the list in hand' }, SESSION_2.id);
+  await rtl.waitFor(() => assert.equal(shown.length, 2));
+  await settled();
+  assert.equal(loads2, 2, 'a message walked the list again right after a walk failed');
+  assert.deepEqual(
+    shown.map(notice => notice.options.body),
+    ['the walk fails', 'another new chat'],
+  );
+  later(61_000, () => deliver('15550005555@c.us', { body: 'a minute on' }, SESSION_2.id));
+  await rtl.waitFor(() => assert.equal(loads2, 3));
+});
+
 /** What the unread badge on a chat's row says, or null when it shows none. */
 const unreadBadge = (name: string): string | null =>
   rtl.screen

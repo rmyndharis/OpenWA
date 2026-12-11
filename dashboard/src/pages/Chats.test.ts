@@ -3165,7 +3165,7 @@ test('a failed background refetch keeps the chat list and raises no error', asyn
   assert.ok(!screen.queryByText('Failed to load chats'), 'a failed background refetch raised an error toast');
 });
 
-test('every message for a chat the sidebar does not list refetches the list, and the chat appears', async () => {
+test('a message for a chat the sidebar does not list refetches the list once, and the chat appears with a later list', async () => {
   const { screen, waitFor } = rtl;
   renderChats();
   await screen.findByText('Alice');
@@ -3195,15 +3195,27 @@ test('every message for a chat the sidebar does not list refetches the list, and
     });
   // Each arrival renders before the next, the shape of live traffic.
   const chatsPath = `/api/sessions/${SESSION.id}/chats?limit=1000&offset=0`;
-  for (const [index, id] of ['wamid.dave.1', 'wamid.dave.2', 'wamid.dave.3'].entries()) {
+  receive('wamid.dave.1');
+  await waitFor(() => assert.equal(countFetchCalls('GET', chatsPath), 1, 'an arrival did not refetch'));
+  await flush();
+  // The list still lacks the chat (it holds it under another id), so walking it again for each message would only
+  // spend the gateway's rate limit until the list is due anyway.
+  for (const id of ['wamid.dave.2', 'wamid.dave.3']) {
     receive(id);
-    await waitFor(() => assert.equal(countFetchCalls('GET', chatsPath), index + 1, 'an arrival did not refetch'));
+    await flush();
     await flush();
   }
+  assert.equal(countFetchCalls('GET', chatsPath), 1, 'a chat the refetch still lacked refetched the list again');
 
   chatsResponder = () =>
     Promise.resolve(jsonResponse([{ ...CHAT_2, id: DAVE, name: 'Dave', lastMessage: 'hi' }, CHAT_2, CHAT]));
-  receive('wamid.dave.4');
+  const realDateNow = Date.now;
+  Date.now = () => realDateNow() + 10 * 60_000 + 1_000;
+  try {
+    receive('wamid.dave.4');
+  } finally {
+    Date.now = realDateNow;
+  }
   await screen.findByText('Dave');
 });
 
