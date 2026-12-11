@@ -3432,14 +3432,55 @@ describe('Baileys chat deletions and changes the app state dates', () => {
       expect(fake.get(SID, PHONE)).toMatchObject({ pinned: true, deletedAt: COVERED_SEC * 1000 });
     });
 
-    it('is hidden again after a restart that seeds its stored message, as a state alone does not outlive one', async () => {
-      await recreated();
-      const restarted = new BaileysSessionStore(undefined, SID, fake, event => events.push(event));
-      restarted.seedStoredPreviews([
-        { chatId: PHONE, id: '3EB0OLDSTORED', fromMe: false, timestamp: COVERED_SEC - 50 },
-      ]);
+    // The row holds the state beside the date, which only an action made after the deletion leaves there.
+    describe('after a restart', () => {
+      const OLD_ROW = { chatId: PHONE, id: '3EB0OLDSTORED', fromMe: false, timestamp: COVERED_SEC - 50 };
+      const restart = (rows = [OLD_ROW], lids: { lid: string; pn: string }[] = []) => {
+        const restarted = new BaileysSessionStore(undefined, SID, fake, event => events.push(event));
+        restarted.addLidMappings(lids);
+        restarted.seedStoredPreviews(rows);
+        return restarted;
+      };
 
-      expect(restarted.listChats()).toEqual([]);
+      it('stays listed with its state and without the stored message the deletion covered', async () => {
+        await recreated();
+
+        expect(restart().listChats()).toMatchObject([{ id: LISTED, pinned: true, lastMessage: undefined }]);
+      });
+
+      it('lists once though both spellings hold a stored message the deletion covered', async () => {
+        await recreated();
+        const restarted = restart(
+          [OLD_ROW, { chatId: LID, id: '3EB0OLDSTOREDLID', fromMe: false, timestamp: COVERED_SEC - 40 }],
+          [{ lid: LID, pn: PHONE }],
+        );
+
+        expect(restarted.listChats()).toHaveLength(1);
+        expect(restarted.listChats()[0]).toMatchObject({ pinned: true, lastMessage: undefined });
+      });
+
+      it('applies the states that follow, resets included', async () => {
+        await recreated();
+        const restarted = restart();
+        restarted.upsertChats([datedBy({ id: PHONE, archived: true }, DELETED_AT_MS + 3000)]);
+        restarted.upsertChats([datedBy({ id: PHONE, pinned: null }, DELETED_AT_MS + 4000)]);
+        await settle();
+
+        expect(restarted.listChats()).toMatchObject([{ id: LISTED, pinned: false, archived: true }]);
+      });
+
+      it('still refuses an update of a message the deletion covered', async () => {
+        await recreated();
+        const restarted = restart();
+        const old = message(PHONE, '3EB0OLD2', COVERED_SEC - 5, false);
+        restarted.upsertChats([
+          { id: PHONE, conversationTimestamp: COVERED_SEC - 5, unreadCount: 4, messages: [{ message: old }] },
+        ]);
+        await settle();
+
+        expect(restarted.listChats()).toMatchObject([{ id: LISTED, unreadCount: 0, pinned: true }]);
+        expect(restarted.chatDeletedAt(PHONE)).toBe(COVERED_SEC * 1000);
+      });
     });
 
     it('applies the states that follow, resets included', async () => {

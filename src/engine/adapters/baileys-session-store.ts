@@ -302,6 +302,12 @@ const deletedTime = (mark: DeletionMark): number => Math.max(mark.at, mark.named
 const holdsOnlyFloor = (row: ChatStateValue | undefined): boolean =>
   !!row && row.deletionFloor != null && row.deletedAt == null && !row.archived && !row.pinned && !row.muteEndTime;
 
+/**
+ * Whether a persisted row holds a mute, archive or pin. Beside the date of a deletion only a state an app-state action made
+ * after the deletion leaves one, which re-created the chat: the deletion resets the state it writes ({@link removeChats}).
+ */
+const holdsState = (row: ChatStateValue | undefined): boolean => !!(row?.archived || row?.pinned || row?.muteEndTime);
+
 /** Whether a chat under this state key can be told under a second spelling, its phone or its lid. */
 const canBeTwinned = (key: string): boolean => {
   const { kind } = parseWaId(key);
@@ -1830,6 +1836,20 @@ export class BaileysSessionStore {
     return key && this.sessionId ? this.chatStateStore?.get(this.sessionId, key)?.deletionFloor : undefined;
   }
 
+  /**
+   * The date of the deletion of a chat that a state an app-state action made after it has re-created without a message,
+   * the floor of its messages: as the mark this process holds tells it, else as a persisted row holding a state beside
+   * the date does ({@link holdsState}). Null for any other chat.
+   */
+  private stateRecreatedAt(keys: string[]): number | null {
+    const mark = this.deletionMark(keys);
+    if (mark) return mark.recreated && !mark.cleared ? deletedTime(mark) : null;
+    const store = this.chatStateStore;
+    const sid = this.sessionId;
+    const row = store && sid ? mergeTwinStates(keys.flatMap(k => store.get(sid, k) ?? [])) : undefined;
+    return row?.deletedAt && holdsState(row) ? row.deletedAt : null;
+  }
+
   /** The mark of the chat's latest deletion: two stand when the lid and the phone were not paired as it was made. */
   private deletionMark(keys: string[]): DeletionMark | undefined {
     let latest: DeletionMark | undefined;
@@ -1903,10 +1923,11 @@ export class BaileysSessionStore {
         own === lookup ? merged?.deletionFloor : this.persistedFloor(own[0]),
       );
     }
-    if (timestamp * 1000 <= deletedAt) return true;
     // The mark resets the state it writes, so a state beside the date is one a state action made after the deletion
-    // re-created the chat with, which a restart left in its row alone: the message keeps it.
-    const stated = !!(merged.archived || merged.pinned || merged.muteEndTime);
+    // re-created the chat with, which a restart left in its row alone: the updates of its state that follow apply, as
+    // they do while the mark stands, and a message keeps it.
+    const stated = holdsState(merged);
+    if (timestamp * 1000 <= deletedAt) return !stated || timestamp !== 0 || !!messageId;
     // A lid whose phone is mapped to more than one lid takes the floor of its own row's deletion alone: the one it reads
     // under the phone may be another holder's.
     const own = this.floorKeys(lookup);
@@ -2515,13 +2536,16 @@ export class BaileysSessionStore {
     }
     // A message proves the raw conversation exists even before its chat record reaches this process, but not one of the
     // conversation a deletion removed, in a chat that a state an action made since has re-created without a message.
-    const restored = [...this.deletionMarks.values()].some(mark => mark.recreated && !mark.cleared);
+    const stateChats = this.chatStateStore && this.sessionId ? this.chatStateStore.chatIds(this.sessionId) : [];
+    const restored =
+      [...this.deletionMarks.values()].some(mark => mark.recreated && !mark.cleared) ||
+      stateChats.some(chatId => this.stateRecreatedAt([chatId]) !== null);
     for (const [key, message] of messages) {
       const id = this.toNeutralJid(key);
       if (byId.has(id)) continue;
       // A phone the cache maps to several lids is no one chat's: the mark may be the other holder's ({@link floorKeys}).
-      const mark = this.deletionMark(restored ? this.floorKeys(this.markKeys(key)) : []);
-      if (mark?.recreated && !mark.cleared && message.timestamp * 1000 <= deletedTime(mark)) continue;
+      const at = restored ? this.stateRecreatedAt(this.floorKeys(this.markKeys(key))) : null;
+      if (at !== null && message.timestamp * 1000 <= at) continue;
       byId.set(id, [{ id: key }]);
     }
     // A new engine starts with no chats (see the class comment), but a chat with a persisted state is
@@ -2530,7 +2554,7 @@ export class BaileysSessionStore {
     // The row sits under the chat's state key, the phone of a chat that can be listed under its lid, whose
     // row reads it: listed under any spelling, the chat takes no second row for it.
     if (this.chatStateStore && this.sessionId) {
-      for (const chatId of this.chatStateStore.chatIds(this.sessionId)) {
+      for (const chatId of stateChats) {
         const id = this.toNeutralJid(chatId);
         if (byId.has(id) || this.chatTwins(chatId, lidIndex).some(key => byId.has(this.toNeutralJid(key)))) continue;
         if (holdsOnlyFloor(this.chatStateStore.get(this.sessionId, chatId))) continue;
@@ -2825,7 +2849,8 @@ export class BaileysSessionStore {
     // A message newer than the deletion re-creates the chat, and so does a state an app-state action made after it, in
     // this process: that chat is listed, but a message sent before the deletion, delivered late, is the deleted chat's
     // and previews nothing. Without such a state a record carrying no message is a state update, and proves no chat.
-    const floor = deletedAt !== null && this.deletionMark(stateKeys)?.recreated ? deletedAt : null;
+    const mark = this.deletionMark(stateKeys);
+    const floor = deletedAt !== null && (mark ? mark.recreated : holdsState(st)) ? deletedAt : null;
     const recreatedAt = deletedAt === null ? this.recreatedAtOf(stateKeys, st?.deletionFloor) : null;
     // A chat a message re-created, whose own record shows a time since the deletion while the message is not recorded
     // yet, or was never stored, previews nothing of what the deletion removed.
