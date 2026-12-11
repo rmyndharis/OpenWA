@@ -63,6 +63,17 @@ test('extracts socket method names across Baileys layer files, deduped', () => {
   ]);
 });
 
+test('extracts the members of the outer factory, which lib/Socket/index.d.ts declares without export', () => {
+  const index = [
+    'declare const makeWASocket: (config: UserFacingSocketConfig) => {',
+    '    onlyOnTheOuterSocket: (jid: string) => Promise<void>;',
+    '    groupMetadata: (jid: string) => Promise<GroupMetadata>;',
+    '};',
+    'export default makeWASocket;',
+  ].join('\n');
+  assert.deepEqual(extractBaileysSocketMethods([index]), ['groupMetadata', 'onlyOnTheOuterSocket']);
+});
+
 test('extracts BaileysEventMap event names, quoted and bare', () => {
   const dts = [
     'export type BaileysEventMap = {',

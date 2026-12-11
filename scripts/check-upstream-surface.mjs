@@ -56,7 +56,8 @@ export function extractBaileysSocketMethods(dtsByFile) {
     // Layer files export a `make*Socket` factory returning an object literal whose members sit at
     // 4-space indent (`groupMetadata: (jid: string) => Promise<GroupMetadata>;`, also `<T>(...)`).
     // Scoping to those factory blocks excludes helper types such as `PendingNewsletterAck.finish`.
-    for (const factory of dts.matchAll(/^export declare const make\w*Socket:/gm)) {
+    // index.d.ts declares the outer `makeWASocket`, the one callers use, without `export`.
+    for (const factory of dts.matchAll(/^(?:export )?declare const make\w*Socket:/gm)) {
       const end = dts.indexOf('\n};', factory.index);
       const block = dts.slice(factory.index, end === -1 ? undefined : end);
       for (const m of block.matchAll(/^ {4}(\w+): (?:async )?[(<]/gm)) names.add(m[1]);
