@@ -67,10 +67,11 @@ export class ChatState {
 
   /**
    * Epoch MILLISECONDS of a deletion that a message has since re-created the chat of, else null: the floor of the
-   * chat's messages. What the deleted conversation left under another spelling of the chat, at or before it, is not
-   * listed while the chat's other spelling holds a message from after it. Set where `deletedAt` is cleared, and reset
-   * by the chat's next deletion. A separate column, so a release that does not know it ignores it and reads the row
-   * as a chat with no state and no deletion (docs/14, Known Upgrade Hazards).
+   * chat's messages. A state action that re-created the chat without a message writes it too, beside `deletedAt` and
+   * equal to it, which a restart reads. What the deleted conversation left under another spelling of the chat, at or
+   * before it, is not listed while the chat's other spelling holds a message from after it. Reset by the chat's next
+   * deletion. A separate column, so a release that does not know it ignores it and reads a row holding it alone as
+   * a chat with no state and no deletion (docs/14, Known Upgrade Hazards).
    */
   @Column({
     type: 'bigint',

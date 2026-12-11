@@ -58,9 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Baileys: a chat deleted on the phone while the session was unlinked is no longer listed after it links again, nor after a restart unless the read of its stored messages fails or takes over ten seconds.
 - Baileys: a message the gateway cannot read, with no text, that came before a chat was deleted on the phone no longer lists the deleted chat again.
 - Baileys: a message sent after the newest one a chat deletion removed or named re-creates the chat however late it arrives.
-- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards; one an unread mark alone re-created is gone after a restart.
-- Baileys: deleting the chat of one holder of a reassigned phone number no longer hides or breaks the other holder's chat.
-- Baileys: past `BAILEYS_CHAT_STATE_CACHE_MAX`, the rows of deleted chats are loaded first, so a start lists a deleted chat only when those rows alone exceed the cap.
+- Baileys: a chat deleted on the phone is listed again, with its state and without the messages the deletion covered, when a mute, archive, pin or unread mark is set on it afterwards.
+- Baileys: once the gateway knows both holders of a reassigned phone number, deleting one holder's chat no longer hides or breaks the other's.
 - Baileys: a chat deleted on the phone and re-created by a new message no longer lists its other spelling (phone or lid) with the last message from before the deletion, also after a restart and when the gateway learns of the deletion after that message.
 - Baileys: an update dated before a contact's chat deletion no longer applies to the chat once a new message has re-created it.
 - Baileys: a read mark, clear or delete of a re-created contact chat no longer keys a message from before its deletion.

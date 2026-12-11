@@ -1421,6 +1421,7 @@ describe('Baileys chat deletions weighed against the messages the table stores',
           archived: true,
           pinned: false,
           deletedAt: BOUND_SEC * 1000,
+          deletionFloor: BOUND_SEC * 1000,
         });
         const restarted = new BaileysSessionStore(undefined, SID, fake);
 
