@@ -1803,13 +1803,29 @@ export class BaileysSessionStore {
    * chat's persisted state holds it: the floor of the chat's messages under every spelling, which a message of
    * another spelling that sits at or before it is held to be the deleted chat's. Only a chat that can be told under a
    * second spelling has one, and not a phone the cache maps to more than one lid, which belongs to no one chat
-   * ({@link timerKeys}): the floor of one holder's deletion is none of the other's.
+   * ({@link timerKeys}): the floor of one holder's deletion is none of the other's. Each holder's lid holds its own
+   * ({@link floorKeys}).
    */
   private recreatedAtOf(keys: string[], persisted: number | null | undefined): number | null {
-    if (!canBeTwinned(keys[0])) return null;
-    const mark = this.deletionMark(keys);
-    const at = mark ? (mark.cleared ? (mark.floor ?? deletedTime(mark)) : null) : (persisted ?? null);
-    return at !== null && this.phoneOfManyLids(keys) ? null : at;
+    const own = this.floorKeys(keys);
+    if (!own.length || !canBeTwinned(own[0])) return null;
+    const mark = this.deletionMark(own);
+    const floor = own === keys ? persisted : this.persistedFloor(own[0]);
+    return mark ? (mark.cleared ? (mark.floor ?? deletedTime(mark)) : null) : (floor ?? null);
+  }
+
+  /**
+   * The keys whose marks and rows hold the floor of a chat: all of them, but for a lid whose phone is mapped to more than
+   * one lid only its own, as the phone's are shared by the holders, and none for such a phone itself.
+   */
+  private floorKeys(keys: string[]): string[] {
+    if (!this.phoneOfManyLids(keys)) return keys;
+    return parseWaId(keys[0]).kind === 'lid' ? [keys[0]] : [];
+  }
+
+  /** The floor the persisted row under this very key holds. */
+  private persistedFloor(key: string | undefined): number | null | undefined {
+    return key && this.sessionId ? this.chatStateStore?.get(this.sessionId, key)?.deletionFloor : undefined;
   }
 
   /** The mark of the chat's latest deletion: two stand when the lid and the phone were not paired as it was made. */
@@ -1848,10 +1864,9 @@ export class BaileysSessionStore {
     const sid = this.sessionId;
     if (!store || !sid) return false;
     const lookup = this.markKeys(jid);
-    const found = this.deletionMark(lookup);
     // A lid whose phone is mapped to more than one lid reads a mark under the phone as it reads the phone's row (below),
     // which another holder's chat shares: a message of this chat re-creates this chat alone.
-    const mark = found && this.sharedPhoneOf(jid) && this.deletionMarks.get(lookup[0]) !== found ? undefined : found;
+    const mark = this.deletionMark(this.sharedPhoneOf(jid) ? [lookup[0]] : lookup);
     if (mark) {
       if (mark.cleared) return this.beforeDeletionSecond(lookup, timestamp, Math.min(mark.at, mark.floor ?? mark.at));
       // A message the deletion named belongs to the chat it deleted, whatever time it carries and whenever it comes.
@@ -1878,17 +1893,28 @@ export class BaileysSessionStore {
     });
     const merged = mergeTwinStates(rows.map(r => r.value));
     const deletedAt = merged?.deletedAt;
-    if (!deletedAt) return this.beforeDeletionSecond(lookup, timestamp, merged?.deletionFloor);
+    if (!deletedAt) {
+      const own = this.floorKeys(lookup);
+      return this.beforeDeletionSecond(
+        lookup,
+        timestamp,
+        own === lookup ? merged?.deletionFloor : this.persistedFloor(own[0]),
+      );
+    }
     if (timestamp * 1000 <= deletedAt) return true;
     // The mark resets the state it writes, so a state beside the date is one a state action made after the deletion
     // re-created the chat with, which a restart left in its row alone: the message keeps it.
     const stated = !!(merged.archived || merged.pinned || merged.muteEndTime);
+    // A lid whose phone is mapped to more than one lid takes the floor of its own row's deletion alone: the one it reads
+    // under the phone may be another holder's.
+    const own = this.floorKeys(lookup);
+    const floor = own === lookup || !own.length ? deletedAt : (rows.find(r => r.k === own[0])?.value.deletedAt ?? null);
     this.keepFloor(
       store,
       sid,
       jid,
       rows.map(r => r.k),
-      deletedAt,
+      floor,
       stated,
     );
     return false;
@@ -1898,11 +1924,11 @@ export class BaileysSessionStore {
    * Whether something dated `timestamp` (epoch seconds, 0 for none) falls in a second that ends at or before the deletion
    * `date` (epoch ms) of a chat that a message has since re-created: it is the deleted conversation's whenever it comes,
    * as a history record or a late delivery. The second the deletion falls in is left out, which a message after the
-   * deletion can share. Not for a phone the cache maps to more than one lid ({@link phoneOfManyLids}): its chats are the
+   * deletion can share. Not for a phone the cache maps to more than one lid ({@link floorKeys}): its chats are the
    * holders' own, and the date is one holder's.
    */
   private beforeDeletionSecond(keys: string[], timestamp: number, date: number | null | undefined): boolean {
-    return !!date && timestamp !== 0 && timestamp * 1000 + 999 <= date && !this.phoneOfManyLids(keys);
+    return !!date && timestamp !== 0 && timestamp * 1000 + 999 <= date && this.floorKeys(keys).length > 0;
   }
 
   /**
@@ -1917,7 +1943,7 @@ export class BaileysSessionStore {
     sid: string,
     jid: string,
     keys: string[],
-    floor: number,
+    floor: number | null,
     keepState: boolean,
   ): void {
     const key = this.stateKey(jid);
@@ -2471,17 +2497,9 @@ export class BaileysSessionStore {
     for (const [key, message] of messages) {
       const id = this.toNeutralJid(key);
       if (byId.has(id)) continue;
-      const keys = restored ? this.markKeys(key) : [];
-      const mark = this.deletionMark(keys);
-      // A phone the cache maps to several lids is no one chat's: the mark may be the other holder's ({@link recreatedAtOf}).
-      if (
-        mark?.recreated &&
-        !mark.cleared &&
-        message.timestamp * 1000 <= deletedTime(mark) &&
-        !this.phoneOfManyLids(keys)
-      ) {
-        continue;
-      }
+      // A phone the cache maps to several lids is no one chat's: the mark may be the other holder's ({@link floorKeys}).
+      const mark = this.deletionMark(restored ? this.floorKeys(this.markKeys(key)) : []);
+      if (mark?.recreated && !mark.cleared && message.timestamp * 1000 <= deletedTime(mark)) continue;
       byId.set(id, [{ id: key }]);
     }
     // A new engine starts with no chats (see the class comment), but a chat with a persisted state is
@@ -2839,7 +2857,7 @@ export class BaileysSessionStore {
    * nothing after it, or it would not be asked.
    */
   private heldSince(rawId: string, floor: number, lidIndex: Map<string, string[]>): boolean {
-    return this.chatTwins(rawId, lidIndex).some(
+    return this.ownTwins(rawId, lidIndex).some(
       key =>
         Math.max(
           this.lastMessages.get(key)?.timestamp ?? 0,

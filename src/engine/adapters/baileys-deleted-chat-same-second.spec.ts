@@ -3721,6 +3721,47 @@ describe('Baileys chat deletions of a phone two lids hold', () => {
     expect(fake.get(SID, PHONE)).toMatchObject({ archived: true });
   });
 
+  describe("the floor of one holder's chat a message re-created", () => {
+    const A_NEW = stored(LA, '3EB0TESTMESSAGEA002', COVERED_SEC + 300);
+    const older = (id: string) => ({ id, conversationTimestamp: COVERED_SEC - 5000, pinned: 1 });
+    const pinnedOf = (store: BaileysSessionStore, id: string) => store.listChats().find(chat => chat.id === id)?.pinned;
+    const recreated = async (restart: boolean) => {
+      const first = session();
+      record(first, A_OLD);
+      record(first, B_OLD);
+      await deleteLa(first);
+      record(first, A_NEW);
+      await settle();
+      return restart ? restarted([A_NEW, B_OLD]) : first;
+    };
+
+    it.each([
+      ['in the session that saw the deletion', false],
+      ['after a restart', true],
+    ])('refuses an update of that chat from before the deletion, %s', async (_label, restart) => {
+      const store = await recreated(restart);
+
+      store.upsertChats([older(LA)]);
+      await settle();
+
+      expect(pinnedOf(store, LA)).toBe(false);
+      expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
+    });
+
+    it.each([
+      ['in the session that saw the deletion', false],
+      ['after a restart', true],
+    ])("applies the other holder's update of the same time, %s", async (_label, restart) => {
+      const store = await recreated(restart);
+
+      store.upsertChats([older(LB)]);
+      await settle();
+
+      expect(pinnedOf(store, LB)).toBe(true);
+      expect(store.chatDeletedAt(LB)).toBeNull();
+    });
+  });
+
   it('tells the phone of no one holder once the cap has evicted its second lid', () => {
     process.env.BAILEYS_SESSION_STORE_MAX_ENTRIES = '2';
     try {
@@ -3750,5 +3791,14 @@ describe('Baileys chat deletions of a phone two lids hold', () => {
     const store = restarted([A_OLD]);
     expect(ids(store)).toEqual([]);
     expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
+
+    // The other holder reads that row too, until a message re-creates its chat, which keeps no floor from a deletion
+    // that may be the other's, and leaves the row to the chat it hides.
+    record(store, B_NEW);
+    await settle();
+    expect(ids(store)).toEqual([LB]);
+    expect(store.chatDeletedAt(LB)).toBeNull();
+    expect(store.chatDeletedAt(LA)).toBe(COVERED_SEC * 1000);
+    expect(ids(restarted([A_OLD, B_NEW]))).toEqual([LB]);
   });
 });
