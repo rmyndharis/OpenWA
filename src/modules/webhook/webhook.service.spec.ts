@@ -524,6 +524,31 @@ describe('WebhookService', () => {
 
       expect(invalidate.mock.calls).toEqual([['sess-gone']]);
     });
+
+    // The session's webhooks went with its row: their ids would otherwise stay until the cap evicts them.
+    it("forgets the failing receivers of a session whose row is gone, and no other session's", async () => {
+      const delivery = testingModule.get<WebhookDeliveryService>(WebhookDeliveryService);
+      const failing = (delivery as unknown as { failingWebhooks: { has(id: string): boolean } }).failingWebhooks;
+      const hooks = [
+        createMockWebhook({ id: 'wh-gone-1', sessionId: 'sess-gone', retryCount: 1 }),
+        createMockWebhook({ id: 'wh-gone-2', sessionId: 'sess-gone', retryCount: 1 }),
+        createMockWebhook({ id: 'wh-kept', sessionId: 'sess-kept', retryCount: 1 }),
+      ];
+      const ids = hooks.map(hook => hook.id);
+      (repository.findOne as jest.Mock).mockImplementation(({ where }: { where: { id: string } }) =>
+        Promise.resolve(hooks.find(hook => hook.id === where.id) ?? null),
+      );
+      const mockFetch = undiciFetch as jest.Mock;
+      mockFetch.mockReset();
+      mockFetch.mockResolvedValue({ ok: false, status: 500, statusText: 'Server Error' });
+      for (const hook of hooks) await delivery.redeliver(hook, hook.sessionId, 'message.received', `k-${hook.id}`, {});
+      expect(ids.map(id => failing.has(id))).toEqual([true, true, true]);
+
+      service.forgetSession('sess-gone');
+
+      expect(ids.map(id => failing.has(id))).toEqual([false, false, true]);
+      mockFetch.mockReset();
+    });
   });
 
   // ── dispatch (direct mode — queue disabled) ───────────────────────

@@ -3128,7 +3128,9 @@ describe('WebhookDeliveryService', () => {
       expect(hooks).not.toContain('webhook:delivered');
       expect(hooks).not.toContain('webhook:after');
       // The failed first attempt marked it failing; a webhook that is gone must not stay gated.
-      expect((service as unknown as { failingWebhooks: Set<string> }).failingWebhooks.has(webhook.id)).toBe(false);
+      expect((service as unknown as { failingWebhooks: Map<string, string> }).failingWebhooks.has(webhook.id)).toBe(
+        false,
+      );
     });
 
     it('sends a retry to the current url, signed with the current secret', async () => {
@@ -3420,7 +3422,7 @@ describe('WebhookDeliveryService', () => {
       dispatchMaxQueued: number;
       degradedSessionConcurrency: number;
       degradedSessionGates: Map<string, ConcurrencyLimiter>;
-      failingWebhooks: Set<string>;
+      failingWebhooks: Map<string, string>;
     };
     const internals = (): Internals => service as unknown as Internals;
     const hooksBySession: Record<string, Webhook[]> = {};
@@ -3696,7 +3698,7 @@ describe('WebhookDeliveryService', () => {
     it("holds one session's failing receivers to their share of the pool", async () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(2, 1000);
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a');
       hooksBySession['sess-a'] = [
         createMockWebhook({ id: 'wh-a1', url: 'https://a1.example/hook', retryCount: 1 }),
         createMockWebhook({ id: 'wh-a2', url: 'https://a2.example/hook', retryCount: 1 }),
@@ -3730,7 +3732,7 @@ describe('WebhookDeliveryService', () => {
     it('re-reads the webhook when the session gate admits a parked delivery', async () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(2, 1000);
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2').add('wh-a3');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a').set('wh-a3', 'sess-a');
       hooksBySession['sess-a'] = [
         createMockWebhook({ id: 'wh-a1', url: 'https://a1.example/hook', retryCount: 1 }),
         createMockWebhook({ id: 'wh-a2', url: 'https://a2.example/hook', retryCount: 1 }),
@@ -3763,7 +3765,7 @@ describe('WebhookDeliveryService', () => {
     });
 
     it('delivers with the dispatch-time row when the parked re-read fails', async () => {
-      internals().failingWebhooks.add('wh-a');
+      internals().failingWebhooks.set('wh-a', 'sess-a');
       hooksBySession['sess-a'] = [createMockWebhook({ id: 'wh-a', url: 'https://a.example/hook', retryCount: 1 })];
       (repository.findOne as jest.Mock).mockRejectedValueOnce(new Error('db busy'));
       mockFetch.mockResolvedValue({ ok: true, status: 200 });
@@ -3814,7 +3816,7 @@ describe('WebhookDeliveryService', () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(2, 0);
       internals().dispatchMaxQueued = 0;
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a');
       hooksBySession['sess-a'] = [
         createMockWebhook({ id: 'wh-a1', url: 'https://a1.example/hook', retryCount: 1 }),
         createMockWebhook({ id: 'wh-a2', url: 'https://a2.example/hook', retryCount: 1 }),
@@ -3843,7 +3845,7 @@ describe('WebhookDeliveryService', () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(1, 1000);
       internals().dispatchMaxQueued = 1;
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a');
       hooksBySession['sess-a'] = [
         createMockWebhook({ id: 'wh-a1', url: 'https://a1.example/hook', retryCount: 1 }),
         createMockWebhook({ id: 'wh-a2', url: 'https://a2.example/hook', retryCount: 1 }),
@@ -3878,7 +3880,7 @@ describe('WebhookDeliveryService', () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(2, 4);
       internals().dispatchMaxQueued = 4;
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2').add('wh-a3');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a').set('wh-a3', 'sess-a');
       hooksBySession['sess-a'] = ['a1', 'a2', 'a3'].map(n =>
         createMockWebhook({ id: `wh-${n}`, url: `https://${n}.example/hook`, retryCount: 1 }),
       );
@@ -4005,7 +4007,7 @@ describe('WebhookDeliveryService', () => {
     it('records a delivery parked behind the session gate as unsent at shutdown', async () => {
       internals().dispatchLimiter = new ConcurrencyLimiter(2, 1000);
       internals().degradedSessionConcurrency = 1;
-      internals().failingWebhooks.add('wh-a1').add('wh-a2');
+      internals().failingWebhooks.set('wh-a1', 'sess-a').set('wh-a2', 'sess-a');
       (configService.get as jest.Mock).mockImplementation(<T>(key: string, def?: T): T | boolean | number =>
         key === 'webhook.shutdownDrainMs' ? 100 : key === 'queue.enabled' ? false : (def as T),
       );
@@ -4607,9 +4609,9 @@ describe('WebhookDeliveryService', () => {
 
   describe('failingWebhooks cap and forgetWebhook', () => {
     it('caps failingWebhooks at 10_000 with LRU recency refresh and removes entries via forgetWebhook()', async () => {
-      const internal = service as unknown as { failingWebhooks: Set<string> };
+      const internal = service as unknown as { failingWebhooks: Map<string, string> };
       for (let i = 0; i < 10_000; i++) {
-        internal.failingWebhooks.add(`wh-${i}`);
+        internal.failingWebhooks.set(`wh-${i}`, 'sess-1');
       }
       expect(internal.failingWebhooks.size).toBe(10_000);
 
