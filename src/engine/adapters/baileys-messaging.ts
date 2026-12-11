@@ -428,10 +428,10 @@ export function failureAfterSwap(error: unknown, mapped: unknown, lost: string):
 }
 
 /** Baileys' message for a channel acknowledgement that carried an error: the Boom's status is WhatsApp's code. */
-const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
+export const CHANNEL_CHANGE_REJECTED = 'Server rejected the message';
 
 /** What Baileys says, before writing anything, of a channel delete that names no server id for the post. */
-const CHANNEL_DELETE_NEEDS_SERVER_ID = 'Channel deletes require the original server ID';
+export const CHANNEL_DELETE_NEEDS_SERVER_ID = 'Channel deletes require the original server ID';
 
 /**
  * The failure of a channel message edit or delete. Since Baileys 7.1 one waits for WhatsApp's acknowledgement AFTER
