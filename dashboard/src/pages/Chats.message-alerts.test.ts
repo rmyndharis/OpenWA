@@ -1484,7 +1484,7 @@ function later<T>(ms: number, deliverNext: () => T): T {
   }
 }
 
-test('messages in a chat the list of a session alerting off screen lacks walk the list once until it ages out', async () => {
+test('messages in a chat the list of a session alerting off screen lacks walk the list at most once a minute', async () => {
   let loads2 = 0;
   chatLists['session-2'] = () => {
     loads2 += 1;
@@ -1500,9 +1500,12 @@ test('messages in a chat the list of a session alerting off screen lacks walk th
     await rtl.waitFor(() => assert.equal(shown.length, sent));
   }
   assert.equal(loads2, 2, 'each message in a chat the list lacks walked the list again');
-  later(10 * 60_000 + 1_000, () => deliver(UNLISTED, { body: 'ten minutes on' }, SESSION_2.id));
+  later(30_000, () => deliver(UNLISTED, { body: 'half a minute on' }, SESSION_2.id));
   await rtl.waitFor(() => assert.equal(shown.length, 6));
-  assert.equal(loads2, 3, 'a list ten minutes old was not walked again');
+  assert.equal(loads2, 2, 'the list was walked again within the minute');
+  later(61_000, () => deliver(UNLISTED, { body: 'a minute on' }, SESSION_2.id));
+  await rtl.waitFor(() => assert.equal(shown.length, 7));
+  await rtl.waitFor(() => assert.equal(loads2, 3, 'the list was not walked again after a minute'));
 });
 
 test('messages in a chat the list on screen lacks walk it once, and none for a minute after a walk failed', async () => {

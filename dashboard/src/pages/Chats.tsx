@@ -169,7 +169,8 @@ const ALERT_LIST_WAIT_MS = 8_000;
 // and the gateway's default allows a client 1000 requests an hour, so the age is long enough for a busy session not to
 // spend it.
 const ALERT_LIST_MAX_AGE_MS = 10 * 60_000;
-// How long after a walk of a session's chat list failed no message walks it again.
+// How long after a walk of a session's chat list failed, or answered without the chat a message asked for, no such
+// message walks it again.
 const WALK_RETRY_MS = 60_000;
 // The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
 const SESSION_EVENTS = [
@@ -697,9 +698,9 @@ export function Chats() {
   const listLoadedAtRef = useRef(new Map<string, number>());
   // A message in a chat its session's list lacks asks for the list to be walked again, which spends the gateway's rate
   // limit the sidebar's own loads share. So for the list on screen and the lists kept for alerts alike, a chat still
-  // missing from a walk asked for after it starts no walk while that list is fresh, and while the page holds a list for
-  // the session no message starts one for WALK_RETRY_MS after a walk failed. Such a message is judged by the list in
-  // hand; with none, only a walk can tell a muted chat.
+  // missing from a walk asked for after it starts no walk for WALK_RETRY_MS, and while the page holds a list for the
+  // session no message starts one for as long after a walk failed. Such a message is judged by the list in hand; with
+  // none, only a walk can tell a muted chat.
   const walkAsksRef = useRef({ count: 0, bySession: new Map<string, Map<string, number>>() });
   const walkFloorRef = useRef(new Map<string, { at: number; lacked: Set<string> }>());
   const walkFailedAtRef = useRef(new Map<string, number>());
@@ -711,7 +712,7 @@ export function Chats() {
     const floor = walkFloorRef.current.get(sessionId);
     if (
       floor?.at === listLoadedAtRef.current.get(sessionId) &&
-      now - (floor?.at ?? 0) < ALERT_LIST_MAX_AGE_MS &&
+      now - (floor?.at ?? 0) < WALK_RETRY_MS &&
       floor?.lacked.has(chatId)
     ) {
       return false;
