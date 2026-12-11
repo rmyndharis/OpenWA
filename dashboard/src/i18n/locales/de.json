@@ -227,7 +227,7 @@
       "unsupported": "Dieser Browser kann keine Benachrichtigungen anzeigen, daher ertönt nur der Ton.",
       "insecure": "Browser-Benachrichtigungen brauchen das Dashboard über HTTPS oder auf localhost, daher ertönt nur der Ton."
     },
-    "tooManySubscriptions": "Einige Live-Updates und Hinweise fehlen: Die Chat-Liste dieses Schlüssels ist für eine Verbindung zu lang. Kürze die Liste oder schalte die Hinweise für andere Sitzungen aus.",
+    "tooManySubscriptions": "Einige Live-Updates und Hinweise fehlen: Diese Verbindung folgt zu vielen Sitzungen. Schalte die Hinweise für andere Sitzungen aus oder verringere die Zahl der Sitzungen.",
     "clearSearch": "Suche leeren",
     "filters": {
       "label": "Chats filtern",

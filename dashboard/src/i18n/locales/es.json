@@ -232,7 +232,7 @@
       "unsupported": "Este navegador no puede mostrar notificaciones, así que solo suena el aviso.",
       "insecure": "Las notificaciones del navegador necesitan el panel por HTTPS o en localhost, así que solo suena el aviso."
     },
-    "tooManySubscriptions": "Faltan algunas actualizaciones en vivo y avisos: la lista de chats permitidos de esta clave es demasiado larga para una sola conexión. Acorta la lista o desactiva los avisos de otras sesiones.",
+    "tooManySubscriptions": "Faltan algunas actualizaciones en vivo y avisos: esta conexión sigue demasiadas sesiones. Desactiva los avisos de otras sesiones o reduce el número de sesiones.",
     "clearSearch": "Borrar búsqueda",
     "filters": {
       "label": "Filtrar chats",

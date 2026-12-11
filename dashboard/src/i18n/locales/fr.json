@@ -232,7 +232,7 @@
       "unsupported": "Ce navigateur ne peut pas afficher de notifications : seul le son est joué.",
       "insecure": "Les notifications du navigateur exigent le tableau de bord en HTTPS ou sur localhost : seul le son est joué."
     },
-    "tooManySubscriptions": "Certaines mises à jour en direct et alertes manquent : la liste des discussions autorisées de cette clé est trop longue pour une seule connexion. Raccourcissez la liste ou désactivez les alertes des autres sessions.",
+    "tooManySubscriptions": "Certaines mises à jour en direct et alertes manquent : cette connexion suit trop de sessions. Désactivez les alertes des autres sessions ou réduisez le nombre de sessions.",
     "clearSearch": "Effacer la recherche",
     "filters": {
       "label": "Filtrer les discussions",

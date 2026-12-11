@@ -818,7 +818,7 @@ function heldBack(): { promise: Promise<Response>; land: (response: Response) =>
 }
 
 const TOO_MANY =
-  "Some live updates and alerts are missing: this key's chat allowlist is too long for one connection. Shorten the list, or turn off alerts for other sessions.";
+  'Some live updates and alerts are missing: this connection follows too many sessions. Turn off alerts for other sessions, or reduce the number of sessions.';
 
 test('a message deleted for everyone before its alert goes out is not announced', async () => {
   // Off screen, a chat the list lacks waits for the list to load; a deletion meanwhile must not ring with its text.
@@ -911,7 +911,7 @@ test('a page whose alerts are on without a press here lets the tone play from th
   assert.equal(FakeAudioContext.resumes, 1, 'audio already playing was started again');
 });
 
-test('a key whose chat allowlist is too long for one connection is told so, once', async () => {
+test('a connection that follows too many sessions is told so, once', async () => {
   window.localStorage.setItem('openwa_message_alerts', '["session-2"]');
   await renderChats();
   const refuse = () =>

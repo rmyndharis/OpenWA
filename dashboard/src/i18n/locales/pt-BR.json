@@ -232,7 +232,7 @@
       "unsupported": "Este navegador não consegue mostrar notificações, então só o som toca.",
       "insecure": "As notificações do navegador exigem o painel via HTTPS ou em localhost, então só o som toca."
     },
-    "tooManySubscriptions": "Algumas atualizações em tempo real e alertas estão faltando: a lista de chats permitidos desta chave é longa demais para uma só conexão. Encurte a lista ou desative os alertas das outras sessões.",
+    "tooManySubscriptions": "Algumas atualizações em tempo real e alertas estão faltando: esta conexão acompanha sessões demais. Desative os alertas das outras sessões ou reduza o número de sessões.",
     "clearSearch": "Limpar pesquisa",
     "filters": {
       "label": "Filtrar chats",
