@@ -608,11 +608,8 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(createdAgents[0].destroy).toHaveBeenCalledTimes(1);
 
     // Late ws events on stale sock1 must be ignored.
-    sock1.end.mockClear();
     sock1.ws.emit('CB:notification,type:passkey_prologue_request');
-    sock1.ws.emit('unexpected-response', {}, { statusCode: 503 });
     expect(onAccountRestriction).not.toHaveBeenCalled();
-    expect(sock1.end).not.toHaveBeenCalled();
 
     // Direct connection.update for stale sock1 must be ignored.
     (

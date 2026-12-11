@@ -1,6 +1,6 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import type { ClientRequest, IncomingMessage } from 'http';
+import type { ClientRequest } from 'http';
 import type { Agent } from 'https';
 import type { Socket } from 'net';
 import * as qrcode from 'qrcode';
@@ -117,6 +117,22 @@ const BAILEYS_QR_REF_MAX_LIFETIME_MS = 60_000;
 const QR_REFS_ENDED = 'QR refs attempts ended';
 /** The close this lifecycle raises when a requested pairing code was not entered in time. */
 const PAIRING_CODE_NOT_ENTERED = 'Pairing code was not entered in time';
+
+/**
+ * ws's error for a WebSocket upgrade answered with an HTTP status instead of 101. Baileys closes with that status
+ * as the code of a Boom whose `data` is this error, while a verdict WhatsApp gives on an open connection (a failure
+ * or stream error frame) carries the frame there.
+ */
+const UPGRADE_REFUSED = /^Unexpected server response: \d+$/;
+
+/**
+ * Whether a close is the edge or a proxy refusing the upgrade. Its status is the HTTP one, so a 401, 403 or 440 shares
+ * a code with the verdicts that end a session, though WhatsApp has said nothing about the account.
+ */
+function isRefusedUpgrade(error: unknown): boolean {
+  const message = (error as { data?: { message?: unknown } } | undefined)?.data?.message;
+  return typeof message === 'string' && UPGRADE_REFUSED.test(message);
+}
 
 /** Bound on an HTTP(S) proxy's CONNECT reply, matching Baileys' default connectTimeoutMs. */
 const PROXY_CONNECT_TIMEOUT_MS = 20_000;
@@ -822,17 +838,6 @@ export class BaileysLifecycle {
           );
         });
 
-        // Baileys re-emits ws's 'unexpected-response', and any listener there stops ws from aborting the
-        // handshake itself: an upgrade answered with anything but 101 (a 503 from WhatsApp's edge or from a
-        // session proxy) leaves the socket CONNECTING for good, and the session at INITIALIZING with no
-        // retry (#1546). Ending it emits the close that handleConnectionUpdate logs, backs off and retries.
-        // A plain Error on purpose: a Boom carrying the HTTP status would turn a 401, 403 or 440 upgrade
-        // response into the terminal close of the same code.
-        sock.ws.on('unexpected-response', (_req: ClientRequest, res: IncomingMessage) => {
-          if (this.sock !== sock || this.intentionalClose) return;
-          void sock.end(new Error(`WebSocket upgrade refused (HTTP ${res.statusCode})`));
-        });
-
         // Baileys raises the counter above 0 once, when a first link's initial sync ends (or times out).
         // Whole-creds emits carry the field too, so only that transition on a first link arms the pull.
         let awaitingFirstSync = !((state.creds.accountSyncCounter ?? 0) > 0);
@@ -1269,13 +1274,16 @@ export class BaileysLifecycle {
       this.cancelPairingWindow();
       const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)?.output
         ?.statusCode;
+      // The code the terminal branches below act on. A refused upgrade keeps its HTTP status for the log and the
+      // reconnect callback, but it is no verdict on the account: it retries with backoff like any other drop.
+      const verdictCode = isRefusedUpgrade(lastDisconnect?.error) ? undefined : statusCode;
 
       if (this.intentionalClose) {
         this.setStatus(EngineStatus.DISCONNECTED);
         return;
       }
 
-      if (statusCode === this.lib?.DisconnectReason.loggedOut) {
+      if (verdictCode === this.lib?.DisconnectReason.loggedOut) {
         // Credentials invalidated — terminal. Re-linking requires a fresh QR/pairing, so the now-dead
         // multi-file auth dir MUST be wiped: otherwise the next connect() reloads the stale creds and
         // Baileys silently retries them instead of emitting a new QR, leaving the session stuck (no QR).
@@ -1283,7 +1291,7 @@ export class BaileysLifecycle {
         return;
       }
 
-      if (statusCode === (this.lib?.DisconnectReason.connectionReplaced ?? 440)) {
+      if (verdictCode === (this.lib?.DisconnectReason.connectionReplaced ?? 440)) {
         // Another live instance took over this account. Reconnecting
         // would fight it — two instances endlessly replacing each other — so this is terminal:
         // the operator stops the other instance, then starts this session again (onError = terminal
@@ -1295,7 +1303,7 @@ export class BaileysLifecycle {
         return;
       }
 
-      if (statusCode === (this.lib?.DisconnectReason.forbidden ?? 403)) {
+      if (verdictCode === (this.lib?.DisconnectReason.forbidden ?? 403)) {
         // The account itself was rejected by WhatsApp (banned/blocked — an authorization-level
         // refusal that must not be retried). Retrying forever is pointless and risks worsening
         // the account's standing, so this is terminal like 440. Auth state is NOT cleared (unlike

@@ -2071,9 +2071,9 @@ describe('BaileysAdapter reconnect socket teardown (no leak)', () => {
   });
 });
 
-// Baileys re-emits ws's 'unexpected-response', which stops ws from aborting the handshake itself: an
-// upgrade answered with a non-101 status leaves the real socket CONNECTING with no open, error or close.
-describe('BaileysAdapter connection attempt stuck at the WebSocket upgrade', () => {
+// Baileys does not forward ws's 'unexpected-response', so ws aborts the handshake of an upgrade answered with a non-101
+// status itself, and Baileys closes with that HTTP status as the code of a Boom that keeps ws's error as its data.
+describe('BaileysAdapter connection attempt refused at the WebSocket upgrade', () => {
   // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
   const baileys = () => jest.requireMock('@whiskeysockets/baileys') as { default: jest.Mock };
 
@@ -2110,10 +2110,17 @@ describe('BaileysAdapter connection attempt stuck at the WebSocket upgrade', () 
     jest.restoreAllMocks();
   });
 
+  // The close Baileys emits for an upgrade answered with an HTTP status, as its socket builds it from ws's error.
+  const refusedUpgrade = (statusCode: number) =>
+    new Boom(`WebSocket Error (Unexpected server response: ${statusCode})`, {
+      statusCode,
+      data: new Error(`Unexpected server response: ${statusCode}`),
+    });
+
   // 503 is what WhatsApp's edge or a session proxy answers; 401/403/440 must not reach the terminal
   // close branches of the same codes, which would fail the session or wipe its credentials.
   it.each([503, 401, 403, 440])(
-    'ends a socket whose upgrade got HTTP %i with a plain Error, and its close schedules the next attempt',
+    'schedules the next attempt after an upgrade the edge or a proxy answered with HTTP %i',
     async statusCode => {
       const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
       const onReconnecting = jest.fn();
@@ -2121,18 +2128,11 @@ describe('BaileysAdapter connection attempt stuck at the WebSocket upgrade', () 
       const onDisconnected = jest.fn();
       const adapter = await startReconnectAttempt({ onReconnecting, onError, onDisconnected });
       onReconnecting.mockClear();
-      // Real Baileys end() closes the WebSocket, then emits the close carrying the error it was given.
-      fakeSock.end.mockImplementationOnce((error: unknown) => {
-        fakeSock.fire('connection.update', { connection: 'close', lastDisconnect: { error } });
+
+      fakeSock.fire('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: refusedUpgrade(statusCode) },
       });
-
-      fakeSock.ws.emit('unexpected-response', {}, { statusCode });
-
-      expect(fakeSock.end).toHaveBeenCalledTimes(1);
-      const [error] = fakeSock.end.mock.calls[0] as [unknown];
-      expect(error).toBeInstanceOf(Error);
-      expect(error).not.toBeInstanceOf(Boom);
-      expect((error as Error).message).toContain(`HTTP ${statusCode}`);
 
       expect(onReconnecting).toHaveBeenCalledWith(2, 2_000, expect.anything());
       expect(adapter.getStatus()).toBe(EngineStatus.INITIALIZING);
@@ -2146,6 +2146,37 @@ describe('BaileysAdapter connection attempt stuck at the WebSocket upgrade', () 
       expect(baileys().default).toHaveBeenCalledTimes(2);
     },
   );
+
+  // The control: the same codes in a verdict WhatsApp gave on an open connection (a stream error or failure frame, whose
+  // Boom keeps the node as its data) still end the session, so telling an upgrade from a verdict does not swallow them.
+  it.each([
+    [401, 'wipes the stored credentials and reports the session logged out'],
+    [403, 'fails the session and keeps its credentials'],
+    [440, 'fails the session and keeps its credentials'],
+  ])('still treats an HTTP %i that WhatsApp sent as a frame as terminal: it %s', async statusCode => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    const onReconnecting = jest.fn();
+    const onError = jest.fn();
+    const onDisconnected = jest.fn();
+    await startReconnectAttempt({ onReconnecting, onError, onDisconnected });
+    onReconnecting.mockClear();
+    const frame = { tag: 'failure', attrs: { reason: String(statusCode) } };
+
+    fakeSock.fire('connection.update', {
+      connection: 'close',
+      lastDisconnect: { error: new Boom('Connection Failure', { statusCode, data: frame }) },
+    });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(onReconnecting).not.toHaveBeenCalled();
+    if (statusCode === 401) {
+      expect(rmSpy).toHaveBeenCalled();
+      expect(onDisconnected).toHaveBeenCalledWith('logged out');
+    } else {
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(rmSpy).not.toHaveBeenCalled();
+    }
+  });
 
   it('ends a socket still connecting at the deadline exactly once', async () => {
     await startReconnectAttempt();
