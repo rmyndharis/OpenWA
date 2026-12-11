@@ -875,6 +875,48 @@ describe('ChatStateStoreService', () => {
       expect(repo.rows.get(KEY('s', PHONE))).toMatchObject({ pinned: true, archived: true, deletedAt: 5000 });
     });
 
+    it('keeps the floor of a re-created chat on the row of its key through a restart, until a deletion resets it', async () => {
+      const repo = makeRepo([
+        { sessionId: 's', chatId: LID, pinned: true, observed: 'pinned', updatedAt: new Date(1000) },
+      ]);
+      const svc = svcWith(repo);
+      await svc.forget('s', [PHONE, LID]);
+      await svc.remember('s', PHONE, { deletionFloor: 5000 });
+      expect([...repo.rows.keys()]).toEqual([KEY('s', PHONE)]);
+      const restarted = svcWith(repo);
+      await restarted.reload();
+      expect(restarted.get('s', PHONE)).toMatchObject({
+        pinned: false,
+        archived: false,
+        deletedAt: null,
+        deletionFloor: 5000,
+      });
+      await restarted.fold('s', PHONE, [LID], {
+        muteEndTime: null,
+        archived: false,
+        pinned: false,
+        deletedAt: 9000,
+        deletionFloor: null,
+      });
+      expect(repo.rows.get(KEY('s', PHONE))).toMatchObject({ deletedAt: 9000, deletionFloor: null });
+    });
+
+    it('keeps the floor of an older twin row that a newer one never saw, and a state the newer one holds', async () => {
+      const repo = makeRepo([
+        { sessionId: 's', chatId: PHONE, pinned: true, observed: 'pinned', updatedAt: new Date(2000) },
+        { sessionId: 's', chatId: LID, deletionFloor: 5000, observed: 'deletionFloor', updatedAt: new Date(1000) },
+      ]);
+      const svc = svcWith(repo);
+      await svc.reload();
+      expect(mergeTwinStates([svc.get('s', PHONE)!, svc.get('s', LID)!])).toMatchObject({
+        pinned: true,
+        deletionFloor: 5000,
+      });
+      await svc.fold('s', PHONE, [LID], { archived: true });
+      expect([...repo.rows.keys()]).toEqual([KEY('s', PHONE)]);
+      expect(repo.rows.get(KEY('s', PHONE))).toMatchObject({ pinned: true, archived: true, deletionFloor: 5000 });
+    });
+
     it('reads a row written before the mark was kept as having seen no deletion', () => {
       expect(mergeTwinStates([{ muteEndTime: null, archived: true, pinned: false }])?.observed).toEqual(['archived']);
     });

@@ -56,7 +56,7 @@ export class ChatState {
    * Epoch MILLISECONDS WhatsApp deleted the chat (on the phone, or through the API), else null. WhatsApp
    * keeps nothing of a deleted chat while the gateway keeps its stored messages, so the row stays with
    * its state reset and this set: a message from before it neither keys a chat write nor brings the chat
-   * back. A later message re-creates the chat on WhatsApp, and the row goes.
+   * back. A later message re-creates the chat on WhatsApp: this clears, and `deletionFloor` keeps the date.
    */
   @Column({
     type: 'bigint',
@@ -64,6 +64,20 @@ export class ChatState {
     transformer: { to: (v: number | null) => v, from: (v: string | null) => (v == null ? null : Number(v)) },
   })
   deletedAt!: number | null;
+
+  /**
+   * Epoch MILLISECONDS of a deletion that a message has since re-created the chat of, else null: the floor of the
+   * chat's messages. What the deleted conversation left under another spelling of the chat, at or before it, is not
+   * listed while the chat's other spelling holds a message from after it. Set where `deletedAt` is cleared, and reset
+   * by the chat's next deletion. A separate column, so a release that does not know it ignores it and reads the row
+   * as a chat with no state and no deletion (docs/14, Known Upgrade Hazards).
+   */
+  @Column({
+    type: 'bigint',
+    nullable: true,
+    transformer: { to: (v: number | null) => v, from: (v: string | null) => (v == null ? null : Number(v)) },
+  })
+  deletionFloor!: number | null;
 
   @UpdateDateColumn()
   updatedAt!: Date;

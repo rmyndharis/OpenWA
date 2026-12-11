@@ -1883,11 +1883,12 @@ describe('InfraDataController.import/export preserves every data-DB table', () =
 
   // The mark of a deleted chat outlives a restart because the stored messages it guards do, and a
   // restore brings both back.
-  it('restores the deletion mark of a chat state, and reads an archive taken without one as none', async () => {
+  it('restores the deletion mark and floor of a chat state, and reads an archive taken without them as none', async () => {
     await seedSession('s1');
     const repo = ds.getRepository(ChatState);
     await repo.save([
       repo.create({ sessionId: 's1', chatId: '628111@s.whatsapp.net', deletedAt: 1790000000000 }),
+      repo.create({ sessionId: 's1', chatId: '628222@s.whatsapp.net', deletionFloor: 1790000000500 }),
       repo.create({ sessionId: 's1', chatId: '120363@g.us', pinned: true }),
     ]);
 
@@ -1897,13 +1898,31 @@ describe('InfraDataController.import/export preserves every data-DB table', () =
 
     expect(res.warnings).toEqual([]);
     expect(await repo.findOneByOrFail({ chatId: '628111@s.whatsapp.net' })).toMatchObject({ deletedAt: 1790000000000 });
-    expect(await repo.findOneByOrFail({ chatId: '120363@g.us' })).toMatchObject({ pinned: true, deletedAt: null });
+    expect(await repo.findOneByOrFail({ chatId: '628222@s.whatsapp.net' })).toMatchObject({
+      deletedAt: null,
+      deletionFloor: 1790000000500,
+    });
+    expect(await repo.findOneByOrFail({ chatId: '120363@g.us' })).toMatchObject({
+      pinned: true,
+      deletedAt: null,
+      deletionFloor: null,
+    });
 
-    const states = (dump.tables as unknown as { chatStates: { deletedAt?: number | null }[] }).chatStates;
-    for (const state of states) delete state.deletedAt;
+    const states = (
+      dump.tables as unknown as { chatStates: { deletedAt?: number | null; deletionFloor?: number | null }[] }
+    ).chatStates;
+    for (const state of states) {
+      delete state.deletedAt;
+      delete state.deletionFloor;
+    }
+    await repo.clear();
     const legacy = await controller.importData({ tables: dump.tables });
     expect(legacy.warnings).toEqual([]);
-    expect((await repo.findOneByOrFail({ chatId: '628111@s.whatsapp.net' })).deletedAt).toBeNull();
+    expect(await repo.findOneByOrFail({ chatId: '628111@s.whatsapp.net' })).toMatchObject({
+      deletedAt: null,
+      deletionFloor: null,
+    });
+    expect((await repo.findOneByOrFail({ chatId: '628222@s.whatsapp.net' })).deletionFloor).toBeNull();
   });
 
   // Restoring ONTO the instance that produced the archive is the rollback flow, and it is the one the

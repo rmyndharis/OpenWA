@@ -7,12 +7,13 @@ import { createLogger } from '../../common/services/logger.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 
-export type ChatStateField = 'muteEndTime' | 'archived' | 'pinned' | 'deletedAt';
-const FIELDS: ChatStateField[] = ['muteEndTime', 'archived', 'pinned', 'deletedAt'];
+export type ChatStateField = 'muteEndTime' | 'archived' | 'pinned' | 'deletedAt' | 'deletionFloor';
+const FIELDS: ChatStateField[] = ['muteEndTime', 'archived', 'pinned', 'deletedAt', 'deletionFloor'];
 
 /**
  * Durable chat app-state Baileys cannot re-deliver on reconnect. `muteEndTime` is canonical epoch ms.
- * `deletedAt` is the epoch ms WhatsApp deleted the chat, null (or absent) when it was not.
+ * `deletedAt` is the epoch ms WhatsApp deleted the chat, null (or absent) when it was not. `deletionFloor` is the
+ * epoch ms of a deletion a message has since re-created the chat of, the floor of the chat's messages.
  * `updatedAt` (epoch ms) is when the row last changed, when known; it is read, never written by a patch.
  * `observed` lists the fields the row has seen a value for, the others holding their default; undefined
  * on a row written before the list was kept, which counts its set fields as seen. Like `updatedAt`, a
@@ -23,6 +24,7 @@ export type ChatStateValue = {
   archived: boolean;
   pinned: boolean;
   deletedAt?: number | null;
+  deletionFloor?: number | null;
   updatedAt?: number;
   observed?: ChatStateField[];
 };
@@ -62,15 +64,24 @@ export interface ChatStateStore {
   /** Forget every chat state of one session (an unlink: the next account to link it starts clean). */
   clearSession(sessionId: string, before?: Date): Promise<void>;
   hideUpTo?(sessionId: string, upTo: Date): void;
-  /** Forget the named chats of one session (a deleted chat a later message re-creates: it starts clean). */
+  /**
+   * Forget the named chats of one session (a deleted chat a later message re-creates starts clean: its rows go, and
+   * one row then holds the floor its deletion leaves).
+   */
   forget(sessionId: string, chatIds: string[]): Promise<void>;
   /** Re-read one session's rows from the table (a start: another node may have written them since). */
   refreshSession(sessionId: string): Promise<void>;
 }
 
-const DEFAULT_STATE: ChatStateValue = { muteEndTime: null, archived: false, pinned: false, deletedAt: null };
+const DEFAULT_STATE: ChatStateValue = {
+  muteEndTime: null,
+  archived: false,
+  pinned: false,
+  deletedAt: null,
+  deletionFloor: null,
+};
 
-/** The field's value, an absent `deletedAt` (a row or patch from before it was kept) read as its default. */
+/** The field's value, an absent `deletedAt` or `deletionFloor` (a row from before it was kept) read as null. */
 const valueOf = (v: Partial<ChatStateValue>, field: ChatStateField) => v[field] ?? DEFAULT_STATE[field];
 
 /** A chat state write the database could not take, as data, to replay once it answers (see onRefusedWrite). */
@@ -92,6 +103,7 @@ function fromRow(row: ChatState): ChatStateValue {
     archived: row.archived,
     pinned: row.pinned,
     deletedAt: row.deletedAt ?? null,
+    deletionFloor: row.deletionFloor ?? null,
     updatedAt: row.updatedAt?.getTime(),
     observed: row.observed == null ? undefined : (row.observed.split(',').filter(Boolean) as ChatStateField[]),
   };

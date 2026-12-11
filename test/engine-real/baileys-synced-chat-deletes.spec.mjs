@@ -4,6 +4,7 @@
 //  - a deletion of the sync after a link is applied once that sync ends, which Baileys never emits as chats.delete;
 //  - every deletion is dated by the newest message it covered, so a message sent after that one re-creates the chat
 //    however late it is delivered, and a chat used since (a newer message, or a later change) is left listed;
+//  - a chat so re-created keeps the deletion's date as the floor of its messages;
 //  - a mute, archive or deletion made before this device was linked is the account's state, never a change, on the
 //    sync of a collection that ran after the link's own (its key arrived late, or the wait for it timed out), while a
 //    change the event buffer merged with it is still reported.
@@ -100,11 +101,30 @@ for (const [path, initial] of [
   test(`${path}: a chat that holds a message newer than the deletion covered stays listed`, async t => {
     const { adapter, sock } = await session(t);
     await deliver(sock, text('M2', COVERED + 60));
+    await until(() => adapter.sessionStore.lastInboundMessage(CHAT) !== null, 'M2 to be recorded');
 
     await resync(sock, [deletion()], { initial });
 
     assert.ok(await listed(adapter));
     assert.equal(adapter.sessionStore.chatDeletedAt(PEER), null);
+  });
+
+  test(`${path}: a message that re-creates a deleted chat leaves the deletion's date as the floor of its messages`, async t => {
+    const states = new FakeChatStateStore();
+    const { adapter, sock } = await session(t, { chatStateStore: states });
+    await deliver(sock, text('M1', COVERED));
+    await until(() => adapter.sessionStore.lastInboundMessage(CHAT) !== null, 'M1 to be recorded');
+    await resync(sock, [deletion()], { initial });
+    assert.equal(await listed(adapter), undefined);
+
+    await deliver(sock, text('M2', COVERED + 30));
+    await until(
+      () => [...states.rows.values()].some(row => row.deletionFloor === COVERED * 1000),
+      'the floor of the deleted chat to be kept',
+    );
+
+    assert.ok(await listed(adapter));
+    assert.equal(adapter.sessionStore.chatDeletedAt(PEER), COVERED * 1000);
   });
 
   test(`${path}: a deletion naming the lid of a chat whose messages are filed under its phone`, async t => {
