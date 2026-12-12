@@ -455,6 +455,8 @@ export class BaileysHistory {
         buttons,
         quotedMessage: context.quotedMessage,
         mentionedJids: context.mentionedJids,
+        // A lead who tapped an ad while the session was offline arrives through history sync: keep the attribution.
+        adReferral: context.adReferral,
         isCatalogShare: isBaileysCatalogShare(content),
         album: extractBaileysAlbum(raw),
         hdCopyOf: extractBaileysHdCopy(raw),

@@ -246,6 +246,13 @@ export interface IncomingMessage {
    * message of its own. A consumer that wants each picture once skips a message that carries it. Baileys only.
    */
   hdCopyOf?: string;
+  /**
+   * Set on the message a contact sends by tapping a Meta Click-to-WhatsApp ad (Facebook or Instagram): which ad brought
+   * them, read from the message's `contextInfo`. Present only when WhatsApp marks the message as coming from an ad, so a
+   * consumer can treat the key's presence as the signal. Usually only the first message of the conversation carries it.
+   * Baileys only.
+   */
+  adReferral?: AdReferral;
   media?: {
     mimetype: string;
     filename?: string;
@@ -457,6 +464,43 @@ export interface LocationInput extends Quotable {
   longitude: number;
   description?: string;
   address?: string;
+}
+
+/**
+ * The Click-to-WhatsApp ad attribution WhatsApp attaches to a message, as {@link IncomingMessage.adReferral} carries it.
+ * Every member is optional and present only when WhatsApp sent it. Nothing binary is kept: the thumbnail bytes and the
+ * opaque `ctwaPayload` / `conversionData` blobs are left out.
+ */
+export interface AdReferral {
+  /** What the referral points at: `ad` for an ad. */
+  sourceType?: string;
+  /** The ad's id in Meta's ads tooling. */
+  sourceId?: string;
+  /** The ad's public link. */
+  sourceUrl?: string;
+  /** The app the ad ran in, such as `facebook` or `instagram`. */
+  sourceApp?: string;
+  /** The ad's headline and text as the contact saw them. */
+  title?: string;
+  body?: string;
+  /** The kind of creative the ad shows. Absent when it shows none. */
+  mediaType?: 'image' | 'video';
+  /** URL of the ad's preview image on Meta's CDN; it expires. */
+  thumbnailUrl?: string;
+  /** Meta's click id for this tap, used to report the conversion back to Meta. */
+  ctwaClid?: string;
+  /** The greeting the ad offered the contact before they wrote, and whether WhatsApp showed it automatically. */
+  greetingMessageBody?: string;
+  automatedGreetingMessageShown?: boolean;
+  /** Whether WhatsApp shows the "from an ad" attribution on the message. */
+  showAdAttribution?: boolean;
+  /** Where WhatsApp counts the conversation as coming from, such as `FB_Ads`. */
+  conversionSource?: string;
+  /** How the contact entered the chat (`ctwa_ad` for an ad), from which app, and from which external source and medium. */
+  entryPointConversionSource?: string;
+  entryPointConversionApp?: string;
+  entryPointConversionExternalSource?: string;
+  entryPointConversionExternalMedium?: string;
 }
 
 /** Poll choices as received from the engine, without vote counts. */

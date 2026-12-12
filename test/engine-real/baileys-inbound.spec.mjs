@@ -192,6 +192,57 @@ test('a delete for everyone reaches the revoked callback', async () => {
 
 // pollCreationMessageV4 wraps a whole message that the library's normalizeMessageContent does not open, and
 // pollCreationMessageV5 adds quiz fields. Both come from the proto schema; no live capture of either exists.
+test('the first message from a Click-to-WhatsApp ad, read from its wire bytes, carries its attribution and no bytes', async () => {
+  const bytes = new Uint8Array([1, 2, 3]);
+  const contextInfo = {
+    ctwaSignals: 'all,all',
+    conversionData: bytes,
+    ctwaPayload: bytes,
+    externalAdReply: {
+      title: 'Example Ad · Summer Sale',
+      sourceType: 'ad',
+      sourceId: '120000000000000001',
+      sourceUrl: 'https://fb.me/EXAMPLE',
+      sourceApp: 'facebook',
+      mediaType: lib.proto.ContextInfo.ExternalAdReplyInfo.MediaType.IMAGE,
+      ctwaClid: 'ExampleClickId',
+      showAdAttribution: true,
+      thumbnail: bytes,
+    },
+    conversionSource: 'FB_Ads',
+    entryPointConversionSource: 'ctwa_ad',
+  };
+  const { kind, payload } = await deliver(
+    inbound('AD1', { extendedTextMessage: { text: "Hi, I'd like more information", contextInfo } }),
+    { wire: true },
+  );
+  assert.equal(kind, 'message');
+  // deepEqual: a member WhatsApp left unset (a decoded default such as '' or false) must not appear.
+  assert.deepEqual(payload.adReferral, {
+    sourceType: 'ad',
+    sourceId: '120000000000000001',
+    sourceUrl: 'https://fb.me/EXAMPLE',
+    sourceApp: 'facebook',
+    title: 'Example Ad · Summer Sale',
+    mediaType: 'image',
+    ctwaClid: 'ExampleClickId',
+    showAdAttribution: true,
+    conversionSource: 'FB_Ads',
+    entryPointConversionSource: 'ctwa_ad',
+  });
+});
+
+test('a rich link preview, read from its wire bytes, carries no ad attribution', async () => {
+  const contextInfo = {
+    externalAdReply: { title: 'Example page', sourceUrl: 'https://example.com/page', mediaType: 1 },
+  };
+  const { payload } = await deliver(
+    inbound('AD2', { extendedTextMessage: { text: 'https://example.com/page', contextInfo } }),
+    { wire: true },
+  );
+  assert.equal(payload.adReferral, undefined);
+});
+
 const POLL = {
   name: 'Lunch?',
   options: [{ optionName: 'Rice' }, { optionName: 'Noodles' }],

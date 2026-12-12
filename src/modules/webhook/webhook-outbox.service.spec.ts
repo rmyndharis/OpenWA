@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DataSource, In } from 'typeorm';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
-import { type MessageCopyChange, WebhookOutboxService } from './webhook-outbox.service';
+import { type MessageCopyChange, redactedMessagePayload, WebhookOutboxService } from './webhook-outbox.service';
 import { WebhookOutboxEvent } from './entities/webhook-outbox-event.entity';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { LoggerService } from '../../common/services/logger.service';
@@ -933,5 +933,19 @@ describe('WebhookOutboxService copies of queued deliveries, by message', () => {
     expect(service.messageHold('s', 'M')).toBe('revoke');
     expect(service.messageHold('s', 'other')).toBeUndefined();
     expect(service.queuedCopies()).toEqual([expect.objectContaining({ deliveryId: 'd0', change: null })]);
+  });
+});
+
+describe('redactedMessagePayload', () => {
+  it('drops the ad attribution with the rest of the content of a message deleted through the API', () => {
+    const redacted = redactedMessagePayload({
+      id: 'M',
+      chatId: '628111@c.us',
+      type: 'text',
+      body: "Hi, I'd like more information",
+      adReferral: { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' },
+    });
+
+    expect(redacted).toEqual({ id: 'M', chatId: '628111@c.us', type: 'revoked', body: '' });
   });
 });

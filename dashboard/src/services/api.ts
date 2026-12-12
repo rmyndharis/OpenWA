@@ -409,6 +409,26 @@ export interface ChatMessage {
     album?: { id: string; index?: number };
     /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
     hdCopyOf?: string;
+    /** The Click-to-WhatsApp ad that brought the contact (Baileys), on the message they sent from it. */
+    adReferral?: {
+      sourceType?: string;
+      sourceId?: string;
+      sourceUrl?: string;
+      sourceApp?: string;
+      title?: string;
+      body?: string;
+      mediaType?: 'image' | 'video';
+      thumbnailUrl?: string;
+      ctwaClid?: string;
+      greetingMessageBody?: string;
+      automatedGreetingMessageShown?: boolean;
+      showAdAttribution?: boolean;
+      conversionSource?: string;
+      entryPointConversionSource?: string;
+      entryPointConversionApp?: string;
+      entryPointConversionExternalSource?: string;
+      entryPointConversionExternalMedium?: string;
+    };
   };
 }
 
