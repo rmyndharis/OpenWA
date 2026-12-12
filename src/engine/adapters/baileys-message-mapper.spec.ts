@@ -452,6 +452,30 @@ describe('Click-to-WhatsApp ad attribution (adReferral)', () => {
     );
   });
 
+  it('reads the attribution of a promoted Facebook post, told apart by its source type', () => {
+    expect(
+      extractBaileysAdReferral({
+        externalAdReply: {
+          sourceType: 'post',
+          sourceId: '100000000000000002',
+          sourceUrl: 'https://www.facebook.com/example/posts/2',
+          title: 'Example Post',
+          mediaType: 1,
+        },
+        conversionSource: 'FB_Post',
+        entryPointConversionSource: 'post_cta',
+      }),
+    ).toEqual({
+      sourceType: 'post',
+      sourceId: '100000000000000002',
+      sourceUrl: 'https://www.facebook.com/example/posts/2',
+      title: 'Example Post',
+      mediaType: 'image',
+      conversionSource: 'FB_Post',
+      entryPointConversionSource: 'post_cta',
+    });
+  });
+
   it('names a video creative and leaves out a creative of none', () => {
     const withMedia = (mediaType: number) =>
       extractBaileysAdReferral({ externalAdReply: { sourceType: 'ad', mediaType } })?.mediaType;

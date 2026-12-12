@@ -1237,9 +1237,11 @@ const flagOf = (value: boolean | null | undefined): boolean | undefined =>
 
 /**
  * The Click-to-WhatsApp ad attribution of a `contextInfo`, or undefined when it carries none. WhatsApp attaches it to
- * the message a contact sends by tapping a Meta ad, usually only the first one of the conversation.
+ * the message a contact sends by tapping a Meta ad, usually only the first one of the conversation. A promoted
+ * Facebook post's Send-message button attaches the same fields with `sourceType` `post` (and `conversionSource`
+ * `FB_Post`), and yields a referral too.
  *
- * It is read only on a clear ad signal: `externalAdReply.sourceType === 'ad'`, an `externalAdReply.sourceId` or
+ * It is read only on a clear signal: `externalAdReply.sourceType === 'ad'`, an `externalAdReply.sourceId` or
  * `ctwaClid`, or a `conversionSource`. `externalAdReply` also carries ordinary rich link previews, which have none of
  * these, so a preview never yields a referral. A message that carries only the `entryPointConversion*` fields, as the
  * later messages of an ad conversation can, yields none either. Only strings and booleans are copied: the thumbnail

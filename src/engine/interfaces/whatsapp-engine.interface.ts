@@ -247,10 +247,11 @@ export interface IncomingMessage {
    */
   hdCopyOf?: string;
   /**
-   * Set on the message a contact sends by tapping a Meta Click-to-WhatsApp ad (Facebook or Instagram): which ad brought
-   * them, read from the message's `contextInfo`. Present only when WhatsApp marks the message as coming from an ad, so a
-   * consumer can treat the key's presence as the signal. Usually only the first message of the conversation carries it.
-   * Baileys only.
+   * Set on the message a contact sends by tapping a Meta Click-to-WhatsApp ad (Facebook or Instagram), or the
+   * Send-message button of a promoted Facebook post: which ad or post brought them, read from the message's
+   * `contextInfo`. Present only when WhatsApp marks the message as coming from one, so a consumer can treat the key's
+   * presence as the signal and `sourceType` tells an ad from a post. Usually only the first message of the conversation
+   * carries it. Baileys only.
    */
   adReferral?: AdReferral;
   media?: {
@@ -472,7 +473,7 @@ export interface LocationInput extends Quotable {
  * opaque `ctwaPayload` / `conversionData` blobs are left out.
  */
 export interface AdReferral {
-  /** What the referral points at: `ad` for an ad. */
+  /** What the referral points at: `ad` for an ad, `post` for a promoted Facebook post. */
   sourceType?: string;
   /** The ad's id in Meta's ads tooling. */
   sourceId?: string;
