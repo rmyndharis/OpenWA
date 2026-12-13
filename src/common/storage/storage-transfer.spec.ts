@@ -775,6 +775,10 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     pack.entry({ name: '../evil.bin' }, Buffer.from('should-not-spill'));
     pack.entry({ name: 'a/./dot.bin' }, Buffer.from('dot-segment'));
     pack.entry({ name: '.fallback-sync-pending' }, Buffer.from('marker'));
+    pack.entry({ name: '.fallback-sync-pending/' }, Buffer.from('marker-slash'));
+    pack.entry({ name: '.fallback-sync-pending///' }, Buffer.from('marker-slashes'));
+    pack.entry({ name: './.fallback-sync-pending/' }, Buffer.from('marker-dot-slash'));
+    pack.entry({ name: '.FALLBACK-SYNC-PENDING' }, Buffer.from('marker-upper'));
     pack.entry({ name: 'safe/ok.bin' }, Buffer.from('ok'));
     pack.finalize();
 
@@ -788,7 +792,7 @@ describe('streaming tar transfer avoids large heap buffering', () => {
         },
         logger as never,
       );
-      expect(result).toEqual({ imported: 1, failed: 3 });
+      expect(result).toEqual({ imported: 1, failed: 7 });
       expect([...imported.keys()]).toEqual(['safe/ok.bin']);
       // Only the single safe entry created a temp spill file.
       expect(writeStreamSpy).toHaveBeenCalledTimes(1);
@@ -833,6 +837,65 @@ describe('streaming tar transfer avoids large heap buffering', () => {
       expect(fs.existsSync(other)).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('skips symlink entries (including TOCTOU directory-to-symlink swaps) and ignores concurrent ENOENT without warning', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-edge-'));
+    const tmpRoot = path.join(base, 'tmp');
+    const outsideTarget = path.join(base, 'outside-target');
+    const swappedTarget = path.join(base, 'swapped-target');
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    fs.mkdirSync(swappedTarget, { recursive: true });
+    fs.writeFileSync(path.join(outsideTarget, 'keep.txt'), 'keep');
+    fs.writeFileSync(path.join(swappedTarget, 'keep.txt'), 'keep');
+
+    const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.utimesSync(outsideTarget, oldTime, oldTime);
+    fs.utimesSync(swappedTarget, oldTime, oldTime);
+
+    const directLink = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}symlink`);
+    fs.symlinkSync(outsideTarget, directLink);
+
+    const swappedDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}swapped`);
+    const vanishedDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}vanished`);
+    const staleDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}real-stale`);
+    fs.mkdirSync(swappedDir);
+    fs.mkdirSync(vanishedDir);
+    fs.mkdirSync(staleDir);
+    fs.utimesSync(swappedDir, oldTime, oldTime);
+    fs.utimesSync(vanishedDir, oldTime, oldTime);
+    fs.utimesSync(staleDir, oldTime, oldTime);
+
+    const logger = makeLogger();
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const lstatSpy = jest.spyOn(fs.promises, 'lstat').mockImplementation(async target => {
+      const targetStr = String(target);
+      if (targetStr === swappedDir) {
+        // Simulate a TOCTOU swap: directory replaced with a symlink to an old outside directory after readdir.
+        fs.rmSync(swappedDir, { recursive: true, force: true });
+        fs.symlinkSync(swappedTarget, swappedDir);
+      } else if (targetStr === vanishedDir) {
+        // Simulate concurrent cleanup removing the directory after readdir.
+        fs.rmSync(vanishedDir, { recursive: true, force: true });
+      }
+      return realLstat(target);
+    });
+
+    try {
+      const removed = await sweepStaleImportTempDirs(tmpRoot, 24 * 60 * 60 * 1000, logger as never);
+
+      expect(removed).toBe(1);
+      expect(fs.existsSync(staleDir)).toBe(false);
+      expect(fs.lstatSync(directLink).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(swappedDir).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(outsideTarget, 'keep.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(swappedTarget, 'keep.txt'))).toBe(true);
+      expect(logger.warn).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+      fs.rmSync(base, { recursive: true, force: true });
     }
   });
 });

@@ -65,7 +65,19 @@ describe('isSafeObjectStorageKey', () => {
     expect(isSafeObjectStorageKey(k)).toBe(true);
   });
 
-  it.each(['.', './file.jpg', 'a/./b', 'a\\.\\b', '../evil.txt', '/etc/passwd', ''])('rejects %j', k => {
+  it.each([
+    '.',
+    './file.jpg',
+    'a/./b',
+    'a\\.\\b',
+    'dir/',
+    'a/b/',
+    'a\\b\\',
+    '.fallback-sync-pending/',
+    '../evil.txt',
+    '/etc/passwd',
+    '',
+  ])('rejects %j', k => {
     expect(isSafeObjectStorageKey(k)).toBe(false);
   });
 });

@@ -37,6 +37,20 @@ const LOST_AND_FOUND = 'lost+found';
 /** Marker file written at the local storage root while S3 outage fallback writes remain to be synced. */
 export const FALLBACK_SYNC_MARKER = '.fallback-sync-pending';
 
+/**
+ * Returns true if `key` targets or aliases the internal fallback sync marker at the storage root,
+ * including trailing path separators, leading `./` segments, nested paths under the marker name,
+ * or case-insensitive variants on macOS/Windows filesystems.
+ */
+export function isReservedFallbackMarkerKey(key: string): boolean {
+  const segments = key.split(/[/\\]+/);
+  let first = 0;
+  while (first < segments.length && (segments[first] === '' || segments[first] === '.')) {
+    first++;
+  }
+  return first < segments.length && segments[first].toLowerCase() === FALLBACK_SYNC_MARKER;
+}
+
 function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
 }
@@ -243,7 +257,7 @@ export async function* iterateLocalFiles(
     }
 
     for (const entry of entries) {
-      if (dir === '' && entry.name === FALLBACK_SYNC_MARKER) continue;
+      if (dir === '' && isReservedFallbackMarkerKey(entry.name)) continue;
       // Keys use "/" on every host: the archive carries them verbatim, and a key with a backslash would
       // restore as a different file on another host.
       const relativePath = dir ? path.posix.join(dir, entry.name) : entry.name;

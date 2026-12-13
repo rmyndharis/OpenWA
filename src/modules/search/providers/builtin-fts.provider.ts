@@ -541,6 +541,8 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
         await exec(auSql);
         if (batched) {
           await exec(`INSERT INTO "${table}"("${table}") VALUES ('delete-all')`);
+        } else if (!indexHealthy) {
+          await exec(`INSERT INTO "${table}"("${table}") VALUES ('rebuild')`);
         }
       };
       if (typeof this.dataSource.createQueryRunner === 'function') {

@@ -5,6 +5,7 @@ import { Readable } from 'stream';
 import {
   deleteLocalFile,
   getLocalFile,
+  isReservedFallbackMarkerKey,
   iterateLocalFiles,
   openLocalFile,
   putLocalFile,
@@ -605,4 +606,25 @@ describe('local storage file operations symlink containment', () => {
       await expect(deleteLocalFile(root, 'race.bin')).rejects.toBe(eio);
     });
   });
+});
+
+describe('isReservedFallbackMarkerKey', () => {
+  it.each([
+    '.fallback-sync-pending',
+    '.fallback-sync-pending/',
+    '.fallback-sync-pending///',
+    './.fallback-sync-pending/',
+    '.FALLBACK-SYNC-PENDING',
+    '.Fallback-Sync-Pending\\',
+    '.fallback-sync-pending/child.bin',
+  ])('matches reserved fallback marker alias %j', key => {
+    expect(isReservedFallbackMarkerKey(key)).toBe(true);
+  });
+
+  it.each(['media/ok.bin', 'sub/.fallback-sync-pending', '.fallback-sync-pending-extra', '', './'])(
+    'does not match non-marker key %j',
+    key => {
+      expect(isReservedFallbackMarkerKey(key)).toBe(false);
+    },
+  );
 });

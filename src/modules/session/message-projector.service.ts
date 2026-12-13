@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { chatKind } from '../../engine/identity/wa-id';
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, type FindOneOptions, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
@@ -511,7 +511,7 @@ class InboundTurn implements InboundTicket {
 }
 
 @Injectable()
-export class MessageProjector {
+export class MessageProjector implements OnModuleDestroy {
   private readonly logger = createLogger('MessageProjector');
 
   // Serializes stored-message mutations per `${sessionId}:${waMessageId}`. Reactions perform a
@@ -699,6 +699,12 @@ export class MessageProjector {
       this.deleteRoomIfIdle(id);
       if (!this.engines.has(id)) this.markedEdited.delete(id);
     });
+  }
+
+  onModuleDestroy(): void {
+    for (const sessionId of [...this.ackReconcileTimers.keys()]) {
+      this.clearAckReconcileTimers(sessionId);
+    }
   }
 
   private clearAckReconcileTimers(sessionId: string, engine?: IWhatsAppEngine): void {

@@ -162,4 +162,36 @@ describe('a background reader thread', () => {
       await close();
     }
   });
+
+  it('falls back to 30000 ms for fractional, overflow, negative, or non-finite busyTimeoutMs and honors 32-bit bounds', async () => {
+    const { dataSource, close } = await openWalDataSource([]);
+    try {
+      const run = alone(
+        `${open}
+        (async () => {
+          const cases = [12.5, 0x80000000, Number.MAX_SAFE_INTEGER, -1, Number.NaN, Number.POSITIVE_INFINITY, 0, 0x7fffffff];
+          const results = [];
+          for (const busyTimeoutMs of cases) {
+            const reader = await openSqliteReader(process.argv[1], {
+              transaction: false,
+              background: true,
+              busyTimeoutMs,
+            });
+            const { rows } = await reader.request('query', { sql: 'PRAGMA busy_timeout', params: [] });
+            await reader.close();
+            results.push(rows[0].timeout);
+          }
+          console.log(JSON.stringify(results));
+        })();`,
+        String(dataSource.options.database),
+      );
+
+      expect({ output: run.stdout.trim(), status: run.status }).toEqual({
+        output: '[30000,30000,30000,30000,30000,30000,0,2147483647]',
+        status: 0,
+      });
+    } finally {
+      await close();
+    }
+  });
 });

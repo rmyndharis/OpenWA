@@ -2637,6 +2637,32 @@ describe('MessageProjector (inbound projection)', () => {
       }
     });
 
+    it('clears all pending ack reconcile retry timers in onModuleDestroy even while engines remain live', async () => {
+      jest.useFakeTimers();
+      try {
+        const engine1 = makeEngine();
+        const engine2 = makeEngine();
+        engines.set(SESSION_ID, engine1);
+        engines.set('sess-other', engine2);
+        messageRepository.update.mockResolvedValue({ affected: 0 });
+
+        projector.handleMessageAck(SESSION_ID, engine1, 'M-destroy-1', 'delivered');
+        projector.handleMessageAck('sess-other', engine2, 'M-destroy-2', 'read');
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(2);
+        expect(jest.getTimerCount()).toBe(2);
+
+        projector.onModuleDestroy();
+        expect(jest.getTimerCount()).toBe(0);
+
+        jest.advanceTimersByTime(5_000);
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('fences queued reaction and edit mutations when the live callback turns false mid-flight', async () => {
       const emitReaction = jest.fn();
       const emitEdited = jest.fn();

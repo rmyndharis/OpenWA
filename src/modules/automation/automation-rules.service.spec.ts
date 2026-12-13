@@ -1041,7 +1041,7 @@ describe('AutomationRulesService', () => {
       const lidStore = {
         resolveLid: jest.fn((jid: string) => (jid.startsWith('999888') ? '628111' : null)),
         findPhoneForLid: jest.fn().mockResolvedValue('628111'),
-        phonesForLidsPersisted: jest.fn().mockResolvedValue(new Map([['999888', '628111']])),
+        phonesForLidsPersisted: jest.fn().mockResolvedValue({ '999888': '628111' }),
       };
       const wired = new AutomationRulesService(
         ds.getRepository(AutomationRule),

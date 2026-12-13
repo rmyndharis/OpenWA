@@ -10,7 +10,7 @@ import type { Response } from 'express';
 import { createLogger, LoggerService } from '../services/logger.service';
 import { positiveIntFromEnv } from '../utils/env-int';
 import { isSafeObjectStorageKey } from '../utils/path-safety';
-import { FALLBACK_SYNC_MARKER } from './storage-local-files';
+import { isReservedFallbackMarkerKey } from './storage-local-files';
 
 /** Prefix for temporary tar-import staging directories under os.tmpdir(). */
 export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
@@ -411,7 +411,7 @@ export async function importFromStream(
       const key = header.name.replace(/^(?:\.\/)+/, '');
       // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
       // while still draining and accounting their bytes against per-entry and total import caps.
-      if (!isSafeObjectStorageKey(key) || key === FALLBACK_SYNC_MARKER) {
+      if (!isSafeObjectStorageKey(key) || isReservedFallbackMarkerKey(key)) {
         let skippedBytes = 0;
         let skipAborted = false;
         stream.on('data', (chunk: Buffer) => {
@@ -576,11 +576,12 @@ export async function sweepStaleImportTempDirs(
     if (!entry.isDirectory() || !entry.name.startsWith(IMPORT_TMP_DIR_PREFIX)) continue;
     const target = path.join(tmpRoot, entry.name);
     try {
-      const stat = await fs.promises.stat(target);
-      if (stat.mtimeMs > cutoff) continue;
+      const stat = await fs.promises.lstat(target);
+      if (!stat.isDirectory() || stat.mtimeMs > cutoff) continue;
       await fs.promises.rm(target, { recursive: true, force: true });
       removed++;
     } catch (error) {
+      if ((error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT') continue;
       logger?.warn('Failed to sweep stale storage import temp directory', {
         dir: entry.name,
         error: String(error),

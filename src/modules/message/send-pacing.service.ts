@@ -511,14 +511,20 @@ export class SendPacingService {
   /** Cold chat reachouts today: the persisted count, or more when the held admissions account for more. */
   private chatReachoutsToday(sessionId: string, dayStart: Date, persisted: number): number {
     const held = this.heldAdmissions(sessionId, dayStart);
-    // Newest first, so `chats` is always the distinct cold chats held from this admission on.
+    const firstColdIndex = new Map<string, number>();
+    for (let i = 0; i < held.length; i++) {
+      const key = held[i].cold?.key;
+      if (key !== undefined && !firstColdIndex.has(key)) firstColdIndex.set(key, i);
+    }
+    // Newest first, adding each chat only at its earliest held admission so a repeat admission for an
+    // already-held chat cannot be added after a later chat whose coldToday already includes the first one.
     const chats = new Set<string>();
     let count = persisted;
     for (let i = held.length - 1; i >= 0; i--) {
       const cold = held[i].cold;
       if (!cold) continue;
       cold.coldToday ??= persisted;
-      chats.add(cold.key);
+      if (firstColdIndex.get(cold.key) === i) chats.add(cold.key);
       count = Math.max(count, cold.coldToday + chats.size);
     }
     return count;

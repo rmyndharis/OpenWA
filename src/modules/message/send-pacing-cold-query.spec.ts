@@ -976,6 +976,33 @@ describe('concurrent sends against a real database', () => {
     qbSpy.mockRestore();
   });
 
+  it('does not double-count a repeat cold admission for an already-persisted chat after another cold chat landed', async () => {
+    const service = build([10_000], [3]);
+    expect(await send(service, 'a@c.us', 1)).toBe(true);
+    expect(await send(service, 'b@c.us', 2)).toBe(true);
+    // Repeat send to A within 10s hits the heldCold fast path after B already saw A persisted.
+    expect(await send(service, 'a@c.us', 3)).toBe(true);
+
+    // Only two distinct cold chats (A and B) were reached, so C must succeed under cap 3.
+    expect(await send(service, 'c@c.us', 4)).toBe(true);
+    await expect(service.assertSendAllowed('s1', 'd@c.us')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('keeps counting a repeat cold admission when the earlier admission for the same chat fails and releases', async () => {
+    const service = build([10_000], [2]);
+    const releaseA1 = await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true });
+    expect(await send(service, 'b@c.us', 1)).toBe(true);
+    const releaseA2 = await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true });
+
+    // A1 fails and releases while A2 is still held; A2 becomes the earliest hold for A and still counts.
+    releaseA1?.(false);
+    await expect(service.assertSendAllowed('s1', 'c@c.us')).rejects.toMatchObject({ status: 429 });
+
+    // Once A2 also releases without sending, only B counts and C fits under cap 2.
+    releaseA2?.(false);
+    expect(await send(service, 'c@c.us', 2)).toBe(true);
+  });
+
   it('chunks large participant lists in assertReachoutAllowed to stay under SQLite bind-parameter limits', async () => {
     const service = build([100], [1000]);
     const repo = ds.getRepository(Message);

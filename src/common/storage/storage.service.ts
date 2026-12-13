@@ -29,6 +29,7 @@ import {
 } from './storage-transfer';
 import {
   FALLBACK_SYNC_MARKER,
+  isReservedFallbackMarkerKey,
   iterateLocalFiles,
   getLocalFile,
   openLocalFile,
@@ -459,7 +460,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   private isAllowedKey(filePath: string): boolean {
-    return isSafeObjectStorageKey(filePath) && filePath !== FALLBACK_SYNC_MARKER;
+    return isSafeObjectStorageKey(filePath) && !isReservedFallbackMarkerKey(filePath);
   }
 
   async getFile(filePath: string): Promise<Buffer> {

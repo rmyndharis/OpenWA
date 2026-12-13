@@ -1090,6 +1090,21 @@ describe('StorageService S3 re-probe and recovery', () => {
       for await (const key of svc1.iterateFiles()) listed.push(key);
       expect(listed).toEqual(['sess-1/before-restart.bin']);
       await expect(svc1.getFile('.fallback-sync-pending')).rejects.toThrow(/unsafe storage key/);
+      for (const alias of [
+        '.fallback-sync-pending/',
+        '.fallback-sync-pending///',
+        './.fallback-sync-pending/',
+        '.FALLBACK-SYNC-PENDING',
+      ]) {
+        await expect(svc1.putFile(alias, Buffer.from('overwrite'))).rejects.toThrow(/unsafe storage key/);
+        await expect(svc1.putStream(alias, Readable.from([Buffer.from('overwrite')]), 9)).rejects.toThrow(
+          /unsafe storage key/,
+        );
+        await expect(svc1.getFile(alias)).rejects.toThrow(/unsafe storage key/);
+        await expect(svc1.openFile(alias)).rejects.toThrow(/unsafe storage key/);
+        await expect(svc1.deleteFile(alias)).rejects.toThrow(/unsafe storage key/);
+      }
+      expect(fs.existsSync(path.join(localPath, '.fallback-sync-pending'))).toBe(true);
       await svc1.onModuleDestroy?.();
 
       // Boot 2: S3 is back immediately at startup; new instance detects the marker and drains local fallback files.

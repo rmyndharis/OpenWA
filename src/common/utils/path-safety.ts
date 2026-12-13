@@ -38,11 +38,12 @@ export function isSafeStorageKey(key: string): boolean {
 
 /**
  * Stricter storage-key check for object/filesystem backends (StorageService and archive import):
- * rejects any '.' path segment in addition to `isSafeStorageKey` so keys cannot alias paths like
- * `./file` or `a/./b`, while logical plugin KV storage can still encode keys such as `./manifest`.
+ * rejects any '.' path segment and trailing path separators in addition to `isSafeStorageKey`
+ * so keys cannot alias paths like `./file`, `a/./b`, or `file/`, while logical plugin KV storage
+ * can still encode keys such as `./manifest`.
  */
 export function isSafeObjectStorageKey(key: string): boolean {
-  return isSafeStorageKey(key) && !key.split(/[/\\]/).includes('.');
+  return isSafeStorageKey(key) && !/[/\\]$/.test(key) && !key.split(/[/\\]/).includes('.');
 }
 
 /**

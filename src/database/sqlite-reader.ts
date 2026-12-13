@@ -99,7 +99,10 @@ export interface SqliteReaderOptions {
 export async function openSqliteReader(file: string, options: SqliteReaderOptions): Promise<SqliteReader> {
   const closedMessage = options.closedMessage ?? 'The database reader was closed while it was being read';
   const busyTimeoutMs =
-    typeof options.busyTimeoutMs === 'number' && Number.isFinite(options.busyTimeoutMs) && options.busyTimeoutMs >= 0
+    typeof options.busyTimeoutMs === 'number' &&
+    Number.isInteger(options.busyTimeoutMs) &&
+    options.busyTimeoutMs >= 0 &&
+    options.busyTimeoutMs <= 0x7fffffff
       ? options.busyTimeoutMs
       : DEFAULT_READER_BUSY_TIMEOUT_MS;
   const worker = new Worker(READER_WORKER, {
