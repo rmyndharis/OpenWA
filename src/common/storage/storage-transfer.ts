@@ -9,7 +9,11 @@ import { ServiceUnavailableException, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { createLogger, LoggerService } from '../services/logger.service';
 import { positiveIntFromEnv } from '../utils/env-int';
-import { isSafeStorageKey } from '../utils/path-safety';
+import { isSafeObjectStorageKey } from '../utils/path-safety';
+import { FALLBACK_SYNC_MARKER } from './storage-local-files';
+
+/** Prefix for temporary tar-import staging directories under os.tmpdir(). */
+export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
 
 /** Per-entry buffer cap for an import (200 MiB — 4× the inbound media cap). Bounds a decompression bomb. */
 export const DEFAULT_IMPORT_MAX_BYTES = 200 * 1024 * 1024;
@@ -323,7 +327,7 @@ export async function importFromStream(
   let activeUpload: Promise<unknown> | null = null;
   let tmpDir: string;
   try {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tar-imp-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), IMPORT_TMP_DIR_PREFIX));
   } catch (error) {
     // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
     // a failed open after the close, and an 'error' event nothing listens for would end the process.
@@ -407,7 +411,7 @@ export async function importFromStream(
       const key = header.name.replace(/^(?:\.\/)+/, '');
       // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
       // while still draining and accounting their bytes against per-entry and total import caps.
-      if (!isSafeStorageKey(key)) {
+      if (!isSafeObjectStorageKey(key) || key === FALLBACK_SYNC_MARKER) {
         let skippedBytes = 0;
         let skipAborted = false;
         stream.on('data', (chunk: Buffer) => {
@@ -549,4 +553,39 @@ export async function importFromStream(
 
     inputStream.pipe(gunzip).pipe(extract);
   });
+}
+
+/**
+ * Remove orphaned `owa-tar-imp-*` staging directories left under `tmpRoot` after an abrupt process kill.
+ * Leaves recent directories intact so an active import is never disturbed.
+ */
+export async function sweepStaleImportTempDirs(
+  tmpRoot = os.tmpdir(),
+  maxAgeMs = 24 * 60 * 60 * 1000,
+  logger?: LoggerService,
+): Promise<number> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(tmpRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const cutoff = Date.now() - maxAgeMs;
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(IMPORT_TMP_DIR_PREFIX)) continue;
+    const target = path.join(tmpRoot, entry.name);
+    try {
+      const stat = await fs.promises.stat(target);
+      if (stat.mtimeMs > cutoff) continue;
+      await fs.promises.rm(target, { recursive: true, force: true });
+      removed++;
+    } catch (error) {
+      logger?.warn('Failed to sweep stale storage import temp directory', {
+        dir: entry.name,
+        error: String(error),
+      });
+    }
+  }
+  return removed;
 }

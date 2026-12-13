@@ -1113,4 +1113,103 @@ describe('StorageService S3 re-probe and recovery', () => {
       MockPut.mockReset();
     }
   });
+
+  it('preserves the fallback marker and retries sync when a new fallback write lands while marker unlink is in flight', async () => {
+    const uploaded = new Map<string, Buffer>();
+    const MockPut = PutObjectCommand as unknown as jest.Mock;
+    MockPut.mockImplementation(function (this: { input: unknown }, input: unknown) {
+      this.input = input;
+    });
+
+    mockSend.mockImplementation(async (cmd: { input?: { Key?: string; Body?: unknown } }) => {
+      if (cmd instanceof HeadBucketCommand) return {};
+      if (cmd instanceof PutObjectCommand) {
+        const key = String(cmd.input?.Key ?? '');
+        const body = cmd.input?.Body;
+        if (Buffer.isBuffer(body)) {
+          uploaded.set(key, body);
+        } else if (body && typeof (body as AsyncIterable<Buffer>)[Symbol.asyncIterator] === 'function') {
+          const chunks: Buffer[] = [];
+          for await (const c of body as AsyncIterable<Buffer | Uint8Array>) {
+            chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+          }
+          uploaded.set(key, Buffer.concat(chunks));
+        }
+        return {};
+      }
+      return {};
+    });
+
+    // Seed an existing fallback file and marker before boot so sync runs immediately.
+    fs.mkdirSync(path.join(localPath, 'sess-race'), { recursive: true });
+    fs.writeFileSync(path.join(localPath, 'sess-race/first.bin'), 'first');
+    fs.writeFileSync(path.join(localPath, '.fallback-sync-pending'), '');
+
+    const realUnlink = fs.promises.unlink.bind(fs.promises);
+    let releaseUnlink!: () => void;
+    let unlinkStarted!: () => void;
+    let intercepted = false;
+    const unlinkEntered = new Promise<void>(resolve => {
+      unlinkStarted = resolve;
+    });
+    const unlinkGate = new Promise<void>(resolve => {
+      releaseUnlink = resolve;
+    });
+    const unlinkSpy = jest.spyOn(fs.promises, 'unlink').mockImplementation(async target => {
+      if (!intercepted && String(target).endsWith('.fallback-sync-pending')) {
+        intercepted = true;
+        unlinkStarted();
+        await unlinkGate;
+      }
+      return realUnlink(target);
+    });
+
+    try {
+      const svc = new StorageService(makeConfig());
+      const internal = svc as unknown as {
+        fallbackSyncInFlight: Promise<void> | null;
+        mayHaveLocalFallback: boolean;
+        s3Available: boolean;
+        scheduleLocalFallbackSync: () => void;
+      };
+      await flush();
+      await unlinkEntered;
+
+      // While marker unlink is in flight, S3 drops out and a new write falls back to local disk.
+      internal.s3Available = false;
+      const concurrentWrite = svc.putFile('sess-race/second.bin', Buffer.from('second'));
+      await flush();
+      releaseUnlink();
+      await concurrentWrite;
+
+      for (let i = 0; i < 10 && internal.fallbackSyncInFlight; i++) {
+        await internal.fallbackSyncInFlight;
+        await flush();
+      }
+
+      // While S3 is still unavailable, the marker and fallback flag must remain set so a restart syncs second.bin.
+      expect(fs.existsSync(path.join(localPath, 'sess-race/second.bin'))).toBe(true);
+      expect(fs.existsSync(path.join(localPath, '.fallback-sync-pending'))).toBe(true);
+      expect(internal.mayHaveLocalFallback).toBe(true);
+
+      // Once S3 recovers, second.bin syncs and the marker is cleared cleanly.
+      internal.s3Available = true;
+      internal.scheduleLocalFallbackSync();
+      for (let i = 0; i < 10 && internal.fallbackSyncInFlight; i++) {
+        await internal.fallbackSyncInFlight;
+        await flush();
+      }
+
+      const secondKey = [...uploaded.keys()].find(k => k.endsWith('sess-race/second.bin'));
+      expect(secondKey).toBeDefined();
+      expect(uploaded.get(secondKey!)?.toString()).toBe('second');
+      expect(fs.existsSync(path.join(localPath, 'sess-race/second.bin'))).toBe(false);
+      expect(fs.existsSync(path.join(localPath, '.fallback-sync-pending'))).toBe(false);
+      expect(internal.mayHaveLocalFallback).toBe(false);
+      await svc.onModuleDestroy?.();
+    } finally {
+      unlinkSpy.mockRestore();
+      MockPut.mockReset();
+    }
+  });
 });

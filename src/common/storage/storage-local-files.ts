@@ -41,6 +41,11 @@ function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
 }
 
+function isEnoentOrEnotdir(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 const MAX_SYMLINK_DEPTH = 40;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const NOFOLLOW_WRITE_FLAGS = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | O_NOFOLLOW;
@@ -197,7 +202,7 @@ export async function* iterateLocalFiles(
       realRoot = await fs.promises.realpath(localPath);
       realTarget = await fs.promises.realpath(path.join(localPath, root));
     } catch (error) {
-      if (isEnoent(error)) return;
+      if (isEnoentOrEnotdir(error)) return;
       throw error;
     }
     if (!isPathWithin(realRoot, realTarget)) {
@@ -219,8 +224,8 @@ export async function* iterateLocalFiles(
       entries = await fs.promises.readdir(fullPath, { withFileTypes: true });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      // A directory removed during enumeration has no files left to export.
-      if (code === 'ENOENT') continue;
+      // A directory removed during enumeration (or a prefix beneath an existing file) has no files left to export.
+      if (code === 'ENOENT' || code === 'ENOTDIR') continue;
       const permission = code === 'EACCES' || code === 'EPERM';
       if (dir === LOST_AND_FOUND && permission) {
         options.logger?.log(`Skipping the unreadable ${LOST_AND_FOUND} directory at the storage root`);

@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { PassThrough, Readable } from 'stream';
@@ -11,7 +12,9 @@ import {
   DEFAULT_IMPORT_MAX_ENTRIES,
   DEFAULT_IMPORT_MAX_TOTAL_BYTES,
   ExportFileSource,
+  IMPORT_TMP_DIR_PREFIX,
   importFromStream,
+  sweepStaleImportTempDirs,
 } from './storage-transfer';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
@@ -771,6 +774,7 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     const pack = tar.pack();
     pack.entry({ name: '../evil.bin' }, Buffer.from('should-not-spill'));
     pack.entry({ name: 'a/./dot.bin' }, Buffer.from('dot-segment'));
+    pack.entry({ name: '.fallback-sync-pending' }, Buffer.from('marker'));
     pack.entry({ name: 'safe/ok.bin' }, Buffer.from('ok'));
     pack.finalize();
 
@@ -784,7 +788,7 @@ describe('streaming tar transfer avoids large heap buffering', () => {
         },
         logger as never,
       );
-      expect(result).toEqual({ imported: 1, failed: 2 });
+      expect(result).toEqual({ imported: 1, failed: 3 });
       expect([...imported.keys()]).toEqual(['safe/ok.bin']);
       // Only the single safe entry created a temp spill file.
       expect(writeStreamSpy).toHaveBeenCalledTimes(1);
@@ -804,6 +808,31 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     } finally {
       if (prev === undefined) delete process.env.STORAGE_IMPORT_MAX_BYTES;
       else process.env.STORAGE_IMPORT_MAX_BYTES = prev;
+    }
+  });
+
+  it('sweeps stale import temp directories while leaving recent and unrelated directories intact', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-root-'));
+    try {
+      const stale = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}stale`);
+      const recent = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}recent`);
+      const other = path.join(tmpRoot, 'unrelated-dir');
+      fs.mkdirSync(stale);
+      fs.mkdirSync(recent);
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(stale, 'entry-1'), 'old');
+      const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      fs.utimesSync(stale, oldTime, oldTime);
+      fs.utimesSync(other, oldTime, oldTime);
+
+      const removed = await sweepStaleImportTempDirs(tmpRoot, 24 * 60 * 60 * 1000);
+
+      expect(removed).toBe(1);
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(recent)).toBe(true);
+      expect(fs.existsSync(other)).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

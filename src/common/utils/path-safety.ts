@@ -29,7 +29,20 @@ export function isSafeStorageKey(key: string): boolean {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(key)) return false;
   if (path.isAbsolute(key)) return false;
-  return !key.split(/[/\\]/).some(segment => segment === '..' || segment === '.');
+  const segments = key.split(/[/\\]/);
+  if (segments.includes('..')) return false;
+  // Reject keys made solely of '.' / empty segments (such as '.' or './.') that resolve to the root itself.
+  if (segments.every(segment => segment === '' || segment === '.')) return false;
+  return true;
+}
+
+/**
+ * Stricter storage-key check for object/filesystem backends (StorageService and archive import):
+ * rejects any '.' path segment in addition to `isSafeStorageKey` so keys cannot alias paths like
+ * `./file` or `a/./b`, while logical plugin KV storage can still encode keys such as `./manifest`.
+ */
+export function isSafeObjectStorageKey(key: string): boolean {
+  return isSafeStorageKey(key) && !key.split(/[/\\]/).includes('.');
 }
 
 /**

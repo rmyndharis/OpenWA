@@ -265,6 +265,13 @@ describe('iterateLocalFiles', () => {
       expect(await walk('does-not-exist/')).toEqual([]);
     });
 
+    it('returns empty when a prefix traverses beneath an existing regular file (ENOTDIR)', async () => {
+      write('not-a-dir');
+
+      expect(await walk('not-a-dir/child')).toEqual([]);
+      expect(await walk('not-a-dir/child/deep')).toEqual([]);
+    });
+
     it('returns empty for a lexical traversal prefix and rethrows non-ENOENT prefix realpath errors', async () => {
       expect(await walk('../outside/')).toEqual([]);
 
