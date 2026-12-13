@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { DataSource } from 'typeorm';
 import { CacheService } from '../../common/cache/cache.service';
 import { DEFAULT_DATA_DIR } from '../../config/configuration';
@@ -469,18 +470,81 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     await this.mainDataSource.query('DELETE FROM "plugin_registry" WHERE "pluginId" = $1', [pluginId]);
   }
 
+  /**
+   * Atomically patch selected top-level fields of an existing PostgreSQL `plugin_registry` row
+   * using jsonb key removal + merge so concurrent updates to disjoint fields (e.g. config on one
+   * replica and activeSessions or status on another) never clobber one another, and a stale patch
+   * never resurrects a remotely deleted row.
+   */
+  private async patchRegistryRow(
+    pluginId: string,
+    change: Partial<PluginRegistryEntry>,
+    updatedAt: Date,
+  ): Promise<PluginRegistryEntry | null> {
+    if (!this.mainDataSource) return null;
+    const removedKeys: string[] = [];
+    const patch: Record<string, unknown> = { updatedAt };
+    for (const [key, value] of Object.entries(change)) {
+      if (value === undefined) {
+        removedKeys.push(key);
+      } else {
+        patch[key] = value;
+      }
+    }
+    type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+    // TypeORM's PostgresQueryRunner returns [rows, affected] for UPDATE ... RETURNING, whereas unit-test
+    // fakes return rows directly. Unwrap both shapes cleanly.
+    const rawResult = await this.mainDataSource.query<RegistryRow[] | [RegistryRow[], number]>(
+      `UPDATE "plugin_registry"
+       SET "entryJson" = (("entryJson"::jsonb - $4::text[]) || $2::jsonb)::text,
+           "updatedAt" = $3
+       WHERE "pluginId" = $1
+       RETURNING "pluginId", "entryJson", "updatedAt"`,
+      [pluginId, JSON.stringify(patch), updatedAt, removedKeys],
+    );
+    const rows: RegistryRow[] =
+      Array.isArray(rawResult) && Array.isArray(rawResult[0])
+        ? rawResult[0]
+        : Array.isArray(rawResult)
+          ? (rawResult as RegistryRow[])
+          : [];
+    if (rows.length === 0) return null;
+    return this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
+  }
+
+  /**
+   * Whether two registry snapshots differ in any runtime-reconciled field (operator enable intent,
+   * base config, active sessions, or per-session config). Ignores metadata-only fields like
+   * `version`, `name`, and `updatedAt` so local upgrades never trigger spurious remote reconciles.
+   */
+  private hasRuntimeRegistryDelta(a: PluginRegistryEntry, b: PluginRegistryEntry): boolean {
+    return (
+      (a.enabledByOperator ?? false) !== (b.enabledByOperator ?? false) ||
+      !isDeepStrictEqual(a.config ?? {}, b.config ?? {}) ||
+      !isDeepStrictEqual(a.activeSessions ?? null, b.activeSessions ?? null) ||
+      !isDeepStrictEqual(a.sessionConfig ?? null, b.sessionConfig ?? null)
+    );
+  }
+
   private enqueueBestEffortPostgresPatch(pluginId: string, change: Partial<PluginRegistryEntry>): void {
     void this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
       const current = this.registry.get(pluginId);
       if (!current) return;
       const updatedAt = new Date();
-      const candidate: PluginRegistryEntry = { ...current, ...change, updatedAt };
-      const serialized = JSON.stringify(candidate);
       try {
-        await this.upsertRegistryRow(pluginId, serialized, updatedAt);
-        Object.assign(current, change, { updatedAt });
-        this.registry.set(pluginId, current);
+        const persisted = await this.patchRegistryRow(pluginId, change, updatedAt);
+        if (this.destroyed) return;
+        if (!persisted) {
+          this.registry.delete(pluginId);
+          return;
+        }
+        const expectedLocal: PluginRegistryEntry = { ...current, ...change, updatedAt };
+        this.registry.set(pluginId, persisted);
         this.publishRegistryInvalidation(pluginId);
+        if (this.hasRuntimeRegistryDelta(expectedLocal, persisted)) {
+          this.notifyRemoteListeners(pluginId);
+        }
       } catch (error) {
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
           pluginId,
@@ -651,14 +715,23 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       const current = this.registry.get(pluginId);
       if (!current) return;
       const updatedAt = new Date();
-      const candidate: PluginRegistryEntry = { ...current, ...change, updatedAt };
-      const serialized = JSON.stringify(candidate);
       try {
-        await this.upsertRegistryRow(pluginId, serialized, updatedAt);
-        Object.assign(current, change, { updatedAt });
-        this.registry.set(pluginId, current);
+        const persisted = await this.patchRegistryRow(pluginId, change, updatedAt);
+        if (!persisted) {
+          this.registry.delete(pluginId);
+          if (mustPersist) {
+            throw new PluginRegistryWriteError(new Error(`Plugin ${pluginId} no longer exists in registry`));
+          }
+          return;
+        }
+        const expectedLocal: PluginRegistryEntry = { ...current, ...change, updatedAt };
+        this.registry.set(pluginId, persisted);
         this.publishRegistryInvalidation(pluginId);
+        if (!this.destroyed && this.hasRuntimeRegistryDelta(expectedLocal, persisted)) {
+          this.notifyRemoteListeners(pluginId);
+        }
       } catch (error) {
+        if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
           pluginId,
           action: 'registry_save_failed',
@@ -768,7 +841,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       if (this.destroyed || !this.mainDataSource) return;
       type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
       try {
-        const rows = await this.mainDataSource.query<RegistryRow[]>(
+        let rows = await this.mainDataSource.query<RegistryRow[]>(
           'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
           [manifest.id],
         );
@@ -788,26 +861,32 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             updatedAt: now,
             enabledByOperator: false,
           };
-          await this.mainDataSource.query(
+          const rawInserted = await this.mainDataSource.query<
+            Array<{ pluginId: string }> | [Array<{ pluginId: string }>, number]
+          >(
             `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
              VALUES ($1, $2, $3)
-             ON CONFLICT ("pluginId") DO NOTHING`,
+             ON CONFLICT ("pluginId") DO NOTHING
+             RETURNING "pluginId"`,
             [manifest.id, JSON.stringify(initial), now],
           );
           if (this.destroyed) return;
-          const after = await this.mainDataSource.query<RegistryRow[]>(
+          const inserted =
+            Array.isArray(rawInserted) && Array.isArray(rawInserted[0])
+              ? rawInserted[0]
+              : Array.isArray(rawInserted)
+                ? rawInserted
+                : [];
+          if (inserted.length > 0) {
+            this.registry.set(manifest.id, initial);
+            this.publishRegistryInvalidation(manifest.id);
+            return;
+          }
+          rows = await this.mainDataSource.query<RegistryRow[]>(
             'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
             [manifest.id],
           );
-          if (this.destroyed || after.length === 0) return;
-          const persisted = this.deserializeRegistryEntry(after[0].entryJson, after[0].updatedAt);
-          this.registry.set(manifest.id, persisted);
-          if (persisted.updatedAt.getTime() === now.getTime()) {
-            this.publishRegistryInvalidation(manifest.id);
-          } else {
-            this.notifyRemoteListeners(manifest.id);
-          }
-          return;
+          if (this.destroyed || rows.length === 0) return;
         }
 
         const dbEntry = this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
@@ -815,38 +894,37 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const baseConfig = dbEntry.config ?? {};
         const mergedConfig = seedConfig(baseConfig);
         const enabledByOperator = dbEntry.enabledByOperator ?? dbEntry.status === PluginStatus.ENABLED;
-        const needsWrite =
+        const metadataChanged =
           dbEntry.type !== manifest.type ||
           dbEntry.name !== manifest.name ||
           dbEntry.version !== manifest.version ||
-          dbEntry.builtIn !== builtIn ||
-          dbEntry.enabledByOperator !== enabledByOperator ||
-          JSON.stringify(baseConfig) !== JSON.stringify(mergedConfig);
+          dbEntry.builtIn !== builtIn;
+        const enabledChanged = dbEntry.enabledByOperator !== enabledByOperator;
+        const configSeeded = !isDeepStrictEqual(baseConfig, mergedConfig);
+        const needsWrite = metadataChanged || enabledChanged || configSeeded;
 
         if (!needsWrite) {
           this.registry.set(manifest.id, dbEntry);
-          if (prevInMemory && JSON.stringify(prevInMemory) !== JSON.stringify(dbEntry)) {
+          if (prevInMemory && this.hasRuntimeRegistryDelta(prevInMemory, dbEntry)) {
             this.notifyRemoteListeners(manifest.id);
           }
           return;
         }
 
-        const updatedAt = new Date();
-        const next: PluginRegistryEntry = {
-          ...dbEntry,
-          type: manifest.type,
-          name: manifest.name,
-          version: manifest.version,
-          builtIn,
-          config: mergedConfig,
-          enabledByOperator,
-          updatedAt,
+        const patch: Partial<PluginRegistryEntry> = {
+          ...(metadataChanged ? { type: manifest.type, name: manifest.name, version: manifest.version, builtIn } : {}),
+          ...(enabledChanged ? { enabledByOperator } : {}),
+          ...(configSeeded ? { config: mergedConfig } : {}),
         };
-        await this.upsertRegistryRow(manifest.id, JSON.stringify(next), updatedAt);
+        const persisted = await this.patchRegistryRow(manifest.id, patch, new Date());
         if (this.destroyed) return;
-        this.registry.set(manifest.id, next);
+        if (!persisted) {
+          this.registry.delete(manifest.id);
+          return;
+        }
+        this.registry.set(manifest.id, persisted);
         this.publishRegistryInvalidation(manifest.id);
-        if (prevInMemory && JSON.stringify(prevInMemory) !== JSON.stringify(next)) {
+        if (prevInMemory && this.hasRuntimeRegistryDelta(prevInMemory, persisted)) {
           this.notifyRemoteListeners(manifest.id);
         }
       } catch (error) {

@@ -6,6 +6,7 @@ import {
   contactKey,
   filterChats,
   filterChannels,
+  findBlockedContactId,
   groupStatusesByContact,
   isSavedChatContact,
   isUnsavedContact,
@@ -314,4 +315,9 @@ test('a @lid chat carrying chat.phone resolves its addressbook contact id and sa
   assert.equal(isUnsavedContact(mappedLid, saved), false);
   assert.equal(isSavedChatContact(unmappedLid, saved), false);
   assert.equal(isUnsavedContact(unmappedLid, saved), true);
+
+  assert.equal(findBlockedContactId(mappedLid, ['15550006666@c.us']), '15550006666@c.us');
+  assert.equal(findBlockedContactId(mappedLid, ['262813461250072@lid']), '262813461250072@lid');
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@c.us']), null);
+  assert.equal(findBlockedContactId({ id: '628111@s.whatsapp.net' }, ['628111@c.us']), '628111@c.us');
 });

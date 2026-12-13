@@ -86,8 +86,12 @@ export class PluginsService {
         new ConflictException(`Plugin ${id} is still being restored after startup. Retry in a moment.`),
       );
     }
+    const fencedOp = (): Promise<T> =>
+      typeof this.pluginLoader.runLocalLifecycleOp === 'function'
+        ? this.pluginLoader.runLocalLifecycleOp(id, op)
+        : op();
     const prior = this.opChains.get(id) ?? Promise.resolve();
-    const next = prior.catch(() => undefined).then(op);
+    const next = prior.catch(() => undefined).then(fencedOp);
     this.opChains.set(id, next);
     void next
       .catch(() => undefined)

@@ -186,14 +186,16 @@ export default () => ({
     // HA deployments can share one Postgres instance without duplicating credentials, with optional
     // MAIN_DATABASE_* overrides when separating the main DB.
     name:
-      process.env.MAIN_DATABASE_NAME ||
-      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME : undefined) ||
+      process.env.MAIN_DATABASE_NAME?.trim() ||
+      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME?.trim() : undefined) ||
       'openwa',
-    schema: process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA || 'public',
-    host: process.env.MAIN_DATABASE_HOST || process.env.DATABASE_HOST || 'localhost',
-    port: parseInt(process.env.MAIN_DATABASE_PORT || process.env.DATABASE_PORT || '5432', 10),
-    username: process.env.MAIN_DATABASE_USERNAME || process.env.DATABASE_USERNAME,
-    password: process.env.MAIN_DATABASE_PASSWORD || process.env.DATABASE_PASSWORD,
+    schema: process.env.MAIN_DATABASE_SCHEMA?.trim() || process.env.POSTGRES_SCHEMA?.trim() || 'public',
+    host: process.env.MAIN_DATABASE_HOST?.trim() || process.env.DATABASE_HOST?.trim() || 'localhost',
+    port: parseInt(process.env.MAIN_DATABASE_PORT?.trim() || process.env.DATABASE_PORT?.trim() || '5432', 10),
+    username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim(),
+    password: process.env.MAIN_DATABASE_PASSWORD?.trim()
+      ? process.env.MAIN_DATABASE_PASSWORD
+      : process.env.DATABASE_PASSWORD,
     poolSize: parseInt(process.env.DATABASE_POOL_SIZE || '10', 10),
     statementTimeoutMs: parseInt(process.env.DATABASE_STATEMENT_TIMEOUT_MS || '30000', 10),
     idleTimeoutMs: parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),

@@ -127,6 +127,21 @@ describe('main CLI DataSource', () => {
         DATABASE_NAME: './data/openwa.sqlite',
       }) as unknown as Record<string, unknown>;
       expect(sqliteDataFallback.database).toBe('openwa');
+
+      // Whitespace-only MAIN_DATABASE_* overrides fall back to DATABASE_* consistently with env validation.
+      const blankOverride = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: '   ',
+        MAIN_DATABASE_USERNAME: '  ',
+        MAIN_DATABASE_PASSWORD: '   ',
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'pg-data.internal',
+        DATABASE_USERNAME: 'data_user',
+        DATABASE_PASSWORD: 'data-secret-password',
+      }) as unknown as Record<string, unknown>;
+      expect(blankOverride.host).toBe('pg-data.internal');
+      expect(blankOverride.username).toBe('data_user');
+      expect(blankOverride.password).toBe('data-secret-password');
     } finally {
       for (const key of keys) {
         if (saved[key] !== undefined) process.env[key] = saved[key];

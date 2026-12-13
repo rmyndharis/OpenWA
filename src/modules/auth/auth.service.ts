@@ -453,12 +453,12 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
       // The row's post-write state, for the eviction comparison below.
       saved = await this.findOne(id);
     }
-    this.notifyKeyIndex();
-
     // One fingerprint definition, two callers: this immediate eviction and the gateway's periodic
     // re-validation sweep. Sharing it keeps the two from disagreeing about what an authorization
     // change is (membership over order, '' and NULL alike, usage statistics ignored).
-    if (apiKeyAuthorizationFingerprint(saved) !== apiKeyAuthorizationFingerprint(before)) {
+    const authChanged = apiKeyAuthorizationFingerprint(saved) !== apiKeyAuthorizationFingerprint(before);
+    this.notifyKeyIndex(authChanged || !saved.isActive ? id : undefined);
+    if (authChanged) {
       this.evictActiveSockets(id, 'authorization_changed');
     }
     return saved;

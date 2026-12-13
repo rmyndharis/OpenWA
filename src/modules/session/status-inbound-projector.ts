@@ -39,6 +39,7 @@ export class StatusInboundProjector {
 
   /** `isStatusBroadcast` arm of `handleInboundMessage`: ingest into the status store, not the message pipeline. */
   ingestInboundStatus(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
+    if (!this.isOwnedLive(id, engine)) return Promise.resolve();
     // Status/Story posts arrive via the inbound path for some engines; ingest them into the
     // status store instead of the message pipeline. Mirrors the isStatusBroadcast guard in
     // onMessageCreate below: an own-send echo (fromMe) stays a plain drop (never ingested,
@@ -94,6 +95,7 @@ export class StatusInboundProjector {
       return true;
     }
     const { row, created } = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
+    if (!nodeOwnsSession(this.ownership, kept.sessionId)) return true;
     if (created && row.expiresAt > Date.now()) this.dispatchStatusReceived(kept.sessionId, row);
     return true;
   }
@@ -114,6 +116,7 @@ export class StatusInboundProjector {
     // store as any delete is once the story is there.
     if (this.recovery.get('receive', keptInboundKey(id, statusId, 'story'))) return keep();
     void this.statusStore.removeRevoked(id, statusId, by).catch((err: unknown) => {
+      if (!nodeOwnsSession(this.ownership, id)) return;
       if (isDatabaseUnavailable(err)) return keep();
       this.logger.warn('Failed to remove a status its poster deleted', {
         sessionId: id,

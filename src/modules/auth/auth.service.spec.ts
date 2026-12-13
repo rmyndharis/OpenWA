@@ -1577,3 +1577,40 @@ describe('AuthService key inserts beside other writes on one SQLite connection',
     expect(await besideWriteKept()).toBe(true);
   });
 });
+
+describe('AuthService.update keyIndex immediate eviction', () => {
+  let ds: DataSource;
+
+  beforeEach(async () => {
+    ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [ApiKey, BrowserSession],
+      synchronize: true,
+    }).initialize();
+  });
+
+  afterEach(async () => {
+    await ds.destroy();
+  });
+
+  it('passes evictApiKeyId on authorization changes and omits it on rename-only updates', async () => {
+    const keyIndex = { invalidate: jest.fn(), refreshSoon: jest.fn() };
+    const auth = new AuthService(
+      ds.getRepository(ApiKey),
+      { forget: jest.fn() } as never,
+      { get: jest.fn() } as never,
+      keyIndex as never,
+    );
+    await auth.createApiKey({ name: 'Admin 1', role: ApiKeyRole.ADMIN });
+    const { apiKey } = await auth.createApiKey({ name: 'Op 1', role: ApiKeyRole.OPERATOR });
+    keyIndex.invalidate.mockClear();
+
+    await auth.update(apiKey.id, { name: 'Op Renamed' });
+    expect(keyIndex.invalidate).toHaveBeenCalledWith({ reason: 'api_key' });
+
+    keyIndex.invalidate.mockClear();
+    await auth.update(apiKey.id, { allowedIps: ['10.0.0.1'] });
+    expect(keyIndex.invalidate).toHaveBeenCalledWith({ reason: 'api_key', evictApiKeyId: apiKey.id });
+  });
+});

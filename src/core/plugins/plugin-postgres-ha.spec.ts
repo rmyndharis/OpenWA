@@ -72,7 +72,26 @@ function createFakePostgresMainDataSource() {
           entryJson,
           updatedAt: updatedAt instanceof Date ? updatedAt : new Date(updatedAt),
         });
-        return Promise.resolve([]);
+        return Promise.resolve(normalized.includes('RETURNING') ? [{ pluginId }] : []);
+      }
+      if (normalized.startsWith('UPDATE "plugin_registry"')) {
+        const [pluginId, patchJson, updatedAt, removedKeys] = params as [string, string, Date, string[]];
+        const existing = registryRows.get(pluginId);
+        if (!existing) {
+          return Promise.resolve([[], 0]);
+        }
+        const merged = JSON.parse(existing.entryJson) as Record<string, unknown>;
+        for (const key of removedKeys ?? []) {
+          delete merged[key];
+        }
+        Object.assign(merged, JSON.parse(patchJson) as Record<string, unknown>);
+        const nextRow: FakePgRegistryRow = {
+          pluginId,
+          entryJson: JSON.stringify(merged),
+          updatedAt: updatedAt instanceof Date ? updatedAt : new Date(updatedAt),
+        };
+        registryRows.set(pluginId, nextRow);
+        return Promise.resolve([[{ ...nextRow }], 1]);
       }
       if (normalized.startsWith('DELETE FROM "plugin_registry"')) {
         registryRows.delete(String(params[0]));
@@ -567,7 +586,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     const baseQuery = pg.query.getMockImplementation()!;
     let gated = true;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (gated && sql.includes('INSERT INTO "plugin_registry"')) {
+      if (gated && (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'))) {
         gated = false;
         firstUpsertStarted();
         return new Promise<unknown[]>(resolve => {
@@ -691,7 +710,7 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     const baseQuery = pg.query.getMockImplementation()!;
     let gated = true;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (gated && sql.includes('INSERT INTO "plugin_registry"')) {
+      if (gated && (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'))) {
         gated = false;
         writeStarted();
         return new Promise<unknown[]>(resolve => {
@@ -1011,7 +1030,7 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     const baseQuery = pg.query.getMockImplementation()!;
     let gateClear = true;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (gateClear && sql.includes('INSERT INTO "plugin_registry"')) {
+      if (gateClear && (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'))) {
         gateClear = false;
         clearStarted();
         return new Promise<unknown[]>(resolve => {
@@ -1087,7 +1106,7 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     // Add an async yield to every Postgres registry upsert so overlapping callers always interleave.
     const baseQuery = pg.query.getMockImplementation()!;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (sql.includes('INSERT INTO "plugin_registry"')) {
+      if (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"')) {
         return new Promise<unknown[]>(resolve => {
           setTimeout(() => {
             void baseQuery(sql, params).then(resolve);
@@ -1530,7 +1549,7 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     const baseQuery = pg.query.getMockImplementation()!;
     let gateClear = true;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (gateClear && sql.includes('INSERT INTO "plugin_registry"')) {
+      if (gateClear && (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'))) {
         gateClear = false;
         clearStarted();
         return new Promise<unknown[]>(resolve => {
@@ -1673,7 +1692,7 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     const baseQuery = pg.query.getMockImplementation()!;
     let gateUpsert = true;
     pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
-      if (gateUpsert && sql.includes('INSERT INTO "plugin_registry"')) {
+      if (gateUpsert && (sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'))) {
         gateUpsert = false;
         upsertStarted();
         return new Promise<unknown[]>(resolve => {
@@ -1788,7 +1807,7 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     // Must not issue any INSERT/UPDATE or Redis invalidation, and must preserve status=ENABLED + peer's latest config.
     const writeSqls = pg.query.mock.calls
       .map(c => String(c[0]))
-      .filter(sql => sql.includes('INSERT INTO "plugin_registry"'));
+      .filter(sql => sql.includes('INSERT INTO "plugin_registry"') || sql.includes('UPDATE "plugin_registry"'));
     expect(writeSqls).toHaveLength(0);
     expect(cache.published).toHaveLength(0);
 
@@ -1986,5 +2005,320 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
 
     await loader.onModuleDestroy();
     storage.onModuleDestroy();
+  });
+
+  it('keeps a plugin enabled and applies remote config updates arriving during PluginsService.enable', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    const hostCalls: string[] = [];
+    const sentConfigs: Array<Record<string, unknown>> = [];
+    let releaseOnEnable!: () => void;
+    let onEnableStarted!: () => void;
+    const started = new Promise<void>(resolve => (onEnableStarted = resolve));
+
+    class GatedEnableLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        const fakeHost = {
+          load: jest.fn(() => {
+            hostCalls.push('load');
+            return Promise.resolve();
+          }),
+          runLifecycle: jest.fn((method: string) => {
+            hostCalls.push(`lifecycle:${method}`);
+            if (method === 'onEnable') {
+              onEnableStarted();
+              return new Promise<void>(resolve => {
+                releaseOnEnable = resolve;
+              });
+            }
+            return Promise.resolve();
+          }),
+          sendConfigChange: jest.fn((cfg: Record<string, unknown>) => {
+            sentConfigs.push(cfg);
+          }),
+          terminate: jest.fn(() => {
+            hostCalls.push('terminate');
+            return Promise.resolve();
+          }),
+        };
+        return fakeHost as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new GatedEnableLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    const service = new PluginsService(loader, config);
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'enable-cfg-race');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'enable-cfg-race',
+        name: 'Enable Config Race',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+
+    // Gate persistOperatorEnabled's UPDATE so enqueueRemoteReconcile wakes up after enablePlugin settles.
+    const baseQuery = pg.query.getMockImplementation()!;
+    let releasePersist!: () => void;
+    let persistStarted!: () => void;
+    const persistWaiting = new Promise<void>(resolve => (persistStarted = resolve));
+    pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
+      if (sql.includes('UPDATE "plugin_registry"') && String(params[1]).includes('"enabledByOperator":true')) {
+        persistStarted();
+        return new Promise<unknown[]>(resolve => {
+          releasePersist = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    const enabling = service.enable('enable-cfg-race');
+    await started;
+
+    // Peer writes a config update while enabledByOperator is still false in Postgres.
+    const peerEntry = makeEntry('enable-cfg-race', {
+      name: 'Enable Config Race',
+      status: PluginStatus.INSTALLED,
+      enabledByOperator: false,
+      config: { endpoint: 'https://peer-updated.example' },
+    });
+    pg.registryRows.set('enable-cfg-race', {
+      pluginId: 'enable-cfg-race',
+      entryJson: JSON.stringify(peerEntry),
+      updatedAt: new Date(),
+    });
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'enable-cfg-race' }),
+    );
+    await storage.flushRegistryWrites();
+
+    releaseOnEnable();
+    await persistWaiting;
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    // Must not disable while persistOperatorEnabled(true) is still committing.
+    expect(loader.getPlugin('enable-cfg-race')?.status).toBe(PluginStatus.ENABLED);
+
+    releasePersist();
+    const res = await enabling;
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(res.success).toBe(true);
+    expect(loader.getPlugin('enable-cfg-race')?.status).toBe(PluginStatus.ENABLED);
+    expect(loader.getPlugin('enable-cfg-race')?.config).toEqual({ endpoint: 'https://peer-updated.example' });
+    expect(sentConfigs).toContainEqual({ endpoint: 'https://peer-updated.example' });
+    expect(hostCalls).toEqual(['load', 'lifecycle:onLoad', 'lifecycle:onEnable']);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('converges when a remote re-enable arrives while PluginsService.disable is awaiting onDisable', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    const hostCalls: string[] = [];
+    let releaseOnDisable!: () => void;
+    let onDisableStarted!: () => void;
+    let gateFirstDisable = true;
+    const disableStarted = new Promise<void>(resolve => (onDisableStarted = resolve));
+
+    class GatedDisableServiceLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        const fakeHost = {
+          load: jest.fn(() => {
+            hostCalls.push('load');
+            return Promise.resolve();
+          }),
+          runLifecycle: jest.fn((method: string) => {
+            hostCalls.push(`lifecycle:${method}`);
+            if (method === 'onDisable' && gateFirstDisable) {
+              gateFirstDisable = false;
+              onDisableStarted();
+              return new Promise<void>(resolve => {
+                releaseOnDisable = resolve;
+              });
+            }
+            return Promise.resolve();
+          }),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => {
+            hostCalls.push('terminate');
+            return Promise.resolve();
+          }),
+        };
+        return fakeHost as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new GatedDisableServiceLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    const service = new PluginsService(loader, config);
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'disable-reenable-race');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'disable-reenable-race',
+        name: 'Disable Reenable Race',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    expect((await service.enable('disable-reenable-race')).success).toBe(true);
+
+    const disabling = service.disable('disable-reenable-race');
+    await disableStarted;
+
+    // Peer re-enables the plugin while local disablePlugin is still awaiting onDisable.
+    const reenabledEntry = makeEntry('disable-reenable-race', {
+      name: 'Disable Reenable Race',
+      status: PluginStatus.ENABLED,
+      enabledByOperator: true,
+    });
+    pg.registryRows.set('disable-reenable-race', {
+      pluginId: 'disable-reenable-race',
+      entryJson: JSON.stringify(reenabledEntry),
+      updatedAt: new Date(),
+    });
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'disable-reenable-race' }),
+    );
+    await storage.flushRegistryWrites();
+
+    releaseOnDisable();
+    await disabling;
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(loader.getPlugin('disable-reenable-race')?.status).toBe(PluginStatus.ENABLED);
+    expect(hostCalls).toEqual([
+      'load',
+      'lifecycle:onLoad',
+      'lifecycle:onEnable',
+      'lifecycle:onDisable',
+      'terminate',
+      'load',
+      'lifecycle:onLoad',
+      'lifecycle:onEnable',
+    ]);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('does not trigger a spurious local enable when ensurePluginEntry upgrades manifest version only', async () => {
+    const existing = makeEntry('ver-upgrade', {
+      name: 'Ver Upgrade',
+      version: '1.0.0',
+      status: PluginStatus.ERROR,
+      enabledByOperator: true,
+      config: { endpoint: 'https://saved.example' },
+    });
+    const { pg, storage, loader } = createHarness();
+    pg.registryRows.set('ver-upgrade', {
+      pluginId: 'ver-upgrade',
+      entryJson: JSON.stringify(existing),
+      updatedAt: existing.updatedAt,
+    });
+    await storage.onModuleInit();
+    loader.onModuleInit();
+
+    const enableSpy = jest.spyOn(loader, 'enablePlugin');
+
+    const dir = path.join(dataDir, 'plugins', 'ver-upgrade');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'ver-upgrade',
+        name: 'Ver Upgrade',
+        version: '2.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    // Simulate reload after update (version 1.0.0 -> 2.0.0, same runtime config/sessions/enabledByOperator).
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+
+    const persisted = JSON.parse(pg.registryRows.get('ver-upgrade')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.version).toBe('2.0.0');
+    expect(persisted.config).toEqual({ endpoint: 'https://saved.example' });
+    expect(enableSpy).not.toHaveBeenCalled();
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('preserves disjoint peer fields across atomic patches and refuses to resurrect a remotely deleted row', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    await storageA.onModuleInit();
+
+    storageA.setPluginEntry(makeEntry('atomic-patch', { config: { endpoint: 'https://v1.example' } }));
+    await storageA.flushRegistryWrites();
+    await storageB.onModuleInit();
+
+    // Replica A updates config; Replica B (without reloading) updates activeSessions.
+    await storageA.setPluginConfigDurable('atomic-patch', { endpoint: 'https://v2.example' }, { mustPersist: true });
+    await storageB.setPluginSessionsDurable('atomic-patch', ['sess-b'], { mustPersist: true });
+
+    const persisted = JSON.parse(pg.registryRows.get('atomic-patch')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({ endpoint: 'https://v2.example' });
+    expect(persisted.activeSessions).toEqual(['sess-b']);
+    expect(storageB.getPluginConfig('atomic-patch')).toEqual({ endpoint: 'https://v2.example' });
+
+    // Replica A deletes the plugin; Replica B's stale patch must not resurrect it.
+    await storageA.deletePluginEntryDurable('atomic-patch');
+    await expect(
+      storageB.setPluginConfigDurable('atomic-patch', { endpoint: 'https://ghost.example' }, { mustPersist: true }),
+    ).rejects.toThrow(PluginRegistryWriteError);
+    expect(pg.registryRows.has('atomic-patch')).toBe(false);
+    expect(storageB.getPluginEntry('atomic-patch')).toBeUndefined();
+
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
   });
 });

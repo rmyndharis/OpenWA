@@ -2741,7 +2741,7 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
     emitMessageRevoked: jest.Mock;
     emitStatusReceived: jest.Mock;
   };
-  let statusStore: { ingest: jest.Mock; removeDeletedStory: jest.Mock };
+  let statusStore: { ingest: jest.Mock; removeDeletedStory: jest.Mock; removeRevoked: jest.Mock };
   let webhookService: { dispatch: jest.Mock; changeMessageCopies: jest.Mock };
   let hookManager: { execute: jest.Mock };
   let engines: EngineRegistry;
@@ -2776,7 +2776,11 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
       emitMessageRevoked: jest.fn(),
       emitStatusReceived: jest.fn(),
     };
-    statusStore = { ingest: jest.fn(), removeDeletedStory: jest.fn() };
+    statusStore = {
+      ingest: jest.fn(),
+      removeDeletedStory: jest.fn(),
+      removeRevoked: jest.fn().mockResolvedValue(undefined),
+    };
     webhookService = {
       dispatch: jest.fn().mockResolvedValue(undefined),
       changeMessageCopies: jest.fn().mockResolvedValue(undefined),
@@ -3072,5 +3076,159 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
     expect(persisted).toEqual([]);
     expect(messageRepository.insert).not.toHaveBeenCalled();
     expect(hookManager.execute).not.toHaveBeenCalled();
+  });
+
+  it('skips persisting and dispatching inbound messages when ownership drops mid-hook-chain', async () => {
+    let releaseHook!: (val: { continue: boolean; data: unknown }) => void;
+    hookManager.execute.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseHook = resolve;
+        }),
+    );
+
+    const incoming = {
+      id: 'IN-owned-loss',
+      chatId: CHAT_ID,
+      from: CHAT_ID,
+      to: 'me',
+      body: 'hello',
+      type: 'text' as const,
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      kind: 'individual' as const,
+    };
+
+    projector.handleInboundMessage(SESSION_ID, engine, incoming);
+    await flush();
+    expect(releaseHook).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseHook({ continue: true, data: incoming });
+    await flush();
+
+    expect(messageRepository.insert).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessage).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails admitInbound immediately when cluster ownership is already lost', () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    const ticket = projector.admitInbound(SESSION_ID, engine, {
+      id: 'ADMIT-lost',
+      chatId: CHAT_ID,
+      needsRoom: false,
+      status: false,
+    });
+    expect(ticket).toBeUndefined();
+  });
+
+  it('bails inbound status ingest immediately when cluster ownership is already lost', async () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    projector.handleInboundMessage(SESSION_ID, engine, {
+      id: 'ST-already-lost',
+      chatId: 'status@broadcast',
+      from: 'status@broadcast',
+      author: CHAT_ID,
+      to: 'me',
+      body: 'story caption',
+      type: 'text',
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      isStatusBroadcast: true,
+      kind: 'status',
+    });
+    await flush();
+
+    expect(statusStore.ingest).not.toHaveBeenCalled();
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('does not park story removal into recovery when ownership drops during statusStore.removeRevoked', async () => {
+    let rejectRemove!: (err: Error) => void;
+    statusStore.removeRevoked.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRemove = reject;
+        }),
+    );
+
+    projector.handleMessageRevoked(
+      SESSION_ID,
+      engine,
+      { id: 'ST-rev-1', revokedId: 'ST-rev-1', chatId: 'status@broadcast' } as never,
+      { fromMe: false, participant: CHAT_ID },
+    );
+    await flush();
+    expect(rejectRemove).toBeDefined();
+
+    owned = false;
+    const dbErr = Object.assign(new Error('connection terminated'), { code: 'ECONNREFUSED' });
+    rejectRemove(dbErr);
+    await flush();
+
+    const recovery = (
+      projector as unknown as { recoveryPark: { recovery: { records: (kind: string) => Iterable<unknown> } } }
+    ).recoveryPark.recovery;
+    expect([...recovery.records('receive')]).toEqual([]);
+  });
+
+  it('skips status.received dispatch in applyKeptStory when cluster ownership drops during ingest', async () => {
+    let releaseIngest!: (val: unknown) => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseIngest = resolve;
+        }),
+    );
+
+    const statusProjector = (
+      projector as unknown as {
+        statusProjector: {
+          applyKeptStory: (kept: {
+            sessionId: string;
+            messageId: string;
+            targetId?: string;
+            kind: 'story';
+            raw: string;
+          }) => Promise<boolean>;
+        };
+      }
+    ).statusProjector;
+
+    const p = statusProjector.applyKeptStory({
+      sessionId: SESSION_ID,
+      messageId: 'ST-kept-1',
+      targetId: 'ST-kept-1',
+      kind: 'story',
+      raw: JSON.stringify({ waStatusId: 'ST-kept-1', contactJid: CHAT_ID, type: 'text' }),
+    });
+    await flush();
+    expect(releaseIngest).toBeDefined();
+
+    owned = false;
+    releaseIngest({
+      created: true,
+      row: {
+        waStatusId: 'ST-kept-1',
+        contactJid: CHAT_ID,
+        type: 'text',
+        caption: null,
+        mediaPath: null,
+        mediaOmitted: false,
+        postedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+    expect(await p).toBe(true);
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
   });
 });

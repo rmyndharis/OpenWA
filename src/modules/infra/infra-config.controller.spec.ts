@@ -3899,6 +3899,32 @@ describe('InfraConfigController.saveConfig PUPPETEER_ARGS allowlist and data-dir
 
         expect(docker.orchestrateProfiles).toHaveBeenCalledWith(['postgres']);
       });
+
+      it('does not start bundled postgres when MAIN_DATABASE_HOST is pinned externally beside sqlite data', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'sqlite',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'rds-main.internal',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn(),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).not.toHaveBeenCalled();
+      });
     });
   });
 });

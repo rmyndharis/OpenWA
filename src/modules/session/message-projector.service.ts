@@ -155,7 +155,13 @@ export class MessageProjector implements OnModuleDestroy {
           );
     this.webhookService.setSessionOwnership?.(sessionId => nodeOwnsSession(this.ownership, sessionId));
 
-    this.turns = new InboundTurnCoordinator(this.messageRepository, this.engines, this.logger, this.lidMappingStore);
+    this.turns = new InboundTurnCoordinator(
+      this.messageRepository,
+      this.engines,
+      this.logger,
+      this.lidMappingStore,
+      this.ownership,
+    );
     this.chatCommits = this.turns.chatCommits;
     this.rooms = this.turns.rooms;
     this.tickets = this.turns.tickets;
@@ -258,6 +264,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.configService,
       this.automationRules,
       this.lidMappingStore,
+      this.ownership,
     );
 
     this.recoveryPark.registerCodecs();

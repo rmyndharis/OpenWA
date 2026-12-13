@@ -115,6 +115,24 @@ export function addressbookContactId(
   return resolvedDigits ? `${resolvedDigits}@c.us` : null;
 }
 
+/**
+ * Find the matching entry in the session's blocklist for a chat: matches by exact id or same user
+ * part first, then falls back to matching a phone-based blocklist entry against a mapped `chat.phone`.
+ * Returning the matched blocklist id lets unblock act on the exact identifier the engine reported.
+ */
+export function findBlockedContactId(
+  chat: Pick<ChatLike, 'id' | 'phone'>,
+  blockedIds: readonly string[] | undefined,
+): string | null {
+  if (!blockedIds?.length) return null;
+  const chatUser = chat.id.split('@')[0];
+  const direct = blockedIds.find(id => id === chat.id || id.split('@')[0] === chatUser);
+  if (direct) return direct;
+  const phoneDigits = chat.phone?.replace(/\D/g, '');
+  if (!phoneDigits) return null;
+  return blockedIds.find(id => phoneContactId(id) !== null && contactKey(id) === phoneDigits) ?? null;
+}
+
 /** A negative unread count is a chat marked unread (Baileys reports -1), which the Unread filter keeps. */
 export function applyChatListFilter<T extends ChatLike & { unreadCount: number }>(
   chats: T[],

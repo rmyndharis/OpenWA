@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { sessionApi, contactApi, type Chat } from '../services/api';
 import {
   addressbookContactId,
+  findBlockedContactId,
   isSavedChatContact,
   savedContactKeySet,
   type ChatListFilter,
@@ -213,8 +214,8 @@ export function useChatRowActions({
     staleTime: 60_000,
     retry: false,
   });
-  const isBlocked = (chat: Chat) =>
-    (blockedQuery.data ?? []).some(id => id === chat.id || id.split('@')[0] === chat.id.split('@')[0]);
+  const blockedIdOf = (chat: Chat) => findBlockedContactId(chat, blockedQuery.data);
+  const isBlocked = (chat: Chat) => blockedIdOf(chat) !== null;
 
   // The address book is keyed by phone number, so a contact can be saved only under a phone-based id: the
   // chat's own when it has one, else its mapped chat.phone, else (for the open chat) the number the engine
@@ -295,7 +296,7 @@ export function useChatRowActions({
   const handleUnblock = (chat: Chat) => {
     const sessionId = selectedSessionId;
     return contactApi
-      .unblock(sessionId, chat.id)
+      .unblock(sessionId, blockedIdOf(chat) ?? chat.id)
       .then(expectSuccess)
       .then(() => {
         showSuccessToast(t('chats.rowActions.unblocked', { name: chatTitle(chat) }));

@@ -723,7 +723,9 @@ export class PluginLifecycle {
         : seedConfigDefaults(plugin.manifest.configSchema, { ...stored });
       const configChanged = JSON.stringify(plugin.config) !== JSON.stringify(nextConfig);
 
-      plugin.config = nextConfig;
+      if (configChanged) {
+        plugin.config = nextConfig;
+      }
       plugin.activeSessions = entry.activeSessions;
       plugin.sessionConfig = entry.sessionConfig;
 

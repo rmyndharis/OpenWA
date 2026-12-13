@@ -49,18 +49,20 @@ const mainMigrations = [sourceGlob('migrations-main', '*{.ts,.js}')];
  * Usage: `npm run migration:run:main` (dev) / `migration:run:main:prod` (compiled).
  */
 export function buildPostgresMainDataSourceOptions(env: NodeJS.ProcessEnv = process.env): DataSourceOptions {
-  const schema = env.MAIN_DATABASE_SCHEMA || env.POSTGRES_SCHEMA || 'public';
+  const schema = env.MAIN_DATABASE_SCHEMA?.trim() || env.POSTGRES_SCHEMA?.trim() || 'public';
   const useCustomSearchPath = schema !== 'public';
   const connectionTimeoutMillis = parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10);
   const database =
-    env.MAIN_DATABASE_NAME || (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME : undefined) || 'openwa';
+    env.MAIN_DATABASE_NAME?.trim() ||
+    (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
+    'openwa';
   return {
     type: 'postgres',
     schema,
-    host: env.MAIN_DATABASE_HOST || env.DATABASE_HOST || 'localhost',
-    port: parseInt(env.MAIN_DATABASE_PORT || env.DATABASE_PORT || '5432', 10),
-    username: env.MAIN_DATABASE_USERNAME || env.DATABASE_USERNAME,
-    password: env.MAIN_DATABASE_PASSWORD || env.DATABASE_PASSWORD,
+    host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
+    port: parseInt(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT?.trim() || '5432', 10),
+    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim(),
+    password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
     database,
     entities: mainEntities,
     migrations: mainMigrations,

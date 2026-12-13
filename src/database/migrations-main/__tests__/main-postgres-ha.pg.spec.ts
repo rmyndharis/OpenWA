@@ -528,6 +528,46 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       await storageA.deletePluginData('seeded-plugin');
       expect(await kvB.list()).toEqual([]);
 
+      // Disjoint-field atomic patch across two live replicas without reloading in between:
+      // Replica B updates activeSessions while Replica A updates config; both survive in Postgres.
+      await storageA.setPluginConfigDurable(
+        'seeded-plugin',
+        { baseUrl: 'https://atomic-a.example' },
+        { mustPersist: true },
+      );
+      await storageB.setPluginSessionsDurable('seeded-plugin', ['sess-atomic-b'], { mustPersist: true });
+      expect(storageB.getPluginConfig('seeded-plugin')).toEqual({ baseUrl: 'https://atomic-a.example' });
+      expect(storageB.getPluginSessions('seeded-plugin')).toEqual(['sess-atomic-b']);
+      await storageA.reloadRegistryFromDb('seeded-plugin');
+      expect(storageA.getPluginConfig('seeded-plugin')).toEqual({ baseUrl: 'https://atomic-a.example' });
+      expect(storageA.getPluginSessions('seeded-plugin')).toEqual(['sess-atomic-b']);
+
+      // clearOperatorSettingsDurable removes activeSessions/sessionConfig keys via jsonb key deletion.
+      await storageA.setPluginSessionConfigDurable('seeded-plugin', { 'sess-atomic-b': { token: 'sec' } });
+      await storageA.clearOperatorSettingsDurable('seeded-plugin', { mustPersist: true });
+      await storageB.reloadRegistryFromDb('seeded-plugin');
+      expect(storageB.getPluginEntry('seeded-plugin')?.activeSessions).toBeUndefined();
+      expect(storageB.getPluginEntry('seeded-plugin')?.sessionConfig).toBeUndefined();
+      expect(storageB.getPluginEntry('seeded-plugin')?.enabledByOperator).toBe(false);
+
+      // Concurrent ensurePluginEntry boot insert + rolling version upgrade against real PostgreSQL.
+      storageA.ensurePluginEntry(
+        { id: 'boot-race', type: PluginType.EXTENSION, name: 'Boot Race', version: '1.0.0' },
+        false,
+        stored => ({ retries: 3, ...stored }),
+      );
+      storageB.ensurePluginEntry(
+        { id: 'boot-race', type: PluginType.EXTENSION, name: 'Boot Race', version: '1.1.0' },
+        false,
+        stored => ({ retries: 3, ...stored }),
+      );
+      await Promise.all([storageA.flushRegistryWrites(), storageB.flushRegistryWrites()]);
+      await storageA.reloadRegistryFromDb('boot-race');
+      await storageB.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginEntry('boot-race')?.config).toEqual({ retries: 3 });
+      expect(storageB.getPluginEntry('boot-race')?.config).toEqual({ retries: 3 });
+      await storageA.deletePluginEntryDurable('boot-race');
+
       await storageA.deletePluginEntryDurable('seeded-plugin');
       await storageB.reloadRegistryFromDb('seeded-plugin');
       expect(storageB.getPluginEntry('seeded-plugin')).toBeUndefined();

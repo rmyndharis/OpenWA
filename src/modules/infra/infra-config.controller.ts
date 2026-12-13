@@ -24,7 +24,13 @@ import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { writeSecretFile } from '../../common/utils/secret-file';
 import { EngineFactory } from '../../engine/engine.factory';
-import { DockerService, MANAGED_DOCKER_PROFILES, dialsBundledService, hostPinnedElsewhere } from '../docker';
+import {
+  DockerService,
+  MANAGED_DOCKER_PROFILES,
+  dialsBundledService,
+  hostPinnedElsewhere,
+  namesBundledContainer,
+} from '../docker';
 import { ShutdownService } from '../../common/services/shutdown.service';
 import { createLogger } from '../../common/services/logger.service';
 import { AuditService } from '../audit/audit.service';
@@ -591,7 +597,11 @@ export class InfraConfigController {
     // (such as MAIN_DATABASE_TYPE=postgres) still dials that bundled container on the next boot.
     // A name given twice is one profile, so Docker acts on it once.
     const requestedStart = [...new Set(body?.profiles || [])];
-    const pinnedElsewhere = requestedStart.filter(p => hostPinnedElsewhere(p) && !dialsBundled(p));
+    const postgresMainPinnedElsewhere =
+      isEnvPinned('MAIN_DATABASE_HOST') && !namesBundledContainer('postgres', process.env.MAIN_DATABASE_HOST);
+    const pinnedElsewhere = requestedStart.filter(
+      p => (hostPinnedElsewhere(p) || (p === 'postgres' && postgresMainPinnedElsewhere)) && !dialsBundled(p),
+    );
     const profiles = requestedStart.filter(p => !pinnedElsewhere.includes(p));
     const starting = new Set(profiles);
     if (pinnedElsewhere.length > 0) {

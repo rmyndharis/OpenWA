@@ -145,6 +145,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   private readonly pendingEnables = new Set<Promise<void>>();
   /** Per-plugin serialization for asynchronous remote registry reconciliation. */
   private readonly remoteSyncQueues = new Map<string, Promise<void>>();
+  /** Active local operator lifecycle ops (enable/disable/update/uninstall/install) fenced against remote reconcile. */
+  private readonly localLifecycleOps = new Map<string, Promise<void>>();
   private unsubscribeRegistry: (() => void) | null = null;
 
   constructor(
@@ -273,35 +275,53 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     await Promise.all(ids.map(id => this.enqueueRemoteReconcile(id)));
   }
 
+  /**
+   * Fence a local multi-step lifecycle operation (such as enable + persistOperatorEnabled, disable,
+   * in-place update, or uninstall) so asynchronous remote registry reconciliations wait until the
+   * local transaction commits or rolls back before reading and converging plugin state.
+   */
+  runLocalLifecycleOp<T>(pluginId: string, op: () => Promise<T>): Promise<T> {
+    const previous = this.localLifecycleOps.get(pluginId);
+    let run: Promise<T>;
+    if (previous) {
+      run = previous.catch(() => undefined).then(op);
+    } else {
+      try {
+        run = op();
+      } catch (error) {
+        run = Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked: Promise<void> = settled.finally(() => {
+      if (this.localLifecycleOps.get(pluginId) === tracked) {
+        this.localLifecycleOps.delete(pluginId);
+      }
+    });
+    this.localLifecycleOps.set(pluginId, tracked);
+    return run;
+  }
+
   private enqueueRemoteReconcile(pluginId: string): Promise<void> {
     const previous = this.remoteSyncQueues.get(pluginId) ?? Promise.resolve();
     const run = previous
       .catch(() => undefined)
       .then(async () => {
         if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
-        const plugin = this.plugins.get(pluginId);
-        if (!plugin) return;
-
-        const entry = this.pluginStorage.getPluginEntry(pluginId);
-        if (!entry) {
-          if (!plugin.builtIn) {
-            try {
-              await this.lifecycle.unloadPlugin(pluginId, { persistStatus: false });
-            } catch (error) {
-              this.logger.warn(
-                `Failed to unload remotely removed plugin ${pluginId}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-                { pluginId, action: 'plugin_remote_unload_failed' },
-              );
-            }
-          }
+        const initialPlugin = this.plugins.get(pluginId);
+        if (initialPlugin?.builtIn) {
+          this.lifecycle.syncFromRegistry(pluginId);
           return;
         }
 
-        if (plugin.builtIn) {
-          this.lifecycle.syncFromRegistry(pluginId);
-          return;
+        let waitedLocalOp = false;
+        while (this.localLifecycleOps.has(pluginId)) {
+          waitedLocalOp = true;
+          await this.localLifecycleOps.get(pluginId);
+          if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
         }
 
         const wasEnabling = !this.isRestorePending(pluginId) && this.lifecycle.isEnabling(pluginId);
@@ -312,6 +332,10 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
         const currentPlugin = this.plugins.get(pluginId);
         if (!currentPlugin) return;
+        if (currentPlugin.builtIn) {
+          this.lifecycle.syncFromRegistry(pluginId);
+          return;
+        }
 
         const currentEntry = this.pluginStorage.getPluginEntry(pluginId);
         if (!currentEntry) {
@@ -332,7 +356,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
         if (currentEntry.enabledByOperator === true && currentPlugin.status !== PluginStatus.ENABLED) {
           if (this.isRestorePending(pluginId) || this.lifecycle.isEnabling(pluginId)) return;
-          if (wasEnabling && currentPlugin.status === PluginStatus.ERROR && !configChanged) return;
+          if ((wasEnabling || waitedLocalOp) && currentPlugin.status === PluginStatus.ERROR && !configChanged) return;
           try {
             await this.enablePlugin(pluginId, { persistStatus: false });
           } catch (error) {

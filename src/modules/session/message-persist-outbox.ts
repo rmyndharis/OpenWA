@@ -33,6 +33,7 @@ import { InboundTurn, InboundTurnCoordinator } from './inbound-turn-coordinator'
 import { StatusInboundProjector } from './status-inbound-projector';
 import { MessageRecoveryPark } from './message-recovery-park';
 import { MessageAckRevokeProjector } from './message-ack-revoke-projector';
+import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
 import {
   PERSIST_RETRY_DELAY_MS,
   applyHeldChanges,
@@ -96,7 +97,12 @@ export class MessagePersistOutbox {
     private readonly configService?: ConfigService,
     private readonly automationRules?: AutomationRulesService,
     private readonly lidMappingStore?: LidMappingStoreService,
+    private readonly ownership?: SessionOwnershipService,
   ) {}
+
+  private isOwnedLive(id: string, engine: IWhatsAppEngine): boolean {
+    return this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+  }
 
   /** Receive an inbound message through hooks, per-chat turn ordering, persist, and dispatch. */
   receiveInbound(
@@ -105,7 +111,7 @@ export class MessagePersistOutbox {
     message: IncomingMessage,
     turn?: InboundTurn,
   ): InboundReceipt | undefined {
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     if (message.isStatusBroadcast) {
       const ingest = this.statusProjector.ingestInboundStatus(id, engine, message);
       // The status store holds the payload until the ingest settles.
@@ -199,7 +205,7 @@ export class MessagePersistOutbox {
 
   /** Receive an own-send echo through hooks, per-chat turn ordering, persist, and dispatch. */
   receiveOwnSendEcho(id: string, engine: IWhatsAppEngine, message: IncomingMessage, turn?: InboundTurn): void {
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     // `message_create` fires for every message the account creates, including sends composed on a
     // linked phone, which the `message`/`onMessage` event never delivers. Incoming messages are
     // already handled by `onMessage`, so only outgoing (`fromMe`) ones produce `message.sent` here.
@@ -412,7 +418,7 @@ export class MessagePersistOutbox {
     // (the row has no FK, so a session-delete cleanup would never reap it) or dispatch for a
     // session that no longer exists. Mirrors the synchronous isLiveEngine gate at entry.
     await this.turns.waitForInFlightChanges(id, incoming.id);
-    if (!this.engines.isLive(id, engine)) return null;
+    if (!this.isOwnedLive(id, engine)) return null;
     let insertedCleared = applyHeldChanges(dbMessage, entry);
 
     let prepared: PreparedWebhookDelivery[] | undefined;
@@ -453,7 +459,7 @@ export class MessagePersistOutbox {
     await this.turns.waitForInFlightChanges(id, incoming.id);
     const engineMessage = { ...identity, id: incoming.id };
     const claim = claimOf(identity);
-    if (!this.engines.isLive(id, engine)) {
+    if (!this.isOwnedLive(id, engine)) {
       await this.onSettleOnRetire(id, 'message.received', incoming, entry, outcome, prepared, identity);
       return null;
     }
@@ -631,7 +637,7 @@ export class MessagePersistOutbox {
         this.logger.warn(`${label}, retrying once`, { sessionId: id, error: String(err) });
       }
       await new Promise(resolve => setTimeout(resolve, PERSIST_RETRY_DELAY_MS));
-      if (!this.engines.isLive(id, engine)) {
+      if (!this.isOwnedLive(id, engine)) {
         return { deliveries: [], stale: true, failed: false };
       }
       try {
@@ -659,7 +665,7 @@ export class MessagePersistOutbox {
     let snapshot = snapBefore;
 
     await this.turns.waitForInFlightChanges(id, message.id);
-    if (!this.engines.isLive(id, engine)) {
+    if (!this.isOwnedLive(id, engine)) {
       return { prepared: [], snapshot, insertedCleared, stale: true, failed: false };
     }
     insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
@@ -678,7 +684,7 @@ export class MessagePersistOutbox {
       }
       prepared = second.deliveries;
       await this.turns.waitForInFlightChanges(id, message.id);
-      if (!this.engines.isLive(id, engine)) {
+      if (!this.isOwnedLive(id, engine)) {
         return { prepared: [], snapshot, insertedCleared, stale: true, failed: false };
       }
       insertedCleared = applyHeldChanges(dbMessage, entry) || insertedCleared;
@@ -825,7 +831,7 @@ export class MessagePersistOutbox {
       }
       await takeHeldChanges?.();
       // As before the retry: an engine retired meanwhile gets no row, which nothing would announce.
-      if (!this.engines.isLive(id, engine)) return { landed: 'stale' };
+      if (!this.isOwnedLive(id, engine)) return { landed: 'stale' };
       this.logger.warn(`${label} with its webhook outbox rows, storing it alone`, {
         sessionId: id,
         error: String(err),
@@ -847,7 +853,7 @@ export class MessagePersistOutbox {
     }
     await new Promise(resolve => setTimeout(resolve, PERSIST_RETRY_DELAY_MS));
     await takeHeldChanges?.();
-    if (!this.engines.isLive(id, engine)) return { landed: 'stale' };
+    if (!this.isOwnedLive(id, engine)) return { landed: 'stale' };
     try {
       return await insert(true);
     } catch (err) {
@@ -1118,7 +1124,7 @@ export class MessagePersistOutbox {
     // webhook/WS dispatch below is identical whether the insert won, lost, or failed: the
     // message.sent contract is unchanged.
     await this.turns.waitForInFlightChanges(id, finalMessage.id);
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     const outgoing: IncomingMessage = finalMessage;
     const metadata = buildMessageMetadata(outgoing, true);
 
@@ -1159,7 +1165,7 @@ export class MessagePersistOutbox {
       // The hook chain above is async; a delete()/teardown can retire this engine while it
       // awaits. Re-check liveness so a late continuation can't persist an orphan row
       // (mirrors onMessage).
-      if (!this.engines.isLive(id, engine)) return;
+      if (!this.isOwnedLive(id, engine)) return;
       let insertedCleared = applyHeldChanges(dbMessage, entry);
       let lookupFailed = false;
       if (this.canTransactWithOutbox()) {
@@ -1193,7 +1199,7 @@ export class MessagePersistOutbox {
       await this.turns.waitForInFlightChanges(id, outgoing.id);
       const engineMessage = { ...identity, id: outgoing.id };
       const claim = claimOf(identity);
-      if (!this.engines.isLive(id, engine)) {
+      if (!this.isOwnedLive(id, engine)) {
         await this.onSettleOnRetire(id, 'message.sent', outgoing, entry, outcome, prepared, identity);
         return;
       }
@@ -1253,7 +1259,7 @@ export class MessagePersistOutbox {
       }
     }
 
-    if (!this.engines.isLive(id, engine)) {
+    if (!this.isOwnedLive(id, engine)) {
       if (preparedCommitted && openedDeliveries?.length) {
         if (entry?.revokeAnnounced) {
           await this.webhookService.cancelPreparedDeliveries?.(openedDeliveries);
