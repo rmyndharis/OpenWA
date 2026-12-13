@@ -56,5 +56,6 @@ export function subscribeSessionFeed(sink: SessionFeedSink, state: SessionFeedSt
 export function noteSessionFeedError(state: SessionFeedState, code: string): boolean {
   if (state.scope !== 'wildcard' || code !== 'FORBIDDEN_SESSION') return false;
   state.scope = 'per-session';
+  state.wildcardSubscribed = false;
   return true;
 }

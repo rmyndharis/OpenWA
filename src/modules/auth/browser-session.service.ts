@@ -159,7 +159,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
   }
 
   /** Revoke the session behind a cookie token. Returns the session only when this call revoked it. */
-  async revokeByToken(rawToken: string): Promise<BrowserSession | null> {
+  async revokeByToken(rawToken: string, options?: { evictSockets?: boolean }): Promise<BrowserSession | null> {
     const trimmed = rawToken?.trim();
     if (!trimmed) return null;
     const tokenHash = hashBrowserSessionToken(trimmed, process.env.API_KEY_PEPPER);
@@ -174,7 +174,9 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
       revoked = Boolean(result.affected);
       this.keyIndex?.refreshSoon();
     }
-    this.evictSessionSockets(session.id, 'logged_out');
+    if (options?.evictSockets !== false) {
+      this.evictSessionSockets(session.id, 'logged_out');
+    }
     return revoked ? session : null;
   }
 
@@ -209,7 +211,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
     return { session, apiKey };
   }
 
-  private evictSessionSockets(browserSessionId: string, reason: 'logged_out' | 'revoked' | 'expired'): void {
+  evictSessionSockets(browserSessionId: string, reason: 'logged_out' | 'revoked' | 'expired'): void {
     if (!this.moduleRef) return;
     try {
       const gateway = this.moduleRef.get(EventsGateway, { strict: false });
