@@ -1726,4 +1726,265 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
+
+  it('does not overwrite shared Postgres status, clobber concurrent peer updates, or broadcast invalidations on replica boot', async () => {
+    const existing = makeEntry('boot-stable', {
+      name: 'Boot Stable',
+      version: '1.0.0',
+      status: PluginStatus.ENABLED,
+      enabledByOperator: true,
+      config: { endpoint: 'https://peer-latest.example', retries: 5 },
+      activeSessions: ['sess-1'],
+      sessionConfig: { 'sess-1': { token: 'secret-1' } },
+    });
+    const { pg, cache, storage, loader } = createHarness();
+    pg.registryRows.set('boot-stable', {
+      pluginId: 'boot-stable',
+      entryJson: JSON.stringify(existing),
+      updatedAt: existing.updatedAt,
+    });
+    await storage.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'boot-stable');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'boot-stable',
+        name: 'Boot Stable',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        configSchema: {
+          type: 'object',
+          properties: {
+            endpoint: { type: 'string', default: 'https://default.example' },
+            retries: { type: 'number', default: 3 },
+          },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    pg.query.mockClear();
+    cache.published.length = 0;
+
+    // Simulate a peer updating Postgres between hydration and this replica's loadPlugin().
+    const peerUpdated: PluginRegistryEntry = {
+      ...existing,
+      config: { endpoint: 'https://peer-concurrent.example', retries: 9 },
+      activeSessions: ['sess-1', 'sess-2'],
+      updatedAt: new Date('2026-06-01T00:00:00.000Z'),
+    };
+    pg.registryRows.set('boot-stable', {
+      pluginId: 'boot-stable',
+      entryJson: JSON.stringify(peerUpdated),
+      updatedAt: peerUpdated.updatedAt,
+    });
+
+    loader.onModuleInit();
+    await storage.flushRegistryWrites();
+
+    // Must not issue any INSERT/UPDATE or Redis invalidation, and must preserve status=ENABLED + peer's latest config.
+    const writeSqls = pg.query.mock.calls
+      .map(c => String(c[0]))
+      .filter(sql => sql.includes('INSERT INTO "plugin_registry"'));
+    expect(writeSqls).toHaveLength(0);
+    expect(cache.published).toHaveLength(0);
+
+    const persisted = JSON.parse(pg.registryRows.get('boot-stable')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.status).toBe(PluginStatus.ENABLED);
+    expect(persisted.config).toEqual({ endpoint: 'https://peer-concurrent.example', retries: 9 });
+    expect(persisted.activeSessions).toEqual(['sess-1', 'sess-2']);
+    expect(persisted.sessionConfig).toEqual({ 'sess-1': { token: 'secret-1' } });
+    expect(storage.getPluginEntry('boot-stable')?.config).toEqual({
+      endpoint: 'https://peer-concurrent.example',
+      retries: 9,
+    });
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('does not poison shared Postgres status when one replica fails to load a corrupt local plugin directory', async () => {
+    const healthy = makeEntry('broken-local', {
+      status: PluginStatus.ENABLED,
+      enabledByOperator: true,
+    });
+    const { pg, cache, storage, loader } = createHarness();
+    pg.registryRows.set('broken-local', {
+      pluginId: 'broken-local',
+      entryJson: JSON.stringify(healthy),
+      updatedAt: healthy.updatedAt,
+    });
+    await storage.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'broken-local');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'manifest.json'), '{not-valid-json');
+
+    cache.published.length = 0;
+    loader.onModuleInit();
+    await storage.flushRegistryWrites();
+
+    const persisted = JSON.parse(pg.registryRows.get('broken-local')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.status).toBe(PluginStatus.ENABLED);
+    expect(cache.published).toHaveLength(0);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('preserves configSchema defaults for extension plugins during syncFromRegistry', async () => {
+    const { pg, cache, storage, loader } = createHarness();
+    await storage.onModuleInit();
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'ext-defaults');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'ext-defaults',
+        name: 'Ext Defaults',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        configSchema: {
+          type: 'object',
+          properties: {
+            timeoutMs: { type: 'number', default: 5000 },
+            endpoint: { type: 'string' },
+          },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    expect(loader.getPlugin('ext-defaults')?.config).toEqual({ timeoutMs: 5000 });
+
+    // Remote peer writes config omitting the defaulted timeoutMs field.
+    const remoteEntry = makeEntry('ext-defaults', {
+      name: 'Ext Defaults',
+      config: { endpoint: 'https://remote.example' },
+      enabledByOperator: false,
+    });
+    pg.registryRows.set('ext-defaults', {
+      pluginId: 'ext-defaults',
+      entryJson: JSON.stringify(remoteEntry),
+      updatedAt: new Date(),
+    });
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'ext-defaults' }),
+    );
+    await storage.flushRegistryWrites();
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(loader.getPlugin('ext-defaults')?.config).toEqual({
+      endpoint: 'https://remote.example',
+      timeoutMs: 5000,
+    });
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('disables a plugin when a remote disable arrives while a local enablePlugin is in flight', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    const hostCalls: string[] = [];
+    let releaseOnEnable!: () => void;
+    let onEnableStarted!: () => void;
+    const started = new Promise<void>(resolve => (onEnableStarted = resolve));
+
+    class GatedDisableLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        const fakeHost = {
+          load: jest.fn(() => {
+            hostCalls.push('load');
+            return Promise.resolve();
+          }),
+          runLifecycle: jest.fn((method: string) => {
+            hostCalls.push(`lifecycle:${method}`);
+            if (method === 'onEnable') {
+              onEnableStarted();
+              return new Promise<void>(resolve => {
+                releaseOnEnable = resolve;
+              });
+            }
+            return Promise.resolve();
+          }),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => {
+            hostCalls.push('terminate');
+            return Promise.resolve();
+          }),
+        };
+        return fakeHost as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new GatedDisableLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'race-disable');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'race-disable',
+        name: 'Race Disable',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+
+    const enabling = loader.enablePlugin('race-disable', { persistStatus: false });
+    await started;
+
+    // Remote peer disables the plugin while enablePlugin is still awaiting onEnable.
+    const disabledEntry = makeEntry('race-disable', {
+      name: 'Race Disable',
+      status: PluginStatus.DISABLED,
+      enabledByOperator: false,
+    });
+    pg.registryRows.set('race-disable', {
+      pluginId: 'race-disable',
+      entryJson: JSON.stringify(disabledEntry),
+      updatedAt: new Date(),
+    });
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'race-disable' }),
+    );
+    await storage.flushRegistryWrites();
+
+    releaseOnEnable();
+    await enabling;
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(loader.getPlugin('race-disable')?.status).toBe(PluginStatus.DISABLED);
+    expect(hostCalls).toEqual(['load', 'lifecycle:onLoad', 'lifecycle:onEnable', 'lifecycle:onDisable', 'terminate']);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
 });

@@ -170,6 +170,7 @@ export class MessageProjector implements OnModuleDestroy {
       recovery,
       (key, sessionId, messageId, raw, kind, targetId) =>
         this.recoveryPark.keepInbound(key, sessionId, messageId, raw, kind, targetId),
+      this.ownership,
     );
 
     this.recoveryPark = new MessageRecoveryPark(
@@ -524,11 +525,14 @@ export class MessageProjector implements OnModuleDestroy {
     engine: IWhatsAppEngine,
     messages: IncomingMessage[],
   ): Promise<IncomingMessage[]> {
+    const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+    if (!isOwnedLive()) return [];
     try {
-      return await this.storeHistory(id, messages, () => this.engines.isLive(id, engine));
+      return await this.storeHistory(id, messages, isOwnedLive);
     } catch (error) {
       // Kept rather than lost: no later sync sends these messages again.
       if (!isDatabaseUnavailable(error)) throw error;
+      if (!isOwnedLive()) return [];
       this.recoveryPark.keepHistory(id, messages, error);
       return [];
     }

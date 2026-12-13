@@ -2739,7 +2739,9 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
     emitMessageAck: jest.Mock;
     emitMessageReceipt: jest.Mock;
     emitMessageRevoked: jest.Mock;
+    emitStatusReceived: jest.Mock;
   };
+  let statusStore: { ingest: jest.Mock; removeDeletedStory: jest.Mock };
   let webhookService: { dispatch: jest.Mock; changeMessageCopies: jest.Mock };
   let hookManager: { execute: jest.Mock };
   let engines: EngineRegistry;
@@ -2772,7 +2774,9 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
       emitMessageAck: jest.fn(),
       emitMessageReceipt: jest.fn(),
       emitMessageRevoked: jest.fn(),
+      emitStatusReceived: jest.fn(),
     };
+    statusStore = { ingest: jest.fn(), removeDeletedStory: jest.fn() };
     webhookService = {
       dispatch: jest.fn().mockResolvedValue(undefined),
       changeMessageCopies: jest.fn().mockResolvedValue(undefined),
@@ -2791,7 +2795,7 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
         { provide: EventsGateway, useValue: eventsGateway },
         { provide: WebhookService, useValue: webhookService },
         { provide: HookManager, useValue: hookManager },
-        { provide: StatusStoreService, useValue: { ingest: jest.fn(), removeDeletedStory: jest.fn() } },
+        { provide: StatusStoreService, useValue: statusStore },
         { provide: SessionLidResolver, useValue: { resolveSenderPhone: jest.fn().mockResolvedValue(null) } },
         { provide: ConfigService, useValue: { get: jest.fn() } },
         { provide: LidMappingStoreService, useValue: lidMappingStore },
@@ -2997,5 +3001,76 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
       { sessionId: SESSION_ID, waMessageId: 'M-rest-delete' },
       expect.objectContaining({ type: 'revoked' }),
     );
+  });
+
+  it('skips status.received notifications when ownership drops while statusStore.ingest awaits', async () => {
+    let releaseIngest!: (val: unknown) => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseIngest = resolve;
+        }),
+    );
+
+    projector.handleInboundMessage(SESSION_ID, engine, {
+      id: 'ST-owned-loss',
+      chatId: 'status@broadcast',
+      from: 'status@broadcast',
+      author: CHAT_ID,
+      to: 'me',
+      body: 'story caption',
+      type: 'text',
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      isStatusBroadcast: true,
+      kind: 'status',
+    });
+    await flush();
+    expect(releaseIngest).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseIngest({
+      created: true,
+      row: {
+        waStatusId: 'ST-owned-loss',
+        contactJid: CHAT_ID,
+        type: 'text',
+        caption: 'story caption',
+        mediaPath: null,
+        mediaOmitted: false,
+        postedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+    await flush();
+
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails persistHistoryMessages immediately when cluster ownership is already lost', async () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    const persisted = await projector.persistHistoryMessages(SESSION_ID, engine, [
+      {
+        id: 'H-1',
+        chatId: CHAT_ID,
+        from: CHAT_ID,
+        to: 'me',
+        body: 'old',
+        type: 'text',
+        timestamp: 1_700_000_000,
+        fromMe: false,
+        isGroup: false,
+        kind: 'individual',
+      },
+    ]);
+
+    expect(persisted).toEqual([]);
+    expect(messageRepository.insert).not.toHaveBeenCalled();
+    expect(hookManager.execute).not.toHaveBeenCalled();
   });
 });

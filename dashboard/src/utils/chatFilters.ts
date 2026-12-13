@@ -78,9 +78,16 @@ export function savedContactKeySet(
  * from the chat's name: Baileys names an unsaved contact by its bare push name (`Bob`), with no marker.
  * Until the address book has loaded no chat counts as unsaved, rather than all of them.
  */
+export function isSavedChatContact(chat: ChatLike, savedKeys: ReadonlySet<string> | undefined): boolean {
+  if (!savedKeys) return false;
+  if (savedKeys.has(contactKey(chat.id))) return true;
+  const phoneDigits = chat.phone?.replace(/\D/g, '');
+  return Boolean(phoneDigits && savedKeys.has(phoneDigits));
+}
+
 export function isUnsavedContact(chat: ChatLike, savedKeys: ReadonlySet<string> | undefined): boolean {
   if (chat.kind !== 'individual' || !savedKeys) return false;
-  return !savedKeys.has(contactKey(chat.id));
+  return !isSavedChatContact(chat, savedKeys);
 }
 
 /**
@@ -90,6 +97,22 @@ export function isUnsavedContact(chat: ChatLike, savedKeys: ReadonlySet<string> 
  */
 export function phoneContactId(chatId: string): string | null {
   return /^\d+@(c\.us|s\.whatsapp\.net)$/.test(chatId) ? chatId : null;
+}
+
+/**
+ * Resolve the phone-based address book contact id for a chat: its own phone JID when present,
+ * otherwise its mapped `chat.phone` digits, otherwise an externally resolved phone for the open chat.
+ */
+export function addressbookContactId(
+  chat: Pick<ChatLike, 'id' | 'phone'>,
+  resolvedPhone?: string | null,
+): string | null {
+  const direct = phoneContactId(chat.id);
+  if (direct) return direct;
+  const listedDigits = chat.phone?.replace(/\D/g, '');
+  if (listedDigits) return `${listedDigits}@c.us`;
+  const resolvedDigits = resolvedPhone?.replace(/\D/g, '');
+  return resolvedDigits ? `${resolvedDigits}@c.us` : null;
 }
 
 /** A negative unread count is a chat marked unread (Baileys reports -1), which the Unread filter keeps. */

@@ -16,9 +16,27 @@ export const MANAGED_DOCKER_PROFILES: readonly string[] = ['postgres', 'redis', 
  * queue and the cache as well as by REDIS_ENABLED, each of which connects on its own.
  */
 export function datastoreInUse(profile: string, read: (key: string) => string | undefined): boolean {
-  if (profile === 'postgres') return read('DATABASE_TYPE') === 'postgres';
+  if (profile === 'postgres') return read('DATABASE_TYPE') === 'postgres' || read('MAIN_DATABASE_TYPE') === 'postgres';
   if (profile === 'minio') return read('STORAGE_TYPE') === 's3';
   return ['REDIS_ENABLED', 'QUEUE_ENABLED', 'CACHE_ENABLED'].some(key => read(key) === 'true');
+}
+
+/**
+ * Whether the configuration `read` describes dials the bundled container for `profile`.
+ * For PostgreSQL this covers both the data connection (`DATABASE_TYPE=postgres`) and the
+ * opt-in PostgreSQL main connection (`MAIN_DATABASE_TYPE=postgres`, which inherits `DATABASE_HOST`
+ * when `MAIN_DATABASE_HOST` is blank).
+ */
+export function dialsBundledService(profile: string, read: (key: string) => string | undefined): boolean {
+  if (profile === 'postgres') {
+    const dataDials = read('DATABASE_TYPE') === 'postgres' && namesBundledContainer('postgres', read('DATABASE_HOST'));
+    const mainDials =
+      read('MAIN_DATABASE_TYPE') === 'postgres' &&
+      namesBundledContainer('postgres', read('MAIN_DATABASE_HOST')?.trim() || read('DATABASE_HOST'));
+    return dataDials || mainDials;
+  }
+  const [key] = BUNDLED_SERVICE_ENV[profile] ?? [];
+  return key !== undefined && datastoreInUse(profile, read) && namesBundledContainer(profile, read(key));
 }
 
 /**

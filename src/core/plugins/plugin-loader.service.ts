@@ -299,11 +299,40 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
           return;
         }
 
-        this.lifecycle.syncFromRegistry(pluginId);
+        if (plugin.builtIn) {
+          this.lifecycle.syncFromRegistry(pluginId);
+          return;
+        }
 
-        if (plugin.builtIn) return;
-        if (entry.enabledByOperator === true && plugin.status !== PluginStatus.ENABLED) {
-          if (this.isRestorePending(pluginId)) return;
+        const wasEnabling = !this.isRestorePending(pluginId) && this.lifecycle.isEnabling(pluginId);
+        if (wasEnabling) {
+          await this.lifecycle.awaitEnabling(pluginId);
+          if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
+        }
+
+        const currentPlugin = this.plugins.get(pluginId);
+        if (!currentPlugin) return;
+
+        const currentEntry = this.pluginStorage.getPluginEntry(pluginId);
+        if (!currentEntry) {
+          try {
+            await this.lifecycle.unloadPlugin(pluginId, { persistStatus: false });
+          } catch (error) {
+            this.logger.warn(
+              `Failed to unload remotely removed plugin ${pluginId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { pluginId, action: 'plugin_remote_unload_failed' },
+            );
+          }
+          return;
+        }
+
+        const configChanged = this.lifecycle.syncFromRegistry(pluginId);
+
+        if (currentEntry.enabledByOperator === true && currentPlugin.status !== PluginStatus.ENABLED) {
+          if (this.isRestorePending(pluginId) || this.lifecycle.isEnabling(pluginId)) return;
+          if (wasEnabling && currentPlugin.status === PluginStatus.ERROR && !configChanged) return;
           try {
             await this.enablePlugin(pluginId, { persistStatus: false });
           } catch (error) {
@@ -315,8 +344,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             );
           }
         } else if (
-          entry.enabledByOperator === false &&
-          (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+          currentEntry.enabledByOperator === false &&
+          (currentPlugin.status === PluginStatus.ENABLED || currentPlugin.status === PluginStatus.ERROR)
         ) {
           try {
             await this.disablePlugin(pluginId, { persistStatus: false });

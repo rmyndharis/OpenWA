@@ -9,7 +9,7 @@ import { CacheService } from '../../common/cache/cache.service';
 import { DEFAULT_DATA_DIR } from '../../config/configuration';
 import { createLogger } from '../../common/services/logger.service';
 import { isPathWithin, isSafeStorageKey } from '../../common/utils/path-safety';
-import { PluginStatus, PluginStorage, PluginRegistryEntry } from './plugin.interfaces';
+import { PluginManifest, PluginStatus, PluginStorage, PluginRegistryEntry } from './plugin.interfaces';
 
 /** Redis pub/sub channel used to broadcast plugin_registry changes across replicas. */
 export const PLUGIN_REGISTRY_INVALIDATION_CHANNEL = 'openwa:plugin-registry:changed';
@@ -688,6 +688,174 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     this.saveRegistry();
+  }
+
+  /**
+   * Boot-time entry reconciliation for a loaded plugin.
+   *
+   * On SQLite (single-node), reconciles the local registry row with status=INSTALLED while preserving
+   * operator config, per-session settings, and enabledByOperator.
+   *
+   * On PostgreSQL (multi-replica HA), avoids clobbering concurrent peer updates or status and avoids
+   * emitting redundant Redis invalidations when a replica boots: inserts with ON CONFLICT DO NOTHING
+   * only if absent, and otherwise re-reads the current database row inside the serialized queue,
+   * writing back only if manifest metadata, missing schema defaults, or legacy enabledByOperator
+   * normalization actually differ.
+   */
+  ensurePluginEntry(
+    manifest: Pick<PluginManifest, 'id' | 'type' | 'name' | 'version'>,
+    builtIn: boolean,
+    seedConfig: (stored: Record<string, unknown>) => Record<string, unknown>,
+  ): void {
+    const existing = this.registry.get(manifest.id);
+    if (!this.isPostgresBacked()) {
+      const enabledByOperator = existing?.enabledByOperator ?? existing?.status === PluginStatus.ENABLED;
+      this.setPluginEntry({
+        id: manifest.id,
+        type: manifest.type,
+        name: manifest.name,
+        version: manifest.version,
+        status: PluginStatus.INSTALLED,
+        config: seedConfig(existing?.config ?? {}),
+        builtIn,
+        installedAt: existing?.installedAt ?? new Date(),
+        updatedAt: new Date(),
+        activeSessions: existing?.activeSessions,
+        sessionConfig: existing?.sessionConfig,
+        enabledByOperator,
+      });
+      return;
+    }
+
+    if (!existing) {
+      const now = new Date();
+      this.registry.set(manifest.id, {
+        id: manifest.id,
+        type: manifest.type,
+        name: manifest.name,
+        version: manifest.version,
+        status: PluginStatus.INSTALLED,
+        config: seedConfig({}),
+        builtIn,
+        installedAt: now,
+        updatedAt: now,
+        enabledByOperator: false,
+      });
+    } else {
+      const mergedConfig = seedConfig(existing.config ?? {});
+      const enabledByOperator = existing.enabledByOperator ?? existing.status === PluginStatus.ENABLED;
+      const changed =
+        existing.type !== manifest.type ||
+        existing.name !== manifest.name ||
+        existing.version !== manifest.version ||
+        existing.builtIn !== builtIn ||
+        existing.enabledByOperator !== enabledByOperator ||
+        JSON.stringify(existing.config ?? {}) !== JSON.stringify(mergedConfig);
+      if (changed) {
+        this.registry.set(manifest.id, {
+          ...existing,
+          type: manifest.type,
+          name: manifest.name,
+          version: manifest.version,
+          builtIn,
+          config: mergedConfig,
+          enabledByOperator,
+        });
+      }
+    }
+
+    void this.enqueueRegistryOp(async () => {
+      if (this.destroyed || !this.mainDataSource) return;
+      type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+      try {
+        const rows = await this.mainDataSource.query<RegistryRow[]>(
+          'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+          [manifest.id],
+        );
+        if (this.destroyed) return;
+
+        if (rows.length === 0) {
+          const now = new Date();
+          const initial: PluginRegistryEntry = {
+            id: manifest.id,
+            type: manifest.type,
+            name: manifest.name,
+            version: manifest.version,
+            status: PluginStatus.INSTALLED,
+            config: seedConfig({}),
+            builtIn,
+            installedAt: now,
+            updatedAt: now,
+            enabledByOperator: false,
+          };
+          await this.mainDataSource.query(
+            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+             VALUES ($1, $2, $3)
+             ON CONFLICT ("pluginId") DO NOTHING`,
+            [manifest.id, JSON.stringify(initial), now],
+          );
+          if (this.destroyed) return;
+          const after = await this.mainDataSource.query<RegistryRow[]>(
+            'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+            [manifest.id],
+          );
+          if (this.destroyed || after.length === 0) return;
+          const persisted = this.deserializeRegistryEntry(after[0].entryJson, after[0].updatedAt);
+          this.registry.set(manifest.id, persisted);
+          if (persisted.updatedAt.getTime() === now.getTime()) {
+            this.publishRegistryInvalidation(manifest.id);
+          } else {
+            this.notifyRemoteListeners(manifest.id);
+          }
+          return;
+        }
+
+        const dbEntry = this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
+        const prevInMemory = this.registry.get(manifest.id);
+        const baseConfig = dbEntry.config ?? {};
+        const mergedConfig = seedConfig(baseConfig);
+        const enabledByOperator = dbEntry.enabledByOperator ?? dbEntry.status === PluginStatus.ENABLED;
+        const needsWrite =
+          dbEntry.type !== manifest.type ||
+          dbEntry.name !== manifest.name ||
+          dbEntry.version !== manifest.version ||
+          dbEntry.builtIn !== builtIn ||
+          dbEntry.enabledByOperator !== enabledByOperator ||
+          JSON.stringify(baseConfig) !== JSON.stringify(mergedConfig);
+
+        if (!needsWrite) {
+          this.registry.set(manifest.id, dbEntry);
+          if (prevInMemory && JSON.stringify(prevInMemory) !== JSON.stringify(dbEntry)) {
+            this.notifyRemoteListeners(manifest.id);
+          }
+          return;
+        }
+
+        const updatedAt = new Date();
+        const next: PluginRegistryEntry = {
+          ...dbEntry,
+          type: manifest.type,
+          name: manifest.name,
+          version: manifest.version,
+          builtIn,
+          config: mergedConfig,
+          enabledByOperator,
+          updatedAt,
+        };
+        await this.upsertRegistryRow(manifest.id, JSON.stringify(next), updatedAt);
+        if (this.destroyed) return;
+        this.registry.set(manifest.id, next);
+        this.publishRegistryInvalidation(manifest.id);
+        if (prevInMemory && JSON.stringify(prevInMemory) !== JSON.stringify(next)) {
+          this.notifyRemoteListeners(manifest.id);
+        }
+      } catch (error) {
+        this.logger.error('Failed to ensure plugin registry row in PostgreSQL', String(error), {
+          pluginId: manifest.id,
+          action: 'registry_save_failed',
+        });
+      }
+    });
   }
 
   /** Throws PluginRegistryWriteError, keeping the entry, when the registry cannot be written. */

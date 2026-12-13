@@ -1,5 +1,11 @@
 import Docker from 'dockerode';
-import { DockerService, builtinPostgresNeeded, prestartBuiltinDatabase } from './docker.service';
+import {
+  DockerService,
+  builtinPostgresNeeded,
+  datastoreInUse,
+  dialsBundledService,
+  prestartBuiltinDatabase,
+} from './docker.service';
 import { recordOsEnvKeys, recordPinnedEnvKeys } from '../../config/env-precedence';
 import { HOST_SPELLINGS } from '../../../test/fixtures/builtin-mode-cases';
 
@@ -586,6 +592,49 @@ describe('DockerService.getContainerSpec (postgres split-DB password)', () => {
       'POSTGRES_PASSWORD=bundled-data-secret',
       'POSTGRES_DB=openwa',
     ]);
+  });
+});
+
+describe('dialsBundledService and datastoreInUse (split-DB postgres main)', () => {
+  it('treats sqlite data + MAIN_DATABASE_TYPE=postgres on bundled host as using and dialing postgres', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    const read = (k: string) => env[k];
+    expect(datastoreInUse('postgres', read)).toBe(true);
+    expect(dialsBundledService('postgres', read)).toBe(true);
+  });
+
+  it('inherits DATABASE_HOST when MAIN_DATABASE_TYPE=postgres leaves MAIN_DATABASE_HOST blank', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      DATABASE_HOST: 'openwa-postgres',
+      MAIN_DATABASE_TYPE: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
+  });
+
+  it('returns false when both data and main point at external postgres hosts', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'rds-main.internal',
+    };
+    expect(datastoreInUse('postgres', k => env[k])).toBe(true);
+    expect(dialsBundledService('postgres', k => env[k])).toBe(false);
+  });
+
+  it('returns true when external postgres data runs beside bundled postgres main', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
   });
 });
 

@@ -10,7 +10,7 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  * gave it. The column is `simple-array` on the entity, so it is stored as a comma-joined `text`
  * column here, exactly like the two scope columns.
  *
- * Runs on the **main** connection (auth), which is always SQLite. Idempotent: the column is probed
+ * Runs on the **main** connection (SQLite by default, or PostgreSQL via MAIN_DATABASE_TYPE=postgres). Idempotent: the column is probed
  * before the ALTER, so a run interrupted after the DDL still completes and a database previously
  * created by `synchronize` is safe to adopt.
  */
@@ -18,7 +18,7 @@ export class AddApiKeyDeniedPermissions1794000000000 implements MigrationInterfa
   name = 'AddApiKeyDeniedPermissions1794000000000';
 
   private async hasColumn(queryRunner: QueryRunner, name: string): Promise<boolean> {
-    if (queryRunner.connection.options.type === 'postgres') {
+    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
       const rows = (await queryRunner.query(
         `SELECT 1 FROM information_schema.columns
          WHERE table_schema = current_schema() AND table_name = 'api_keys' AND column_name = '${name}'`,

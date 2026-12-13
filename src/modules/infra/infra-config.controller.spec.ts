@@ -3796,6 +3796,110 @@ describe('InfraConfigController.saveConfig PUPPETEER_ARGS allowlist and data-dir
       expect((shutdownErr as ConflictException).getResponse()).toMatchObject({ code: 'RESTART_ALREADY_RUNNING' });
       expect(fs.writeFileSync).not.toHaveBeenCalled();
     });
+
+    describe('split-DB MAIN_DATABASE_TYPE=postgres guards', () => {
+      const SPLIT_KEYS = [
+        'DATABASE_TYPE',
+        'DATABASE_HOST',
+        'DATABASE_PASSWORD',
+        'MAIN_DATABASE_TYPE',
+        'MAIN_DATABASE_HOST',
+        'MAIN_DATABASE_PASSWORD',
+      ];
+      let savedSplitEnv: Record<string, string | undefined>;
+
+      const pinEnv = (vars: Record<string, string>) => {
+        for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+        recordOsEnvKeys(vars);
+        recordPinnedEnvKeys(vars);
+      };
+
+      beforeEach(() => {
+        savedSplitEnv = Object.fromEntries(SPLIT_KEYS.map(k => [k, process.env[k]]));
+        for (const k of SPLIT_KEYS) delete process.env[k];
+        recordOsEnvKeys({});
+        recordPinnedEnvKeys({});
+      });
+
+      afterEach(() => {
+        for (const k of SPLIT_KEYS) {
+          if (savedSplitEnv[k] === undefined) delete process.env[k];
+          else process.env[k] = savedSplitEnv[k];
+        }
+        recordOsEnvKeys({});
+        recordPinnedEnvKeys({});
+      });
+
+      it('rejects saveConfig when MAIN_DATABASE_TYPE=postgres targets an external host with the default password', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'rds-main.internal',
+          MAIN_DATABASE_PASSWORD: 'openwa',
+        });
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        expect(() => newController().saveConfig(page('./data/media', './data/sessions'))).toThrow(BadRequestException);
+        expect(fs.writeFileSync).not.toHaveBeenCalled();
+      });
+
+      it('keeps bundled postgres running during restart when MAIN_DATABASE_TYPE=postgres still dials it', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'sqlite',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn(),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profilesToRemove: ['postgres'] });
+
+        expect(docker.stopManagedService).not.toHaveBeenCalled();
+      });
+
+      it('starts bundled postgres when DATABASE_HOST is pinned externally but MAIN_DATABASE_TYPE=postgres dials bundled postgres', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'rds-data.internal',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn().mockResolvedValue({
+            success: true,
+            message: 'ok',
+            containersStarted: ['postgres'],
+            errors: [],
+          }),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).toHaveBeenCalledWith(['postgres']);
+      });
+    });
   });
 });
 

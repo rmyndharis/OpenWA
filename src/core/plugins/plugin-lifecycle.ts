@@ -8,6 +8,7 @@ import { PluginCapabilityContext } from './plugin-capability-context';
 import { PluginSandboxBridge } from './plugin-sandbox-bridge';
 import { PluginWorkerHost } from './sandbox/plugin-worker-host';
 import { unregisterPluginSearchProvider } from './search-provider-registration.util';
+import { seedConfigDefaults } from './config-defaults.util';
 import { resolvePluginMainPath } from './plugin-paths';
 import { assertNotUninstalling } from './plugin-uninstaller';
 import {
@@ -185,6 +186,18 @@ export class PluginLifecycle {
     });
     this.enabling.set(pluginId, running);
     return running;
+  }
+
+  /** Whether an enablePlugin() call is currently in flight for `pluginId`. */
+  isEnabling(pluginId: string): boolean {
+    return this.enabling.has(pluginId);
+  }
+
+  /** Wait for any in-flight enablePlugin() attempt for `pluginId` to settle, swallowing its error. */
+  async awaitEnabling(pluginId: string): Promise<void> {
+    const inFlight = this.enabling.get(pluginId);
+    if (!inFlight) return;
+    await inFlight.catch(() => undefined);
   }
 
   private async performEnable(pluginId: string, plugin: PluginInstance, persistStatus: boolean): Promise<void> {
@@ -694,8 +707,9 @@ export class PluginLifecycle {
    * Apply refreshed registry entries (pushed from another replica via PostgreSQL + Redis pub/sub)
    * onto live PluginInstance records so runtime config and session scoping stay converged.
    */
-  syncFromRegistry(pluginId?: string): void {
+  syncFromRegistry(pluginId?: string): boolean {
     const ids = pluginId ? [pluginId] : Array.from(this.plugins.keys());
+    let anyConfigChanged = false;
     for (const id of ids) {
       const plugin = this.plugins.get(id);
       if (!plugin) continue;
@@ -706,7 +720,7 @@ export class PluginLifecycle {
       const base = this.builtInBase.get(id);
       const nextConfig = base
         ? deepMerge(restorableConfig(base, stored, plugin.manifest) ?? {}, stored)
-        : { ...stored };
+        : seedConfigDefaults(plugin.manifest.configSchema, { ...stored });
       const configChanged = JSON.stringify(plugin.config) !== JSON.stringify(nextConfig);
 
       plugin.config = nextConfig;
@@ -714,9 +728,11 @@ export class PluginLifecycle {
       plugin.sessionConfig = entry.sessionConfig;
 
       if (configChanged) {
+        anyConfigChanged = true;
         this.notifyConfigChange(plugin, id);
       }
     }
+    return anyConfigChanged;
   }
 
   /** Built-in (trusted) enable: require + run the lifecycle in-process with the live capability context. */

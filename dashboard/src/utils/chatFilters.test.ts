@@ -1,11 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addressbookContactId,
   applyChatListFilter,
   contactKey,
   filterChats,
   filterChannels,
   groupStatusesByContact,
+  isSavedChatContact,
   isUnsavedContact,
   matches,
   phoneContactId,
@@ -296,4 +298,20 @@ test('a phone typed in the digits of another script finds the chat titled by it'
   const found = (query: string) => filterChats(PHONE_ROWS, query).map(c => c.id);
   assert.deepEqual(found(native('5550006', 0x0660)), ['262813461250072@lid']);
   assert.deepEqual(found(native('5550006', 0xff10)), ['262813461250072@lid']);
+});
+
+test('a @lid chat carrying chat.phone resolves its addressbook contact id and saved status', () => {
+  const saved = savedContactKeySet([{ id: '15550006666@s.whatsapp.net', isMyContact: true }]);
+  const mappedLid = { id: '262813461250072@lid', phone: '+1 555-000-6666', kind: 'individual' };
+  const unmappedLid = { id: '262813461250073@lid', kind: 'individual' };
+
+  assert.equal(addressbookContactId(mappedLid), '15550006666@c.us');
+  assert.equal(addressbookContactId(unmappedLid), null);
+  assert.equal(addressbookContactId(unmappedLid, '+1 555 000 9999'), '15550009999@c.us');
+  assert.equal(addressbookContactId({ id: '628111@s.whatsapp.net' }), '628111@s.whatsapp.net');
+
+  assert.equal(isSavedChatContact(mappedLid, saved), true);
+  assert.equal(isUnsavedContact(mappedLid, saved), false);
+  assert.equal(isSavedChatContact(unmappedLid, saved), false);
+  assert.equal(isUnsavedContact(unmappedLid, saved), true);
 });
