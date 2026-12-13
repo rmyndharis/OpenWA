@@ -645,5 +645,35 @@ describe('RedriveService', () => {
     it('has nothing to wait for when no redrive is running', async () => {
       await expect(makeSvc().onModuleDestroy()).resolves.toBeUndefined();
     });
+
+    it('skips dead letters whose stored ingress payload is missing or malformed without claiming or enqueueing', async () => {
+      const malformed = {
+        id: 'f-bad',
+        direction: 'inbound',
+        pluginId: 'p',
+        instanceId: 'i',
+        deliveryId: 'd-bad',
+        payload: { route: 'chatwoot', ingress: null },
+        redriven: false,
+        claimedAt: null,
+        attempts: 0,
+      };
+      const repo = {
+        find: jest.fn().mockResolvedValueOnce([{ id: 'f-bad' }]).mockResolvedValueOnce([]),
+        findOneBy: jest.fn().mockResolvedValue(malformed),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        increment: jest.fn().mockResolvedValue({ affected: 1 }),
+        count: jest.fn().mockResolvedValue(0),
+      };
+      const ingressEnqueue = { enqueue: jest.fn() };
+      const svc = new RedriveService(repo as never, ingressEnqueue as never);
+
+      const res = await svc.redriveInstance('p', 'i', null);
+
+      expect(res.redriven).toBe(0);
+      expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+      expect(repo.update).not.toHaveBeenCalled();
+      expect(repo.increment).toHaveBeenCalledWith({ id: 'f-bad' }, 'attempts', 1);
+    });
   });
 });

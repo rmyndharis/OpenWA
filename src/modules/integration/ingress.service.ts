@@ -91,10 +91,29 @@ export interface IngressDeps {
  * body → per-instance rate bucket → dedup (persist-before-ack) → best-effort conversation id →
  * enqueue (or inline) → 202.
  */
+const INGRESS_DRAIN_WAIT_MS = 5_000;
+
 export class IngressService {
   private readonly logger = createLogger('IngressService');
+  private readonly inFlightSyncEnqueues = new Set<Promise<void>>();
 
   constructor(private readonly deps: IngressDeps) {}
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.inFlightSyncEnqueues.size === 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all([...this.inFlightSyncEnqueues]),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, INGRESS_DRAIN_WAIT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
 
   /**
    * The cap to apply when a manifest route declares none. Warned once per route so an incomplete
@@ -325,14 +344,19 @@ export class IngressService {
       // .catch() is a defensive guard: enqueue() never rejects without a signal (it swallows inline failures
       // and the factory wrapper writes a DLQ row on 'failed'), but a future regression must not become an unhandled
       // rejection that crashes the process on the ingress hot path.
-      void this.deps.enqueue(jobData, storedDeliveryId).catch(err => {
-        this.deps.log?.('ingress_enqueue_unhandled', {
-          pluginId: req.pluginId,
-          instanceId: req.instanceId,
-          deliveryId,
-          error: err instanceof Error ? err.message : String(err),
+      const pending = this.deps
+        .enqueue(jobData, storedDeliveryId)
+        .then(() => undefined)
+        .catch(err => {
+          this.deps.log?.('ingress_enqueue_unhandled', {
+            pluginId: req.pluginId,
+            instanceId: req.instanceId,
+            deliveryId,
+            error: err instanceof Error ? err.message : String(err),
+          });
         });
-      });
+      this.inFlightSyncEnqueues.add(pending);
+      void pending.finally(() => this.inFlightSyncEnqueues.delete(pending));
     } else {
       await this.deps.enqueue(jobData, storedDeliveryId);
     }

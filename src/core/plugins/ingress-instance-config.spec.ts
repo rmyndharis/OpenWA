@@ -520,4 +520,19 @@ describe('ingress dispatch keeps what was decided when the delivery was admitted
     await expect(bridge.dispatchWebhookForInstance(job('acct-a', null))).rejects.toThrow(/rebound/);
     expect(calls).toHaveLength(0);
   });
+
+  it('does not leak projected baseConfig keys from one wildcard instance to a sparse wildcard sibling', async () => {
+    const wildcardA = instanceRow('acct-a', { apiUrl: 'https://a.example', apiToken: 'token-A' }, null);
+    const wildcardB = instanceRow('acct-b', { apiUrl: 'https://b.example' }, '*');
+    const { bridge, calls } = makeBridge({
+      rows: [wildcardA, wildcardB],
+      baseConfig: { apiUrl: 'https://a.example', apiToken: 'token-A' },
+    });
+
+    await bridge.dispatchWebhookForInstance(job('acct-b', null));
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].config).toEqual({ apiUrl: 'https://b.example' });
+    expect(calls[0].config).not.toHaveProperty('apiToken');
+  });
 });

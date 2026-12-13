@@ -1247,4 +1247,35 @@ describe('IngressService per-instance rate bucket', () => {
     expect(res.status).toBe(202);
     expect(res.headers).toEqual(admitted.headers);
   });
+
+  it('tracks fire-and-forget sync-response enqueues and drains them on onModuleDestroy', async () => {
+    let finishEnqueue!: () => void;
+    const enqueuePromise = new Promise<void>(resolve => {
+      finishEnqueue = resolve;
+    });
+    const d = deps({
+      enqueue: jest.fn().mockReturnValue(enqueuePromise),
+      manifestRoute: jest.fn().mockReturnValue({
+        route: 'chatwoot',
+        mode: 'async',
+        verify: 'core',
+        maxBodyBytes: 1024,
+        signature: { scheme: 'none' },
+        response: { ack: { status: 200 } },
+      }),
+    });
+    const svc = new IngressService(d);
+    const res = await svc.handle(post());
+    expect(res.status).toBe(200);
+
+    let drained = false;
+    const drainPromise = svc.onModuleDestroy().then(() => {
+      drained = true;
+    });
+    await Promise.resolve();
+    expect(drained).toBe(false);
+    finishEnqueue();
+    await drainPromise;
+    expect(drained).toBe(true);
+  });
 });

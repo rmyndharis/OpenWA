@@ -138,6 +138,15 @@ export class RedriveService implements OnModuleDestroy {
       if (!row) continue;
       if (this.stop.signal.aborted) break;
       const stored = (row.payload ?? {}) as StoredDlqPayload;
+      if (!stored.ingress || typeof stored.ingress !== 'object' || Array.isArray(stored.ingress)) {
+        this.logger.error('Skipping a dead letter with missing or malformed ingress payload', undefined, {
+          id: row.id,
+          deliveryId: row.deliveryId,
+          action: 'ingress_redrive_malformed_payload',
+        });
+        await this.repo.increment({ id: row.id }, 'attempts', 1).catch(() => undefined);
+        continue;
+      }
       // The delivery is taken before it goes out. The row first, taken only while no other redrive holds it, so a
       // redrive running on another node leaves it alone. A take never settled (the node stopped, or the database refused
       // the write that retires or puts back the row) is taken again once it is five minutes old: the handler may then

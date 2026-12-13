@@ -489,43 +489,56 @@ export class PluginCapabilityContext {
         this.assertPermission(plugin.manifest, PluginCapabilityPermission.NET_FETCH);
         const scoped = plugin.manifest.sessionScoped !== false;
         const store = this.hookSession.getStore();
+        const allowConfigHosts = plugin.manifest.net?.allowConfigHosts;
         const netConfigs: Record<string, unknown>[] = [];
 
-        if (store?.instanceId) {
-          const { rows, listed } = await this.enabledInstanceRows(plugin.manifest.id);
-          const sid = store.sessionId;
-          const hasConcreteSession = sid !== undefined && !isAllSessionsScope(sid);
-          const sessionActive = hasConcreteSession ? this.isSessionActiveForNet(plugin, sid) : true;
-          const match = await this.resolveEnabledInstance(plugin.manifest.id, store.instanceId, rows);
-          const matchValid =
-            match !== null &&
-            this.isInstanceRowScopeActive(plugin, match) &&
-            sessionScopeKey(match.sessionScope) === sessionScopeKey(sid);
-          if (sessionActive && matchValid) {
-            const scopeIsAttributable =
-              !hasConcreteSession || (listed && rows.filter(row => row.sessionScope === sid).length <= 1);
-            const resolvedBase =
-              hasConcreteSession && scopeIsAttributable
-                ? resolvePluginConfig(plugin.config ?? {}, plugin.sessionConfig, sid, scoped, plugin.manifest)
-                : (plugin.config ?? {});
-            netConfigs.push(resolveInstanceConfig(resolvedBase, match.config, plugin.manifest, plugin.config));
+        if (allowConfigHosts?.length) {
+          if (store?.instanceId) {
+            const { rows, listed } = await this.enabledInstanceRows(plugin.manifest.id);
+            const sid = store.sessionId;
+            const hasConcreteSession = sid !== undefined && !isAllSessionsScope(sid);
+            const sessionActive = hasConcreteSession ? this.isSessionActiveForNet(plugin, sid) : true;
+            const match = await this.resolveEnabledInstance(plugin.manifest.id, store.instanceId, rows);
+            const matchValid =
+              match !== null &&
+              this.isInstanceRowScopeActive(plugin, match) &&
+              sessionScopeKey(match.sessionScope) === sessionScopeKey(sid);
+            if (sessionActive && matchValid) {
+              const targetScope = sessionScopeKey(sid);
+              const scopeIsAttributable =
+                listed && rows.filter(row => sessionScopeKey(row.sessionScope) === targetScope).length <= 1;
+              const wildcardBase = !hasConcreteSession && !scopeIsAttributable ? {} : (plugin.config ?? {});
+              const resolvedBase = hasConcreteSession
+                ? scopeIsAttributable
+                  ? resolvePluginConfig(plugin.config ?? {}, plugin.sessionConfig, sid, scoped, plugin.manifest)
+                  : (plugin.config ?? {})
+                : wildcardBase;
+              netConfigs.push(
+                resolveInstanceConfig(
+                  resolvedBase,
+                  match.config,
+                  plugin.manifest,
+                  hasConcreteSession ? plugin.config : wildcardBase,
+                ),
+              );
+            }
+          } else if (store?.sessionId && !isAllSessionsScope(store.sessionId)) {
+            netConfigs.push(...(await this.collectConcreteSessionNetConfigs(plugin, store.sessionId, scoped)));
+          } else if (
+            !store &&
+            typeof init?.sessionId === 'string' &&
+            init.sessionId.trim().length > 0 &&
+            init.sessionId === init.sessionId.trim() &&
+            !isAllSessionsScope(init.sessionId)
+          ) {
+            netConfigs.push(...(await this.collectConcreteSessionNetConfigs(plugin, init.sessionId, scoped)));
           }
-        } else if (store?.sessionId && !isAllSessionsScope(store.sessionId)) {
-          netConfigs.push(...(await this.collectConcreteSessionNetConfigs(plugin, store.sessionId, scoped)));
-        } else if (
-          !store &&
-          typeof init?.sessionId === 'string' &&
-          init.sessionId.trim().length > 0 &&
-          init.sessionId === init.sessionId.trim() &&
-          !isAllSessionsScope(init.sessionId)
-        ) {
-          netConfigs.push(...(await this.collectConcreteSessionNetConfigs(plugin, init.sessionId, scoped)));
         }
 
         const allow = [
           ...new Set([
             ...(plugin.manifest.net?.allow ?? []),
-            ...netConfigs.flatMap(cfg => effectiveNetAllow(undefined, plugin.manifest.net?.allowConfigHosts, cfg)),
+            ...netConfigs.flatMap(cfg => effectiveNetAllow(undefined, allowConfigHosts, cfg)),
           ]),
         ];
         if (!isNetHostAllowed(allow, url)) {

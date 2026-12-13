@@ -86,7 +86,7 @@ export function isNetHostAllowed(allow: string[] | undefined, url: string): bool
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
 
-  const list = allow ?? [];
+  const list = (allow ?? []).map(entry => entry.toLowerCase());
   if (list.includes('*')) return true;
 
   const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');

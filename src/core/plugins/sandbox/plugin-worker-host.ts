@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { deserialize, serialize } from 'v8';
 import {
   PluginWorkerChannel,
@@ -170,7 +170,7 @@ interface InFlightDispatchEntry {
   // Webhook: ends the dispatch as timed out (504) and answers its in-flight calls with the dispatch timeout.
   timeOut?: () => void;
   deliveryKey?: string;
-  sendSeq: number;
+  sendSeqByHash: Map<string, number>;
   activeCaps: Set<ActiveCapEntry>;
 }
 
@@ -534,7 +534,7 @@ export class PluginWorkerHost {
       hookEvent: event,
       inFlight,
       kind: 'hook',
-      sendSeq: 0,
+      sendSeqByHash: new Map(),
       activeCaps: new Set(),
     });
     let fail!: (error: unknown) => void;
@@ -641,7 +641,7 @@ export class PluginWorkerHost {
       kind: 'webhook',
       deadlineAt: Date.now() + options.timeoutMs,
       deliveryKey,
-      sendSeq: 0,
+      sendSeqByHash: new Map(),
       activeCaps: new Set(),
     };
     this.inFlightDispatches.set(dispatchId, dispatchEntry);
@@ -718,7 +718,13 @@ export class PluginWorkerHost {
         resolve({ ok: false, error: 'search timed out' });
       }, options.timeoutMs);
       this.searchPending.set(id, { resolve, timer });
-      this.channel.postMessage({ kind: 'search', id, query: options.query });
+      try {
+        this.channel.postMessage({ kind: 'search', id, query: options.query });
+      } catch (error) {
+        clearTimeout(timer);
+        this.searchPending.delete(id);
+        resolve({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
     });
   }
 
@@ -743,7 +749,14 @@ export class PluginWorkerHost {
         }, timeoutMs);
       }
       this.readyWaiters.push(waiter);
-      this.channel.postMessage(context ? { kind: 'load', mainPath, context } : { kind: 'load', mainPath });
+      try {
+        this.channel.postMessage(context ? { kind: 'load', mainPath, context } : { kind: 'load', mainPath });
+      } catch (error) {
+        if (waiter.timer) clearTimeout(waiter.timer);
+        const index = this.readyWaiters.indexOf(waiter);
+        if (index !== -1) this.readyWaiters.splice(index, 1);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -767,14 +780,26 @@ export class PluginWorkerHost {
         }, timeoutMs);
       }
       this.pending.set(id, entry);
-      this.channel.postMessage({ kind: 'lifecycle', id, method });
+      try {
+        this.channel.postMessage({ kind: 'lifecycle', id, method });
+      } catch (error) {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
   /** Push a config update to the worker so it refreshes ctx.config and runs onConfigChange. Fire-and-forget. */
   sendConfigChange(config: Record<string, unknown>): void {
     if (this.dead) return;
-    this.channel.postMessage({ kind: 'config-change', config });
+    try {
+      this.channel.postMessage({ kind: 'config-change', config });
+    } catch (error) {
+      logger.warn('Failed to post config-change to plugin worker', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -791,7 +816,13 @@ export class PluginWorkerHost {
         resolve({ healthy: false, message: 'health check timed out' });
       }, timeoutMs);
       this.healthPending.set(id, { resolve, timer });
-      this.channel.postMessage({ kind: 'health-check', id });
+      try {
+        this.channel.postMessage({ kind: 'health-check', id });
+      } catch (error) {
+        clearTimeout(timer);
+        this.healthPending.delete(id);
+        resolve({ healthy: false, message: error instanceof Error ? error.message : String(error) });
+      }
     });
   }
 
@@ -806,7 +837,14 @@ export class PluginWorkerHost {
     if (this.dead || this.terminated || this.probe || this.unresponsiveReported) return;
     const id = this.nextId++;
     this.armProbe(id);
-    this.channel.postMessage({ kind: 'ping', id });
+    try {
+      this.channel.postMessage({ kind: 'ping', id });
+    } catch {
+      if (this.probe?.id === id) {
+        clearTimeout(this.probe.timer);
+        this.probe = undefined;
+      }
+    }
   }
 
   // (Re)start the probe window. The port is FIFO, so a worker working through a burst of dispatches
@@ -1102,16 +1140,33 @@ export class PluginWorkerHost {
         dispatchEntry?.kind === 'webhook' ? dispatchEntry : undefined,
       );
       if (!cancelledByTeardown && !this.dead && !this.terminated) {
-        this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
+        try {
+          this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
+        } catch (postError) {
+          try {
+            this.channel.postMessage({
+              kind: 'cap-result',
+              id: message.id,
+              ok: false,
+              error: postError instanceof Error ? postError.message : String(postError),
+            });
+          } catch {
+            // Channel closed or unreadable; worker teardown settles pending calls.
+          }
+        }
       }
     } catch (error) {
       if (!cancelledByTeardown && !this.dead && !this.terminated) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        try {
+          this.channel.postMessage({
+            kind: 'cap-result',
+            id: message.id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } catch {
+          // Channel closed; worker teardown settles pending calls.
+        }
       }
     } finally {
       this.activeCaps.delete(capEntry);
@@ -1132,11 +1187,21 @@ export class PluginWorkerHost {
       typeof firstArg?.idempotencyKey === 'string' && firstArg.idempotencyKey.length > 0
         ? firstArg.idempotencyKey
         : undefined;
+    let autoKey: string | undefined;
+    if (!explicitKey && dispatchEntry.deliveryKey) {
+      let argsDigest: string;
+      try {
+        argsDigest = createHash('sha256').update(serialize(args)).digest('hex').slice(0, 16);
+      } catch {
+        argsDigest = 'unserializable';
+      }
+      const seq = dispatchEntry.sendSeqByHash.get(argsDigest) ?? 0;
+      dispatchEntry.sendSeqByHash.set(argsDigest, seq + 1);
+      autoKey = `auto:${dispatchEntry.deliveryKey}:${verb}:${argsDigest}:${seq}`;
+    }
     const dedupKey = explicitKey
       ? `explicit:${dispatchEntry.deliveryKey ?? dispatchId}:${verb}:${explicitKey}`
-      : dispatchEntry.deliveryKey
-        ? `auto:${dispatchEntry.deliveryKey}:${verb}:${dispatchEntry.sendSeq++}`
-        : undefined;
+      : autoKey;
     if (!dedupKey) return execute();
 
     const now = Date.now();

@@ -265,25 +265,30 @@ export class PluginSandboxBridge {
     // sharing a scope holds the other tenant's projected value. So a sparse row was still handed a
     // sibling's live endpoint or token.
     //
-    // KNOWN RESIDUE: a WILDCARD instance is projected into the BASE config instead
-    // (scope-binding.service.ts, `updatePluginConfig`), and that merge is not separable per instance
-    // by design — its own comment says so. Attribution there needs the projection re-keyed by
-    // instance, which is a storage change, not a resolution one.
-    const scopeIsAttributable = await this.scopeHasAtMostOneInstance(d.pluginId, instance?.sessionScope ?? undefined);
+    // Wildcard instances project into the base config (`plugin.config`) rather than `sessionConfig`.
+    // When more than one enabled wildcard instance exists (or listing fails), withhold `plugin.config`
+    // so a sparse wildcard instance never inherits a sibling's projected credentials or endpoints.
+    const scopeKey = sessionScopeKey(instance?.sessionScope ?? undefined);
+    const isWildcard = scopeKey === '*';
+    const scopeIsAttributable = await this.scopeHasAtMostOneInstance(d.pluginId, scopeKey);
+    const baseConfig =
+      isWildcard && !scopeIsAttributable ? {} : plugin?.config;
     const config = plugin
       ? resolveInstanceConfig(
-          scopeIsAttributable
-            ? resolvePluginConfig(
-                plugin.config,
-                plugin.sessionConfig,
-                instance?.sessionScope ?? undefined,
-                plugin.manifest.sessionScoped !== false,
-                plugin.manifest,
-              )
-            : plugin.config,
+          isWildcard
+            ? (baseConfig ?? {})
+            : scopeIsAttributable
+              ? resolvePluginConfig(
+                  plugin.config,
+                  plugin.sessionConfig,
+                  instance?.sessionScope ?? undefined,
+                  plugin.manifest.sessionScoped !== false,
+                  plugin.manifest,
+                )
+              : plugin.config,
           instance?.config,
           plugin.manifest,
-          plugin.config,
+          baseConfig,
         )
       : undefined;
     const result = await host.dispatchWebhook({
@@ -324,14 +329,14 @@ export class PluginSandboxBridge {
    */
   private async scopeHasAtMostOneInstance(pluginId: string, scope: string | undefined): Promise<boolean> {
     if (!scope) return false;
+    const targetScope = sessionScopeKey(scope);
     try {
       const rows = await this.hostServices.getPluginInstancePort().list(pluginId);
-      return rows.filter(row => row.enabled && row.sessionScope === scope).length <= 1;
+      return rows.filter(row => row.enabled && sessionScopeKey(row.sessionScope) === targetScope).length <= 1;
     } catch (error) {
-      // Logged rather than swallowed: this drops the operator's per-session override for the
-      // deliveries it affects, and a silent config change is exactly what made the original
-      // collapse hard to see.
-      this.logger.warn('Could not count instances on the scope; withholding the per-session config slice', {
+      // Logged rather than swallowed: this drops the operator's per-session override (or wildcard base)
+      // for the deliveries it affects, and a silent config change is what made the collapse hard to see.
+      this.logger.warn('Could not count instances on the scope; withholding the shared config slice', {
         pluginId,
         scope,
         error: error instanceof Error ? error.message : String(error),
