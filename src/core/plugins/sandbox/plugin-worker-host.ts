@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'crypto';
 import { deserialize, serialize } from 'v8';
 import {
+  HostToWorkerMessage,
   PluginWorkerChannel,
   PluginLifecycleMethod,
   WorkerToHostMessage,
@@ -217,6 +218,20 @@ interface WebhookSendDedupEntry {
   pending?: Promise<unknown>;
 }
 
+/** Storage KV verbs eligible for bounded host-side queueing while active cap slots are full. */
+const STORAGE_CAP_VERBS: ReadonlySet<string> = new Set([
+  'storage.get',
+  'storage.set',
+  'storage.delete',
+  'storage.list',
+]);
+
+interface QueuedStorageCap {
+  message: Extract<WorkerToHostMessage, { kind: 'cap' }>;
+  dispatchEntry?: InFlightDispatchEntry;
+  dispatchContext?: SandboxDispatchContext;
+}
+
 /** Worker replies that finish a host request; one arriving during a liveness probe restarts its window. */
 const PROGRESS_KINDS: ReadonlySet<WorkerToHostMessage['kind']> = new Set([
   'lifecycle-result',
@@ -325,6 +340,9 @@ export class PluginWorkerHost {
   private inFlightCaps = 0;
   // Capability calls that timed out host-side whose underlying promise has not yet settled.
   private unsettledTimedOutCaps = 0;
+  // Bounded FIFO wait queue for storage.* capability requests arriving while inFlightCaps is at
+  // maxInFlightCaps (total active + unsettled + queued capped at maxInFlightCaps * 2).
+  private readonly queuedStorageCaps: QueuedStorageCap[] = [];
   // True once terminate() is called, so onExit can tell a deliberate kill (disable/enable-failure) from an
   // unexpected worker crash — only the latter is logged as a warning.
   private terminated = false;
@@ -700,6 +718,23 @@ export class PluginWorkerHost {
         const timeoutReason = new Error(`webhook dispatch timed out after ${options.timeoutMs}ms`);
         for (const cap of dispatchEntry.activeCaps) cap.expire?.(timeoutReason);
         dispatchEntry.activeCaps.clear();
+        const evicted: QueuedStorageCap[] = [];
+        let i = 0;
+        while (i < this.queuedStorageCaps.length) {
+          if (this.queuedStorageCaps[i].dispatchEntry === dispatchEntry) {
+            evicted.push(...this.queuedStorageCaps.splice(i, 1));
+          } else {
+            i++;
+          }
+        }
+        for (const item of evicted) {
+          this.safePostCapResult({
+            kind: 'cap-result',
+            id: item.message.id,
+            ok: false,
+            error: timeoutReason.message,
+          });
+        }
         if (!this.webhookPending.delete(id)) return; // the handler already answered, or the worker exited
         clearTimeout(timer);
         this.inFlightDispatches.delete(dispatchId);
@@ -953,6 +988,7 @@ export class PluginWorkerHost {
   /** Tear the worker down. */
   terminate(): Promise<void> {
     this.terminated = true;
+    this.queuedStorageCaps.length = 0;
     for (const end of [...this.pacedTurns]) end();
     this.stopIdleLivenessMonitor();
     this.abortActiveCaps(new Error('plugin worker terminated'));
@@ -1012,7 +1048,7 @@ export class PluginWorkerHost {
         break;
       }
       case 'cap':
-        void this.handleCapRequest(message);
+        this.handleCapRequest(message);
         break;
       case 'hook-subscribe':
         this.onHookSubscribe?.(message.event, message.priority);
@@ -1090,25 +1126,28 @@ export class PluginWorkerHost {
   }
 
   private postCapError(id: number, error: string): void {
-    try {
-      this.channel.postMessage({ kind: 'cap-result', id, ok: false, error });
-    } catch {
-      // Channel closed or unreadable; worker teardown settles pending calls.
-    }
+    this.safePostCapResult({ kind: 'cap-result', id, ok: false, error });
   }
 
-  private async handleCapRequest(message: Extract<WorkerToHostMessage, { kind: 'cap' }>): Promise<void> {
+  private handleCapRequest(message: Extract<WorkerToHostMessage, { kind: 'cap' }>): void {
     if (this.dead || this.terminated) return;
     if (typeof message.verb !== 'string') {
       this.postCapError(message.id, NON_STRING_WORKER_VALUE);
       return;
     }
+    const isStorageVerb = STORAGE_CAP_VERBS.has(message.verb);
     if (this.maxInFlightCaps !== undefined && this.inFlightCaps >= this.maxInFlightCaps) {
-      this.postCapError(
-        message.id,
-        `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
-      );
-      return;
+      const storageCeiling = this.maxInFlightCaps * 2;
+      if (
+        !isStorageVerb ||
+        this.inFlightCaps + this.unsettledTimedOutCaps + this.queuedStorageCaps.length >= storageCeiling
+      ) {
+        this.postCapError(
+          message.id,
+          `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
+        );
+        return;
+      }
     }
     if (
       this.maxInFlightCaps !== undefined &&
@@ -1140,6 +1179,75 @@ export class PluginWorkerHost {
       }
       dispatchContext = { sessionId: this.netScopeIdToSession.get(message.netScopeId)! };
     }
+    // Queue storage.* bursts behind active cap slots (up to maxInFlightCaps * 2 combined with
+    // in-flight and unsettled caps, matching SANDBOX_MAX_PENDING_CAPS) so async KV I/O does not
+    // reject legitimate Promise.all or unawaited storage bursts while keeping host concurrency bounded.
+    if (isStorageVerb && this.maxInFlightCaps !== undefined && this.inFlightCaps >= this.maxInFlightCaps) {
+      this.queuedStorageCaps.push({ message, dispatchEntry, dispatchContext });
+      return;
+    }
+    void this.executeCapRequest(message, dispatchEntry, dispatchContext);
+  }
+
+  private safePostCapResult(message: Extract<HostToWorkerMessage, { kind: 'cap-result' }>): void {
+    if (this.dead || this.terminated) return;
+    try {
+      this.channel.postMessage(message);
+    } catch {
+      /* channel already closing or closed */
+    }
+  }
+
+  private drainQueuedStorageCaps(): void {
+    if (this.dead || this.terminated) {
+      this.queuedStorageCaps.length = 0;
+      return;
+    }
+    while (
+      this.queuedStorageCaps.length > 0 &&
+      (this.maxInFlightCaps === undefined || this.inFlightCaps < this.maxInFlightCaps)
+    ) {
+      if (this.dead || this.terminated) {
+        this.queuedStorageCaps.length = 0;
+        return;
+      }
+      const next = this.queuedStorageCaps.shift()!;
+      if (
+        next.dispatchEntry?.kind === 'webhook' &&
+        next.dispatchEntry.deadlineAt !== undefined &&
+        next.dispatchEntry.deadlineAt <= Date.now()
+      ) {
+        next.dispatchEntry.timeOut?.();
+        this.safePostCapResult({
+          kind: 'cap-result',
+          id: next.message.id,
+          ok: false,
+          error: 'webhook dispatch timed out',
+        });
+        continue;
+      }
+      if (
+        this.maxInFlightCaps !== undefined &&
+        this.inFlightCaps + this.unsettledTimedOutCaps >= this.maxInFlightCaps * 2
+      ) {
+        this.safePostCapResult({
+          kind: 'cap-result',
+          id: next.message.id,
+          ok: false,
+          error: `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
+        });
+        continue;
+      }
+      void this.executeCapRequest(next.message, next.dispatchEntry, next.dispatchContext);
+    }
+  }
+
+  private async executeCapRequest(
+    message: Extract<WorkerToHostMessage, { kind: 'cap' }>,
+    dispatchEntry: InFlightDispatchEntry | undefined,
+    dispatchContext: SandboxDispatchContext | undefined,
+  ): Promise<void> {
+    if (this.dead || this.terminated || !this.capDispatcher) return;
     const controller = new AbortController();
     let cancelledByTeardown = false;
     const capEntry: ActiveCapEntry = {
@@ -1181,13 +1289,14 @@ export class PluginWorkerHost {
         }
       }
     } catch (error) {
-      if (!cancelledByTeardown && !this.dead && !this.terminated) {
+      if (!cancelledByTeardown) {
         this.postCapError(message.id, error instanceof Error ? error.message : String(error));
       }
     } finally {
       this.activeCaps.delete(capEntry);
       dispatchEntry?.activeCaps.delete(capEntry);
       this.inFlightCaps--;
+      this.drainQueuedStorageCaps();
     }
   }
 
@@ -1382,6 +1491,7 @@ export class PluginWorkerHost {
 
   private handleExit(code: number): void {
     this.dead = true;
+    this.queuedStorageCaps.length = 0;
     this.stopIdleLivenessMonitor();
     this.abortActiveCaps(new Error(`plugin worker exited (code ${code})`));
     this.inFlightDispatches.clear();

@@ -1,5 +1,26 @@
-{{- if gt (int .Values.replicaCount) 1 }}
-{{- fail "replicaCount > 1 is not supported while main.sqlite is pod-local (see docs/13-horizontal-scaling.md)" }}
+{{- $env := .Values.env | default dict }}
+{{- $secretEnv := .Values.secretEnv | default dict }}
+{{- $replicas := int .Values.replicaCount }}
+{{- $hasNodeId := or (ne (toString (get $env "NODE_ID" | default "")) "") (ne (toString (get $secretEnv "NODE_ID" | default "")) "") }}
+{{- $hasNodeUrl := or (ne (toString (get $env "NODE_URL" | default "")) "") (ne (toString (get $secretEnv "NODE_URL" | default "")) "") }}
+{{- if gt $replicas 1 }}
+{{- $missing := list }}
+{{- if ne (toString (get $env "DATABASE_TYPE" | default "")) "postgres" }}
+{{- $missing = append $missing "env.DATABASE_TYPE=postgres" }}
+{{- end }}
+{{- if ne (toString (get $env "MAIN_DATABASE_TYPE" | default "")) "postgres" }}
+{{- $missing = append $missing "env.MAIN_DATABASE_TYPE=postgres" }}
+{{- end }}
+{{- if ne (toString (get $env "REDIS_ENABLED" | default "")) "true" }}
+{{- $missing = append $missing "env.REDIS_ENABLED=true" }}
+{{- end }}
+{{- $hasProxySecret := or (ne (toString (.Values.existingSecret | default "")) "") (ne (toString (get $secretEnv "SESSION_PROXY_SECRET" | default "")) "") (ne (toString (get $env "SESSION_PROXY_SECRET" | default "")) "") }}
+{{- if not $hasProxySecret }}
+{{- $missing = append $missing "SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET or existingSecret)" }}
+{{- end }}
+{{- if gt (len $missing) 0 }}
+{{- fail (printf "replicaCount > 1 requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET; missing: %s (see docs/13-horizontal-scaling.md)" (join ", " $missing)) }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: StatefulSet
@@ -51,6 +72,25 @@ spec:
           ports:
             - name: http
               containerPort: 2785
+          {{- if and (gt $replicas 1) (or (not $hasNodeId) (not $hasNodeUrl)) }}
+          env:
+            {{- if not $hasNodeUrl }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if not $hasNodeId }}
+            - name: NODE_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- if not $hasNodeUrl }}
+            - name: NODE_URL
+              value: "http://$(POD_NAME).{{ include "openwa.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local:2785"
+            {{- end }}
+          {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "openwa.fullname" . }}

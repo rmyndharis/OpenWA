@@ -143,6 +143,9 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   private shuttingDown = false;
   /** Enables in flight, awaited by onModuleDestroy so one that lands during teardown is still disabled. */
   private readonly pendingEnables = new Set<Promise<void>>();
+  /** Per-plugin serialization for asynchronous remote registry reconciliation. */
+  private readonly remoteSyncQueues = new Map<string, Promise<void>>();
+  private unsubscribeRegistry: (() => void) | null = null;
 
   constructor(
     private readonly configService: ConfigService,
@@ -253,6 +256,88 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     // Marked now, though restored at bootstrap: the BullMQ workers start in between, and a queued ingress job
     // they take for one of these plugins must be held (isRestorePending), not dispatched to a missing worker.
     this.queueRestore();
+    this.unsubscribeRegistry =
+      this.pluginStorage.onRemoteRegistryChange?.(id => {
+        void this.reconcileRemoteRegistryChange(id);
+      }) ?? null;
+  }
+
+  /**
+   * Reconcile a remote replica's mutation to `plugin_registry` (config, session scoping,
+   * `enabledByOperator` enable/disable, or remote uninstall removal) onto this replica's live
+   * runtime without writing back to PostgreSQL or re-broadcasting on Redis.
+   */
+  private async reconcileRemoteRegistryChange(pluginId?: string): Promise<void> {
+    if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
+    const ids = pluginId ? [pluginId] : Array.from(this.plugins.keys());
+    await Promise.all(ids.map(id => this.enqueueRemoteReconcile(id)));
+  }
+
+  private enqueueRemoteReconcile(pluginId: string): Promise<void> {
+    const previous = this.remoteSyncQueues.get(pluginId) ?? Promise.resolve();
+    const run = previous
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
+        const plugin = this.plugins.get(pluginId);
+        if (!plugin) return;
+
+        const entry = this.pluginStorage.getPluginEntry(pluginId);
+        if (!entry) {
+          if (!plugin.builtIn) {
+            try {
+              await this.lifecycle.unloadPlugin(pluginId, { persistStatus: false });
+            } catch (error) {
+              this.logger.warn(
+                `Failed to unload remotely removed plugin ${pluginId}: ${
+                  error instanceof Error ? error.message : String(error)
+                }`,
+                { pluginId, action: 'plugin_remote_unload_failed' },
+              );
+            }
+          }
+          return;
+        }
+
+        this.lifecycle.syncFromRegistry(pluginId);
+
+        if (plugin.builtIn) return;
+        if (entry.enabledByOperator === true && plugin.status !== PluginStatus.ENABLED) {
+          if (this.isRestorePending(pluginId)) return;
+          try {
+            await this.enablePlugin(pluginId, { persistStatus: false });
+          } catch (error) {
+            this.logger.warn(
+              `Failed to enable plugin ${pluginId} after remote registry change: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { pluginId, action: 'plugin_remote_enable_failed' },
+            );
+          }
+        } else if (
+          entry.enabledByOperator === false &&
+          (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+        ) {
+          try {
+            await this.disablePlugin(pluginId, { persistStatus: false });
+          } catch (error) {
+            this.logger.warn(
+              `Failed to disable plugin ${pluginId} after remote registry change: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { pluginId, action: 'plugin_remote_disable_failed' },
+            );
+          }
+        }
+      });
+
+    const tracked = run.finally(() => {
+      if (this.remoteSyncQueues.get(pluginId) === tracked) {
+        this.remoteSyncQueues.delete(pluginId);
+      }
+    });
+    this.remoteSyncQueues.set(pluginId, tracked);
+    return tracked;
   }
 
   /** Delete a plugin's conversation mappings. A host without the conversation store has none to delete. */
@@ -408,6 +493,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
    */
   async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
+    this.unsubscribeRegistry?.();
+    this.unsubscribeRegistry = null;
     let timer: NodeJS.Timeout | undefined;
     const done = await Promise.race([
       this.disableForShutdown().then(() => true),
@@ -459,6 +546,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     this.pluginStorage.setPluginEnabledByOperator(pluginId, enabled);
   }
 
+  /** Async durable counterpart to {@link setOperatorEnabled}. */
+  async setOperatorEnabledDurable(pluginId: string, enabled: boolean): Promise<void> {
+    if (this.pluginStorage.setPluginEnabledByOperatorDurable) {
+      await this.pluginStorage.setPluginEnabledByOperatorDurable(pluginId, enabled);
+    } else {
+      this.pluginStorage.setPluginEnabledByOperator(pluginId, enabled);
+    }
+  }
+
   /**
    * The persisted registry entry for a plugin id, whether or not its code is currently loaded. Lets a
    * caller distinguish "installed but not loaded" — which still owns config, storage and the
@@ -477,11 +573,11 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     return this.shuttingDown;
   }
 
-  async enablePlugin(pluginId: string): Promise<void> {
+  async enablePlugin(pluginId: string, opts?: { persistStatus?: boolean }): Promise<void> {
     if (this.shuttingDown) {
       throw new Error(`Plugin ${pluginId} cannot be enabled while the gateway is shutting down`);
     }
-    const enabling = this.lifecycle.enablePlugin(pluginId);
+    const enabling = this.lifecycle.enablePlugin(pluginId, opts);
     this.pendingEnables.add(enabling);
     try {
       await enabling;
@@ -490,12 +586,12 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     }
   }
 
-  disablePlugin(pluginId: string, opts?: { unload?: boolean }): Promise<void> {
+  disablePlugin(pluginId: string, opts?: { unload?: boolean; persistStatus?: boolean }): Promise<void> {
     return this.lifecycle.disablePlugin(pluginId, opts);
   }
 
-  unloadPlugin(pluginId: string): Promise<void> {
-    return this.lifecycle.unloadPlugin(pluginId);
+  unloadPlugin(pluginId: string, opts?: { persistStatus?: boolean }): Promise<void> {
+    return this.lifecycle.unloadPlugin(pluginId, opts);
   }
 
   /** Absolute path of the directory user plugins are loaded from (used by install/uninstall). */
@@ -532,6 +628,11 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     return this.lifecycle.setPluginSessions(pluginId, sessions, opts);
   }
 
+  /** Async durable counterpart to {@link setPluginSessions}. */
+  setPluginSessionsDurable(pluginId: string, sessions: string[], opts?: RegistryWriteOptions): Promise<PluginInstance> {
+    return this.lifecycle.setPluginSessionsDurable(pluginId, sessions, opts);
+  }
+
   setPluginSessionConfig(
     pluginId: string,
     sessionId: string,
@@ -539,6 +640,16 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     opts?: RegistryWriteOptions,
   ): PluginInstance {
     return this.lifecycle.setPluginSessionConfig(pluginId, sessionId, config, opts);
+  }
+
+  /** Async durable counterpart to {@link setPluginSessionConfig}. */
+  setPluginSessionConfigDurable(
+    pluginId: string,
+    sessionId: string,
+    config: Record<string, unknown>,
+    opts?: RegistryWriteOptions,
+  ): Promise<PluginInstance> {
+    return this.lifecycle.setPluginSessionConfigDurable(pluginId, sessionId, config, opts);
   }
 
   /** Health across both tiers; the sandbox-routing implementation lives in PluginSandboxBridge. */

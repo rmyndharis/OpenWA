@@ -73,29 +73,31 @@ else
   "
 fi
 
-echo "==> [$LABEL] Checking the image carries no TypeScript toolchain..."
+echo "==> [$LABEL] Checking the image carries no TypeScript toolchain or global npm..."
 # npm ci --omit=dev keeps typescript and ts-node, which are devDependencies and also optional peers of
-# typeorm and valibot, so the Dockerfile removes them with their bin links. Nothing loads either at run
-# time. find lists a bin link that a removal left dangling, which a test for existence would call absent.
-LEFTOVER=$(docker run --rm "$@" "$IMAGE" find node_modules node_modules/.bin -maxdepth 1 \
-  '(' -name typescript -o -name 'ts-node*' -o -name ts-script -o -name tsc -o -name tsserver ')')
+# typeorm and valibot, so the Dockerfile removes them with their bin links, and strips global npm, npx,
+# and corepack after install. Nothing loads any of them at run time. find lists a bin link that a removal
+# left dangling, which a test for existence would call absent.
+LEFTOVER=$(docker run --rm "$@" "$IMAGE" find node_modules node_modules/.bin /usr/local/lib/node_modules /usr/local/bin -maxdepth 1 \
+  '(' -name typescript -o -name 'ts-node*' -o -name ts-script -o -name tsc -o -name tsserver -o -name npm -o -name npx -o -name corepack ')')
 if [ -n "$LEFTOVER" ]; then
-  echo "FAIL: the image still carries the TypeScript toolchain:" >&2
+  echo "FAIL: the image still carries the TypeScript toolchain or global npm:" >&2
   printf '%s\n' "$LEFTOVER" >&2
   exit 1
 fi
-echo "PASS: no typescript or ts-node in the image"
+echo "PASS: no typescript, ts-node, or global npm in the image"
 
-echo "==> [$LABEL] Running the migration CLI the runbooks use (npm run migration:show:prod)..."
-# The plain typeorm CLI on the compiled data source. An empty database lists every migration as pending.
+echo "==> [$LABEL] Running the migration CLI the runbooks use (node --run migration:show:prod)..."
+# The plain typeorm CLI on the compiled data source, invoked via Node's built-in script runner without npm.
+# An empty database lists every migration as pending.
 # The pattern is not anchored: the CLI underlines each line where the environment advertises color.
-MIGRATIONS=$(docker run --rm "$@" "$IMAGE" npm run --silent migration:show:prod)
+MIGRATIONS=$(docker run --rm "$@" "$IMAGE" node --run migration:show:prod)
 if ! printf '%s\n' "$MIGRATIONS" | grep -q '\[ \] '; then
-  echo "FAIL: npm run migration:show:prod listed no pending migration on an empty database:" >&2
+  echo "FAIL: node --run migration:show:prod listed no pending migration on an empty database:" >&2
   printf '%s\n' "$MIGRATIONS" >&2
   exit 1
 fi
-echo "PASS: the migration CLI lists the compiled migrations without ts-node"
+echo "PASS: the migration CLI lists the compiled migrations without ts-node or npm"
 
 echo ""
 echo "Engine library smoke passed on $LABEL"

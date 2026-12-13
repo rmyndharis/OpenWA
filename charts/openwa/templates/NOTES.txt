@@ -1,9 +1,15 @@
 OpenWA has been installed as release "{{ .Release.Name }}".
 
-  WARNING: replicaCount must stay 1. A session lease stops two pods from launching the
-  same session, but API keys and the audit log live in each pod's own main.sqlite, so a
-  key revoked or narrowed on one pod stays valid on the others, and socket eviction, WS
-  rate limits and bulk batches stay process-local. See docs/13-horizontal-scaling.md.
+{{- if gt (int .Values.replicaCount) 1 }}
+  Multi-replica HA mode is enabled ({{ .Values.replicaCount }} replicas) with shared PostgreSQL
+  (data + main), Redis, Downward-API NODE_ID, and headless-Service NODE_URL. Ensure any
+  third-party .zip plugin code bundles are deployed or mounted identically across pods.
+  See docs/13-horizontal-scaling.md.
+{{- else }}
+  Single-replica mode is active (replicaCount: {{ .Values.replicaCount }}). Multi-replica HA
+  (replicaCount > 1) requires env.DATABASE_TYPE=postgres, env.MAIN_DATABASE_TYPE=postgres,
+  env.REDIS_ENABLED=true, and SESSION_PROXY_SECRET. See docs/13-horizontal-scaling.md.
+{{- end }}
 
 1. Wait for the pod:
      kubectl -n {{ .Release.Namespace }} rollout status statefulset/{{ include "openwa.fullname" . }}

@@ -1,14 +1,19 @@
 import { join } from 'path';
 import type { ConfigService } from '@nestjs/config';
 import { DataSource, MigrationExecutor, type DataSourceOptions } from 'typeorm';
+import {
+  type BootDataSourceDeps,
+  createLockedPostgresDataSource,
+  POSTGRES_MAIN_BOOT_MIGRATION_LOCK_KEYS,
+} from './pg-boot-migrations';
 import { createSqlitePrepareDatabase, resolveSqliteJournalMode } from './sqlite-pragmas';
 
 /**
- * Raised when main.sqlite does not match this release: its migrations ledger records a migration this
- * release does not ship (a newer release has upgraded it), or a column the entities need is missing
- * after every shipped migration ran (an older release has rebuilt the table, or an entity column has no
- * migrations-main migration yet). Booting on
- * would either misread the newer schema or read the missing column as NULL, so boot stops instead.
+ * Raised when the main database does not match this release: its migrations ledger records a
+ * migration this release does not ship (a newer release has upgraded it), or a column the entities
+ * need is missing after every shipped migration ran (an older release has rebuilt the table, or an
+ * entity column has no migrations-main migration yet). Boot stops instead of reading missing
+ * columns as NULL or misreading a newer schema.
  */
 export class MainSchemaMismatchError extends Error {
   constructor(message: string) {
@@ -25,21 +30,76 @@ export class MainSchemaMismatchError extends Error {
  */
 export const SQLITE_BUSY_TIMEOUT_MS = 30_000;
 
+/** Separate TypeORM migration ledger used when the main connection targets PostgreSQL. */
+export const POSTGRES_MAIN_MIGRATIONS_TABLE = 'migrations_main';
+
 /** Retrying cannot fix a schema mismatch, so it fails the boot at once instead of nine times. */
 export const retryMainConnection = (err: unknown): boolean => !(err instanceof MainSchemaMismatchError);
 
+function mainEntityGlobs(): string[] {
+  return [
+    join(__dirname, '..', 'modules/auth/**/*.entity{.ts,.js}'),
+    join(__dirname, '..', 'modules/audit/**/*.entity{.ts,.js}'),
+    join(__dirname, '..', 'core/plugins/**/*.entity{.ts,.js}'),
+  ];
+}
+
 /**
- * TypeORM options for the main (auth/audit) connection, which is always a node-local SQLite file.
+ * TypeORM options for the main (auth, audit, browser sessions, shared plugin state) connection.
  *
- * Schema management defaults to the main-owned migration chain (migrations-main), like the data
- * connection. The chain is idempotent, so a file an earlier release built with synchronize is
- * adopted in place on the first boot: existing tables are kept, missing columns are added, and the
- * migrations ledger is written. MAIN_DATABASE_SYNCHRONIZE=true additionally synchronizes after the
- * chain. createMainDataSource runs both, with the schema checks, before any provider reads the file.
+ * Defaults to a node-local SQLite file (`MAIN_DATABASE_TYPE=sqlite`) and supports opt-in PostgreSQL
+ * (`MAIN_DATABASE_TYPE=postgres`) for multi-replica deployments. Schema management defaults to the
+ * main-owned migration chain (`migrations-main`). On SQLite, `MAIN_DATABASE_SYNCHRONIZE=true`
+ * additionally synchronizes after the chain; on PostgreSQL, synchronize is rejected at validation
+ * and migrations run under a dedicated advisory lock (`migrations_main` ledger).
  */
-export function mainConnectionOptions(
-  configService: ConfigService,
-): DataSourceOptions & { name: string; toRetry: (err: unknown) => boolean } {
+export function mainConnectionOptions(configService: ConfigService): DataSourceOptions & {
+  name: string;
+  toRetry: (err: unknown) => boolean;
+  retryAttempts?: number;
+  retryDelay?: number;
+} {
+  const dbType = configService.get<string>('database.type', 'sqlite');
+  const entities = mainEntityGlobs();
+  const migrations = [join(__dirname, 'migrations-main/*{.ts,.js}')];
+  const logging = configService.get<boolean>('database.logging', false);
+
+  if (dbType === 'postgres') {
+    const schema = configService.get<string>('database.schema', 'public');
+    const useCustomSearchPath = schema && schema !== 'public';
+    return {
+      name: 'main',
+      type: 'postgres' as const,
+      schema,
+      host: configService.get<string>('database.host'),
+      port: configService.get<number>('database.port'),
+      username: configService.get<string>('database.username'),
+      password: configService.get<string>('database.password'),
+      database: configService.get<string>('database.name', 'openwa'),
+      ssl: configService.get<boolean>('database.ssl', false)
+        ? {
+            rejectUnauthorized: configService.get<boolean>('database.sslRejectUnauthorized', true),
+          }
+        : false,
+      entities,
+      migrations,
+      migrationsTableName: POSTGRES_MAIN_MIGRATIONS_TABLE,
+      synchronize: false,
+      migrationsRun: false,
+      logging,
+      retryAttempts: 10,
+      retryDelay: 3000,
+      extra: {
+        max: configService.get<number>('database.poolSize', 10),
+        statement_timeout: configService.get<number>('database.statementTimeoutMs', 30000),
+        idleTimeoutMillis: configService.get<number>('database.idleTimeoutMs', 30000),
+        connectionTimeoutMillis: configService.get<number>('database.connectionTimeoutMs', 10000),
+        ...(useCustomSearchPath ? { options: `-c search_path=${schema},public` } : {}),
+      },
+      toRetry: retryMainConnection,
+    };
+  }
+
   const database = configService.get<string>('database.database', './data/main.sqlite');
   const journalMode = resolveSqliteJournalMode(configService.get<string>('database.journalMode'));
   return {
@@ -49,70 +109,88 @@ export function mainConnectionOptions(
     database,
     timeout: SQLITE_BUSY_TIMEOUT_MS,
     prepareDatabase: createSqlitePrepareDatabase(database, journalMode),
-    entities: [
-      join(__dirname, '..', 'modules/auth/**/*.entity{.ts,.js}'),
-      join(__dirname, '..', 'modules/audit/**/*.entity{.ts,.js}'),
-    ],
+    entities,
     // Dedicated migrations dir for the main connection only (must NOT run the data-connection
     // migrations, which target session/webhook/message tables).
-    migrations: [join(__dirname, 'migrations-main/*{.ts,.js}')],
+    migrations,
     // Read by createMainDataSource, which owns the schema steps (initialize() never runs them).
     synchronize: configService.get<boolean>('database.synchronize', false),
-    logging: configService.get<boolean>('database.logging', false),
+    logging,
     toRetry: retryMainConnection,
   };
 }
 
+async function runCheckedMainMigrations(ds: DataSource, dbLabel: string): Promise<void> {
+  const shipped = new Set(ds.migrations.map(m => m.name));
+  const unknown = (await new MigrationExecutor(ds).getExecutedMigrations())
+    .map(m => m.name)
+    .filter(name => !shipped.has(name));
+  if (unknown.length) {
+    throw new MainSchemaMismatchError(
+      `${dbLabel} records migration(s) this release does not ship (${unknown.join(', ')}): a ` +
+        'newer OpenWA release has upgraded it. Run that release, or restore the file from the backup taken ' +
+        'before the upgrade (docs/14-migration-guide.md, section 14.6).',
+    );
+  }
+
+  await ds.runMigrations({ transaction: 'all' });
+
+  const isPostgres = ds.options.type === 'postgres';
+  const missing: string[] = [];
+  for (const metadata of ds.entityMetadatas) {
+    const rows = isPostgres
+      ? await ds.query<Array<{ name: string }>>(
+          `SELECT column_name AS name FROM information_schema.columns ` +
+            `WHERE table_schema = current_schema() AND table_name = $1`,
+          [metadata.tableName],
+        )
+      : await ds.query<Array<{ name: string }>>(`PRAGMA table_info("${metadata.tableName}")`);
+    const present = new Set(rows.map(r => r.name));
+    for (const column of metadata.columns) {
+      if (!present.has(column.databaseName)) missing.push(`${metadata.tableName}.${column.databaseName}`);
+    }
+  }
+  if (missing.length) {
+    throw new MainSchemaMismatchError(
+      `${dbLabel} lacks ${missing.join(', ')} after every shipped migrations-main migration ` +
+        'ran. Either an older OpenWA release has rebuilt the table and the values it held are gone (restore ' +
+        'the file from the backup taken before the downgrade, docs/14-migration-guide.md, section 14.6; ' +
+        'without a backup, docs/05-database-design.md section 5.6 re-creates the column empty, and each ' +
+        "key's chat scope must then be re-applied), or " +
+        'an entity declares a column that no migrations-main migration creates yet (add one: ' +
+        'MAIN_DATABASE_SYNCHRONIZE=true does not add columns the chain lacks).',
+    );
+  }
+}
+
 /**
  * dataSourceFactory for the main connection. Order: refuse a ledger from a newer release, run the
- * migration chain (in both modes, so every file carries a ledger), refuse a missing entity column,
- * then synchronize if MAIN_DATABASE_SYNCHRONIZE=true. The missing-column check is what stops a key
- * scope column an older release dropped from coming back as NULL; it runs before synchronize, so a
- * new entity column needs its migrations-main migration even in synchronize mode. A file that was
- * rolled back and upgraded again before any release with this check first booted it has no ledger
- * row for the lost column, and is not detected. Never delete or rename a migrations-main file: a ledger row this
- * release no longer ships reads as a newer release's.
+ * migration chain (under a session-scoped advisory lock on PostgreSQL), refuse a missing entity
+ * column, then synchronize on SQLite if MAIN_DATABASE_SYNCHRONIZE=true.
  */
-export async function createMainDataSource(options?: DataSourceOptions): Promise<DataSource> {
+export async function createMainDataSource(
+  options?: DataSourceOptions,
+  deps: BootDataSourceDeps = {},
+): Promise<DataSource> {
   // useFactory always resolves a full options object; the optional parameter is the library's typing.
   const opts = options as DataSourceOptions;
+
+  if (opts.type === 'postgres') {
+    const dbLabel = String(opts.database ?? 'main');
+    return createLockedPostgresDataSource(
+      opts,
+      {
+        lockKeys: POSTGRES_MAIN_BOOT_MIGRATION_LOCK_KEYS,
+        migrate: migrator => runCheckedMainMigrations(migrator, dbLabel),
+      },
+      deps,
+    );
+  }
+
   const ds = new DataSource({ ...opts, synchronize: false, migrationsRun: false });
   await ds.initialize();
   try {
-    const shipped = new Set(ds.migrations.map(m => m.name));
-    const unknown = (await new MigrationExecutor(ds).getExecutedMigrations())
-      .map(m => m.name)
-      .filter(name => !shipped.has(name));
-    if (unknown.length) {
-      throw new MainSchemaMismatchError(
-        `${String(opts.database)} records migration(s) this release does not ship (${unknown.join(', ')}): a ` +
-          'newer OpenWA release has upgraded it. Run that release, or restore the file from the backup taken ' +
-          'before the upgrade (docs/14-migration-guide.md, section 14.6).',
-      );
-    }
-
-    await ds.runMigrations({ transaction: 'all' });
-
-    const missing: string[] = [];
-    for (const metadata of ds.entityMetadatas) {
-      const rows = await ds.query<Array<{ name: string }>>(`PRAGMA table_info("${metadata.tableName}")`);
-      const present = new Set(rows.map(r => r.name));
-      for (const column of metadata.columns) {
-        if (!present.has(column.databaseName)) missing.push(`${metadata.tableName}.${column.databaseName}`);
-      }
-    }
-    if (missing.length) {
-      throw new MainSchemaMismatchError(
-        `${String(opts.database)} lacks ${missing.join(', ')} after every shipped migrations-main migration ` +
-          'ran. Either an older OpenWA release has rebuilt the table and the values it held are gone (restore ' +
-          'the file from the backup taken before the downgrade, docs/14-migration-guide.md, section 14.6; ' +
-          'without a backup, docs/05-database-design.md section 5.6 re-creates the column empty, and each ' +
-          "key's chat scope must then be re-applied), or " +
-          'an entity declares a column that no migrations-main migration creates yet (add one: ' +
-          'MAIN_DATABASE_SYNCHRONIZE=true does not add columns the chain lacks).',
-      );
-    }
-
+    await runCheckedMainMigrations(ds, String(opts.database));
     if (opts.synchronize) await ds.synchronize();
     return ds;
   } catch (err) {

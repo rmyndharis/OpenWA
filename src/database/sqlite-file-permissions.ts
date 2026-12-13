@@ -83,7 +83,10 @@ export class SqlitePermissionsBoot implements OnApplicationBootstrap, BeforeAppl
   }
 
   onApplicationBootstrap(): void {
-    const paths: string[] = [this.config.get<string>('database.database', './data/main.sqlite')];
+    const paths: string[] = [];
+    if (this.config.get<string>('database.type', 'sqlite') !== 'postgres') {
+      paths.push(this.config.get<string>('database.database', './data/main.sqlite'));
+    }
     if (this.config.get<string>('dataDatabase.type', 'sqlite') !== 'postgres') {
       paths.push(this.config.get<string>('dataDatabase.database', './data/openwa.sqlite'));
     }

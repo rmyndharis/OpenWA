@@ -17,10 +17,18 @@ const logger = createLogger('PgBootMigrations');
 // path; with synchronize (the dev and e2e setup) it is initialized here, the terminal-failure dedupe
 // runs, and only then does the schema sync.
 //
-// Lock key in the two-int4 form — exact in JavaScript (a single bigint key would exceed
-// Number.MAX_SAFE_INTEGER). The values are fixed so every process and version agrees:
-//   0x4f5741 = "OWA" in ASCII bytes   0x626f6f74 = "boot" in ASCII bytes
+// Lock keys in the two-int4 form (exact in JavaScript; a single bigint key would exceed
+// Number.MAX_SAFE_INTEGER). Fixed values so every process and version agrees:
+//   0x4f5741 = "OWA" in ASCII bytes
+//   0x626f6f74 = "boot" (data connection), 0x6d61696e = "main" (main connection)
 export const POSTGRES_BOOT_MIGRATION_LOCK_KEYS: readonly [number, number] = [0x4f5741, 0x626f6f74];
+export const POSTGRES_MAIN_BOOT_MIGRATION_LOCK_KEYS: readonly [number, number] = [0x4f5741, 0x6d61696e];
+
+export interface PostgresBootMigrationOptions {
+  lockKeys: readonly [number, number];
+  /** Optional custom migration body executed while holding the advisory lock. */
+  migrate?: (migrator: DataSource) => Promise<void>;
+}
 
 // Just the pg client surface used here; doubles as the mock seam for the unit spec. Function
 // properties (not method signatures) — these are callback holders, nothing binds `this`.
@@ -55,7 +63,6 @@ export async function createBootDataSource(
   deps: BootDataSourceDeps = {},
 ): Promise<DataSource> {
   const createDataSource = deps.createDataSource ?? (opts => new DataSource(opts));
-  const createLockClient = deps.createLockClient ?? createPgLockClient;
 
   if (options?.type === 'better-sqlite3' && options.synchronize) {
     const dataSource = createDataSource({ ...options, synchronize: false });
@@ -89,15 +96,30 @@ export async function createBootDataSource(
     return createDataSource(options as DataSourceOptions);
   }
 
-  // This connection's migrations run HERE, under the lock — neutralize migrationsRun so the
-  // DataSource itself never starts them unsynchronized inside initialize(). The UTC pin is merged in
-  // at the same point, because this is the one place the runtime postgres data connection is built
-  // (the migration CLI's own data source carries it directly).
+  return createLockedPostgresDataSource(options, { lockKeys: POSTGRES_BOOT_MIGRATION_LOCK_KEYS }, deps);
+}
+
+/**
+ * Shared Postgres boot-migration factory used by both the `data` and `main` connections.
+ * Runs migrations on a short-lived pool (no statement_timeout) while holding a session-scoped
+ * PostgreSQL advisory lock, verifies UTC on both the migration and runtime pools, then returns
+ * the runtime pool with `statement_timeout`, `search_path`, and `markConnectFailures` applied.
+ */
+export async function createLockedPostgresDataSource(
+  options: PostgresOptions,
+  config: PostgresBootMigrationOptions,
+  deps: BootDataSourceDeps = {},
+): Promise<DataSource> {
+  const createDataSource = deps.createDataSource ?? (opts => new DataSource(opts));
+  const createLockClient = deps.createLockClient ?? createPgLockClient;
+
+  // This connection's migrations run HERE, under the lock: neutralize migrationsRun and synchronize
+  // so DataSource.initialize() never starts DDL unsynchronized. The UTC pin is merged in at the
+  // same point so both migration and runtime pools share identical session settings.
   //
-  // The session settings the pools carry in the config (statement_timeout, and a non-public schema's
-  // search_path in the startup `options`) are taken out of the startup packet and set by statement in
-  // the same connect hook as the zone: PgBouncer refuses statement_timeout in the startup packet even in
-  // session mode, and does not give a startup search_path to every client it hands a server connection.
+  // Session settings (statement_timeout, and a non-public schema's search_path) are taken out of
+  // the startup packet and set by statement in the connect hook so PgBouncer in session mode
+  // accepts every connection cleanly.
   const runtimeExtra = (options.extra ?? {}) as ClientConfig;
   const searchPath = options.schema && options.schema !== 'public' ? `${options.schema},public` : undefined;
   const build = (statementTimeoutMs?: number): DataSource => {
@@ -111,20 +133,12 @@ export async function createBootDataSource(
     });
   };
 
-  // statement_timeout bounds live runtime queries, so every statement on a pool that sets it inherits
-  // the limit. A backfill or index build over a large table can legitimately run longer, so the chain
-  // runs on its own short-lived pool without it (as the migration CLI does), and the runtime DataSource
-  // is built only once the chain is applied.
+  // statement_timeout bounds live runtime queries, so the migration chain runs on its own
+  // short-lived pool without it, and the runtime DataSource is built only once migrations finish.
   const migrator = build();
   try {
     await migrator.initialize();
-    // Before any migration writes a row: a connection whose UTC pin did not take stores timestamps in
-    // one zone and reads them in another, which nothing downstream can detect (see postgres-utc.ts).
     await assertDataConnectionUtc(migrator);
-    // A holder whose lock connection drops has lost the lock with it, so another replica can start
-    // the same chain. Stop this one where it stands: tearing the migration pool down fails its
-    // in-flight statement and rolls the current migration back, and the boot fails so the retry loop
-    // reruns it under a new lock. A waiter needs nothing extra: its pending lock query rejects.
     let holding = false;
     let lockLost = false;
     const lockClient = createLockClient(lockClientConfig(options), () => {
@@ -134,36 +148,25 @@ export async function createBootDataSource(
     });
     try {
       await lockClient.connect();
-      // statement_timeout applies to any command, the wait inside pg_advisory_lock included, so it is
-      // turned off for this session, over any role or database default. By statement rather than in the
-      // startup packet, which PgBouncer refuses; unlike the setting below, a failure here fails the boot.
       await lockClient.query('SET statement_timeout = 0');
-      // The holder sends nothing between lock and unlock, so a role- or database-level
-      // idle_session_timeout (PostgreSQL 14+) would end the session, and the boot, mid-chain. Set
-      // after connect rather than in the startup options: PostgreSQL 12 and 13 reject an unknown
-      // setting there as FATAL, while here the error is harmless and swallowed.
       await lockClient.query('SET idle_session_timeout = 0').catch(() => undefined);
-      await lockClient.query('SELECT pg_advisory_lock($1, $2)', [...POSTGRES_BOOT_MIGRATION_LOCK_KEYS]);
+      await lockClient.query('SELECT pg_advisory_lock($1, $2)', [...config.lockKeys]);
       holding = true;
       try {
-        // Same transaction mode DataSource.initialize() passes for the built-in migrationsRun.
-        await migrator.runMigrations({ transaction: options.migrationsTransactionMode });
+        if (config.migrate) {
+          await config.migrate(migrator);
+        } else {
+          await migrator.runMigrations({ transaction: options.migrationsTransactionMode });
+        }
         if (lockLost) throw new Error('Boot migration lock connection lost while migrating; retrying the boot');
       } finally {
         holding = false;
-        // Session-scoped lock: even when the unlock call itself fails, end() below tears the
-        // session — and with it the lock — down, so no crashed boot can leave it held.
-        await lockClient
-          .query('SELECT pg_advisory_unlock($1, $2)', [...POSTGRES_BOOT_MIGRATION_LOCK_KEYS])
-          .catch(() => undefined);
+        await lockClient.query('SELECT pg_advisory_unlock($1, $2)', [...config.lockKeys]).catch(() => undefined);
       }
     } finally {
       await lockClient.end().catch(() => undefined);
     }
   } finally {
-    // The migration pool never outlives this block: on success the runtime DataSource below replaces
-    // it, and on failure a half-open one would stack pools across the boot retry loop. The failure
-    // still fails boot via the factory's rejection; a teardown error never masks it.
     await migrator.destroy().catch(() => undefined);
   }
 
@@ -175,8 +178,6 @@ export async function createBootDataSource(
     await dataSource.destroy().catch(() => undefined);
     throw error;
   }
-  // A server that is down or unreachable fails the connect with an error naming no database; marked here, a request
-  // it fails answers as one the database could not serve.
   markConnectFailures(dataSource);
   return dataSource;
 }

@@ -136,18 +136,26 @@ jobs:
 
       - name: Use an npm that supports trusted publishing
         # The npm bundled with Node 22 predates OIDC publishing (needs >= 11.5.1), and it fails by
-        # looking for a token rather than by naming the missing support. Pinned to the exact release
-        # the Dockerfile uses: this npm runs while the job can mint a publish credential, so it must
-        # not float to whatever version is current when the tag is pushed.
+        # looking for a token rather than by naming the missing support. This npm runs while the job
+        # can mint a publish credential, so both tarballs are fetched explicitly and verified against
+        # their pinned SHA-512 digests before offline installation or extraction.
+        # npm@12.2.1 SRI: sha512-bKCmFRVT/BB+YPEYbZwQ1XUI3N5t4xKSpU1MxOjo7z3iWzKBJ0ZXRC1xFdEN+TC7N5TdywaBzf2dMXGJq/e2PQ==
+        # undici@6.29.2 SRI: sha512-C+UmjyhIX6k9Mtr3VtxoPU6FmxV44MSEX/y/TSJG67OkAAYdrCUyBf9V9WGGejinKm/x3vj9CYCTmF5NV0cq2w==
         run: |
-          npm install -g --ignore-scripts --no-audit --fund=false npm@12.2.1
+          set -euo pipefail
+          npm_stage_dir=$(mktemp -d)
+          trap 'rm -rf "$npm_stage_dir"' EXIT
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$npm_stage_dir/npm-12.2.1.tgz" https://registry.npmjs.org/npm/-/npm-12.2.1.tgz
+          echo "6ca0a6151553fc107e60f1186d9c10d57508dcde6de31292a54d4cc4e8e8ef3de25b3281274657442d7115d10df930bb3794ddcb0681cdfd9d317189abf7b63d  $npm_stage_dir/npm-12.2.1.tgz" | sha512sum --check --strict -
+          npm install -g --offline --ignore-scripts --no-audit --fund=false "$npm_stage_dir/npm-12.2.1.tgz"
           npm_bundle_dir="$(npm root --global)/npm/node_modules"
           node -e "if (require(process.argv[1]).version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" "$npm_bundle_dir/undici/package.json"
-          npm_http_patch_dir=$(mktemp -d)
-          npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.2
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$npm_stage_dir/undici-6.29.2.tgz" https://registry.npmjs.org/undici/-/undici-6.29.2.tgz
+          echo "0be5268f28485fa93d32daf756dc683d4e859b1578e0c4845ffcbf4d2246ebb3a400061dac253205ff55f561867a38a72a6ff1def8fd098093985e4d57472adb  $npm_stage_dir/undici-6.29.2.tgz" | sha512sum --check --strict -
+          mkdir -p "$npm_stage_dir/undici"
+          tar -xzf "$npm_stage_dir/undici-6.29.2.tgz" -C "$npm_stage_dir/undici" --strip-components=1
           rm -rf "$npm_bundle_dir/undici"
-          mv "$npm_http_patch_dir/node_modules/undici" "$npm_bundle_dir/undici"
-          rm -rf "$npm_http_patch_dir"
+          mv "$npm_stage_dir/undici" "$npm_bundle_dir/undici"
           npm --version
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

@@ -21,7 +21,6 @@ concurrency:
 
 env:
   NODE_VERSION: '22'
-  DOCKER_PLATFORMS: linux/amd64,linux/arm64
 
 permissions:
   contents: read
@@ -56,13 +55,10 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
-          # Both trees are installed in this job (the dashboard audit below), so both lockfiles
-          # belong in the cache key.
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       # Fail fast (before tests, image build, or the GitHub Release) if the release is inconsistent:
@@ -79,30 +75,6 @@ jobs:
             exit 1
           fi
           echo "Tag $TAG matches package.json $PKG_VERSION"
-
-      - name: Security audit
-        # Matches ci.yml's advisory rules exactly, including its per-advisory allowlist. For the trees
-        # the image ships, the release gate must not be laxer than the PR gate, or a HIGH advisory
-        # blocked on every PR would still sail through at tag time, and it must not excuse fewer
-        # advisories either, or a tag fails on something main has already accepted. The one
-        # difference is an audit that could not run: PR CI skips it with a warning, while a release
-        # refuses to publish with no advisory checked. A re-run clears a transient npm outage.
-        env:
-          CHECK_AUDIT_REQUIRED: '1'
-        run: npm run check:audit
-
-      # The dashboard tree, same rule. Its runtime deps are bundled into dashboard/dist and the
-      # published image serves them to every operator's browser, so the tag path must scan them for
-      # the same reason ci.yml's audit job does, or this gate is laxer than the PR gate for exactly
-      # the dependencies that reach a user. The third tree, sdk/javascript, is not audited here: the
-      # image does not ship it, and js-sdk-release.yml audits it before publishing the SDK.
-      - name: Install dashboard dependencies
-        run: cd dashboard && npm ci
-
-      - name: Security audit (dashboard)
-        env:
-          CHECK_AUDIT_REQUIRED: '1'
-        run: cd dashboard && node ../scripts/check-audit.mjs
 
       - name: Run ESLint
         run: npm run lint
@@ -148,6 +120,34 @@ jobs:
       - name: Check contract shapes across the typed SDKs
         run: npm run check:contract-shapes
 
+      - name: Check generated SDK types are up to date
+        run: npm run check:sdk-types
+
+  # Mirrors ci.yml's dedicated audit job so a dependency advisory cannot mask lint, typecheck, or
+  # OpenAPI contract errors. Audits the two npm trees the image ships (root and dashboard) directly
+  # from their lockfiles without running npm ci; sdk/javascript is audited by js-sdk-release.yml.
+  audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Security audit
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: npm run check:audit
+
+      - name: Security audit (dashboard)
+        env:
+          CHECK_AUDIT_REQUIRED: '1'
+        run: cd dashboard && node ../scripts/check-audit.mjs
+
   test:
     name: Test
     runs-on: ubuntu-latest
@@ -175,6 +175,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Run unit tests
@@ -227,6 +229,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build (compiles the data migrations to dist/)
@@ -265,7 +269,7 @@ jobs:
         # tree CI had passed minutes earlier). The lock spec's own two-migrator race is in-file
         # (Promise.all) and unaffected by runInBand. The synchronize spec additionally CREATEs and
         # DROPs a scratch database of its own, which is only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts
+        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -309,12 +313,8 @@ jobs:
       - name: Build dashboard
         run: cd dashboard && npm run build
 
-      # --test-timeout in test:unit fails a hung test by name; this bounds a hang it cannot see.
-      - name: Run dashboard unit tests
-        timeout-minutes: 10
-        run: cd dashboard && npm run test:unit
-
-      # Gate the coverage runner script so coverage-specific exclusions and concurrency stay working.
+      # --test-timeout in test:cov fails a hung test by name; this bounds a hang it cannot see.
+      # Runs the full dashboard unit suite once with coverage thresholds enforced.
       - name: Run dashboard unit tests with coverage
         timeout-minutes: 10
         run: cd dashboard && npm run test:cov
@@ -402,7 +402,7 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint, test, dashboard, scripts-smoke, chart]
+    needs: [lint, audit, test, dashboard, scripts-smoke, chart]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -413,6 +413,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build project
@@ -434,7 +436,7 @@ jobs:
     # a matching container image, and a runtime boot check on both architectures (boot-smoke runs the
     # published image on amd64 + arm64). Trades a few minutes of buildx/boot latency for release
     # safety.
-    needs: [lint, test, test-postgres, dashboard, build, docker, boot-smoke, image-scan, release-tags, promote, verify-published]
+    needs: [lint, audit, test, test-postgres, dashboard, build, docker, boot-smoke, image-scan, release-tags, promote, verify-published]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -487,26 +489,26 @@ jobs:
           make_latest: ${{ needs.release-tags.outputs.latest }}
 
   # ──── Docker Image with Version Tag ───────────────────────────────
-  docker:
-    name: Docker Release
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
+  # Builds each architecture natively on its own runner (no QEMU emulation) and pushes each leg
+  # untagged by digest with SLSA provenance and SBOM attestations. The `docker` job right after
+  # merges the two digests into the single multi-arch staging manifest (`smoke-<run_id>`).
+  docker-build:
+    name: Docker Build (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
-    needs: [lint, test, test-postgres, dashboard, build]
-    # The promote and verify-published jobs consume exactly what this build produced — the pushed
-    # manifest digest and the tag set computed once here — instead of re-deriving tags from the
-    # tag pattern downstream. What is promoted and verified is by construction what was built.
+    needs: [lint, audit, test, test-postgres, dashboard, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
     outputs:
-      digest: ${{ steps.build.outputs.digest }}
-      tags: ${{ steps.meta.outputs.tags }}
-      version: ${{ steps.meta.outputs.version }}
+      digest_amd64: ${{ steps.digest.outputs.amd64 }}
+      digest_arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -518,15 +520,87 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Publish under a throwaway staging tag ONLY. The release tags (X.Y.Z, X.Y, latest) are
-      # applied by the `promote` job, after boot-smoke has actually started the image on both
-      # architectures. Publishing them here would make a broken image pullable before the test that
-      # catches it has run — which is exactly how a non-starting image reached `latest` in 0.10.3.
-      - name: Resolve staging ref
-        id: staging
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          # Only the labels (notably org.opencontainers.image.version, which release-tags reads)
+          # are used here; `docker` computes the full multi-registry release tag set.
+          tags: |
+            type=semver,pattern={{version}}
+
+      - name: Name the image
+        id: image
         env:
-          REPO: ${{ github.repository }}
-        run: echo "ref=ghcr.io/${REPO,,}:smoke-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+          TAG: ${{ steps.meta.outputs.tags }}
+        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          # provenance is generated by default (build-push-action v7); pin it explicitly and opt into
+          # an SBOM attestation so each release image carries an in-toto SLSA provenance + SBOM pair,
+          # verifiable via `docker buildx imagetools inspect`.
+          provenance: true
+          sbom: true
+          # Each architecture reads the cache scope that ci.yml's matching native leg writes on main.
+          # This build only reads it: an export of its own would go to a scope no later run restores.
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+          # Never serve the production stage's `apt-get update && apt-get upgrade && apt-get install` from cache. That
+          # layer's cache key is its own command text, which does not change when Debian publishes a
+          # security update, so a cached hit silently installs whatever the apt index held when the
+          # layer was first built, and the release image ships known-vulnerable packages. It is not a
+          # theoretical risk: the first two v0.12.3 attempts installed chromium 150.0.7871.181 from a
+          # cached layer while bookworm-security already carried 151.0.7922.71 on BOTH architectures,
+          # and image-scan failed with 228 then 240 findings. The filter names a whole stage, so every
+          # layer of `production` is rebuilt, not only the OS-package one: the PGDG client, the
+          # production `npm ci`, the browser download and the COPY --from=builder steps too. Only the
+          # builder stage keeps its cache.
+          no-cache-filters: production
+
+      - name: Record the pushed digest
+        id: digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::the $ARCH build reported no image digest"; exit 1; }
+          echo "${ARCH}=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+  # Assembles the per-architecture digests pushed by `docker-build` into a single multi-arch
+  # staging manifest (`smoke-<run_id>`) while preserving both legs' provenance and SBOM attestations.
+  docker:
+    name: Docker Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    needs: [docker-build]
+    # The promote and verify-published jobs consume exactly what this assembly produced: the pushed
+    # multi-arch manifest digest and the tag set computed once here, instead of re-deriving tags from
+    # the tag pattern downstream. What is promoted and verified is by construction what was built.
+    outputs:
+      digest: ${{ steps.assemble.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract metadata
         id: meta
@@ -546,58 +620,53 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
-      - name: Build and push (staging tag only)
-        id: build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          push: true
-          platforms: ${{ env.DOCKER_PLATFORMS }}
-          tags: ${{ steps.staging.outputs.ref }}
-          labels: ${{ steps.meta.outputs.labels }}
-          # provenance is generated by default (build-push-action v7); pin it explicitly and opt into
-          # an SBOM attestation so each release image carries an in-toto SLSA provenance + SBOM pair,
-          # verifiable via `docker buildx imagetools inspect`.
-          provenance: true
-          sbom: true
-          # The builder stage always runs on this amd64 runner, so the cache the CI workflow's amd64 image
-          # build writes on main is the one that serves it. This build only reads it: an export of its own
-          # would go to a scope no later run restores.
-          cache-from: type=gha,scope=docker-amd64
-          # Never serve the production stage's `apt-get update && apt-get upgrade && apt-get install` from cache. That
-          # layer's cache key is its own command text, which does not change when Debian publishes a
-          # security update — so a cached hit silently installs whatever the apt index held when the
-          # layer was first built, and the release image ships known-vulnerable packages. It is not a
-          # theoretical risk: the first two v0.12.3 attempts installed chromium 150.0.7871.181 from a
-          # cached layer while bookworm-security already carried 151.0.7922.71 on BOTH architectures,
-          # and image-scan failed with 228 then 240 findings. The filter names a whole stage, so every
-          # layer of `production` is rebuilt, not only the OS-package one: the PGDG client, the
-          # production `npm ci`, the browser download and the COPY --from=builder steps too. Only the
-          # builder stage keeps its cache.
-          no-cache-filters: production
+      # Publish under a throwaway staging tag ONLY. The release tags (X.Y.Z, X.Y, latest) are
+      # applied by the `promote` job, after boot-smoke has actually started the image on both
+      # architectures.
+      - name: Assemble multi-arch staging manifest
+        id: assemble
+        env:
+          REPO: ${{ github.repository }}
+          DIGEST_AMD64: ${{ needs.docker-build.outputs.digest_amd64 }}
+          DIGEST_ARM64: ${{ needs.docker-build.outputs.digest_arm64 }}
+        run: |
+          set -euo pipefail
+          for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build leg reported no image digest"; exit 1; }
+          done
+          image="ghcr.io/${REPO,,}"
+          staging="${image}:smoke-${{ github.run_id }}"
+          sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
+          archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
+          [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }
+          docker buildx imagetools create --tag "$staging" "${sources[@]}"
+          digest="$(docker buildx imagetools inspect "$staging" --format '{{.Manifest.Digest}}')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::failed to resolve assembled staging digest"; exit 1; }
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
   # ──── Boot Smoke (amd64 + arm64) ──────────────────────────────────
   # The docker job proves the image BUILDS for both architectures; this proves the just-pushed image
-  # actually BOOTS and serves the liveness endpoint on both. A boot regression that only surfaces at
-  # runtime on one architecture (e.g. a native-dep/Chromium SIGTRAP on arm64 that a clean build still
-  # produces) cannot reach a public Release. Runs the published image — not a rebuild — against the
-  # dependency-free /api/health/live (NOT /ready, which needs a DB and would conflate boot failure
-  # with database setup). Both architectures are tried even if the first fails, so logs name both.
+  # actually BOOTS and serves the liveness endpoint on both, natively on each architecture's runner
+  # without QEMU emulation. Runs the published image (not a rebuild) against the dependency-free
+  # /api/health/live (NOT /ready, which needs a DB and would conflate boot failure with database
+  # setup). fail-fast: false ensures both architectures report even if one fails.
   boot-smoke:
-    name: Boot smoke (amd64 + arm64)
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    name: Boot smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 20
     permissions:
+      contents: read
       packages: read
     needs: [docker]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
     steps:
       # Required by the non-root check below, which runs a script from the repo. Without it the
-      # step exits 127 and this job — the only gate between a root image and `latest` — fails on
+      # step exits 127 and this job (the only gate between a root image and `latest`) fails on
       # every tag instead of guarding anything.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
@@ -608,7 +677,7 @@ jobs:
 
       - name: Resolve staging image ref
         id: image
-        # The image under test carries only the staging tag at this point — the release tags are
+        # The image under test carries only the staging tag at this point; the release tags are
         # applied by `promote`, after this job passes. ${REPO,,} lowercases github.repository: GHCR
         # normalizes the repo name to lowercase on push and `docker run` rejects a mixed-case
         # reference, so the pull target must be lowercase too (this repo is rmyndharis/OpenWA).
@@ -616,10 +685,8 @@ jobs:
           REPO: ${{ github.repository }}
         run: echo "ref=ghcr.io/${REPO,,}:smoke-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
-      # The tag path is the one that promotes to `latest`, so it must not be laxer than the PR gate —
-      # the same rule this workflow's own audit step states. ci.yml verifies the root→openwa drop on
-      # the built image; without it here, a change leaving Node on uid 0 reaches `latest` through the
-      # only path that publishes it.
+      # The tag path is the one that promotes to `latest`, so it must not be laxer than the PR gate.
+      # Runs natively on each matrix architecture against the staged manifest.
       - name: Verify the image drops from root to the openwa user
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
@@ -627,74 +694,67 @@ jobs:
 
       # Boot below proves the image starts, not that either engine can: Baileys is imported on the
       # first session start and the browser is launched per session, and both differ by
-      # architecture. Hermetic, so a WhatsApp outage cannot block a release. Both architectures are
-      # tried even if the first fails, and the boot check below still runs, so logs name both.
-      # arm64 runs under QEMU on this amd64 runner, so there the script runs the browser binary
-      # instead of launching it.
+      # architecture. Runs natively on each runner so both amd64 Chrome for Testing and arm64
+      # Debian chromium are actually launched via Puppeteer. Hermetic, no WhatsApp account needed.
       - name: Load both engine libraries on each architecture
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
-        run: |
-          rc=0
-          for platform in linux/amd64 linux/arm64; do
-            OPENWA_SMOKE_IMAGE="$IMAGE" OPENWA_SMOKE_PLATFORM="$platform" ./scripts/smoke-test-engine-libs.sh || rc=1
-          done
-          exit "$rc"
+          PLATFORM: linux/${{ matrix.arch }}
+        run: OPENWA_SMOKE_IMAGE="$IMAGE" OPENWA_SMOKE_PLATFORM="$PLATFORM" ./scripts/smoke-test-engine-libs.sh
 
       - name: Boot + liveness check on each architecture
         if: ${{ !cancelled() }}
         env:
           IMAGE: ${{ steps.image.outputs.ref }}
+          PLATFORM: linux/${{ matrix.arch }}
         run: |
           exit_code=0
-          for platform in linux/amd64 linux/arm64; do
-            echo "::group::boot-smoke $platform"
-            docker rm -f openwa-smoke >/dev/null 2>&1 || true
-            # Deliberately NOT --rm: a container that exits on its own is auto-removed by --rm, so
-            # `docker logs` below finds nothing and the failure reports no cause. The explicit
-            # `docker rm -f` at the end of each iteration handles cleanup instead.
-            if ! docker run --platform "$platform" -d -p 2785:2785 --name openwa-smoke "$IMAGE" >/dev/null; then
-              echo "FAIL: $platform — could not start container (image pull/run error)"
-              exit_code=1
-              echo "::endgroup::"
-              continue
-            fi
+          echo "::group::boot-smoke $PLATFORM"
+          docker rm -f openwa-smoke >/dev/null 2>&1 || true
+          # Deliberately NOT --rm: a container that exits on its own is auto-removed by --rm, so
+          # `docker logs` below finds nothing and the failure reports no cause. The explicit
+          # `docker rm -f` at the end handles cleanup instead.
+          if ! docker run --platform "$PLATFORM" -d -p 2785:2785 --name openwa-smoke "$IMAGE" >/dev/null; then
+            echo "FAIL: $PLATFORM: could not start container (image pull/run error)"
+            exit_code=1
+          else
             ok=""
             for _ in $(seq 1 40); do
               if curl -sf http://127.0.0.1:2785/api/health/live >/dev/null 2>&1; then ok=1; break; fi
               sleep 5
             done
             if [ -n "$ok" ]; then
-              echo "OK: $platform — /api/health/live returned 200"
+              echo "OK: $PLATFORM: /api/health/live returned 200"
             else
-              echo "FAIL: $platform — /api/health/live did not return 200 within ~200s; container logs follow:"
+              echo "FAIL: $PLATFORM: /api/health/live did not return 200 within ~200s; container logs follow:"
               docker logs openwa-smoke 2>&1 | tail -60 || true
               exit_code=1
             fi
             docker stop openwa-smoke >/dev/null 2>&1 || true
             docker rm -f openwa-smoke >/dev/null 2>&1 || true
-            echo "::endgroup::"
-          done
+          fi
+          echo "::endgroup::"
           exit "$exit_code"
 
   # ──── Image Vulnerability Scan (amd64 + arm64) ────────────────────
   # Scans the just-pushed staging image for OS-package and library CVEs and blocks promotion of a
   # vulnerable image to the public release tags. This is the coverage the `npm audit` gate in ci.yml
-  # cannot give: audit sees the npm tree, but the Debian packages baked into node:22-slim — and, on
-  # arm64 only, the `chromium`/`chromium-sandbox` packages the amd64 image never installs (amd64 uses
-  # a downloaded Chrome-for-Testing binary, not a .deb) — are visible only by scanning the built
+  # cannot give: audit sees the npm tree, but the Debian packages baked into node:22-slim (and, on
+  # arm64 only, the `chromium`/`chromium-sandbox` packages the amd64 image never installs; amd64 uses
+  # a downloaded Chrome-for-Testing binary, not a .deb) are visible only by scanning the built
   # artifact. Both architectures are scanned because their OS package sets diverge. The amd64
   # browser is outside that coverage: no dpkg package owns the Chrome for Testing binary and no
   # lockfile names it, so neither scanner sees it and a clean amd64 scan says nothing about the
   # browser (.trivyignore records the same, next to the arm64 chromium note). Runs at release
   # time, not on every PR, so it never hits the fork-PR permission limits a push/PR scan would.
   # `ignore-unfixed` keeps a release from being blocked by a CVE with no fix yet; a fixable
-  # HIGH/CRITICAL fails the job and — via promote's `needs` below — stops the release tags.
+  # HIGH/CRITICAL fails the job and (via promote's `needs` below) stops the release tags.
   image-scan:
     name: Image scan (${{ matrix.platform }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      contents: read
       packages: read
     needs: [docker]
     strategy:
@@ -1034,7 +1094,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           staging="smoke-${{ github.run_id }}"
-          version_json=$(gh api "/users/${{ github.repository_owner }}/packages/container/openwa/versions" \
+          version_json=$(gh api --paginate "/users/${{ github.repository_owner }}/packages/container/openwa/versions" \
             --jq ".[] | select(.metadata.container.tags[]? == \"$staging\") | {id, tags: .metadata.container.tags}" | head -1)
           if [ -z "$version_json" ]; then
             echo "staging tag not found (docker job failed before pushing, or already cleaned up)"

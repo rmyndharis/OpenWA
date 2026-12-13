@@ -22,6 +22,10 @@ const spyOnStopLookup = (service: DockerService) =>
     'findContainerByService',
   );
 
+/** The pinned image reference configured on DockerService for a managed profile. */
+const pinOf = (service: DockerService, profile: string): string =>
+  (service as unknown as { getContainerSpec(p: string): { image: string } }).getContainerSpec(profile).image;
+
 describe('DockerService.getRunningBuiltinServices', () => {
   const container = (name: string, service: string, state: string, labels: Record<string, string> = {}) => ({
     id: name,
@@ -663,7 +667,7 @@ describe('DockerService.createService', () => {
 
     expect(docker.createVolume).toHaveBeenCalledWith({ Name: 'openwa_redis-data' });
     expect(docker.createContainer).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'openwa-redis', Image: 'redis:7-alpine' }),
+      expect.objectContaining({ name: 'openwa-redis', Image: pinOf(service, 'redis') }),
     );
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -696,7 +700,7 @@ describe('DockerService.createService', () => {
 
     await expect(service.createService('redis')).resolves.toBe(true);
 
-    expect(getImage).toHaveBeenCalledWith('redis:7-alpine');
+    expect(getImage).toHaveBeenCalledWith(pinOf(service, 'redis'));
     expect(docker.pull).not.toHaveBeenCalled();
     expect(start).toHaveBeenCalledTimes(1);
   });
@@ -715,7 +719,7 @@ describe('DockerService.createService', () => {
 
     await expect(service.createService('redis')).resolves.toBe(true);
     expect(pull).toHaveBeenCalledTimes(1);
-    expect(pull).toHaveBeenCalledWith('redis:7-alpine', expect.any(Function));
+    expect(pull).toHaveBeenCalledWith(pinOf(service, 'redis'), expect.any(Function));
   });
 });
 
@@ -785,8 +789,6 @@ describe('DockerService.startService', () => {
 
 describe('DockerService image drift warning', () => {
   const OLD_IMAGE = 'minio/minio:RELEASE.2024-01-01T00-00-00Z';
-  const pinOf = (service: DockerService, profile: string): string =>
-    (service as unknown as { getContainerSpec(p: string): { image: string } }).getContainerSpec(profile).image;
   const retained = (running: boolean, image?: string) => ({
     inspect: jest.fn().mockResolvedValue({
       Name: '/openwa-minio',
@@ -811,11 +813,12 @@ describe('DockerService image drift warning', () => {
       '-c',
       'exec docker-entrypoint.sh redis-server --appendonly yes --maxmemory-policy noeviction',
     ];
+    const redisPin = pinOf(new DockerService(), 'redis');
     const retainedRedis = (cmd: string[]) => ({
       inspect: jest.fn().mockResolvedValue({
         Name: '/openwa-redis',
         State: { Running: true },
-        Config: { Image: 'redis:7-alpine', Cmd: cmd },
+        Config: { Image: redisPin, Cmd: cmd },
       }),
       start: jest.fn().mockResolvedValue(undefined),
     });
@@ -1209,7 +1212,11 @@ describe('DockerService image inspection failures', () => {
     );
     const modem = { Promise, dial };
     const pull = jest.fn();
-    const service = serviceFor({ modem, getImage: () => new RealDocker.Image(modem, 'redis:7-alpine'), pull });
+    const service = serviceFor({
+      modem,
+      getImage: () => new RealDocker.Image(modem, pinOf(new DockerService(), 'redis')),
+      pull,
+    });
     jest.useFakeTimers();
     const result = service.createService('redis');
     await jest.advanceTimersByTimeAsync(80);

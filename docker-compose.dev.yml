@@ -29,7 +29,7 @@ services:
       - SETUID
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,size=512m
     # Per-container PID ceiling (cgroup pids.max). 2048 fits several whatsapp-web.js sessions, which
     # each run a multi-process Chromium; Baileys (no Chromium) uses far fewer. A fork-bomb guard, not
     # an allocation — raising it is free for light containers. Do NOT use -1 (drops the guard). #636
@@ -254,7 +254,13 @@ services:
       - DATABASE_STATEMENT_TIMEOUT_MS=${DATABASE_STATEMENT_TIMEOUT_MS:-}
       - DATABASE_IDLE_TIMEOUT_MS=${DATABASE_IDLE_TIMEOUT_MS:-}
       - DATABASE_CONNECTION_TIMEOUT_MS=${DATABASE_CONNECTION_TIMEOUT_MS:-}
+      - MAIN_DATABASE_TYPE=${MAIN_DATABASE_TYPE:-}
+      - MAIN_DATABASE_HOST=${MAIN_DATABASE_HOST:-}
+      - MAIN_DATABASE_PORT=${MAIN_DATABASE_PORT:-}
+      - MAIN_DATABASE_USERNAME=${MAIN_DATABASE_USERNAME:-}
+      - MAIN_DATABASE_PASSWORD=${MAIN_DATABASE_PASSWORD:-}
       - MAIN_DATABASE_NAME=${MAIN_DATABASE_NAME:-}
+      - MAIN_DATABASE_SCHEMA=${MAIN_DATABASE_SCHEMA:-}
       - SQLITE_JOURNAL_MODE=${SQLITE_JOURNAL_MODE:-}
       # Engine / session tuning.
       - MAX_CONCURRENT_SESSIONS=${MAX_CONCURRENT_SESSIONS:-}

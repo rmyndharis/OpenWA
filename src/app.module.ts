@@ -130,7 +130,7 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
       validate: validateEnv,
     }),
 
-    // Main Database (always SQLite - boot config)
+    // Main Database (SQLite by default; opt-in PostgreSQL via MAIN_DATABASE_TYPE=postgres)
     TypeOrmModule.forRootAsync({
       name: 'main',
       imports: [ConfigModule],

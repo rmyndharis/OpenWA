@@ -5,7 +5,7 @@
 > (Docker socket-proxy threat model, gosu non-root drop, loopback-bound datastores, container
 > hardening), and `.env.example` (canonical env var names). Where this doc and those disagree,
 > the files win. In particular: the API master key env is `API_MASTER_KEY`, datastores have no
-> default credentials, and production migrations use `npm run migration:run:prod`.
+> default credentials, and production migrations use `node --run migration:run:prod`.
 
 ## 10.1 Infrastructure Overview
 
@@ -49,11 +49,13 @@ RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev
 RUN npm run build && npm run dashboard:ci -- --include=dev && npm run dashboard:build && rm -f dist/*.tsbuildinfo
 
 # Production stage: runtime dependencies only, without install scripts; the dependency patchers
-# run in the same RUN, and any one failing fails the build.
+# run in the same RUN, and any one failing fails the build. Global npm, npx, and corepack are
+# removed at the end of the layer so the runtime image carries no bundled npm dependency tree.
 RUN npm ci --omit=dev --ignore-scripts \
     && node scripts/patch-wwebjs-newsletter-preview.js \
     # ... one `&& node scripts/patch-*.js \` line per patcher ...
-    && npm cache clean --force
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
     CMD curl -f "http://localhost:${PORT:-2785}/api/health/ready" || exit 1
@@ -294,7 +296,11 @@ something red within days instead of waiting for the next push or release. A thi
 `base-image-drift`, fails when the two `node:22-slim` FROM lines in the `Dockerfile` pin different
 digests, or when the pin differs from what the tag serves today and either the tag has served that
 image for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago; merge
-the pending Dependabot digest refresh, or refresh both FROM lines by hand.
+the pending Dependabot digest refresh, or refresh both FROM lines by hand. A fourth job,
+`chrome-drift`, compares the amd64 Chrome for Testing pin in the `Dockerfile` against the Chrome for
+Testing Stable channel and fails once a newer Stable build has been live (from its `Last-Modified`
+header) for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago
+(falling back to a 7-day pin-age grace if the header cannot be read).
 
 ## 10.4 Deployment Architecture
 

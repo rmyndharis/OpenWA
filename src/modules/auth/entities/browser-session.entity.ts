@@ -1,4 +1,5 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, Index } from 'typeorm';
+import { mainDateColumnType } from '../../../common/utils/column-types';
 
 @Entity('browser_sessions')
 @Index('UQ_browser_sessions_tokenHash', ['tokenHash'], { unique: true })
@@ -17,9 +18,9 @@ export class BrowserSession {
   @CreateDateColumn()
   createdAt!: Date;
 
-  @Column({ type: 'datetime' })
+  @Column({ type: mainDateColumnType() })
   expiresAt!: Date;
 
-  @Column({ type: 'datetime', nullable: true })
+  @Column({ type: mainDateColumnType(), nullable: true })
   revokedAt!: Date | null;
 }

@@ -4564,4 +4564,292 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       expect(dispatcher).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('bounded host-side storage capability queue', () => {
+    it('queues storage.* calls up to maxInFlightCaps * 2, drains FIFO, and rejects calls past the ceiling', async () => {
+      const ch = new FakeChannel();
+      const order: string[] = [];
+      const resolvers: Array<(v: unknown) => void> = [];
+      const dispatcher = jest.fn((verb: string, args: unknown[]) => {
+        order.push(`${verb}:${String(args[0])}`);
+        return new Promise(resolve => {
+          resolvers.push(resolve);
+        });
+      });
+      // maxInFlightCaps = 2 => total admitted ceiling (active + queued) = 4.
+      new PluginWorkerHost(ch, dispatcher, undefined, undefined, undefined, undefined, 2);
+
+      ch.reply({ kind: 'cap', id: 1, verb: 'storage.set', args: ['k1', 1] });
+      ch.reply({ kind: 'cap', id: 2, verb: 'storage.get', args: ['k2'] });
+      ch.reply({ kind: 'cap', id: 3, verb: 'storage.delete', args: ['k3'] });
+      ch.reply({ kind: 'cap', id: 4, verb: 'storage.list', args: ['k4'] });
+      // 5th storage call exceeds maxInFlightCaps * 2 (4) and must reject immediately.
+      ch.reply({ kind: 'cap', id: 5, verb: 'storage.get', args: ['k5'] });
+      // Non-storage call while at maxInFlightCaps must still reject immediately at limit 2.
+      ch.reply({ kind: 'cap', id: 6, verb: 'messages.sendText', args: ['s', 'c', 'hi'] });
+      await flush();
+
+      expect(order).toEqual(['storage.set:k1', 'storage.get:k2']);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 5)).toMatchObject({
+        ok: false,
+        error: 'capability call rejected: too many concurrent capability calls (limit 2)',
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 6)).toMatchObject({
+        ok: false,
+        error: 'capability call rejected: too many concurrent capability calls (limit 2)',
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 3)).toBeUndefined();
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 4)).toBeUndefined();
+
+      // Completing call 1 drains queued call 3 (FIFO).
+      resolvers[0]('r1');
+      await flush();
+      expect(order).toEqual(['storage.set:k1', 'storage.get:k2', 'storage.delete:k3']);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 1)).toMatchObject({ ok: true, result: 'r1' });
+
+      // Completing call 2 drains queued call 4 (FIFO).
+      resolvers[1]('r2');
+      await flush();
+      expect(order).toEqual(['storage.set:k1', 'storage.get:k2', 'storage.delete:k3', 'storage.list:k4']);
+
+      resolvers[2]('r3');
+      resolvers[3]('r4');
+      await flush();
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 3)).toMatchObject({ ok: true, result: 'r3' });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 4)).toMatchObject({ ok: true, result: 'r4' });
+    });
+
+    it('rejects a queued-tier storage call with an invalid dispatchId immediately on arrival', async () => {
+      const ch = new FakeChannel();
+      const resolvers: Array<(v: unknown) => void> = [];
+      const dispatcher = jest.fn(() => new Promise(resolve => resolvers.push(resolve)));
+      new PluginWorkerHost(ch, dispatcher, undefined, undefined, undefined, undefined, 1);
+
+      ch.reply({ kind: 'cap', id: 1, verb: 'storage.get', args: ['k1'] });
+      ch.reply({ kind: 'cap', id: 2, verb: 'storage.get', args: ['k2'], dispatchId: 'unknown-dispatch' });
+      await flush();
+
+      expect(dispatcher).toHaveBeenCalledTimes(1);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+        ok: false,
+        error: 'capability call rejected: unknown or expired dispatch context',
+      });
+
+      resolvers[0]('r1');
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops queued storage calls without dispatching or posting when terminated or on worker exit', async () => {
+      // Case 1: terminate()
+      const ch1 = new FakeChannel();
+      const resolvers1: Array<(v: unknown) => void> = [];
+      const dispatcher1 = jest.fn(() => new Promise(resolve => resolvers1.push(resolve)));
+      const host1 = new PluginWorkerHost(ch1, dispatcher1, undefined, undefined, undefined, undefined, 1);
+
+      ch1.reply({ kind: 'cap', id: 1, verb: 'storage.set', args: ['k1', 1] });
+      ch1.reply({ kind: 'cap', id: 2, verb: 'storage.set', args: ['k2', 2] });
+      await flush();
+      expect(dispatcher1).toHaveBeenCalledTimes(1);
+
+      const sentBeforeTerminate = ch1.sent.length;
+      await host1.terminate();
+      resolvers1[0]('late');
+      await flush();
+
+      expect(dispatcher1).toHaveBeenCalledTimes(1);
+      expect(ch1.sent.length).toBe(sentBeforeTerminate);
+
+      // Case 2: unexpected worker exit
+      const ch2 = new FakeChannel();
+      const resolvers2: Array<(v: unknown) => void> = [];
+      const dispatcher2 = jest.fn(() => new Promise(resolve => resolvers2.push(resolve)));
+      new PluginWorkerHost(ch2, dispatcher2, undefined, undefined, undefined, undefined, 1);
+
+      ch2.reply({ kind: 'cap', id: 1, verb: 'storage.set', args: ['k1', 1] });
+      ch2.reply({ kind: 'cap', id: 2, verb: 'storage.set', args: ['k2', 2] });
+      await flush();
+      expect(dispatcher2).toHaveBeenCalledTimes(1);
+
+      const sentBeforeExit = ch2.sent.length;
+      ch2.crash(1);
+      resolvers2[0]('late');
+      await flush();
+
+      expect(dispatcher2).toHaveBeenCalledTimes(1);
+      expect(ch2.sent.length).toBe(sentBeforeExit);
+    });
+
+    it('evicts queued storage.set calls when their owning webhook dispatch times out and never dispatches them', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const resolvers: Array<(v: unknown) => void> = [];
+        const dispatcher = jest.fn(() => new Promise(resolve => resolvers.push(resolve)));
+        const host = new PluginWorkerHost(ch, dispatcher, undefined, undefined, undefined, undefined, 1);
+
+        // Occupy the single active slot with an unrelated storage call.
+        ch.reply({ kind: 'cap', id: 1, verb: 'storage.get', args: ['blocker'] });
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+
+        // Start a webhook dispatch and queue a storage.set belonging to it behind the blocker.
+        const webhookPending = host.dispatchWebhook({
+          instanceId: 'inst-1',
+          route: 'events',
+          method: 'POST',
+          headers: {},
+          query: {},
+          body: '{}',
+          rawBody: '{}',
+          verified: true,
+          deliveryId: 'del-queued-timeout',
+          sessionId: 'sess-1',
+          timeoutMs: 500,
+        });
+        const webhookMsg = ch.last() as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+        ch.reply({
+          kind: 'cap',
+          id: 2,
+          verb: 'storage.set',
+          args: ['stale', { written: true }],
+          dispatchId: webhookMsg.dispatchId,
+        });
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+
+        // Webhook times out while call 2 is still queued: call 2 is evicted and answered with timeout.
+        jest.advanceTimersByTime(500);
+        await expect(webhookPending).resolves.toMatchObject({ ok: false, status: 504 });
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+          ok: false,
+          error: 'webhook dispatch timed out after 500ms',
+        });
+
+        // Freeing the blocker slot must never dispatch the stale webhook write.
+        resolvers[0]('unblocked');
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('skips and fails a queued webhook storage call whose deadline has elapsed during drain', async () => {
+      jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      try {
+        const ch = new FakeChannel();
+        const resolvers: Array<(v: unknown) => void> = [];
+        const dispatcher = jest.fn(() => new Promise(resolve => resolvers.push(resolve)));
+        const host = new PluginWorkerHost(ch, dispatcher, undefined, undefined, undefined, undefined, 1);
+
+        ch.reply({ kind: 'cap', id: 1, verb: 'storage.get', args: ['blocker'] });
+        await flush();
+
+        const webhookPending = host.dispatchWebhook({
+          instanceId: 'inst-1',
+          route: 'events',
+          method: 'POST',
+          headers: {},
+          query: {},
+          body: '{}',
+          rawBody: '{}',
+          verified: true,
+          deliveryId: 'del-drain-deadline',
+          sessionId: 'sess-1',
+          timeoutMs: 500,
+        });
+        const webhookMsg = ch.last() as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+        ch.reply({
+          kind: 'cap',
+          id: 2,
+          verb: 'storage.set',
+          args: ['stale', { written: true }],
+          dispatchId: webhookMsg.dispatchId,
+        });
+        await flush();
+
+        // Advance wall clock past the webhook deadline without firing the timer yet, then free slot 1.
+        jest.setSystemTime(Date.now() + 600);
+        resolvers[0]('unblocked');
+        await flush();
+
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+          ok: false,
+          error: expect.stringMatching(/webhook dispatch timed out/) as string,
+        });
+        await expect(webhookPending).resolves.toMatchObject({ ok: false, status: 504 });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('does not produce an unhandled rejection when postMessage throws on cap error reply or drain', async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const ch = new FakeChannel();
+        const dispatcher = jest.fn().mockRejectedValueOnce(new Error('storage failure'));
+        new PluginWorkerHost(ch, dispatcher, undefined, undefined, undefined, undefined, 1);
+
+        jest.spyOn(ch, 'postMessage').mockImplementation(() => {
+          throw new Error('channel closing');
+        });
+
+        ch.reply({ kind: 'cap', id: 1, verb: 'storage.set', args: ['k', 1] });
+        await flush();
+        await new Promise(resolve => setImmediate(resolve));
+
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+        expect(unhandled).toEqual([]);
+
+        // Also cover drainQueuedStorageCaps() failing an expired queued webhook cap on a throwing channel.
+        jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        try {
+          const ch2 = new FakeChannel();
+          const resolvers2: Array<(v: unknown) => void> = [];
+          const dispatcher2 = jest.fn(() => new Promise(resolve => resolvers2.push(resolve)));
+          const host2 = new PluginWorkerHost(ch2, dispatcher2, undefined, undefined, undefined, undefined, 1);
+
+          ch2.reply({ kind: 'cap', id: 10, verb: 'storage.get', args: ['blocker'] });
+          await flush();
+          const wh2 = host2.dispatchWebhook({
+            instanceId: 'inst-1',
+            route: 'events',
+            method: 'POST',
+            headers: {},
+            query: {},
+            body: '{}',
+            rawBody: '{}',
+            verified: true,
+            deliveryId: 'del-closing-channel',
+            sessionId: 'sess-1',
+            timeoutMs: 500,
+          });
+          const wh2Msg = ch2.last() as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+          ch2.reply({ kind: 'cap', id: 11, verb: 'storage.set', args: ['k2', 2], dispatchId: wh2Msg.dispatchId });
+          await flush();
+
+          jest.spyOn(ch2, 'postMessage').mockImplementation(() => {
+            throw new Error('channel closing');
+          });
+          jest.setSystemTime(Date.now() + 600);
+          resolvers2[0]('unblocked');
+          await flush();
+          await expect(wh2).resolves.toMatchObject({ ok: false, status: 504 });
+          await new Promise(resolve => setImmediate(resolve));
+          expect(dispatcher2).toHaveBeenCalledTimes(1);
+          expect(unhandled).toEqual([]);
+        } finally {
+          jest.useRealTimers();
+        }
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+  });
 });

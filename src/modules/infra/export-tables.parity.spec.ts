@@ -40,8 +40,8 @@ const DATA_ENTITY_ROOTS = [
   'modules/status-store',
   'modules/automation',
 ];
-// The main-connection (auth/audit) roots; their tables are not this endpoint's payload.
-const MAIN_ENTITY_ROOTS = ['modules/auth', 'modules/audit'];
+// The main-connection (auth, audit, shared plugin state) roots; their tables are not this endpoint's payload.
+const MAIN_ENTITY_ROOTS = ['modules/auth', 'modules/audit', 'core/plugins'];
 
 type Connection = 'data' | 'main' | 'unclassified';
 

@@ -15,7 +15,8 @@ import { TABLE_IMPORTERS } from './table-importers';
 import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
-import { MessageBatch } from '../message/entities/message-batch.entity';
+import { BatchMessageStatus, BatchStatus, MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
@@ -50,6 +51,7 @@ describe('POST /api/infra/import-data through the production parsers and pipes',
         Webhook,
         Message,
         MessageBatch,
+        MessageBatchResult,
         Template,
         BaileysStoredMessage,
         LidMapping,
@@ -200,5 +202,96 @@ describe('POST /api/infra/import-data through the production parsers and pipes',
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(Object.getOwnPropertyNames(Object.prototype)).not.toContain('polluted');
     expect(await tableRows()).toEqual(restoredPlain);
+  });
+
+  it('round-trips message_batch_results in (batchDbId, itemIndex) order and replaces stale rows on import', async () => {
+    const batchId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const batches = ds.getRepository(MessageBatch);
+    const batchResults = ds.getRepository(MessageBatchResult);
+    await batches.save(
+      batches.create({
+        id: batchId,
+        batchId: 'batch-rt-1',
+        sessionId: 's1',
+        status: BatchStatus.COMPLETED,
+        messages: [
+          { chatId: '628111@c.us', type: 'text', content: { text: 'first' } },
+          { chatId: '628222@c.us', type: 'text', content: { text: 'second' } },
+        ],
+        options: { delayBetweenMessages: 0, randomizeDelay: false, stopOnError: false },
+        progress: { total: 2, sent: 1, failed: 1, pending: 0, cancelled: 0 },
+        results: [],
+        currentIndex: 2,
+      }),
+    );
+    // Insert index 1 before index 0 to verify export ordering by (batchDbId, itemIndex).
+    await batchResults.insert([
+      {
+        batchDbId: batchId,
+        itemIndex: 1,
+        chatId: '628222@c.us',
+        status: BatchMessageStatus.FAILED,
+        messageId: null,
+        error: JSON.stringify({ code: 'SEND_FAILED', message: 'not registered' }),
+        sentAt: null,
+      },
+      {
+        batchDbId: batchId,
+        itemIndex: 0,
+        chatId: '628111@c.us',
+        status: BatchMessageStatus.SENT,
+        messageId: 'wa-rt-0',
+        error: null,
+        sentAt: '2026-08-07T12:00:00.000Z',
+      },
+    ]);
+
+    const exported = await readExport(service.exportData());
+    expect(exported.counts.messageBatches).toBe(1);
+    expect(exported.counts.messageBatchResults).toBe(2);
+    expect(exported.tables.messageBatchResults.map(r => r.itemIndex)).toEqual([0, 1]);
+
+    // Seed an extra stale row so the restore proves replace-all clearing of message_batch_results.
+    await batchResults.insert({
+      batchDbId: batchId,
+      itemIndex: 99,
+      chatId: '628999@c.us',
+      status: BatchMessageStatus.SENT,
+      messageId: 'stale',
+      error: null,
+      sentAt: '2026-08-07T12:05:00.000Z',
+    });
+
+    const response = await post(JSON.stringify(exported));
+    expect(response.status).toBe(200);
+    const body = response.body as { imported?: boolean; warnings?: unknown[]; counts?: Record<string, number> };
+    expect(body.imported).toBe(true);
+    expect(body.warnings).toEqual([]);
+    expect(body.counts).toMatchObject({ messageBatches: 1, messageBatchResults: 2 });
+
+    const restored = await batchResults.find({ where: { batchDbId: batchId }, order: { itemIndex: 'ASC' } });
+    expect(restored).toEqual([
+      expect.objectContaining({
+        batchDbId: batchId,
+        itemIndex: 0,
+        chatId: '628111@c.us',
+        status: BatchMessageStatus.SENT,
+        messageId: 'wa-rt-0',
+        error: null,
+        sentAt: '2026-08-07T12:00:00.000Z',
+      }),
+      expect.objectContaining({
+        batchDbId: batchId,
+        itemIndex: 1,
+        chatId: '628222@c.us',
+        status: BatchMessageStatus.FAILED,
+        messageId: null,
+        error: JSON.stringify({ code: 'SEND_FAILED', message: 'not registered' }),
+        sentAt: null,
+      }),
+    ]);
+
+    // Clean up so test state stays isolated if more tests follow.
+    await batches.delete({ id: batchId });
   });
 });

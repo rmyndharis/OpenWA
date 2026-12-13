@@ -43,29 +43,19 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          # Both trees are installed below, so both lockfiles belong in the cache key.
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Security audit
         # check:audit, not bare `npm audit`: the per-advisory allowlist in scripts/check-audit.mjs
         # applies, so an advisory already excused by id (with its recorded reason and drop
         # condition) does not fire a false weekly alarm. Required here: this job exists to detect
-        # advisories, and a skipped audit would report the whole week clean.
+        # advisories, and a skipped audit would report the whole week clean. `npm audit` reads the
+        # lockfile alone, so none of the three trees need `npm ci` here.
         env:
           CHECK_AUDIT_REQUIRED: '1'
         run: npm run check:audit
 
       # The dashboard is a second dependency tree and the one that reaches a browser; same
-      # rationale as the ci.yml audit job.
-      - name: Install dashboard dependencies
-        run: cd dashboard && npm ci
-
+      # rationale as the ci.yml audit job. Audited from its lockfile alone.
       - name: Security audit (dashboard)
         env:
           CHECK_AUDIT_REQUIRED: '1'
@@ -129,6 +119,79 @@ jobs:
           echo "::error file=Dockerfile::node:22-slim pin $pinned is $age_days days old and the tag now serves $live; refresh both FROM lines"
           exit 1
 
+  # The amd64 image downloads a pinned Chrome for Testing archive into /opt/puppeteer. No dpkg
+  # package owns it and Dependabot does not read that URL, so a stale browser ages silently outside
+  # both Dependabot and Trivy. This compares the Dockerfile pin against the Chrome for Testing
+  # Stable channel and reads the release archive's Last-Modified header so a brand-new Stable build
+  # gets the same grace window as base-image-drift (7 days, or 3 days once the pin is 28+ days old),
+  # falling back to 7-day pin age only if Last-Modified cannot be read or parsed.
+  chrome-drift:
+    name: Chrome for Testing drift
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # The pin's age comes from git history; a shallow clone would date every pin to today.
+          fetch-depth: 0
+
+      - name: Compare the Dockerfile Chrome pin with Stable
+        run: |
+          pins=$(grep -oE 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' Dockerfile | sort -u)
+          if [ "$(printf '%s\n' "$pins" | grep -c .)" -ne 1 ]; then
+            echo "::error file=Dockerfile::expected one Chrome for Testing version pin, found: ${pins:-none}"
+            exit 1
+          fi
+          pinned=${pins#chrome-for-testing-public/}
+          # A feed outage or invalid payload is not drift.
+          if ! payload=$(curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 20 https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json); then
+            echo "::warning::could not reach Chrome for Testing version feed; drift not checked this run"
+            exit 0
+          fi
+          if ! stable=$(printf '%s' "$payload" | jq -er '.channels.Stable.version | select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))'); then
+            echo "::warning::could not parse Stable version from Chrome for Testing feed; drift not checked this run"
+            exit 0
+          fi
+          if [ "$pinned" = "$stable" ]; then
+            echo "Chrome for Testing pin is current: $pinned"
+            exit 0
+          fi
+          newest=$(printf '%s\n%s\n' "$pinned" "$stable" | LC_ALL=C sort -V | tail -n 1)
+          if [ "$newest" = "$pinned" ]; then
+            echo "Chrome for Testing pin $pinned is ahead of Stable ($stable)"
+            exit 0
+          fi
+          pin_ts=$(git log -1 --format=%ct -G 'chrome-for-testing-public/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' -- Dockerfile)
+          if ! [[ "$pin_ts" =~ ^[0-9]+$ ]]; then
+            echo "::warning::could not read when the Chrome for Testing pin was last changed; drift not checked this run"
+            exit 0
+          fi
+          now=$(date +%s)
+          age_days=$(( (now - pin_ts) / 86400 ))
+          live_ts=""
+          if headers=$(curl -fsSI --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 30 "https://storage.googleapis.com/chrome-for-testing-public/${stable}/linux64/chrome-linux64.zip"); then
+            last_mod=$(printf '%s\n' "$headers" | tr -d '\r' | awk 'tolower($0) ~ /^last-modified:/ { sub(/^[^:]+:[[:space:]]*/, ""); print; exit }')
+            if [ -n "$last_mod" ]; then
+              live_ts=$(date -u -d "$last_mod" +%s 2>/dev/null || TZ=UTC date -jf "%a, %d %b %Y %T GMT" "$last_mod" +%s 2>/dev/null || true)
+            fi
+          fi
+          if [[ "$live_ts" =~ ^[0-9]+$ ]]; then
+            live_days=$(( (now - live_ts) / 86400 ))
+            if [ "$live_days" -lt 0 ]; then live_days=0; fi
+            if [ "$live_days" -lt 7 ] && { [ "$age_days" -lt 28 ] || [ "$live_days" -lt 3 ]; }; then
+              echo "::notice::Chrome for Testing Stable moved to $stable $live_days day(s) ago; the $age_days-day-old pin $pinned is inside the grace"
+              exit 0
+            fi
+            echo "::error file=Dockerfile::Chrome for Testing pin $pinned is $age_days days old and Stable $stable has been live for $live_days day(s); bump the Dockerfile pin and sha256"
+            exit 1
+          fi
+          if [ "$age_days" -lt 7 ]; then
+            echo "::notice::Chrome for Testing Stable moved to $stable (release age unavailable); the $age_days-day-old pin $pinned is inside the 7-day fallback grace"
+            exit 0
+          fi
+          echo "::error file=Dockerfile::Chrome for Testing pin $pinned is $age_days days old and Stable is now $stable (release age unavailable); bump the Dockerfile pin and sha256"
+          exit 1
+
   # Mirrors the release.yml `image-scan` job, minus the staging ref: this scans the image the
   # release pipeline actually promoted, on both architectures.
   image-scan:
@@ -136,6 +199,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      contents: read
       packages: read
     strategy:
       fail-fast: false

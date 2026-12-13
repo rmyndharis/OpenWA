@@ -1,9 +1,27 @@
 # 13 - Horizontal Scaling Guide
 
-> ## ⚠️ PARTIALLY IMPLEMENTED — STILL DEPLOY `replicas: 1`
+> ## Multi-Replica HA (Opt-In via `MAIN_DATABASE_TYPE=postgres`)
 >
-> **Supported topology remains exactly one API instance per session-data volume.** Do not
-> run the multi-replica examples below yet.
+> **Single-replica remains the default (`replicaCount: 1` on SQLite).** Multi-replica HA is
+> supported when all replicas share PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and a shared `SESSION_PROXY_SECRET`
+> plus per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm chart via Downward
+> API and headless Service when `replicaCount > 1`). Every replica must also share the same
+> `API_KEY_PEPPER`.
+>
+> **Shared control plane (`MAIN_DATABASE_TYPE=postgres`).** Opting into `MAIN_DATABASE_TYPE=postgres`
+> stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in
+> PostgreSQL under its own `migrations_main` ledger with a dedicated boot migration advisory lock
+> (`POSTGRES_MAIN_BOOT_MIGRATION_LOCK_KEYS`) and a transactional initial-admin bootstrap advisory
+> lock (`pg_advisory_xact_lock`) so concurrent first boots seed a single admin key without races.
+> With `REDIS_ENABLED=true`, API key and browser session mutations broadcast immediate invalidations
+> over Redis pub/sub (`openwa:auth-index:changed`) so `ActiveKeyIndex` evicts stale entries across
+> peers immediately (with a 10 s fallback refresh and full resync on Redis reconnect). Plugin
+> registry mutations (`plugin_registry`) broadcast over `openwa:plugin-registry:changed` and
+> per-plugin `ctx.storage` KV lives in `plugin_kv` with transactional quota enforcement. When
+> `MAIN_DATABASE_TYPE=postgres`, dashboard cookie requests (`openwa_session`) are forwarded across
+> replicas to the session owner (forwarding only the `openwa_session` cookie and `X-Requested-With`
+> CSRF header). Existing single-node PostgreSQL installs keep `MAIN_DATABASE_TYPE=sqlite` by default.
 >
 > **What now exists.** Sessions carry an owner (`nodeId`) and a renewed lease
 > (`leaseExpiresAt`). A process claims a session before starting its engine and refuses
@@ -101,8 +119,9 @@
 > with auto-start on boot launches it under the same conditions, a start the sweep avoids by leaving such a row as it is. The reset
 > stays this broad because a single node recreated under a new hostname (`NODE_ID` unset) finds its
 > previous identity's rows foreign: narrower, a `qr_ready` row with a phone would keep its status with no
-> engine behind it, and `ready` rows would read active until the sweep corrects them minutes later. More
-> than one node is not a supported topology (see above), and the shipped chart keeps `replicaCount: 1`.
+> engine behind it, and `ready` rows would read active until the sweep corrects them minutes later.
+> In multi-replica StatefulSet deployments, pin a stable `NODE_ID` per pod (the Helm chart injects
+> `metadata.name` automatically when `replicaCount > 1`).
 >
 > **Request routing now exists, opt-in via `NODE_URL`.** When every node sets its own
 > reachable URL (e.g. `NODE_URL=http://10.0.0.5:2785`), a session-scoped request landing on
@@ -122,22 +141,17 @@
 > none. A `NODE_URL` ending in `/api` forwards to `/api/api/...`, and every routed request answers
 > `404`.
 >
-> **The owner authenticates a forwarded request again, against its own key store.** API keys and the
-> audit log live in each node's main SQLite file (`MAIN_DATABASE_NAME`, default `./data/main.sqlite`),
-> not in the shared data database, and nothing replicates them. A forwarded key must therefore also
-> exist on the owner. The receiving node checks its own copy's role, `allowedIps`, `allowedSessions`
-> and `allowedChats` before forwarding, and the owner checks its copy again; a filtered list, such as
-> a session's chats, is filtered by the owner's copy alone. A missing or narrower copy on the owner
-> answers `401` or `403` (or a shorter list). A broader one is accepted and widens those lists, so
-> keep the copies identical. A key created through the API or the dashboard gets a fresh random value
-> and exists only on the node that created it. Matching keys come only from the same
-> `API_MASTER_KEY` seeded on each node's first boot (it seeds only while no key exists), or from a
-> copy of one node's `main.sqlite` taken while it is stopped (never one file shared over network
-> storage), which authenticates only on nodes with the same `API_KEY_PEPPER`, since the copied hashes
-> carry the source node's pepper. Each node's audit log records only the requests it handled.
-> Dashboard browser sessions (`openwa_session` cookies stored in `browser_sessions` inside `main.sqlite`)
-> are also node-local: cross-node forwarding returns `409` for cookie-only requests, because the
-> forwarding node never holds the raw API key to replay to the owner.
+> **How forwarded requests authenticate on the owner.** The owner re-authenticates every forwarded
+> request against its `main` database. With `MAIN_DATABASE_TYPE=postgres` (the supported HA setup),
+> every replica shares the same `api_keys`, `browser_sessions`, and `audit_logs` tables and uses
+> Redis pub/sub invalidation (`openwa:auth-index:changed`) so API keys created, updated, revoked,
+> or deleted on one replica take effect cluster-wide, and cookie-authenticated dashboard requests
+> (`openwa_session`) forward transparently to the session owner (carrying only the `openwa_session`
+> cookie and `X-Requested-With` header, stripping unrelated domain cookies). When `MAIN_DATABASE_TYPE`
+> stays on its default `sqlite` (`MAIN_DATABASE_NAME`, default `./data/main.sqlite`), API keys,
+> browser sessions, and audit logs remain node-local: cookie-only cross-node forwarding returns `409`
+> because the forwarding node never holds the raw API key, and each node's key store must match
+> independently.
 >
 > **List and stats routes answer from the node that received them.** `GET /api/sessions` and
 > `GET /api/sessions/stats/overview` name no session, so they are never forwarded. `lastError`,
@@ -278,49 +292,37 @@
 > written before their own 10 s deadline; a longer silence while a ping waits replaces it, and what the others
 > had published into that silence is then lost for that replica.
 >
-> **Mid-connection key eviction converges on a timer, not a broadcast, and only on one node.** The
-> node that processes a revoke, delete, or narrowing tears down that key's sockets synchronously, in
-> the same request. Nothing is published to peers. Every node re-validates the keys behind its own
-> live sockets against its own key store once a minute (`EventsGateway.sweepApiKeyAuthorization`, one
-> batched read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
-> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats` or expiry no longer matches
-> the snapshot the socket authenticated with. That catches an expiry, and a change written to the
-> node's main database other than through its own API. Before this sweep, a revoke, delete or expiry
-> that reached a node that way waited for the client's next subscribe, and a narrowing was never
-> caught at all: it leaves the key valid, so only the new subscribe is rejected while every room
-> joined earlier stays joined. REST reads the row per request, so the node that processed a change
-> rejects the key's REST calls at once. Every other node keeps accepting the key, on REST and on its
-> sockets, until the same change is made there: repeat a revoke, delete, expiry change or narrowing
-> on every node.
+> **Mid-connection key eviction.** The node that processes a revoke, delete, or narrowing tears down
+> that key's sockets synchronously in the same request. Every node also re-validates the keys behind
+> its own live sockets against its `main` database once a minute (`EventsGateway.sweepApiKeyAuthorization`,
+> one batched read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
+> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats`, or expiry no longer matches
+> the snapshot the socket authenticated with. With `MAIN_DATABASE_TYPE=postgres`, that sweep reads the
+> shared `api_keys` and `browser_sessions` tables across every replica so mid-connection socket
+> revocations converge across peers within one minute while REST calls reject immediately via Redis
+> pub/sub invalidation. With SQLite `main`, each node checks only its own `main.sqlite`.
 >
-> **What does not exist yet, and is why one replica is still the answer.** The cross-replica gap just
-> named (WS rate-limit state) remains process-local. API keys and the audit log are per node: each
-> node keeps them in its own main SQLite file, so a key created, revoked or narrowed on one node is
-> unchanged on the others (see the routing paragraph above). Plugins are per node as well: each node
-> loads the plugins installed in its own data directory, while their conversation mappings live in the
-> shared data database. A takeover held by a plugin the node running the session does not have keeps no
-> other plugin from the chat, and uninstalling a plugin on one node deletes its mappings for every
-> node, so install and uninstall plugins on every node alike. The sessions a plugin is activated for are
-> per node too. At start and on a data import, a node hands back the plugin's takeovers on every session
-> its own activation leaves out and no instance of the plugin binds, and on an activation or instance
-> change those on the sessions it takes the plugin off. Neither touches a session another node holds on a
-> live lease; that session is looked at again once `SESSION_LEASE_TTL_MS` has passed, by when a node that
-> stopped without handing its sessions back holds them no more. Activate each plugin on the same sessions
-> on every node. A node that answers an instance change with `503` puts the instance back from the row
-> alone: it does not see what another node did in that moment to the same instance or to its own copy of
-> the plugin's config (an identical instance deleted and created again, a host moved there, a data
-> import), so change a plugin's instances and config through one node at a time. `BulkMessageService`
-> keeps its live batch state in process, so a takeover cannot resume a
-> batch, only fail it. MCP/agent tool
-> invocations execute on the node that received them rather than being forwarded. A key restricted
-> to selected chats matches a chat's `@lid` and phone forms through the shared `lid_mappings` table;
-> while a node cannot read that table, it matches with the pairings it holds in memory, which
-> another node may have changed since.
+> **Remaining pod-local limits in multi-replica HA mode.**
 >
-> Everything below (node affinity, `replicas: 3`) remains a **design sketch** until those
-> land.
+> - **Third-party `.zip` plugin code bundles are pod-local.** With `MAIN_DATABASE_TYPE=postgres`,
+>   plugin registry entries (`plugin_registry`: operator enablement, base config, session activation,
+>   per-session overrides) and plugin `ctx.storage` KV (`plugin_kv`) are shared in PostgreSQL and
+>   converged live across peers via Redis pub/sub (`openwa:plugin-registry:changed`): config,
+>   session activation, enable/disable (`enabledByOperator`), and remote uninstall removals reconcile
+>   on peer replicas without write loops. However, extracted third-party `.zip` plugin packages under
+>   `PLUGINS_DIR` remain on each pod's filesystem: bake custom plugins into your image or mount an
+>   identical read-only plugin bundle across all replicas rather than uploading a `.zip` to only one
+>   pod.
+> - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
+>   and reconnect timers, in-flight `BulkMessageService` batch drivers (a takeover fails an interrupted
+>   batch rather than resuming it), and MCP/agent tool invocations remain process-local. A key
+>   restricted to selected chats matches `@lid` and phone forms through the shared `lid_mappings`
+>   table; while a node cannot read that table, it falls back to in-memory pairings.
+> - **Session auth volumes.** Each StatefulSet replica owns its own persistent volume for WhatsApp
+>   engine auth (`sessions/`, `baileys/`). Never mount a single ReadWriteMany LocalAuth/Baileys
+>   directory concurrently across replicas without session leases.
 
-This guide explains a _proposed_ design for deploying OpenWA in a horizontally scaled environment for high availability and increased capacity.
+This guide explains how to deploy OpenWA in a horizontally scaled environment for high availability and increased capacity using shared PostgreSQL (`DATABASE_TYPE=postgres` + `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), and the Helm chart (`replicaCount > 1`).
 
 ## 13.1 Architecture Overview
 

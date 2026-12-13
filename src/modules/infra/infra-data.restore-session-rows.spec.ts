@@ -23,6 +23,7 @@ import { EngineRegistry } from '../../engine/engine-registry.service';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message } from '../message/entities/message.entity';
 import { BatchStatus, MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { BulkMessageService } from '../message/bulk-message.service';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
@@ -44,6 +45,7 @@ const ENTITIES = [
   Webhook,
   Message,
   MessageBatch,
+  MessageBatchResult,
   Template,
   BaileysStoredMessage,
   LidMapping,

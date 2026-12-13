@@ -9,6 +9,7 @@ import { Session, SessionStatus } from '../session/entities/session.entity';
 import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message } from '../message/entities/message.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
@@ -30,6 +31,7 @@ const entities = [
   Webhook,
   Message,
   MessageBatch,
+  MessageBatchResult,
   Template,
   BaileysStoredMessage,
   LidMapping,
@@ -153,7 +155,7 @@ describePostgres('PostgreSQL restore tolerates absent optional archive tables', 
   });
   it('rejects a nonempty table payload that the target schema cannot restore atomically', async () => {
     const dump = await readExport(service.exportData());
-    await ds.query('DROP TABLE message_batches');
+    await ds.query('DROP TABLE message_batches CASCADE');
     const before = await ds.query<unknown[]>('SELECT * FROM sessions ORDER BY id');
     dump.tables.messageBatches = [
       {

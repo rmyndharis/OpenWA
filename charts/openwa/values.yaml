@@ -1,13 +1,10 @@
-# replicaCount MUST stay 1. A session lease now stops two pods from launching the same
-# session, so the shared-auth corruption this warning used to describe can no longer
-# happen. The reasons now: API keys and the audit log live in each pod's own main.sqlite,
-# so a key created, revoked or narrowed on one pod is unchanged on the others, and the WS
-# rate-limit buckets, the liveness watchdog and reconnect timers, and in-flight bulk
-# batches are process-local. See docs/13-horizontal-scaling.md.
-# Postgres boot migrations no longer add a cross-replica hazard: replicas serialize them
-# with a session-scoped advisory lock at startup, so simultaneous boots cannot race DDL
-# against the shared migrations ledger. That part is enforced in-process, not by keeping
-# replicaCount at 1 — the process-local state above is what still keeps it at 1.
+# Multi-replica HA (replicaCount > 1) requires shared PostgreSQL for BOTH data and main
+# stores (env.DATABASE_TYPE=postgres and env.MAIN_DATABASE_TYPE=postgres), Redis
+# (env.REDIS_ENABLED=true), and SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET
+# or existingSecret). When replicaCount > 1 the chart automatically injects Downward-API
+# NODE_ID and headless-Service NODE_URL unless explicitly overridden in env.
+# Third-party .zip plugin code bundles remain pod-local and must be deployed or mounted
+# identically across replicas. See docs/13-horizontal-scaling.md.
 replicaCount: 1
 
 image:

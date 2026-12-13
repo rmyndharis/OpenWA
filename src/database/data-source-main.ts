@@ -1,47 +1,103 @@
-import { DataSource } from 'typeorm';
+import { DataSource, DataSourceOptions } from 'typeorm';
+import * as path from 'path';
 import { loadCliEnv } from './load-cli-env';
+import { postgresUtcExtra } from './postgres-utc';
+import { POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
 import { createSqlitePrepareDatabase, parseStrictSqliteJournalMode } from './sqlite-pragmas';
-import { sqliteDataMainPathCollision } from '../config/env.validation';
+import { postgresSchemaError, sqliteDataMainPathCollision } from '../config/env.validation';
 
 // Load environment variables with the app's precedence (mirrors data-source.ts / main.ts).
 loadCliEnv();
 
+const rawMainDbType = process.env.MAIN_DATABASE_TYPE;
+if (rawMainDbType?.trim() && rawMainDbType !== 'sqlite' && rawMainDbType !== 'postgres') {
+  throw new Error(`MAIN_DATABASE_TYPE must be "sqlite" or "postgres" (got ${JSON.stringify(rawMainDbType)})`);
+}
+
 // Same guard as data-source.ts: the TypeORM CLI never runs ConfigModule's validate(), so the
-// SQLite main/data file collision check from env.validation is re-applied here — a shared broken
-// env (DATABASE_NAME resolving to the main file) must refuse BOTH migration entry points, not just
-// the data one.
+// SQLite main/data file collision check from env.validation is re-applied here.
 const sqlitePathCollision = sqliteDataMainPathCollision(process.env);
 if (sqlitePathCollision) {
   throw new Error(sqlitePathCollision);
 }
 
+const mainDbType = process.env.MAIN_DATABASE_TYPE || 'sqlite';
+
+if (mainDbType === 'postgres') {
+  const schemaToCheck = process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA;
+  const schemaEnvName = process.env.MAIN_DATABASE_SCHEMA ? 'MAIN_DATABASE_SCHEMA' : 'POSTGRES_SCHEMA';
+  const pgSchemaErr = schemaToCheck ? postgresSchemaError(schemaToCheck, schemaEnvName) : null;
+  if (pgSchemaErr) {
+    throw new Error(pgSchemaErr);
+  }
+}
+
+const sourceGlob = (...segments: string[]): string => path.join(__dirname, ...segments).replace(/\\/g, '/');
+
+const mainEntities = [
+  sourceGlob('..', 'modules', 'auth', '**', '*.entity{.ts,.js}'),
+  sourceGlob('..', 'modules', 'audit', '**', '*.entity{.ts,.js}'),
+  sourceGlob('..', 'core', 'plugins', '**', '*.entity{.ts,.js}'),
+];
+const mainMigrations = [sourceGlob('migrations-main', '*{.ts,.js}')];
+
 /**
- * Standalone TypeORM CLI DataSource for the MAIN connection (auth + audit).
- *
- * The app runs the main connection as a separate, ALWAYS-SQLite connection (app.module.ts), distinct
- * from the pluggable data connection. The default data-source.ts CLI only manages the data
- * connection's migrations, so without this the CLI could not run/generate the main-owned migrations
- * (migrations-main), which also run at every boot.
- *
- * Mirrors the runtime main connection exactly: SQLite at ./data/main.sqlite, auth/audit entities,
- * migrations-main. synchronize is always false here — the CLI manages schema via migrations.
+ * Standalone TypeORM CLI DataSource for the MAIN connection (auth, audit, browser sessions,
+ * shared plugin registry/KV). Supports SQLite (default) and opt-in PostgreSQL
+ * (`MAIN_DATABASE_TYPE=postgres`, using the dedicated `migrations_main` ledger).
  *
  * Usage: `npm run migration:run:main` (dev) / `migration:run:main:prod` (compiled).
  */
+export function buildPostgresMainDataSourceOptions(env: NodeJS.ProcessEnv = process.env): DataSourceOptions {
+  const schema = env.MAIN_DATABASE_SCHEMA || env.POSTGRES_SCHEMA || 'public';
+  const useCustomSearchPath = schema !== 'public';
+  const connectionTimeoutMillis = parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10);
+  const database =
+    env.MAIN_DATABASE_NAME || (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME : undefined) || 'openwa';
+  return {
+    type: 'postgres',
+    schema,
+    host: env.MAIN_DATABASE_HOST || env.DATABASE_HOST || 'localhost',
+    port: parseInt(env.MAIN_DATABASE_PORT || env.DATABASE_PORT || '5432', 10),
+    username: env.MAIN_DATABASE_USERNAME || env.DATABASE_USERNAME,
+    password: env.MAIN_DATABASE_PASSWORD || env.DATABASE_PASSWORD,
+    database,
+    entities: mainEntities,
+    migrations: mainMigrations,
+    migrationsTableName: POSTGRES_MAIN_MIGRATIONS_TABLE,
+    synchronize: false,
+    logging: env.DATABASE_LOGGING === 'true',
+    ssl:
+      env.DATABASE_SSL === 'true'
+        ? {
+            rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
+          }
+        : false,
+    extra: {
+      ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
+      max: parseInt(env.DATABASE_POOL_SIZE || '10', 10),
+      idleTimeoutMillis: parseInt(env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
+      connectionTimeoutMillis,
+    },
+  };
+}
+
 const mainDatabasePath = process.env.MAIN_DATABASE_NAME || './data/main.sqlite';
 const sqliteJournalMode = parseStrictSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE);
-
-const mainDataSource = new DataSource({
+const sqliteMainDataSourceOptions: DataSourceOptions = {
   type: 'better-sqlite3',
-  // Mirrors the runtime main path (configuration.ts) - MAIN_DATABASE_NAME overrides the default
-  // ./data/main.sqlite (e.g. e2e points it at a temp file), so the CLI and the app never target
-  // different main databases.
   database: mainDatabasePath,
   prepareDatabase: createSqlitePrepareDatabase(mainDatabasePath, sqliteJournalMode),
-  entities: [__dirname + '/../modules/auth/**/*.entity{.ts,.js}', __dirname + '/../modules/audit/**/*.entity{.ts,.js}'],
-  migrations: [__dirname + '/migrations-main/*{.ts,.js}'],
+  entities: mainEntities,
+  migrations: mainMigrations,
   synchronize: false,
   logging: process.env.DATABASE_LOGGING === 'true',
-});
+};
+
+export const postgresMainDataSourceOptions: DataSourceOptions = buildPostgresMainDataSourceOptions();
+
+const mainDataSource = new DataSource(
+  mainDbType === 'postgres' ? postgresMainDataSourceOptions : sqliteMainDataSourceOptions,
+);
 
 export default mainDataSource;

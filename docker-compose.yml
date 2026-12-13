@@ -95,7 +95,7 @@ services:
       - SETUID # gosu: drop to the openwa user
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:rw,noexec,nosuid,size=512m
     # Per-container PID ceiling (writes the cgroup pids.max). A fork-bomb guard, NOT an allocation —
     # the kernel only rejects new forks once the count is reached, so a higher limit is free for
     # light containers. The old default (512, from the #243 hardening pass) was picked without
@@ -363,7 +363,13 @@ services:
       - DATABASE_STATEMENT_TIMEOUT_MS=${DATABASE_STATEMENT_TIMEOUT_MS:-}
       - DATABASE_IDLE_TIMEOUT_MS=${DATABASE_IDLE_TIMEOUT_MS:-}
       - DATABASE_CONNECTION_TIMEOUT_MS=${DATABASE_CONNECTION_TIMEOUT_MS:-}
+      - MAIN_DATABASE_TYPE=${MAIN_DATABASE_TYPE:-}
+      - MAIN_DATABASE_HOST=${MAIN_DATABASE_HOST:-}
+      - MAIN_DATABASE_PORT=${MAIN_DATABASE_PORT:-}
+      - MAIN_DATABASE_USERNAME=${MAIN_DATABASE_USERNAME:-}
+      - MAIN_DATABASE_PASSWORD=${MAIN_DATABASE_PASSWORD:-}
       - MAIN_DATABASE_NAME=${MAIN_DATABASE_NAME:-}
+      - MAIN_DATABASE_SCHEMA=${MAIN_DATABASE_SCHEMA:-}
       - SQLITE_JOURNAL_MODE=${SQLITE_JOURNAL_MODE:-}
       - REDIS_USERNAME=${REDIS_USERNAME:-}
       - REDIS_PASSWORD=${REDIS_PASSWORD:-}
@@ -457,7 +463,7 @@ services:
 
   # ===== OPTIONAL: Built-in PostgreSQL =====
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
     container_name: openwa-postgres
     profiles: ['postgres', 'full']
     restart: unless-stopped
@@ -503,7 +509,7 @@ services:
 
   # ===== OPTIONAL: Built-in Redis =====
   redis:
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: openwa-redis
     profiles: ['redis', 'full']
     restart: unless-stopped

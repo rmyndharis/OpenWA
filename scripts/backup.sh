@@ -3,8 +3,10 @@
 # OpenWA backup.
 #
 # Captures the load-bearing state needed to restore a working install:
-#   - main.sqlite   — auth (API keys) + audit log, ALWAYS SQLite (see app.module.ts)
-#   - data store    — openwa.sqlite (SQLite) OR a pg_dump (when DATABASE_TYPE=postgres)
+#   - main.sqlite   - auth (API keys, browser sessions), audit log, and plugin tables when
+#                     MAIN_DATABASE_TYPE=sqlite (default); omitted when MAIN_DATABASE_TYPE=postgres
+#                     (captured by pg_dump when sharing PostgreSQL with DATABASE_TYPE=postgres)
+#   - data store    - openwa.sqlite (SQLite) OR a pg_dump (when DATABASE_TYPE=postgres)
 #   - sessions/     — whatsapp-web.js LocalAuth session data
 #   - baileys/      — Baileys engine authentication state
 #   - media/        — the local media dir (STORAGE_LOCAL_PATH), archived whenever it exists. Under
@@ -33,6 +35,7 @@
 #                     or .env.generated, are taken under it
 #   BACKUP_DIR        where archives are written (default: ./backups)
 #   DATABASE_TYPE     sqlite (default) | postgres
+#   MAIN_DATABASE_TYPE sqlite (default) | postgres (when postgres, main.sqlite is skipped)
 #   SESSION_DATA_PATH, BAILEYS_AUTH_DIR, STORAGE_LOCAL_PATH, PLUGINS_DIR
 #                     override the corresponding state directories
 #   PLUGIN_STATE_DIR  root whose plugins/ holds the plugin registry and ctx.storage (default: the
@@ -86,13 +89,16 @@ BACKUP_DIR="${BACKUP_DIR:-./backups}"
 # shellcheck source=scripts/lib-env.sh
 . "$(dirname "$0")/lib-env.sh"
 DATABASE_TYPE="$(openwa_resolve DATABASE_TYPE sqlite)"
+MAIN_DATABASE_TYPE="$(openwa_resolve MAIN_DATABASE_TYPE sqlite)"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 
 # Database paths resolve exactly like the app: an explicit environment value wins, then ./.env, then
 # the dashboard's <data dir>/.env.generated, otherwise the app's ./data default. That default, like
 # the state directories below, is relative to the app's working directory, so it is taken under
 # OPENWA_DATA_DIR: on the host, the cwd's ./data is not the one the app writes.
-MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+if [ "$MAIN_DATABASE_TYPE" != "postgres" ]; then
+  MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+fi
 # With DATABASE_TYPE=postgres, DATABASE_NAME names the database instead, read below only when pg_dump
 # needs it, so a line for it the scripts cannot parse stops only a backup that uses it.
 if [ "$DATABASE_TYPE" != "postgres" ]; then
@@ -366,10 +372,34 @@ pg_dump_data() {
 # Members the finished archive MUST contain (relative tar paths). A run that cannot stage any of
 # them has already failed hard above; the post-archive min-content check below is the last gate
 # against shipping an archive that would "restore" into a fresh-empty install.
-REQUIRED_MEMBERS=("./main.sqlite")
+REQUIRED_MEMBERS=()
 
-log "Backing up auth/audit DB ($MAIN_DB) — the API-key + audit store"
-backup_sqlite "$MAIN_DB" "$STAGE/main.sqlite"
+if [ "$MAIN_DATABASE_TYPE" = "postgres" ]; then
+  if [ "$DATABASE_TYPE" = "postgres" ]; then
+    MAIN_PG_HOST="$(openwa_resolve MAIN_DATABASE_HOST '')"
+    MAIN_PG_PORT="$(openwa_resolve MAIN_DATABASE_PORT '')"
+    MAIN_PG_NAME="$(openwa_resolve MAIN_DATABASE_NAME '')"
+    MAIN_PG_SCHEMA="$(openwa_resolve MAIN_DATABASE_SCHEMA '')"
+    DATA_PG_HOST="$(openwa_resolve DATABASE_HOST localhost)"
+    DATA_PG_PORT="$(openwa_resolve DATABASE_PORT 5432)"
+    DATA_PG_NAME="$(openwa_resolve DATABASE_NAME openwa)"
+    DATA_PG_SCHEMA="$(openwa_resolve POSTGRES_SCHEMA public)"
+    if { [ -n "$MAIN_PG_HOST" ] && [ "$MAIN_PG_HOST" != "$DATA_PG_HOST" ]; } ||
+      { [ -n "$MAIN_PG_PORT" ] && [ "$MAIN_PG_PORT" != "$DATA_PG_PORT" ]; } ||
+      { [ -n "$MAIN_PG_NAME" ] && [ "$MAIN_PG_NAME" != "$DATA_PG_NAME" ]; } ||
+      { [ -n "$MAIN_PG_SCHEMA" ] && [ "$MAIN_PG_SCHEMA" != "$DATA_PG_SCHEMA" ]; }; then
+      log "WARN: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; skipping main.sqlite, dump the main PostgreSQL target separately"
+    else
+      log "Auth/audit/plugin main store shares PostgreSQL with the data store (MAIN_DATABASE_TYPE=postgres); captured by pg_dump, skipping main.sqlite"
+    fi
+  else
+    log "WARN: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; skipping main.sqlite, dump the main PostgreSQL database separately"
+  fi
+else
+  REQUIRED_MEMBERS+=("./main.sqlite")
+  log "Backing up auth/audit DB ($MAIN_DB) - the API-key + audit store"
+  backup_sqlite "$MAIN_DB" "$STAGE/main.sqlite"
+fi
 
 if [ "$DATABASE_TYPE" = "postgres" ]; then
   log "Backing up data store via pg_dump"

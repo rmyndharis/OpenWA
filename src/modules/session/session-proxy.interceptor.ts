@@ -18,7 +18,11 @@ import type { Request, Response } from 'express';
 import { Session } from './entities/session.entity';
 import { SessionOwnershipService } from './session-ownership.service';
 import { SESSION_SCOPED_KEY } from '../auth/decorators/auth.decorators';
-import { extractBrowserSessionCookie } from '../auth/browser-session.util';
+import {
+  BROWSER_SESSION_COOKIE_NAME,
+  DASHBOARD_CSRF_HEADER,
+  extractBrowserSessionCookie,
+} from '../auth/browser-session.util';
 import { presentedApiKey } from '../../common/security/bearer-token';
 import { FORWARDED_HOP_HEADER, signForwardedHop } from '../../common/security/inter-node-proxy-auth';
 import { createLogger } from '../../common/services/logger.service';
@@ -348,23 +352,29 @@ export class SessionProxyInterceptor implements NestInterceptor {
 
     if (!owner.nodeUrl) return next.handle();
 
-    // Browser sessions live in each node's local main.sqlite and are never shared across replicas.
-    // Forwarding a cookie-authenticated request without an API key header would hit the peer
-    // unauthenticated, produce spurious auth-failure audit logs, and relay a 401 that signs the
-    // dashboard user out. Fail clearly with 409 instead.
+    // Browser sessions are node-local on SQLite (main.sqlite), so forwarding a cookie-only request
+    // would fail unauthenticated on the peer. When MAIN_DATABASE_TYPE=postgres, browser_sessions
+    // live in the shared PostgreSQL main DB, so the peer validates the same session cookie.
+    const sharedMainDb = this.configService?.get<string>('database.type', 'sqlite') === 'postgres';
     const isCookieAuthenticated =
       !presentedApiKey(request.headers) &&
       Boolean(
         (request as Request & { browserSessionId?: string }).browserSessionId ||
         extractBrowserSessionCookie(request.headers.cookie),
       );
-    if (isCookieAuthenticated) {
+    if (isCookieAuthenticated && !sharedMainDb) {
       throw new ConflictException(
         `Session ${sessionId} is running on another node; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
       );
     }
 
-    await this.forward(request, context.switchToHttp().getResponse<Response>(), owner.nodeId, owner.nodeUrl);
+    await this.forward(
+      request,
+      context.switchToHttp().getResponse<Response>(),
+      owner.nodeId,
+      owner.nodeUrl,
+      sharedMainDb && isCookieAuthenticated,
+    );
     // The response has been written and ended here. Emit undefined rather than completing empty:
     // Nest resolves an interceptor's observable with `lastValueFrom`, which REJECTS on an empty one
     // (EmptyError) — every successful forward then travelled the unknown-exception path and logged
@@ -388,6 +398,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
     response: Response,
     ownerNodeId: string,
     ownerNodeUrl: string,
+    forwardBrowserCookie = false,
   ): Promise<void> {
     const timeoutMs = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
 
@@ -404,6 +415,18 @@ export class SessionProxyInterceptor implements NestInterceptor {
     for (const name of FORWARDED_REQUEST_HEADERS) {
       const value = request.headers[name];
       if (typeof value === 'string') headers[name] = value;
+    }
+    if (forwardBrowserCookie) {
+      // Forward only the OpenWA browser-session cookie (strip unrelated domain cookies) plus the
+      // dashboard CSRF header so mutating cookie-authenticated requests pass ApiKeyGuard on the owner.
+      const cookieToken = extractBrowserSessionCookie(request.headers.cookie);
+      if (cookieToken) {
+        headers['cookie'] = `${BROWSER_SESSION_COOKIE_NAME}=${encodeURIComponent(cookieToken)}`;
+      }
+      const csrfHeader = request.headers[DASHBOARD_CSRF_HEADER];
+      if (typeof csrfHeader === 'string') {
+        headers[DASHBOARD_CSRF_HEADER] = csrfHeader;
+      }
     }
     const rawHeaderRequestId =
       typeof request.headers['x-request-id'] === 'string' ? request.headers['x-request-id'] : undefined;

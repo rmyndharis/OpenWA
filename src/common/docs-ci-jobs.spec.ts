@@ -232,3 +232,135 @@ describe('base-image-drift grace', () => {
     expect(res.out).toContain('::warning::');
   });
 });
+
+/**
+ * The Chrome for Testing drift step runs against stubbed `curl` and `git`, verifying grace-period
+ * handling and graceful warning when the upstream version feed is unreachable or malformed.
+ */
+describe('chrome-drift grace', () => {
+  const DAY = 86400;
+
+  beforeAll(() => {
+    if (spawnSync('jq', ['--version']).status !== 0) {
+      throw new Error('jq is required: the chrome-drift step parses the Chrome for Testing feed with it');
+    }
+  });
+
+  const script = (): string => {
+    const doc = yaml.load(
+      readFileSync(join(__dirname, '..', '..', '.github', 'workflows', 'security-scan.yml'), 'utf8'),
+    ) as {
+      jobs: Record<string, { steps: { name?: string; run?: string }[] }>;
+    };
+    const step = doc.jobs['chrome-drift'].steps.find(s => s.name === 'Compare the Dockerfile Chrome pin with Stable');
+    if (!step?.run) throw new Error('chrome-drift step not found');
+    return step.run;
+  };
+
+  const run = (opts: {
+    pinned?: string;
+    stable?: string | null;
+    curlFails?: boolean;
+    liveDays?: number | null;
+    headFails?: boolean;
+    badLastModified?: boolean;
+    pinDays?: number;
+  }): { status: number | null; out: string } => {
+    const dir = mkdtempSync(join(tmpdir(), 'chrome-drift-'));
+    try {
+      const bin = join(dir, 'bin');
+      mkdirSync(bin);
+      const now = Math.floor(Date.now() / 1000);
+      const pinned = opts.pinned ?? '159.0.8154.59';
+      writeFileSync(
+        join(dir, 'Dockerfile'),
+        `RUN curl -o /tmp/chrome.zip https://storage.googleapis.com/chrome-for-testing-public/${pinned}/linux64/chrome-linux64.zip\n`,
+      );
+      const payload =
+        opts.stable === null ? '{}' : JSON.stringify({ channels: { Stable: { version: opts.stable ?? pinned } } });
+      const headResponse = (() => {
+        if (opts.headFails) return 'exit 22';
+        if (opts.badLastModified) return `printf 'HTTP/2 200\\r\\nLast-Modified: not-a-date\\r\\n'`;
+        if (opts.liveDays === null || opts.liveDays === undefined) return `printf 'HTTP/2 200\\r\\n'`;
+        const httpDate = new Date((now - opts.liveDays * DAY) * 1000).toUTCString();
+        return `printf 'HTTP/2 200\\r\\nlast-modified: %s\\r\\n' '${httpDate}'`;
+      })();
+      const curlScript = [
+        'case "$*" in',
+        `  *-fsSI*) ${headResponse} ;;`,
+        `  *) ${opts.curlFails ? 'exit 22' : `printf '%s' '${payload}'`} ;;`,
+        'esac',
+      ].join('\n');
+      const stubs: Record<string, string> = {
+        curl: curlScript,
+        git: `echo ${now - (opts.pinDays ?? 14) * DAY}`,
+      };
+      for (const [name, body] of Object.entries(stubs)) {
+        writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(join(bin, name), 0o755);
+      }
+      const res = spawnSync('bash', ['-e', '-c', script()], {
+        cwd: dir,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        encoding: 'utf8',
+      });
+      return { status: res.status, out: res.stdout + res.stderr };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it('passes when the pinned Chrome matches Stable', () => {
+    expect(run({ pinned: '159.0.8154.59', stable: '159.0.8154.59', pinDays: 90 }).status).toBe(0);
+  });
+
+  it('passes with a notice when an old pin meets a brand-new Stable release (Last-Modified < 7 days)', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 1, pinDays: 21 });
+    expect(res.status).toBe(0);
+    expect(res.out).toContain('::notice::');
+  });
+
+  it('passes the first move after a quiet month while Last-Modified is under 3 days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 1, pinDays: 35 });
+    expect(res.status).toBe(0);
+    expect(res.out).toContain('::notice::');
+  });
+
+  it('fails once Stable has been live for 7 or more days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 7, pinDays: 21 });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('::error file=Dockerfile::');
+  });
+
+  it('fails a pin 28 or more days old once Stable has been live for 3 or more days', () => {
+    const res = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: 3, pinDays: 30 });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('::error file=Dockerfile::');
+  });
+
+  it('falls back to 7-day pin-age grace when Last-Modified is missing, unparseable, or unreachable', () => {
+    const inside = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: null, pinDays: 3 });
+    expect(inside.status).toBe(0);
+    expect(inside.out).toContain('::notice::');
+
+    const pastMissing = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', liveDays: null, pinDays: 7 });
+    expect(pastMissing.status).toBe(1);
+    expect(pastMissing.out).toContain('::error file=Dockerfile::');
+
+    const pastHeadFail = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', headFails: true, pinDays: 7 });
+    expect(pastHeadFail.status).toBe(1);
+
+    const pastBadDate = run({ pinned: '159.0.8154.59', stable: '160.0.8195.19', badLastModified: true, pinDays: 7 });
+    expect(pastBadDate.status).toBe(1);
+  });
+
+  it('warns and passes when the version feed is unreachable or malformed', () => {
+    const net = run({ curlFails: true });
+    expect(net.status).toBe(0);
+    expect(net.out).toContain('::warning::');
+
+    const bad = run({ stable: null });
+    expect(bad.status).toBe(0);
+    expect(bad.out).toContain('::warning::');
+  });
+});

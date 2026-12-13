@@ -2,9 +2,9 @@
 #
 # OpenWA restore.
 #
-# Restores the always-SQLite auth/audit database, a SQLite data store, engine authentication, local
-# media, installed plugins, and bootstrap configuration from an archive produced by scripts/backup.sh.
-# PostgreSQL dumps are staged for the explicit psql import printed at the end of the restore.
+# Restores the SQLite auth/audit database (when present in the archive), a SQLite data store, engine
+# authentication, local media, installed plugins, and bootstrap configuration from an archive produced
+# by scripts/backup.sh. PostgreSQL dumps are staged for the explicit psql import printed at the end.
 #
 # Usage:
 #   ./scripts/restore.sh <backup-archive.tar.gz> [--strict] [--force]
@@ -427,7 +427,15 @@ if [ -f "$STAGE/.env.generated" ]; then
   OPENWA_GENERATED_ENV="$STAGE/.env.generated"
   log "Paths not set in the environment or ./.env come from the archive's .env.generated."
 fi
-MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+if [ -f "$STAGE/main.sqlite" ]; then
+  MAIN_DATABASE_TYPE="$(openwa_resolve MAIN_DATABASE_TYPE sqlite)"
+  if [ "$MAIN_DATABASE_TYPE" = postgres ]; then
+    log "ERROR: the archive holds a SQLite auth/audit database (main.sqlite), but MAIN_DATABASE_TYPE is postgres, so the app would not read it"
+    log "       nothing has been restored yet; switch MAIN_DATABASE_TYPE back to sqlite first if you intend to restore main.sqlite"
+    exit 1
+  fi
+  MAIN_DB="$(openwa_resolve MAIN_DATABASE_NAME "${DATA_DIR%/}/main.sqlite" path)"
+fi
 # DATABASE_TYPE and DATABASE_NAME matter only to an archive carrying the SQLite data store; a PostgreSQL dump is
 # loaded by hand, so a line for either the scripts cannot parse does not stop that restore. Under PostgreSQL
 # DATABASE_NAME names a database, so a SQLite data store has no target: it is refused before it is written to a file
@@ -660,7 +668,12 @@ if [ "$FORCE" -ne 1 ]; then
 fi
 
 if [ ! -f "$STAGE/main.sqlite" ]; then
-  log "WARN: main.sqlite not in archive — API keys / audit log will NOT be restored"
+  MAIN_DATABASE_TYPE="$(openwa_resolve MAIN_DATABASE_TYPE sqlite)"
+  if [ "$MAIN_DATABASE_TYPE" = postgres ]; then
+    log "Auth/audit/plugin main store uses PostgreSQL (MAIN_DATABASE_TYPE=postgres); main.sqlite is not expected"
+  else
+    log "WARN: main.sqlite not in archive - API keys / audit log will NOT be restored"
+  fi
 fi
 
 MERGED_PLUGINS_DIR=""

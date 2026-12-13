@@ -68,7 +68,7 @@ FROM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6
 # Run the app with production defaults from the first boot: an unset NODE_ENV selects the
 # development branch of the CORS/Swagger/DTO-error-detail/default-secret hardening (main.ts
 # warns about exactly this case). Both compose files and the Helm chart already set it; a plain
-# `docker run` of this image did not. The npm installs below pin --omit=dev explicitly, so this
+# `docker run` of this image did not. The npm install below pins --omit=dev explicitly, so this
 # changes nothing about which dependencies land in the image.
 ENV NODE_ENV=production
 
@@ -145,11 +145,8 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 # host, or a build behind a TLS-intercepting proxy whose root is in the trust store, would swap the
 # trust anchor with nothing to notice. Committed, it is reviewed once and diffable forever. It is not
 # the only such input: this stage re-fetches on every release build (release.yml's
-# `no-cache-filters: production` rebuilds it every tag, on both platforms), and npm and its Undici
-# below are pinned by version over TLS only. With no lockfile, npm checks each tarball against the
-# integrity in the registry metadata it fetched over that same TLS and checks no registry signature,
-# so it refuses a corrupted download but installs whatever a compromised registry or such a proxy
-# serves consistently. The amd64 Chrome for Testing archive is pinned by sha256 further down.
+# `no-cache-filters: production` rebuilds it every tag, on both platforms). The amd64 Chrome for
+# Testing archive is pinned by sha256 further down.
 # Verify with `gpg --show-keys --with-fingerprint scripts/pgdg-ACCC4CF8.asc`:
 #   B97B0AFC AA1A47F0 44F244A0 7FCC7D46 ACCC4CF8, uid "PostgreSQL Debian Repository".
 #
@@ -212,11 +209,13 @@ COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-newslet
 # typescript and ts-node come out again at the end of the same RUN. They are root devDependencies
 # and also optional peers of valibot and typeorm, so the lockfile marks them devOptional and
 # `--omit=dev` keeps them: about 24 MiB that nothing loads. `node dist/main` registers no loader,
-# and migration:*:prod run the plain typeorm CLI on the compiled data sources under dist/. Their
-# bin links go with them, or they would dangle. ts-node's small helper packages (acorn, diff and
-# others) stay: they are generic names that a later dependency may come to share. The removal has
-# a line of its own, ahead of the cache clean that docs/10 quotes, and
-# scripts/smoke-test-engine-libs.sh checks the built image on each architecture.
+# and `node --run migration:*:prod` runs the plain typeorm CLI on the compiled data sources under
+# dist/. Their bin links go with them, or they would dangle. ts-node's small helper packages
+# (acorn, diff and others) stay: they are generic names that a later dependency may come to share.
+# Global npm, npx, and corepack come out at the end of the same RUN: the runtime image never
+# invokes npm (the entrypoint runs `node dist/main` and runbooks use `node --run migration:*:prod`),
+# so stripping the bundled CLI removes its entire transitive dependency tree from the image.
+# scripts/smoke-test-engine-libs.sh checks both removals on the built image on each architecture.
 RUN npm ci --omit=dev --ignore-scripts \
     && node scripts/patch-wwebjs-newsletter-preview.js \
     && node scripts/patch-wwebjs-status.js \
@@ -235,27 +234,8 @@ RUN npm ci --omit=dev --ignore-scripts \
     && node scripts/patch-wwebjs-chat-removed.js \
     && rm -rf node_modules/typescript node_modules/ts-node node_modules/.bin/tsc node_modules/.bin/tsserver \
         node_modules/.bin/ts-script node_modules/.bin/ts-node* \
-    && npm cache clean --force
-
-# Replace the npm the base image bundles. npm is not on the request path — the entrypoint runs
-# `node dist/main` — but it stays in the image because the operator runbooks drive it
-# (`docker compose run --rm openwa-api npm run migration:run:prod`), and its own bundled dependency
-# tree is what the release image scan reports. node:22-slim ships npm 10.9 (10.9.9 at the pinned digest),
-# whose bundle has carried a critical node-tar advisory plus sigstore/picomatch ones; npm 12 fixes
-# all three.
-# Deliberately AFTER `npm ci`, so the application tree is still resolved by the npm the lockfile
-# was generated with and only the global CLI is swapped. Pinned to the exact patch release —
-# a floating npm@12 would make the image's bundled npm tree depend on when the build happened.
-# npm 12.2.1 still bundles Undici 6.29.0. Replace only that package with its compatible patch;
-# npm's bundled private packages prevent reinstalling its dependency tree from the registry.
-RUN npm install -g npm@12.2.1 && \
-    node -e "if (require('/usr/local/lib/node_modules/npm/node_modules/undici/package.json').version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" && \
-    npm_http_patch_dir=$(mktemp -d) && \
-    npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.2 && \
-    rm -rf /usr/local/lib/node_modules/npm/node_modules/undici && \
-    mv "$npm_http_patch_dir/node_modules/undici" /usr/local/lib/node_modules/npm/node_modules/undici && \
-    rm -rf "$npm_http_patch_dir" && \
-    npm cache clean --force
+    && npm cache clean --force \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
 
 # amd64: download Chrome for Testing, check its sha256, unpack it where `puppeteer browsers install`
 # would (/opt/puppeteer/chrome/linux-<version>/), and symlink it. The image has no ca-certificates,
@@ -266,9 +246,10 @@ RUN npm install -g npm@12.2.1 && \
 # The CfT version is pinned so a rebuild installs the same browser, and the archive's sha256 so it
 # installs the same bytes. `puppeteer browsers install` checks no hash and the CfT version lists
 # publish none, so without it a compromised download host or a TLS-intercepting proxy could put any
-# browser in the image, where no scan would see it. Nothing bumps the pin for us:
-# dependabot does not read this line, and the image scans cannot see the binary (no dpkg package owns
-# /opt/puppeteer), so a stale browser never fails a scan. To bump it, take the Stable version from
+# browser in the image, where no image scan would see it. Nothing bumps the pin for us
+# automatically: dependabot does not read this line, and Trivy cannot see the binary (no dpkg package
+# owns /opt/puppeteer). The `chrome-drift` job in .github/workflows/security-scan.yml backstops
+# staleness by comparing this pin against Chrome for Testing Stable. To bump it, take the Stable version from
 # https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions.json, confirm it has
 # a linux64 chrome download in known-good-versions-with-downloads.json, and download that zip into an
 # empty directory. Check its size and md5 against the `content-length` and `x-goog-hash: md5=` that

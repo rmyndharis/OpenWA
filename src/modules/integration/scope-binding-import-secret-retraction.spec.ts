@@ -9,6 +9,7 @@ import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-messa
 import { ChatState } from '../../engine/adapters/baileys-chat-state.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
 import { MessageBatch } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { PacingChatSpelling } from '../message/entities/pacing-chat-spelling.entity';
 import { Message } from '../message/entities/message.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
@@ -38,6 +39,7 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     Webhook,
     Message,
     MessageBatch,
+    MessageBatchResult,
     Template,
     BaileysStoredMessage,
     LidMapping,

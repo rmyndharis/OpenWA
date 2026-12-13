@@ -1165,4 +1165,56 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
       /SESSION_PROXY_SECRET must be a string/,
     );
   });
+
+  it('validates MAIN_DATABASE_TYPE=postgres, credential inheritance, synchronize rejection, and schema checks', () => {
+    expect(() => validateEnv({ MAIN_DATABASE_TYPE: 'mysql' })).toThrow(/MAIN_DATABASE_TYPE/);
+
+    // Missing Postgres credentials fails fast
+    expect(() => validateEnv({ MAIN_DATABASE_TYPE: 'postgres' })).toThrow(/DATABASE_HOST/);
+
+    // Inherits DATABASE_* credentials and skips SQLite path collision check
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        DATABASE_NAME: 'openwa',
+        MAIN_DATABASE_NAME: 'openwa',
+      }),
+    ).not.toThrow();
+
+    // Rejects MAIN_DATABASE_SYNCHRONIZE=true on PostgreSQL
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_SYNCHRONIZE: 'true',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+      }),
+    ).toThrow(/MAIN_DATABASE_SYNCHRONIZE/);
+
+    // Validates MAIN_DATABASE_SCHEMA and MAIN_DATABASE_PORT
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_SCHEMA: 'pg_reserved',
+      }),
+    ).toThrow(/MAIN_DATABASE_SCHEMA/);
+
+    expect(() =>
+      validateEnv({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres.internal',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_PORT: '99999',
+      }),
+    ).toThrow(/MAIN_DATABASE_PORT/);
+  });
 });

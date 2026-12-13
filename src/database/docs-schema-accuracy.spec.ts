@@ -30,7 +30,7 @@ describe('docs/05 documents the real column names', () => {
     'modules/integration',
     'modules/status-store',
   ].map(entities);
-  const MAIN_ENTITIES = ['modules/auth', 'modules/audit'].map(entities);
+  const MAIN_ENTITIES = ['modules/auth', 'modules/audit', 'core/plugins'].map(entities);
 
   /** table -> real column names, built by letting TypeORM create the schema it actually uses. */
   const realSchema = async (globs: string[]): Promise<Map<string, Set<string>>> => {

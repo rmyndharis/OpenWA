@@ -293,6 +293,8 @@ export interface ExportTable<K extends keyof MigrationTables = keyof MigrationTa
   optional?: boolean;
   /** Columns read from SQL, excluding transient payloads before they can be materialized. */
   columns?: readonly string[];
+  /** Optional explicit ORDER BY columns for deterministic export ordering. */
+  orderBy?: readonly string[];
   /**
    * Rows carry an FK `sessionId` to sessions. A row whose session the archive does not hold would fail
    * the restore's FK check and roll the whole import back, so the export drops it. Every read comes
@@ -394,6 +396,13 @@ export const EXPORT_TABLES: AnyExportTable[] = [
       newestFirst: (row: MessageBatchRow) => Date.parse(row.created_at),
       strip: stripBatchInlineMedia,
     },
+  }),
+  // Normalized per-item outcomes for message_batches (FK batchDbId -> message_batches.id ON DELETE CASCADE).
+  defineExportTable({
+    key: 'messageBatchResults',
+    table: 'message_batch_results',
+    optional: true,
+    orderBy: ['batchDbId', 'itemIndex'],
   }),
 
   // templates + baileys_stored_messages both FK sessions ON DELETE CASCADE, so the import's

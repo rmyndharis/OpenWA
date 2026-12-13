@@ -7,12 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Image: global `npm`, `npx`, and `corepack` are removed from the production image; run in-container migrations with `node --run migration:run:prod` (and `migration:revert:prod` / `migration:show:prod`) instead of `npm run`.
+- Go and Java SDKs: `CreateCallLinkRequest.StartTime` / `CreateCallLinkRequest.startTime` changed from `float64` / `Double` to `int64` / `Long` to match the integer OpenAPI contract.
+
 ### Added
 
 - Messages: on Baileys, the message a contact sends by tapping a Meta Click-to-WhatsApp ad carries `adReferral` (the ad's id, link, headline, click id and conversion source) in `message.received` and `metadata.adReferral`, so a client can tell which ad brought each contact ([#2301](https://github.com/rmyndharis/OpenWA/issues/2301)). Thanks @csura-jflores.
+- Horizontal scaling: opt-in `MAIN_DATABASE_TYPE=postgres` stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in PostgreSQL with dedicated `migrations_main` ledger, Redis pub/sub cache and plugin-state invalidation across replicas, `openwa_session` cookie proxy forwarding, and Helm `replicaCount > 1` support with Downward-API `NODE_ID`/`POD_NAME` and headless `NODE_URL`.
+- Bulk messaging and database: normalize per-item bulk send outcomes into child table `message_batch_results` (eliminating per-message `message_batches.results` JSON rewrites), add composite and partial `messages` indexes (`IDX_messages_createdAt_direction_sessionId`, `IDX_messages_sessionId_chatId_direction_createdAt`, `IDX_messages_mediaPath_createdAt_id`), and drop the redundant single-column `messages(status)` index.
+- SDKs: generate deterministic OpenAPI wire types (`scripts/generate-sdk-types.mjs`) across JavaScript, Python, Go, Java, and PHP SDKs with a CI drift gate (`npm run check:sdk-types`), and replace the last two inline `@ApiBody` schemas with `AddLabelDto` and `SubscribeChannelDto`.
+- CI and security: add a `chrome-drift` scheduled check in `.github/workflows/security-scan.yml` comparing the Dockerfile Chrome for Testing pin against Stable with upstream `Last-Modified` grace handling.
 
 ### Changed
 
+- Plugins: migrate `PluginStorageService` runtime KV operations to per-plugin-queued async `fs.promises` with `flushPluginStorage` on teardown/uninstall, enforce symlink/realpath containment on local KV paths, and add a bounded FIFO `storage.*` wait queue in `PluginWorkerHost` with webhook timeout eviction.
+- Image and Compose: remove global `npm` from the production stage and drop all 22 `node-tar` `.trivyignore` entries, pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml`, and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
+- CI and build: verify `js-sdk-release.yml` npm/undici tarballs by SHA-512, build and smoke-test release images natively on `ubuntu-24.04-arm` without QEMU, split `audit` from `lint` in `release.yml`, add `--paginate` to staging package cleanup, add `OPENWA_SKIP_DASHBOARD_POSTINSTALL` and shell-free dashboard installs in `scripts/postinstall.js`, and consolidate the 40-file `test:docs` configuration into `jest.config.cjs` / `jest.docs.config.cjs`.
+- Maintainability: modularize `dashboard/src/pages/Chats.tsx`, `src/modules/session/message-projector.service.ts`, and `src/engine/adapters/baileys-events.ts` into focused domain hooks, UI components, and acyclic collaborator modules without changing public interfaces.
 - Infra: `PUT /api/infra/config` and `GET /api/infra/storage/export` return `409 Conflict` when concurrent config writes or storage exports overlap, instead of racing on disk.
 - Baileys: image, product, and image status sends validate decoded image dimensions up front (50M pixel limit, SVG refused) and fail with `400` before writing to the socket.
 

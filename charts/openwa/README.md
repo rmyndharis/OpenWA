@@ -2,10 +2,13 @@
 
 Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 
-> **Single instance only.** A session lease stops two pods from launching the same session,
-> but API keys and the audit log live in each pod's own `main.sqlite` (a key revoked or
-> narrowed on one pod stays valid on the others), and WS rate-limit buckets and in-flight
-> bulk batches are process-local. Keep `replicaCount: 1`. See
+> **Single-replica default, opt-in multi-replica HA.** Single-node installs default to
+> `replicaCount: 1` with SQLite. To run `replicaCount > 1`, configure shared PostgreSQL for
+> both `data` and `main` (`env.DATABASE_TYPE=postgres`, `env.MAIN_DATABASE_TYPE=postgres`),
+> Redis (`env.REDIS_ENABLED=true`), and `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET`
+> or `existingSecret`). The chart automatically injects Downward-API `NODE_ID` and headless
+> `NODE_URL` when `replicaCount > 1`. Third-party `.zip` plugin code bundles must be deployed
+> or mounted identically across pods. See
 > [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
 
 ## Install

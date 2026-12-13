@@ -68,6 +68,14 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
     }
   }
 
+  private notifyKeyIndex(opts?: { evictApiKeyId?: string; evictTokenHash?: string }): void {
+    if (typeof this.keyIndex?.invalidate === 'function') {
+      this.keyIndex.invalidate({ reason: 'browser_session', ...opts });
+    } else {
+      this.keyIndex?.refreshSoon();
+    }
+  }
+
   async createSession(apiKey: ApiKey): Promise<{ token: string; session: BrowserSession; ttlMs: number }> {
     const nowMs = Math.max(Date.now(), this.lastIssuedAtMs + 1);
     this.lastIssuedAtMs = nowMs;
@@ -92,7 +100,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
     });
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
     const session = await this.sessionRepository.save(entity, { transaction: false });
-    this.keyIndex?.refreshSoon();
+    this.notifyKeyIndex();
     return { token, session, ttlMs };
   }
 
@@ -172,7 +180,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
         { revokedAt: new Date() },
       );
       revoked = Boolean(result.affected);
-      this.keyIndex?.refreshSoon();
+      this.notifyKeyIndex({ evictTokenHash: tokenHash });
     }
     if (options?.evictSockets !== false) {
       this.evictSessionSockets(session.id, 'logged_out');
@@ -182,7 +190,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
 
   async revokeByApiKeyId(apiKeyId: string): Promise<void> {
     await this.sessionRepository.update({ apiKeyId, revokedAt: IsNull() }, { revokedAt: new Date() });
-    this.keyIndex?.refreshSoon();
+    this.notifyKeyIndex({ evictApiKeyId: apiKeyId });
   }
 
   async pruneExpired(now = new Date()): Promise<number> {

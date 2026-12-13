@@ -94,7 +94,11 @@ export class PluginUninstaller {
     // Stored before anything is removed, and refusing the uninstall when it cannot be: an entry the final delete
     // fails to drop then holds nothing a reinstall of the id would inherit or a restart would enable again, and a
     // removal that stops part-way leaves a package that boots disabled and unconfigured.
-    this.pluginStorage.clearOperatorSettings(pluginId, { mustPersist: true });
+    if (this.pluginStorage.clearOperatorSettingsDurable) {
+      await this.pluginStorage.clearOperatorSettingsDurable(pluginId, { mustPersist: true });
+    } else {
+      this.pluginStorage.clearOperatorSettings(pluginId, { mustPersist: true });
+    }
 
     try {
       return await this.removeEmptied(pluginId);
@@ -131,6 +135,10 @@ export class PluginUninstaller {
     // straight to it.
     await this.deleteMappings?.(pluginId);
 
+    // Drain any in-flight async KV writes before deleting package or storage directories so a late
+    // write cannot race with recursive directory removal.
+    await this.pluginStorage.flushPluginStorage?.(pluginId);
+
     // A recorded directory came from the boot scan and is already contained. Without one the id is
     // the only input, so it stays behind the traversal guard against the configured root.
     const dir = recordedDir ?? this.resolveUninstallDir(this.pluginsDir, pluginId);
@@ -153,14 +161,18 @@ export class PluginUninstaller {
     // dir (already gone above), but a split-dir deployment (PLUGINS_DIR outside the data dir) would
     // otherwise leak <dataDir>/plugins/<id> — persisted secrets included — on every uninstall.
     // Strictly that one plugin's directory.
-    this.pluginStorage.deletePluginData(pluginId);
+    await this.pluginStorage.deletePluginData(pluginId);
 
     // Last, so a removal that failed above leaves the entry in place: the service answers a repeat only
     // for an id it still knows, and without the entry a half-removed package would load again on the
     // next boot as a new plugin with no way left to uninstall it.
     let registryEntryKept = false;
     try {
-      this.pluginStorage.deletePluginEntry(pluginId);
+      if (this.pluginStorage.deletePluginEntryDurable) {
+        await this.pluginStorage.deletePluginEntryDurable(pluginId);
+      } else {
+        this.pluginStorage.deletePluginEntry(pluginId);
+      }
     } catch (error) {
       if (!(error instanceof PluginRegistryWriteError)) throw error;
       // The plugin is gone by now, so this no longer fails the uninstall. The entry stays, emptied before the

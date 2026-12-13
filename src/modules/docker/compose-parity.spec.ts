@@ -165,6 +165,7 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
     expect(cfg.Image).toBe(compose.services[profile].image);
     expect(cfg.Image).toContain(':'); // an explicit tag, never the floating default
     expect(cfg.Image).not.toMatch(/:latest(@|$)/);
+    expect(cfg.Image).toMatch(/@sha256:[0-9a-f]{64}$/);
     expect(cfg.name).toBe(compose.services[profile].container_name);
   });
 
@@ -640,7 +641,7 @@ describe('PostgreSQL client is not older than the servers the stack ships', () =
   it('the Dockerfile client covers both the compose server and the managed-container server', () => {
     const client = major('Dockerfile', /postgresql-client-(\d+)/);
     const composeServer = major('docker-compose.yml', /image:\s*postgres:(\d+)/);
-    const managedServer = major('src/modules/docker/docker.service.ts', /image: 'postgres:(\d+)/);
+    const managedServer = major('src/modules/docker/docker.service.ts', /image:\s*'postgres:(\d+)/);
 
     // Reported together so a failure names every version at once rather than the first mismatch.
     expect({

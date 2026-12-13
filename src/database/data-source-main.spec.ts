@@ -78,4 +78,61 @@ describe('main CLI DataSource', () => {
       jest.resetModules();
     }
   });
+
+  it('builds a PostgreSQL DataSource on migrations_main when MAIN_DATABASE_TYPE=postgres', () => {
+    const keys = [
+      'DATABASE_TYPE',
+      'MAIN_DATABASE_TYPE',
+      'MAIN_DATABASE_HOST',
+      'MAIN_DATABASE_PORT',
+      'MAIN_DATABASE_USERNAME',
+      'MAIN_DATABASE_PASSWORD',
+      'MAIN_DATABASE_NAME',
+      'MAIN_DATABASE_SCHEMA',
+      'DATABASE_HOST',
+      'DATABASE_PORT',
+      'DATABASE_USERNAME',
+      'DATABASE_PASSWORD',
+      'DATABASE_NAME',
+      'POSTGRES_SCHEMA',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'pg-shared.internal';
+    process.env.DATABASE_PORT = '5433';
+    process.env.DATABASE_USERNAME = 'openwa';
+    process.env.DATABASE_PASSWORD = 'secret';
+    process.env.DATABASE_NAME = 'openwa_db';
+    process.env.POSTGRES_SCHEMA = 'app_schema';
+    process.env.MAIN_DATABASE_SCHEMA = 'main_schema';
+    jest.resetModules();
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      const mod = require('./data-source-main') as typeof import('./data-source-main');
+      const opts = mod.default.options as unknown as Record<string, unknown>;
+      expect(opts.type).toBe('postgres');
+      expect(opts.migrationsTableName).toBe('migrations_main');
+      expect(opts.host).toBe('pg-shared.internal');
+      expect(opts.port).toBe(5433);
+      expect(opts.username).toBe('openwa');
+      expect(opts.database).toBe('openwa_db');
+      expect(opts.schema).toBe('main_schema');
+      expect((opts.entities as string[]).join(' ')).toContain('core/plugins');
+
+      // When DATABASE_TYPE is not postgres, DATABASE_NAME holds a SQLite path and is NOT inherited.
+      const sqliteDataFallback = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_TYPE: 'sqlite',
+        DATABASE_NAME: './data/openwa.sqlite',
+      }) as unknown as Record<string, unknown>;
+      expect(sqliteDataFallback.database).toBe('openwa');
+    } finally {
+      for (const key of keys) {
+        if (saved[key] !== undefined) process.env[key] = saved[key];
+        else delete process.env[key];
+      }
+      jest.resetModules();
+    }
+  });
 });

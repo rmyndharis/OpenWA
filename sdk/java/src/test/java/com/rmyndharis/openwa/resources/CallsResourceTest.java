@@ -48,10 +48,11 @@ class CallsResourceTest {
     void createLinkPostsToCallsLink() {
         tx.respond(200, "{\"link\":\"https://call.whatsapp.com/video/AbC\"}");
         var res = client.calls.createLink(
-            "s", CreateCallLinkRequest.builder().type(CallLinkType.VIDEO).startTime(1800000000000.0).build());
+            "s", CreateCallLinkRequest.builder().type(CallLinkType.VIDEO).startTime(1800000000000L).build());
         assertEquals("http://h/api/sessions/s/calls/link", tx.lastRequest().url());
         assertEquals(HttpMethod.POST, tx.lastRequest().method());
         assertTrue(tx.lastRequest().body().contains("\"type\":\"video\""));
+        assertTrue(tx.lastRequest().body().contains("\"startTime\":1800000000000"));
         assertTrue(res.link().contains("call.whatsapp.com"));
     }
 

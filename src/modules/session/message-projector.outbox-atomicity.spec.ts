@@ -28,6 +28,7 @@ import { WebhookReconcilerService } from '../webhook/webhook-reconciler.service'
 import { ACK_RECONCILE_DELAY_MS, MessageProjector, PERSIST_RETRY_DELAY_MS } from './message-projector.service';
 import { deferred } from './inbound-room';
 import { MessageBatch, BatchStatus } from '../message/entities/message-batch.entity';
+import { MessageBatchResult } from '../message/entities/message-batch-result.entity';
 import { SendIdempotencyKey } from '../message/entities/send-idempotency-key.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
@@ -119,6 +120,7 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
         WebhookOutboxEvent,
         WebhookDeliveryFailure,
         MessageBatch,
+        MessageBatchResult,
         Template,
         BaileysStoredMessage,
         LidMapping,
@@ -3071,10 +3073,18 @@ describe('MessageProjector + WebhookOutbox transactional atomicity (SQLite)', ()
       const webhook = await ds.getRepository(Webhook).findOneByOrFail({ sessionId });
       const chatId = '628111@s.whatsapp.net';
       const plugin = { pluginId: 'chatwoot', instanceId: 'one' };
+      const savedBatch = await ds.getRepository(MessageBatch).save(
+        ds.getRepository(MessageBatch).create({
+          batchId: 'BATCH-1',
+          sessionId,
+          status: BatchStatus.COMPLETED,
+          messages: [{ chatId, type: 'text' }],
+        }),
+      );
       const rows: Array<[new () => object, object]> = [
         [
-          MessageBatch,
-          { batchId: 'BATCH-1', sessionId, status: BatchStatus.COMPLETED, messages: [{ chatId, type: 'text' }] },
+          MessageBatchResult,
+          { batchDbId: savedBatch.id, itemIndex: 0, chatId, status: 'sent', messageId: 'WA-BULK-1' },
         ],
         [Template, { sessionId, name: 'greeting', body: 'Hi' }],
         [BaileysStoredMessage, { id: 'stored-1', sessionId, waMessageId: 'WA-STORED-1', serializedMessage: '{}' }],

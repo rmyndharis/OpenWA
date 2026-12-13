@@ -319,19 +319,7 @@ export class ChannelController {
   @RequireRole(ApiKeyRole.OPERATOR)
   @ApiOperation({ summary: 'Subscribe to a channel using invite code' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        inviteCode: {
-          type: 'string',
-          description: 'Channel invite code (from channel link)',
-          example: 'ABC123xyz',
-        },
-      },
-      required: ['inviteCode'],
-    },
-  })
+  @ApiBody({ type: SubscribeChannelDto })
   @ApiResponse({ status: 201, description: 'Successfully subscribed to channel', type: ChannelDto })
   @ApiResponse({
     status: 503,

@@ -345,10 +345,10 @@ describe('a job that can mint a publish credential pins global npm installs and 
   const pythonInstallsInOidcJobs = (source: string | OidcWorkflow): string[] =>
     oidcJobRuns(source).flatMap(({ job, run }) => [...run.matchAll(PYTHON_INSTALL)].map(m => `${job}: ${m[0]}`));
 
-  // Non-vacuity: the JS SDK release job installs its own npm, so the finder must see it.
+  // Non-vacuity: the JS SDK release job installs its own verified npm tarball, so the finder must see it.
   it('finds the global npm install in the JS SDK publish job', () => {
     expect(globalInstallsInOidcJobs('js-sdk-release.yml').map(entry => entry.spec)).toEqual([
-      expect.stringMatching(/^npm@/),
+      expect.stringMatching(/^"?\$npm_stage_dir\/npm-\d+\.\d+\.\d+\.tgz"?$/),
     ]);
   });
 
@@ -397,7 +397,8 @@ describe('a job that can mint a publish credential pins global npm installs and 
   });
 
   it.each(workflows)('%s: global installs in id-token jobs are pinned to an exact version', file => {
-    const floating = globalInstallsInOidcJobs(file).filter(entry => !/@\d+\.\d+\.\d+$/.test(entry.spec));
+    const pinnedSpec = /(?:@\d+\.\d+\.\d+$|^"?\$[A-Za-z_]\w*\/[a-z0-9-]+-\d+\.\d+\.\d+\.tgz"?$)/;
+    const floating = globalInstallsInOidcJobs(file).filter(entry => !pinnedSpec.test(entry.spec));
     expect(floating).toEqual([]);
   });
 
@@ -549,21 +550,28 @@ describe('a job that can mint a publish credential pins global npm installs and 
     needs: ['build'],
     timeout: 15,
   };
-  // The npm that comes with the Node image cannot do trusted publishing, so the job installs one, pinned
-  // to an exact release, and only then uploads the tarball its build job made.
+  // The npm that comes with the Node image cannot do trusted publishing, so the job downloads
+  // exact npm and undici tarballs, verifies both SHA-512 checksums before offline install/extract,
+  // and only then uploads the tarball its build job made.
   const JS_PUBLISH: StepTemplate[] = [
     { uses: 'actions/setup-node', with: { 'node-version': /^\d+$/ } },
     {
       name: 'Use an npm that supports trusted publishing',
       run: [
-        /^npm install -g --ignore-scripts --no-audit --fund=false npm@\d+\.\d+\.\d+$/,
+        'set -euo pipefail',
+        'npm_stage_dir=$(mktemp -d)',
+        `trap 'rm -rf "$npm_stage_dir"' EXIT`,
+        `curl -fsSL --proto '=https' --tlsv1.2 -o "$npm_stage_dir/npm-12.2.1.tgz" https://registry.npmjs.org/npm/-/npm-12.2.1.tgz`,
+        'echo "6ca0a6151553fc107e60f1186d9c10d57508dcde6de31292a54d4cc4e8e8ef3de25b3281274657442d7115d10df930bb3794ddcb0681cdfd9d317189abf7b63d  $npm_stage_dir/npm-12.2.1.tgz" | sha512sum --check --strict -',
+        'npm install -g --offline --ignore-scripts --no-audit --fund=false "$npm_stage_dir/npm-12.2.1.tgz"',
         'npm_bundle_dir="$(npm root --global)/npm/node_modules"',
         `node -e "if (require(process.argv[1]).version !== '6.29.0') throw new Error('Recheck npm Undici replacement');" "$npm_bundle_dir/undici/package.json"`,
-        'npm_http_patch_dir=$(mktemp -d)',
-        'npm install --prefix "$npm_http_patch_dir" --no-save --package-lock=false --ignore-scripts --no-audit --fund=false undici@6.29.2',
+        `curl -fsSL --proto '=https' --tlsv1.2 -o "$npm_stage_dir/undici-6.29.2.tgz" https://registry.npmjs.org/undici/-/undici-6.29.2.tgz`,
+        'echo "0be5268f28485fa93d32daf756dc683d4e859b1578e0c4845ffcbf4d2246ebb3a400061dac253205ff55f561867a38a72a6ff1def8fd098093985e4d57472adb  $npm_stage_dir/undici-6.29.2.tgz" | sha512sum --check --strict -',
+        'mkdir -p "$npm_stage_dir/undici"',
+        'tar -xzf "$npm_stage_dir/undici-6.29.2.tgz" -C "$npm_stage_dir/undici" --strip-components=1',
         'rm -rf "$npm_bundle_dir/undici"',
-        'mv "$npm_http_patch_dir/node_modules/undici" "$npm_bundle_dir/undici"',
-        'rm -rf "$npm_http_patch_dir"',
+        'mv "$npm_stage_dir/undici" "$npm_bundle_dir/undici"',
         'npm --version',
       ],
     },
@@ -672,9 +680,9 @@ describe('a job that can mint a publish credential pins global npm installs and 
       ],
     },
   ];
-  // NODE_VERSION and DOCKER_PLATFORMS are the workflow's own env; no step of promote reads either.
+  // NODE_VERSION is the workflow's own env; no step of promote reads it.
   const IMAGE_RELEASE: FileAllowList = {
-    workflowEnv: ['NODE_VERSION', 'DOCKER_PLATFORMS'],
+    workflowEnv: ['NODE_VERSION'],
     jobs: {
       promote: {
         stepKeys: ['name', 'uses', 'id', 'with', 'env', 'run'],
@@ -879,18 +887,22 @@ describe('a job that can mint a publish credential pins global npm installs and 
     return found;
   };
 
-  it('js-sdk-release.yml: the id-token job runs only the pinned npm and the publish', () => {
+  it('js-sdk-release.yml: the id-token job runs only the SHA-512 verified npm and the publish', () => {
     // Non-vacuity: the finder sees the publish step.
     expect(
       oidcJobRuns('js-sdk-release.yml', executableLinesConservative).some(({ run }) => /^npm publish\b/m.test(run)),
     ).toBe(true);
     expect(outsideAllowList('js-sdk-release.yml')).toEqual([]);
-    // The workflow says it installs the npm the image does; nothing else holds the two pins together.
-    const imageNpm = /^RUN npm install -g (npm@\d+\.\d+\.\d+) /m.exec(
-      fs.readFileSync(path.join(__dirname, '..', '..', 'Dockerfile'), 'utf8'),
-    )?.[1];
-    expect(imageNpm).toBeDefined();
-    expect(globalInstallsInOidcJobs('js-sdk-release.yml')).toEqual([{ job: 'publish', spec: imageNpm }]);
+    const npmStepRun = oidcJobRuns('js-sdk-release.yml', executableLinesConservative)
+      .map(({ run }) => run)
+      .join('\n');
+    const checksumLines = npmStepRun.match(
+      /echo "[0-9a-f]{128} {2}\$npm_stage_dir\/[^"]+\.tgz" \| sha512sum --check --strict -/g,
+    );
+    expect(checksumLines).toHaveLength(2);
+    expect(globalInstallsInOidcJobs('js-sdk-release.yml')).toEqual([
+      { job: 'publish', spec: '"$npm_stage_dir/npm-12.2.1.tgz"' },
+    ]);
   });
 
   // Every workflow is read against its own list, so an id-token job anywhere that has none (a new
@@ -1461,9 +1473,12 @@ describe('a job that can mint a publish credential pins global npm installs and 
     expectOutsideTemplate('js-sdk-release.yml', [
       ...(
         [
-          ['a floating HTTP client pin', 4, 'undici@6.29.2', 'undici@latest'],
-          ['HTTP client install scripts enabled', 4, ' --ignore-scripts', ''],
-          ['removal outside the HTTP client package', 5, '"$npm_bundle_dir/undici"', '"$npm_bundle_dir"'],
+          ['a tampered npm SHA-512 digest', 4, '6ca0a615', '00000000'],
+          ['an online global npm install', 5, ' --offline', ''],
+          ['npm global install scripts enabled', 5, ' --ignore-scripts', ''],
+          ['a different HTTP client tarball pin', 8, 'undici-6.29.2.tgz', 'undici-6.29.3.tgz'],
+          ['a tampered HTTP client SHA-512 digest', 9, '0be5268f', '00000000'],
+          ['removal outside the HTTP client package', 12, '"$npm_bundle_dir/undici"', '"$npm_bundle_dir"'],
         ] as const
       ).map(([label, index, from, to]): TemplateCase => {
         const original = show(npmRun[index]);
@@ -2586,21 +2601,25 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
     expect(softenedOf(jobs)).toEqual(['test: step 2', 'docker: job', 'publish: step 1']);
   });
 
-  // The release build runs its builder stage on the amd64 runner, so the cache that the amd64 leg writes on
-  // main is the one that serves it. A release that reads another scope builds that stage cold, and one that
-  // writes a cache of its own spends the export on a scope no later run restores.
-  it('reads the release build cache from the scope the amd64 leg writes, and writes none', () => {
+  // The release build runs both architectures natively on matching runners (no QEMU) and reads each
+  // architecture's cache from the scope ci.yml's matching leg writes on main, without exporting a
+  // cache of its own.
+  it('reads the release build cache from the scopes the CI legs write, writes none, and builds natively', () => {
     const buildInputs = (steps: Step[] | undefined): Record<string, unknown>[] =>
       (steps ?? [])
         .filter(step => (step.uses ?? '').startsWith('docker/build-push-action'))
         .map(step => (step.with ?? {}) as Record<string, unknown>);
-    const released =
-      Object.values(workflowOf('release.yml').jobs ?? {})
-        .flatMap(job => buildInputs(job.steps))
-        .find(input => 'cache-from' in input) ?? {};
+    const releaseWorkflow = workflowOf('release.yml') as CiWorkflow;
+    const releaseBuildJob = releaseWorkflow.jobs?.['docker-build'];
+    expect(legProblems(releaseBuildJob)).toEqual([]);
+    const releaseUsesQemu = Object.values(releaseWorkflow.jobs ?? {})
+      .flatMap(job => job.steps ?? [])
+      .some(step => (step.uses ?? '').startsWith('docker/setup-qemu-action'));
+    expect(releaseUsesQemu).toBe(false);
+    const released = buildInputs(releaseBuildJob?.steps).find(input => 'cache-from' in input) ?? {};
     const written = buildInputs(dockerSteps()).find(input => 'cache-to' in input) ?? {};
-    expect(String(written['cache-to']).replace('${{ matrix.arch }}', 'amd64')).toContain('scope=docker-amd64');
-    expect(released['cache-from']).toBe('type=gha,scope=docker-amd64');
+    expect(String(written['cache-to'])).toContain('scope=docker-${{ matrix.arch }}');
+    expect(released['cache-from']).toBe('type=gha,scope=docker-${{ matrix.arch }}');
     expect(released['cache-to']).toBeUndefined();
   });
 });
@@ -2957,18 +2976,20 @@ describe('the dashboard unit tests are bounded', () => {
     expect(scripts['test:cov']).toMatch(/--test-timeout=\d+/);
     // --test-force-exit would hide the very leak the timeout exposes.
     expect(scripts['test:unit']).not.toContain('--test-force-exit');
+    expect(scripts['test:cov']).not.toContain('--test-force-exit');
     expect(scripts.test).toBe('npm run test:unit');
   });
 
   type TimedStep = Step & { 'timeout-minutes'?: unknown };
   type TimedWorkflow = { jobs?: Record<string, { steps?: TimedStep[] }> };
-  // One step runs the tests, and its bound is a number. Both readings, since each half is its own question:
-  // a step that certainly runs them has to be there once, and every step the shell may run them in has to
-  // carry the bound, or a second one written as `echo x<U+00A0>#; npm run test:unit` runs with none.
+  // One step runs the tests (via test:cov, which runs the full unit suite once with coverage),
+  // and its bound is a number. Both readings, since each half is its own question: a step that
+  // certainly runs them has to be there once, and every step the shell may run them in has to
+  // carry the bound, or a second one written as `echo x<U+00A0>#; npm run test:cov` runs with none.
   const unitTestProblems = (workflow: TimedWorkflow): string[] => {
     const steps = Object.values(workflow.jobs ?? {}).flatMap(job => job.steps ?? []);
     const running = (read: (run: string) => string): TimedStep[] =>
-      steps.filter(step => read(step.run ?? '').includes('npm run test:unit'));
+      steps.filter(step => /npm run test:(?:cov|unit)\b/.test(read(step.run ?? '')));
     const found: string[] = [];
     const certain = running(executableLinesConservative).length;
     if (certain !== 1) found.push(`${certain} steps certainly run the unit tests, expected 1`);
@@ -2990,7 +3011,7 @@ describe('the dashboard unit tests are bounded', () => {
     for (const blank of [...BLANK_LOOKALIKES, String.fromCharCode(0x2028)]) {
       const code = `U+${blank.charCodeAt(0).toString(16)}`;
       const second = copy();
-      dashboard(second).push({ run: `echo x${blank}#; npm run test:unit` });
+      dashboard(second).push({ run: `echo x${blank}#; npm run test:cov` });
       expect([code, unitTestProblems(second)]).toEqual([
         code,
         ['2 steps may run the unit tests, expected 1', 'a step that may run the unit tests has no bound'],
@@ -2999,12 +3020,12 @@ describe('the dashboard unit tests are bounded', () => {
     // The step that runs them, with its bound taken off, and with the command only named behind a `#`.
     const unbounded = copy();
     for (const step of dashboard(unbounded)) {
-      if ((step.run ?? '').includes('npm run test:unit')) delete step['timeout-minutes'];
+      if ((step.run ?? '').includes('npm run test:cov')) delete step['timeout-minutes'];
     }
     expect(unitTestProblems(unbounded)).toEqual(['a step that may run the unit tests has no bound']);
     const named = copy();
     for (const step of dashboard(named)) {
-      if ((step.run ?? '').includes('npm run test:unit')) step.run = `echo x${BLANK_LOOKALIKES[0]}# npm run test:unit`;
+      if ((step.run ?? '').includes('npm run test:cov')) step.run = `echo x${BLANK_LOOKALIKES[0]}# npm run test:cov`;
     }
     expect(unitTestProblems(named)).toEqual(['0 steps certainly run the unit tests, expected 1']);
   });

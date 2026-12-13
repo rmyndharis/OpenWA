@@ -7,14 +7,14 @@ package com.rmyndharis.openwa.model;
  * @param startTime absolute epoch MILLISECONDS the call is scheduled to start at, a whole number: the gateway
  *     answers {@code 400} for a fraction
  */
-public record CreateCallLinkRequest(CallLinkType type, Double startTime) {
+public record CreateCallLinkRequest(CallLinkType type, Long startTime) {
     public static Builder builder() {
         return new Builder();
     }
 
     public static final class Builder {
         private CallLinkType type;
-        private Double startTime;
+        private Long startTime;
 
         /** {@code "audio"} or {@code "video"}. */
         public Builder type(CallLinkType v) {
@@ -23,7 +23,7 @@ public record CreateCallLinkRequest(CallLinkType type, Double startTime) {
         }
 
         /** Absolute epoch MILLISECONDS, a whole number. A link for right now is the current timestamp. */
-        public Builder startTime(Double v) {
+        public Builder startTime(Long v) {
             this.startTime = v;
             return this;
         }

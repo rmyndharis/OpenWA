@@ -1,5 +1,6 @@
 import { Injectable, OnApplicationBootstrap, OnModuleDestroy, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { randomUUID } from 'crypto';
 import { IsNull, MoreThan, Repository } from 'typeorm';
 import type { IncomingHttpHeaders } from 'http';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
@@ -14,10 +15,23 @@ import {
 import { presentedApiKey } from '../../common/security/bearer-token';
 import { compileIpMatcher } from '../../common/utils/ip';
 import { createLogger } from '../../common/services/logger.service';
+import { CacheService } from '../../common/cache/cache.service';
 
 const REFRESH_INTERVAL_MS = 30_000;
+/** Shorter fallback refresh cadence when multiple replicas share a PostgreSQL main DB. */
+const SHARED_MAIN_REFRESH_INTERVAL_MS = 10_000;
 /** The least time between two reloads a caller forces. */
 const FORCED_REFRESH_INTERVAL_MS = 1_000;
+
+/** Redis pub/sub channel used to broadcast auth-index invalidations across replicas. */
+export const AUTH_INDEX_INVALIDATION_CHANNEL = 'openwa:auth-index:changed';
+
+export interface AuthIndexInvalidationPayload {
+  origin?: string;
+  reason: 'api_key' | 'browser_session';
+  evictApiKeyId?: string;
+  evictTokenHash?: string;
+}
 
 interface IndexedKey {
   keyHash: string;
@@ -40,6 +54,7 @@ interface IndexedSession {
 @Injectable()
 export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = createLogger('ActiveKeyIndex');
+  private readonly instanceId = randomUUID();
   private keys = new Map<string, IndexedKey>();
   private keysById = new Map<string, IndexedKey>();
   private sessions = new Map<string, IndexedSession>();
@@ -48,6 +63,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   private reloadAgain = false;
   private forcedAt = 0;
   private destroyed = false;
+  private unsubscribeRedis: (() => void) | undefined;
 
   constructor(
     @InjectRepository(ApiKey, 'main')
@@ -55,19 +71,81 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     @Optional()
     @InjectRepository(BrowserSession, 'main')
     private readonly browserSessionRepository?: Repository<BrowserSession>,
+    @Optional()
+    private readonly cacheService?: CacheService,
   ) {}
+
+  private isSharedMainDb(): boolean {
+    return this.apiKeyRepository.manager?.connection?.options?.type === 'postgres';
+  }
 
   async onApplicationBootstrap(): Promise<void> {
     this.refreshSoon();
     await this.loading;
-    this.timer = setInterval(() => this.refreshSoon(), REFRESH_INTERVAL_MS);
+    const sharedMain = this.isSharedMainDb();
+    if (sharedMain && this.cacheService?.isEnabled()) {
+      this.unsubscribeRedis = this.cacheService.subscribe(
+        AUTH_INDEX_INVALIDATION_CHANNEL,
+        message => this.handleInvalidationMessage(message),
+        () => this.refreshSoon(),
+      );
+    }
+    const intervalMs = sharedMain ? SHARED_MAIN_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
+    this.timer = setInterval(() => this.refreshSoon(), intervalMs);
     this.timer.unref();
   }
 
   onModuleDestroy(): void {
     this.destroyed = true;
+    this.unsubscribeRedis?.();
+    this.unsubscribeRedis = undefined;
     clearInterval(this.timer);
     this.timer = undefined;
+  }
+
+  /**
+   * Reload locally and, on a shared PostgreSQL main DB with Redis enabled, broadcast the
+   * invalidation so peer replicas evict stale entries and reload immediately.
+   */
+  invalidate(options: Omit<AuthIndexInvalidationPayload, 'origin'> = { reason: 'api_key' }): void {
+    this.evictImmediate(options);
+    this.refreshSoon();
+    if (this.isSharedMainDb() && this.cacheService?.isEnabled()) {
+      const payload: AuthIndexInvalidationPayload = { ...options, origin: this.instanceId };
+      void this.cacheService.publish(AUTH_INDEX_INVALIDATION_CHANNEL, JSON.stringify(payload));
+    }
+  }
+
+  private handleInvalidationMessage(raw: string): void {
+    if (this.destroyed) return;
+    let payload: AuthIndexInvalidationPayload | undefined;
+    try {
+      payload = JSON.parse(raw) as AuthIndexInvalidationPayload;
+    } catch {
+      this.refreshSoon();
+      return;
+    }
+    if (payload?.origin === this.instanceId) return;
+    if (payload) this.evictImmediate(payload);
+    this.refreshSoon();
+  }
+
+  private evictImmediate(payload: Pick<AuthIndexInvalidationPayload, 'evictApiKeyId' | 'evictTokenHash'>): void {
+    if (payload.evictApiKeyId) {
+      const existing = this.keysById.get(payload.evictApiKeyId);
+      if (existing) {
+        this.keys.delete(existing.keyHash);
+        this.keysById.delete(payload.evictApiKeyId);
+      }
+      for (const [tokenHash, session] of this.sessions.entries()) {
+        if (session.apiKeyId === payload.evictApiKeyId) {
+          this.sessions.delete(tokenHash);
+        }
+      }
+    }
+    if (payload.evictTokenHash) {
+      this.sessions.delete(payload.evictTokenHash);
+    }
   }
 
   /**

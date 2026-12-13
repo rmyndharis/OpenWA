@@ -1,7 +1,7 @@
 import { BufferJSON as stub } from '@whiskeysockets/baileys';
 
 /**
- * `package.json`'s `jest.moduleNameMapper` redirects the whole `@whiskeysockets/baileys` package to a
+ * `jest.config.cjs`'s `moduleNameMapper` redirects the whole `@whiskeysockets/baileys` package to a
  * hand-written stub, so the one test that named the message-store BufferJSON round-trip exercised the
  * stub — and its fixture carried no binary field, so the assertions held under ANY replacer/reviver
  * pair, including identity. A regression in that serialization could not fail CI.
