@@ -315,9 +315,23 @@ test('a @lid chat carrying chat.phone resolves its addressbook contact id and sa
   assert.equal(isUnsavedContact(mappedLid, saved), false);
   assert.equal(isSavedChatContact(unmappedLid, saved), false);
   assert.equal(isUnsavedContact(unmappedLid, saved), true);
+  assert.equal(isSavedChatContact(unmappedLid, saved, '+1 555-000-6666'), true);
+  assert.equal(isUnsavedContact(unmappedLid, saved, '+1 555-000-6666'), false);
+  assert.equal(isSavedChatContact(unmappedLid, saved, '+1 555-000-9999'), false);
 
   assert.equal(findBlockedContactId(mappedLid, ['15550006666@c.us']), '15550006666@c.us');
+  assert.equal(findBlockedContactId(mappedLid, ['15550006666:0@s.whatsapp.net']), '15550006666:0@s.whatsapp.net');
   assert.equal(findBlockedContactId(mappedLid, ['262813461250072@lid']), '262813461250072@lid');
+  assert.equal(findBlockedContactId(mappedLid, ['262813461250072:0@lid']), '262813461250072:0@lid');
   assert.equal(findBlockedContactId(unmappedLid, ['15550006666@c.us']), null);
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@c.us'], '+1 555-000-6666'), '15550006666@c.us');
+  assert.equal(
+    findBlockedContactId(unmappedLid, ['15550006666:0@s.whatsapp.net'], '+1 555-000-6666'),
+    '15550006666:0@s.whatsapp.net',
+  );
+  // A @lid's numeric user part must never false-match a phone JID with the same digits, and vice versa.
+  assert.equal(findBlockedContactId(unmappedLid, ['262813461250073@c.us']), null);
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@lid'], '+1 555-000-6666'), null);
   assert.equal(findBlockedContactId({ id: '628111@s.whatsapp.net' }, ['628111@c.us']), '628111@c.us');
+  assert.equal(findBlockedContactId({ id: '628111@s.whatsapp.net' }, ['628111:0@c.us']), '628111:0@c.us');
 });

@@ -74,20 +74,29 @@ export function savedContactKeySet(
 }
 
 /**
- * A 1:1 chat whose contact the address book does not hold as saved. Decided from the address book, not
- * from the chat's name: Baileys names an unsaved contact by its bare push name (`Bob`), with no marker.
- * Until the address book has loaded no chat counts as unsaved, rather than all of them.
+ * A 1:1 chat whose contact the address book holds as saved (`isMyContact`). Checks the chat's own
+ * key first, then its mapped `chat.phone`, then an externally resolved phone for the open chat.
  */
-export function isSavedChatContact(chat: ChatLike, savedKeys: ReadonlySet<string> | undefined): boolean {
+export function isSavedChatContact(
+  chat: ChatLike,
+  savedKeys: ReadonlySet<string> | undefined,
+  resolvedPhone?: string | null,
+): boolean {
   if (!savedKeys) return false;
   if (savedKeys.has(contactKey(chat.id))) return true;
-  const phoneDigits = chat.phone?.replace(/\D/g, '');
-  return Boolean(phoneDigits && savedKeys.has(phoneDigits));
+  const listedDigits = chat.phone?.replace(/\D/g, '');
+  if (listedDigits && savedKeys.has(listedDigits)) return true;
+  const resolvedDigits = resolvedPhone?.replace(/\D/g, '');
+  return Boolean(resolvedDigits && savedKeys.has(resolvedDigits));
 }
 
-export function isUnsavedContact(chat: ChatLike, savedKeys: ReadonlySet<string> | undefined): boolean {
+export function isUnsavedContact(
+  chat: ChatLike,
+  savedKeys: ReadonlySet<string> | undefined,
+  resolvedPhone?: string | null,
+): boolean {
   if (chat.kind !== 'individual' || !savedKeys) return false;
-  return !isSavedChatContact(chat, savedKeys);
+  return !isSavedChatContact(chat, savedKeys, resolvedPhone);
 }
 
 /**
@@ -115,22 +124,41 @@ export function addressbookContactId(
   return resolvedDigits ? `${resolvedDigits}@c.us` : null;
 }
 
+function lidIdentityKey(id: string): string | null {
+  const [user, domain] = id.split('@');
+  if (domain !== 'lid' && domain !== 'hosted.lid') return null;
+  const base = user.split(':')[0];
+  return /^\d+$/.test(base) ? `${base}@lid` : null;
+}
+
 /**
- * Find the matching entry in the session's blocklist for a chat: matches by exact id or same user
- * part first, then falls back to matching a phone-based blocklist entry against a mapped `chat.phone`.
+ * Find the matching entry in the session's blocklist for a chat: matches exact id, equivalent
+ * phone/LID identity (stripping device suffixes without conflating `@lid` digits with a phone),
+ * then falls back to matching phone-based blocklist entries against `chat.phone` or `resolvedPhone`.
  * Returning the matched blocklist id lets unblock act on the exact identifier the engine reported.
  */
 export function findBlockedContactId(
   chat: Pick<ChatLike, 'id' | 'phone'>,
   blockedIds: readonly string[] | undefined,
+  resolvedPhone?: string | null,
 ): string | null {
   if (!blockedIds?.length) return null;
-  const chatUser = chat.id.split('@')[0];
-  const direct = blockedIds.find(id => id === chat.id || id.split('@')[0] === chatUser);
+  const chatKey = contactKey(chat.id);
+  const chatLidKey = lidIdentityKey(chat.id);
+  const direct = blockedIds.find(
+    id => id === chat.id || contactKey(id) === chatKey || (chatLidKey !== null && lidIdentityKey(id) === chatLidKey),
+  );
   if (direct) return direct;
-  const phoneDigits = chat.phone?.replace(/\D/g, '');
-  if (!phoneDigits) return null;
-  return blockedIds.find(id => phoneContactId(id) !== null && contactKey(id) === phoneDigits) ?? null;
+  const phoneCandidates = [chat.phone?.replace(/\D/g, ''), resolvedPhone?.replace(/\D/g, '')].filter(
+    (digits): digits is string => Boolean(digits),
+  );
+  if (phoneCandidates.length === 0) return null;
+  return (
+    blockedIds.find(id => {
+      const key = contactKey(id);
+      return key !== id && phoneCandidates.includes(key);
+    }) ?? null
+  );
 }
 
 /** A negative unread count is a chat marked unread (Baileys reports -1), which the Unread filter keeps. */

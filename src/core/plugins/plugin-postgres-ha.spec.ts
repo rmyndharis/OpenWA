@@ -75,7 +75,13 @@ function createFakePostgresMainDataSource() {
         return Promise.resolve(normalized.includes('RETURNING') ? [{ pluginId }] : []);
       }
       if (normalized.startsWith('UPDATE "plugin_registry"')) {
-        const [pluginId, patchJson, updatedAt, removedKeys] = params as [string, string, Date, string[]];
+        const [pluginId, patchJson, updatedAt, removedKeys, configDefaultsJson] = params as [
+          string,
+          string,
+          Date,
+          string[],
+          string | undefined,
+        ];
         const existing = registryRows.get(pluginId);
         if (!existing) {
           return Promise.resolve([[], 0]);
@@ -85,6 +91,14 @@ function createFakePostgresMainDataSource() {
           delete merged[key];
         }
         Object.assign(merged, JSON.parse(patchJson) as Record<string, unknown>);
+        if (configDefaultsJson !== undefined) {
+          const defaults = JSON.parse(configDefaultsJson) as Record<string, unknown>;
+          const currentConfig = merged.config;
+          merged.config =
+            currentConfig !== null && typeof currentConfig === 'object' && !Array.isArray(currentConfig)
+              ? { ...defaults, ...(currentConfig as Record<string, unknown>) }
+              : { ...defaults };
+        }
         const nextRow: FakePgRegistryRow = {
           pluginId,
           entryJson: JSON.stringify(merged),
@@ -2311,14 +2325,176 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     expect(storageB.getPluginConfig('atomic-patch')).toEqual({ endpoint: 'https://v2.example' });
 
     // Replica A deletes the plugin; Replica B's stale patch must not resurrect it.
+    const listenerB = jest.fn();
+    storageB.onRemoteRegistryChange(listenerB);
     await storageA.deletePluginEntryDurable('atomic-patch');
     await expect(
       storageB.setPluginConfigDurable('atomic-patch', { endpoint: 'https://ghost.example' }, { mustPersist: true }),
     ).rejects.toThrow(PluginRegistryWriteError);
     expect(pg.registryRows.has('atomic-patch')).toBe(false);
     expect(storageB.getPluginEntry('atomic-patch')).toBeUndefined();
+    expect(listenerB).toHaveBeenCalledWith('atomic-patch');
 
     storageA.onModuleDestroy();
     storageB.onModuleDestroy();
+  });
+
+  it('merges ensurePluginEntry schema defaults atomically underneath concurrent peer config writes', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    await storageA.onModuleInit();
+
+    storageA.setPluginEntry(makeEntry('seed-race', { config: { endpoint: 'https://v1.example', timezone: null } }));
+    await storageA.flushRegistryWrites();
+    await storageB.onModuleInit();
+
+    const listenerB = jest.fn();
+    storageB.onRemoteRegistryChange(listenerB);
+
+    const baseQuery = pg.query.getMockImplementation()!;
+    let releaseUpdate!: () => void;
+    let updateStarted!: () => void;
+    const started = new Promise<void>(resolve => (updateStarted = resolve));
+    let gateUpdate = true;
+    pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
+      if (gateUpdate && sql.includes('UPDATE "plugin_registry"') && sql.includes('jsonb_set')) {
+        gateUpdate = false;
+        updateStarted();
+        return new Promise<unknown[]>(resolve => {
+          releaseUpdate = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    // Replica B runs ensurePluginEntry seeding defaults (`retries`, `timeout`, `timezone`).
+    storageB.ensurePluginEntry(
+      { id: 'seed-race', type: PluginType.EXTENSION, name: 'Seed Race', version: '1.1.0' },
+      false,
+      stored => ({ retries: 3, timeout: 5000, timezone: 'UTC', ...stored }),
+    );
+    await started;
+
+    // Between Replica B's SELECT and UPDATE, Replica A writes a new key (`endpoint: v2`),
+    // overrides `timeout: 9000`, and keeps explicit `timezone: null`.
+    await storageA.setPluginConfigDurable(
+      'seed-race',
+      { endpoint: 'https://v2.example', timeout: 9000, timezone: null },
+      { mustPersist: true },
+    );
+
+    releaseUpdate();
+    await storageB.flushRegistryWrites();
+
+    const persisted = JSON.parse(pg.registryRows.get('seed-race')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({
+      retries: 3,
+      timeout: 9000,
+      timezone: null,
+      endpoint: 'https://v2.example',
+    });
+    expect(storageB.getPluginConfig('seed-race')).toEqual(persisted.config);
+    expect(listenerB).toHaveBeenCalledWith('seed-race');
+
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
+
+  it('does not fire spurious remote notifications for explicit undefined-valued config keys', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    await storage.onModuleInit();
+
+    storage.setPluginEntry(makeEntry('undef-delta', { config: { endpoint: 'https://v1.example' } }));
+    await storage.flushRegistryWrites();
+
+    const listener = jest.fn();
+    storage.onRemoteRegistryChange(listener);
+
+    await storage.setPluginConfigDurable(
+      'undef-delta',
+      { endpoint: 'https://v2.example', optionalFlag: undefined, nested: { kept: 1, dropped: undefined } },
+      { mustPersist: true },
+    );
+    await storage.setPluginSessionConfigDurable(
+      'undef-delta',
+      { s1: { token: 'abc', extra: undefined } },
+      { mustPersist: true },
+    );
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(storage.getPluginConfig('undef-delta')).toEqual({
+      endpoint: 'https://v2.example',
+      nested: { kept: 1 },
+    });
+
+    storage.onModuleDestroy();
+  });
+
+  it('unloads a remotely deleted plugin when a local best-effort status patch discovers the missing row without Redis broadcast', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    class FakeHostLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        return {
+          load: jest.fn(() => Promise.resolve()),
+          runLifecycle: jest.fn(() => Promise.resolve()),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => Promise.resolve()),
+        } as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new FakeHostLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'missed-del');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'missed-del',
+        name: 'Missed Delete',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    await loader.enablePlugin('missed-del');
+    await storage.flushRegistryWrites();
+    expect(loader.getPlugin('missed-del')?.status).toBe(PluginStatus.ENABLED);
+
+    // Simulate a remote peer deleting the Postgres row while Redis invalidation is missed.
+    pg.registryRows.delete('missed-del');
+
+    // A local best-effort status update discovers !persisted and triggers unload via remote listener.
+    storage.setPluginStatus('missed-del', PluginStatus.ERROR);
+    await storage.flushRegistryWrites();
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(storage.getPluginEntry('missed-del')).toBeUndefined();
+    expect(loader.getPlugin('missed-del')).toBeUndefined();
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
   });
 });

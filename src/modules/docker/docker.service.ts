@@ -484,8 +484,9 @@ export class DockerService implements OnModuleInit {
       isEnvPinned(key) || isOsProvidedEnv(key) ? process.env[key] : (saved ??= readGeneratedEnv())[key];
     const redisPassword = nextBoot('REDIS_PASSWORD');
     const mainOnlyBundledPostgres = mainTargetsBuiltinPostgres(nextBoot) && !dataTargetsBuiltinPostgres(nextBoot);
+    const rawMainPassword = nextBoot('MAIN_DATABASE_PASSWORD');
     const postgresPassword = mainOnlyBundledPostgres
-      ? nextBoot('MAIN_DATABASE_PASSWORD') || nextBoot('DATABASE_PASSWORD') || 'openwa'
+      ? (rawMainPassword?.trim() ? rawMainPassword : nextBoot('DATABASE_PASSWORD')) || 'openwa'
       : nextBoot('DATABASE_PASSWORD') || 'openwa';
     const specs: Record<string, ReturnType<typeof this.getContainerSpec>> = {
       redis: {

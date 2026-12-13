@@ -343,34 +343,48 @@ function dedupe(list) {
   return [...new Set(list)];
 }
 
-function hasTopLevelUnion(typeText) {
+function splitTopLevelUnion(typeText) {
+  const parts = [];
+  let start = 0;
   let depth = 0;
-  let inSingle = false;
+  let quote = null;
   let escaped = false;
   for (let i = 0; i < typeText.length; i++) {
     const ch = typeText[i];
-    if (inSingle) {
+    if (quote) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === "'") inSingle = false;
+      else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === "'") {
-      inSingle = true;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
       continue;
     }
     if (ch === '(' || ch === '{' || ch === '[' || ch === '<') depth++;
     else if (ch === ')' || ch === '}' || ch === ']' || ch === '>') depth--;
-    else if (ch === '|' && depth === 0) return true;
+    else if (ch === '|' && depth === 0) {
+      parts.push(typeText.slice(start, i).trim());
+      start = i + 1;
+    }
   }
-  return false;
+  parts.push(typeText.slice(start).trim());
+  return parts;
+}
+
+function hasTopLevelUnion(typeText) {
+  return splitTopLevelUnion(typeText).length > 1;
+}
+
+function hasTopLevelNull(typeText) {
+  return splitTopLevelUnion(typeText).includes('null');
 }
 
 function tsTypeOf(node, exposedSet) {
   if (!node || typeof node !== 'object') return 'unknown';
 
   const nullable = node.nullable === true;
-  const wrapNullable = base => (nullable && !base.split(' | ').includes('null') ? `${base} | null` : base);
+  const wrapNullable = base => (nullable && !hasTopLevelNull(base) ? `${base} | null` : base);
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
@@ -379,7 +393,7 @@ function tsTypeOf(node, exposedSet) {
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
     if (node.allOf.length === 1) {
-      return wrapNullable(tsTypeOf(node.allOf[0], exposedSet));
+      return tsTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true }, exposedSet);
     }
     const parts = node.allOf.map(n => {
       const rendered = tsTypeOf(n, exposedSet);
@@ -388,8 +402,9 @@ function tsTypeOf(node, exposedSet) {
     return wrapNullable(parts.join(' & '));
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
-    const branches = (node.oneOf ?? node.anyOf).map(n => tsTypeOf(n, exposedSet));
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
+    const branches = union.map(n => tsTypeOf(n, exposedSet));
     const unique = dedupe(branches);
     return wrapNullable(unique.join(' | '));
   }
@@ -425,6 +440,7 @@ function tsTypeOf(node, exposedSet) {
     return wrapNullable('Record<string, unknown>');
   }
 
+  if (node.type === 'null') return 'null';
   if (node.type === 'string') return wrapNullable('string');
   if (node.type === 'integer' || node.type === 'number') return wrapNullable('number');
   if (node.type === 'boolean') return wrapNullable('boolean');
@@ -502,7 +518,7 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
 
   const nullable = node.nullable === true;
   const wrapNullable = base => {
-    if (!nullable) return base;
+    if (!nullable || base === 'None' || base.startsWith('Optional[')) return base;
     usedTyping.add('Optional');
     return `Optional[${base}]`;
   };
@@ -519,15 +535,22 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
     if (node.allOf.length === 1) {
-      return wrapNullable(pyTypeOf(node.allOf[0], exposedSet, definedFunctionalNames, isFunctional, usedTyping));
+      return pyTypeOf(
+        { ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true },
+        exposedSet,
+        definedFunctionalNames,
+        isFunctional,
+        usedTyping,
+      );
     }
     usedTyping.add('Any');
     return wrapNullable('dict[str, Any]');
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
     const branches = dedupe(
-      (node.oneOf ?? node.anyOf).map(n => pyTypeOf(n, exposedSet, definedFunctionalNames, isFunctional, usedTyping)),
+      union.map(n => pyTypeOf(n, exposedSet, definedFunctionalNames, isFunctional, usedTyping)),
     );
     if (branches.length === 1) return wrapNullable(branches[0]);
     usedTyping.add('Union');
@@ -536,11 +559,23 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
-    const members = node.enum.filter(v => v !== null).map(formatPyLiteral);
-    if (members.length === 0) {
+    const nonNull = node.enum.filter(v => v !== null);
+    if (nonNull.length === 0) {
       usedTyping.add('Any');
       return hasNull ? wrapNullable('Any') : 'Any';
     }
+    const literalSafe = nonNull.every(
+      v => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v)),
+    );
+    if (!literalSafe) {
+      const base = nonNull.every(v => typeof v === 'number') ? 'float' : (usedTyping.add('Any'), 'Any');
+      if (hasNull) {
+        usedTyping.add('Optional');
+        return `Optional[${base}]`;
+      }
+      return base;
+    }
+    const members = nonNull.map(formatPyLiteral);
     usedTyping.add('Literal');
     const lit = `Literal[${members.join(', ')}]`;
     if (hasNull) {
@@ -564,6 +599,7 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
     return wrapNullable('dict[str, Any]');
   }
 
+  if (node.type === 'null') return 'None';
   if (node.type === 'string') return wrapNullable('str');
   if (node.type === 'integer') return wrapNullable('int');
   if (node.type === 'number') return wrapNullable('float');
@@ -770,7 +806,8 @@ function goTypeOf(node, exposedSet, { optional = false, state = null } = {}) {
     return wrapField('map[string]any', { nillable: true });
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
     return wrapAny();
   }
 
@@ -800,6 +837,7 @@ function goTypeOf(node, exposedSet, { optional = false, state = null } = {}) {
     return wrapField('map[string]any', { nillable: true });
   }
 
+  if (node.type === 'null') return wrapAny(true);
   if (node.type === 'string') return wrapField('string');
   if (node.type === 'integer') return wrapField('int64');
   if (node.type === 'number') return wrapField('float64');
@@ -869,7 +907,8 @@ function javaTypeOf(node, exposedSet, imports) {
     return 'Map<String, Object>';
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
     return 'Object';
   }
 
@@ -978,7 +1017,7 @@ function phpTypeOf(node, exposedSet) {
   if (!node || typeof node !== 'object') return 'mixed';
 
   const nullable = node.nullable === true;
-  const wrapNullable = base => (nullable && !base.split('|').includes('null') ? `${base}|null` : base);
+  const wrapNullable = base => (nullable && !hasTopLevelNull(base) ? `${base}|null` : base);
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
@@ -986,12 +1025,15 @@ function phpTypeOf(node, exposedSet) {
   }
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
-    if (node.allOf.length === 1) return wrapNullable(phpTypeOf(node.allOf[0], exposedSet));
+    if (node.allOf.length === 1) {
+      return phpTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true }, exposedSet);
+    }
     return wrapNullable('array<string, mixed>');
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
-    const branches = dedupe((node.oneOf ?? node.anyOf).map(n => phpTypeOf(n, exposedSet)));
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
+    const branches = dedupe(union.map(n => phpTypeOf(n, exposedSet)));
     return wrapNullable(branches.join('|'));
   }
 
@@ -1015,12 +1057,16 @@ function phpTypeOf(node, exposedSet) {
       });
       return wrapNullable(`array{${fields.join(', ')}}`);
     }
+    if (node.additionalProperties === false) {
+      return wrapNullable('array{}');
+    }
     if (node.additionalProperties && typeof node.additionalProperties === 'object') {
       return wrapNullable(`array<string, ${phpTypeOf(node.additionalProperties, exposedSet)}>`);
     }
     return wrapNullable('array<string, mixed>');
   }
 
+  if (node.type === 'null') return 'null';
   if (node.type === 'string') return wrapNullable('string');
   if (node.type === 'integer') return wrapNullable('int');
   if (node.type === 'number') return wrapNullable('int|float');

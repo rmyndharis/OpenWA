@@ -474,12 +474,15 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * Atomically patch selected top-level fields of an existing PostgreSQL `plugin_registry` row
    * using jsonb key removal + merge so concurrent updates to disjoint fields (e.g. config on one
    * replica and activeSessions or status on another) never clobber one another, and a stale patch
-   * never resurrects a remotely deleted row.
+   * never resurrects a remotely deleted row. When `configDefaults` is provided, defaults are merged
+   * underneath the live `entryJson->'config'` object in SQL (`$5::jsonb || existing_config`) so
+   * concurrent peer writes to any config key are preserved atomically.
    */
   private async patchRegistryRow(
     pluginId: string,
     change: Partial<PluginRegistryEntry>,
     updatedAt: Date,
+    configDefaults?: Record<string, unknown>,
   ): Promise<PluginRegistryEntry | null> {
     if (!this.mainDataSource) return null;
     const removedKeys: string[] = [];
@@ -491,16 +494,33 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         patch[key] = value;
       }
     }
+    const baseExpr = '(("entryJson"::jsonb - $4::text[]) || $2::jsonb)';
+    const hasDefaults = Boolean(configDefaults && Object.keys(configDefaults).length > 0);
+    const entryExpr = hasDefaults
+      ? `jsonb_set(
+           ${baseExpr},
+           '{config}',
+           CASE
+             WHEN jsonb_typeof(${baseExpr}->'config') = 'object'
+               THEN $5::jsonb || (${baseExpr}->'config')
+             ELSE $5::jsonb
+           END,
+           true
+         )::text`
+      : `${baseExpr}::text`;
+    const params: unknown[] = hasDefaults
+      ? [pluginId, JSON.stringify(patch), updatedAt, removedKeys, JSON.stringify(configDefaults)]
+      : [pluginId, JSON.stringify(patch), updatedAt, removedKeys];
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     // TypeORM's PostgresQueryRunner returns [rows, affected] for UPDATE ... RETURNING, whereas unit-test
     // fakes return rows directly. Unwrap both shapes cleanly.
     const rawResult = await this.mainDataSource.query<RegistryRow[] | [RegistryRow[], number]>(
       `UPDATE "plugin_registry"
-       SET "entryJson" = (("entryJson"::jsonb - $4::text[]) || $2::jsonb)::text,
+       SET "entryJson" = ${entryExpr},
            "updatedAt" = $3
        WHERE "pluginId" = $1
        RETURNING "pluginId", "entryJson", "updatedAt"`,
-      [pluginId, JSON.stringify(patch), updatedAt, removedKeys],
+      params,
     );
     const rows: RegistryRow[] =
       Array.isArray(rawResult) && Array.isArray(rawResult[0])
@@ -513,6 +533,20 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Normalize a value through JSON serialization so explicit `undefined`-valued object properties
+   * and non-JSON representations compare identically to the JSONB row returned by PostgreSQL.
+   */
+  private normalizeForJsonComparison(value: unknown): unknown {
+    if (value === undefined) return null;
+    try {
+      const serialized = JSON.stringify(value);
+      return serialized === undefined ? null : JSON.parse(serialized);
+    } catch {
+      return value;
+    }
+  }
+
+  /**
    * Whether two registry snapshots differ in any runtime-reconciled field (operator enable intent,
    * base config, active sessions, or per-session config). Ignores metadata-only fields like
    * `version`, `name`, and `updatedAt` so local upgrades never trigger spurious remote reconciles.
@@ -520,9 +554,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private hasRuntimeRegistryDelta(a: PluginRegistryEntry, b: PluginRegistryEntry): boolean {
     return (
       (a.enabledByOperator ?? false) !== (b.enabledByOperator ?? false) ||
-      !isDeepStrictEqual(a.config ?? {}, b.config ?? {}) ||
-      !isDeepStrictEqual(a.activeSessions ?? null, b.activeSessions ?? null) ||
-      !isDeepStrictEqual(a.sessionConfig ?? null, b.sessionConfig ?? null)
+      !isDeepStrictEqual(
+        this.normalizeForJsonComparison(a.config ?? {}),
+        this.normalizeForJsonComparison(b.config ?? {}),
+      ) ||
+      !isDeepStrictEqual(
+        this.normalizeForJsonComparison(a.activeSessions ?? null),
+        this.normalizeForJsonComparison(b.activeSessions ?? null),
+      ) ||
+      !isDeepStrictEqual(
+        this.normalizeForJsonComparison(a.sessionConfig ?? null),
+        this.normalizeForJsonComparison(b.sessionConfig ?? null),
+      )
     );
   }
 
@@ -537,6 +580,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         if (this.destroyed) return;
         if (!persisted) {
           this.registry.delete(pluginId);
+          this.notifyRemoteListeners(pluginId);
           return;
         }
         const expectedLocal: PluginRegistryEntry = { ...current, ...change, updatedAt };
@@ -719,6 +763,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const persisted = await this.patchRegistryRow(pluginId, change, updatedAt);
         if (!persisted) {
           this.registry.delete(pluginId);
+          if (!this.destroyed) {
+            this.notifyRemoteListeners(pluginId);
+          }
           if (mustPersist) {
             throw new PluginRegistryWriteError(new Error(`Plugin ${pluginId} no longer exists in registry`));
           }
@@ -823,7 +870,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         existing.version !== manifest.version ||
         existing.builtIn !== builtIn ||
         existing.enabledByOperator !== enabledByOperator ||
-        JSON.stringify(existing.config ?? {}) !== JSON.stringify(mergedConfig);
+        !isDeepStrictEqual(
+          this.normalizeForJsonComparison(existing.config ?? {}),
+          this.normalizeForJsonComparison(mergedConfig),
+        );
       if (changed) {
         this.registry.set(manifest.id, {
           ...existing,
@@ -886,13 +936,24 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
             [manifest.id],
           );
-          if (this.destroyed || rows.length === 0) return;
+          if (this.destroyed) return;
+          if (rows.length === 0) {
+            this.registry.delete(manifest.id);
+            this.notifyRemoteListeners(manifest.id);
+            return;
+          }
         }
 
         const dbEntry = this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
         const prevInMemory = this.registry.get(manifest.id);
-        const baseConfig = dbEntry.config ?? {};
+        const rawDbConfig = dbEntry.config;
+        const dbConfigIsObject = rawDbConfig !== null && typeof rawDbConfig === 'object' && !Array.isArray(rawDbConfig);
+        const baseConfig = dbConfigIsObject ? rawDbConfig : {};
         const mergedConfig = seedConfig(baseConfig);
+        const configDefaults = Object.fromEntries(
+          Object.entries(seedConfig({})).filter(([, value]) => value !== undefined),
+        );
+        const hasConfigDefaults = Object.keys(configDefaults).length > 0;
         const enabledByOperator = dbEntry.enabledByOperator ?? dbEntry.status === PluginStatus.ENABLED;
         const metadataChanged =
           dbEntry.type !== manifest.type ||
@@ -900,7 +961,12 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           dbEntry.version !== manifest.version ||
           dbEntry.builtIn !== builtIn;
         const enabledChanged = dbEntry.enabledByOperator !== enabledByOperator;
-        const configSeeded = !isDeepStrictEqual(baseConfig, mergedConfig);
+        const configSeeded =
+          !dbConfigIsObject ||
+          !isDeepStrictEqual(
+            this.normalizeForJsonComparison(baseConfig),
+            this.normalizeForJsonComparison(mergedConfig),
+          );
         const needsWrite = metadataChanged || enabledChanged || configSeeded;
 
         if (!needsWrite) {
@@ -914,12 +980,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const patch: Partial<PluginRegistryEntry> = {
           ...(metadataChanged ? { type: manifest.type, name: manifest.name, version: manifest.version, builtIn } : {}),
           ...(enabledChanged ? { enabledByOperator } : {}),
-          ...(configSeeded ? { config: mergedConfig } : {}),
+          ...(configSeeded && !hasConfigDefaults ? { config: mergedConfig } : {}),
         };
-        const persisted = await this.patchRegistryRow(manifest.id, patch, new Date());
+        const persisted = await this.patchRegistryRow(
+          manifest.id,
+          patch,
+          new Date(),
+          configSeeded && hasConfigDefaults ? configDefaults : undefined,
+        );
         if (this.destroyed) return;
         if (!persisted) {
           this.registry.delete(manifest.id);
+          this.notifyRemoteListeners(manifest.id);
           return;
         }
         this.registry.set(manifest.id, persisted);

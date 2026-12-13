@@ -566,6 +566,93 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       await storageB.reloadRegistryFromDb('boot-race');
       expect(storageA.getPluginEntry('boot-race')?.config).toEqual({ retries: 3 });
       expect(storageB.getPluginEntry('boot-race')?.config).toEqual({ retries: 3 });
+
+      // Atomic default seeding under concurrent peer config write against real PostgreSQL:
+      // Replica B seeds defaults while Replica A writes a new key, overrides one default, and sets explicit null.
+      await storageA.setPluginConfigDurable(
+        'boot-race',
+        { endpoint: 'https://v1.example', timezone: null },
+        { mustPersist: true },
+      );
+      await storageB.reloadRegistryFromDb('boot-race');
+
+      const origQueryB = dsB.query.bind(dsB);
+      let releaseSeedUpdate!: () => void;
+      let seedUpdateStarted!: () => void;
+      const seedStarted = new Promise<void>(resolve => (seedUpdateStarted = resolve));
+      let gateSeedUpdate = true;
+      const querySpyB = jest.spyOn(dsB, 'query').mockImplementation(((sql: string, params?: unknown[]) => {
+        if (gateSeedUpdate && sql.includes('UPDATE "plugin_registry"') && sql.includes('jsonb_set')) {
+          gateSeedUpdate = false;
+          seedUpdateStarted();
+          return new Promise(resolve => {
+            releaseSeedUpdate = () => {
+              void origQueryB(sql, params).then(resolve);
+            };
+          });
+        }
+        return origQueryB(sql, params);
+      }) as typeof dsB.query);
+
+      storageB.ensurePluginEntry(
+        { id: 'boot-race', type: PluginType.EXTENSION, name: 'Boot Race', version: '1.2.0' },
+        false,
+        stored => ({ retries: 3, timeout: 5000, timezone: 'UTC', ...stored }),
+      );
+      await seedStarted;
+
+      await storageA.setPluginConfigDurable(
+        'boot-race',
+        { endpoint: 'https://v2.example', timeout: 9000, timezone: null },
+        { mustPersist: true },
+      );
+
+      releaseSeedUpdate();
+      await storageB.flushRegistryWrites();
+      querySpyB.mockRestore();
+
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginConfig('boot-race')).toEqual({
+        retries: 3,
+        timeout: 9000,
+        timezone: null,
+        endpoint: 'https://v2.example',
+      });
+      expect(storageB.getPluginConfig('boot-race')).toEqual({
+        retries: 3,
+        timeout: 9000,
+        timezone: null,
+        endpoint: 'https://v2.example',
+      });
+
+      // Non-object JSONB config (`config: null`) is repaired cleanly by the jsonb_typeof guard in SQL.
+      await dsA.query(
+        `UPDATE "plugin_registry"
+         SET "entryJson" = jsonb_set("entryJson"::jsonb, '{config}', 'null'::jsonb, true)::text
+         WHERE "pluginId" = $1`,
+        ['boot-race'],
+      );
+      await storageB.reloadRegistryFromDb('boot-race');
+      storageB.ensurePluginEntry(
+        { id: 'boot-race', type: PluginType.EXTENSION, name: 'Boot Race', version: '1.2.0' },
+        false,
+        stored => ({ retries: 3, ...stored }),
+      );
+      await storageB.flushRegistryWrites();
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginConfig('boot-race')).toEqual({ retries: 3 });
+
+      // Explicit undefined-valued object properties in config do not trigger a spurious remote notification.
+      const undefListener = jest.fn();
+      const unsubUndef = storageA.onRemoteRegistryChange(undefListener);
+      await storageA.setPluginConfigDurable(
+        'boot-race',
+        { retries: 3, optionalKey: undefined, nested: { a: 1, b: undefined } },
+        { mustPersist: true },
+      );
+      unsubUndef();
+      expect(undefListener).not.toHaveBeenCalled();
+
       await storageA.deletePluginEntryDurable('boot-race');
 
       await storageA.deletePluginEntryDurable('seeded-plugin');

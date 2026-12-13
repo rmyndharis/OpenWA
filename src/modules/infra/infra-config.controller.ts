@@ -591,14 +591,18 @@ export class InfraConfigController {
     // container name, another letter case). A host moved away from the bundled name still stops its container.
     // For PostgreSQL this also checks MAIN_DATABASE_TYPE=postgres targeting the bundled host.
     let saved: Record<string, string> | undefined;
-    const dialsBundled = (profile: string): boolean =>
-      dialsBundledService(profile, this.bootValueReader((saved ??= readGeneratedEnv())));
+    const nextBoot = (key: string): string | undefined => this.bootValueReader((saved ??= readGeneratedEnv()))(key);
+    const dialsBundled = (profile: string): boolean => dialsBundledService(profile, nextBoot);
     // Never start a bundled service whose host the environment pins elsewhere unless another connection
     // (such as MAIN_DATABASE_TYPE=postgres) still dials that bundled container on the next boot.
     // A name given twice is one profile, so Docker acts on it once.
     const requestedStart = [...new Set(body?.profiles || [])];
+    const mainHost = process.env.MAIN_DATABASE_HOST?.trim();
     const postgresMainPinnedElsewhere =
-      isEnvPinned('MAIN_DATABASE_HOST') && !namesBundledContainer('postgres', process.env.MAIN_DATABASE_HOST);
+      nextBoot('MAIN_DATABASE_TYPE') === 'postgres' &&
+      isEnvPinned('MAIN_DATABASE_HOST') &&
+      Boolean(mainHost) &&
+      !namesBundledContainer('postgres', mainHost);
     const pinnedElsewhere = requestedStart.filter(
       p => (hostPinnedElsewhere(p) || (p === 'postgres' && postgresMainPinnedElsewhere)) && !dialsBundled(p),
     );

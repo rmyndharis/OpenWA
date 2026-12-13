@@ -486,3 +486,80 @@ test('--check detects PinDurationSeconds and StatusFont drift in sdk/javascript/
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('all five renderers handle nested nullable unions, empty unions, double-nullable allOf, float enums, and type null safely', () => {
+  const vocabs = {
+    ApiKeyCapability: ['messages:read'],
+    ChatKind: ['individual'],
+    SessionStatus: ['ready'],
+    MessageType: ['text'],
+    WebhookEvent: ['message.received', '*'],
+    WebhookDeliveryEvent: ['message.received'],
+    PinDurationSeconds: [86400],
+    StatusFont: [0],
+  };
+  const openapi = {
+    components: {
+      schemas: {
+        Inner: { type: 'object', properties: { id: { type: 'string' } } },
+        EdgeDto: {
+          type: 'object',
+          required: ['nullableNestedObj', 'nullableNestedArr', 'emptyUnion', 'floatEnum', 'closedObj'],
+          properties: {
+            nullableNestedObj: {
+              type: 'object',
+              nullable: true,
+              required: ['x'],
+              properties: {
+                x: { oneOf: [{ type: 'string' }, { type: 'null' }, { type: 'integer' }] },
+              },
+            },
+            nullableNestedArr: {
+              type: 'array',
+              nullable: true,
+              items: { oneOf: [{ type: 'string' }, { type: 'null' }, { type: 'integer' }] },
+            },
+            emptyUnion: { oneOf: [] },
+            doubleNullableRef: {
+              nullable: true,
+              allOf: [{ $ref: '#/components/schemas/Inner', nullable: true }],
+            },
+            floatEnum: { type: 'number', enum: [1.5, 2.5], nullable: true },
+            closedObj: { type: 'object', additionalProperties: false },
+          },
+        },
+      },
+    },
+  };
+
+  const tsRendered = renderTypeScriptSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(tsRendered, /nullableNestedObj: \{ x: string \| null \| number \} \| null;/);
+  assert.match(tsRendered, /nullableNestedArr: \(string \| null \| number\)\[\] \| null;/);
+  assert.match(tsRendered, /emptyUnion: unknown;/);
+  assert.match(tsRendered, /doubleNullableRef\?: Inner \| null;/);
+  assert.match(tsRendered, /closedObj: Record<string, never>;/);
+
+  const pyRendered = renderPythonSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(pyRendered, /emptyUnion: Any/);
+  assert.match(pyRendered, /doubleNullableRef: NotRequired\[Optional\[Inner\]\]/);
+  assert.doesNotMatch(pyRendered, /Optional\[Optional\[/);
+  assert.match(pyRendered, /floatEnum: Optional\[float\]/);
+  assert.doesNotMatch(pyRendered, /Literal\[1\.5/);
+
+  const goRendered = renderGoSchemas(openapi, ['Inner', 'EdgeDto']);
+  assert.match(goRendered, /\tEmptyUnion\s+any\s+`json:"emptyUnion"`/);
+  assert.match(goRendered, /\tDoubleNullableRef\s+OpenAPINullable\[OpenAPIInner\]\s+`json:"doubleNullableRef,omitempty"`/);
+  assert.match(goRendered, /\tFloatEnum\s+\*float64\s+`json:"floatEnum"`/);
+
+  const javaRendered = renderJavaSchemas(openapi, ['Inner', 'EdgeDto']);
+  assert.match(javaRendered, /Object emptyUnion/);
+  assert.match(javaRendered, /Inner doubleNullableRef/);
+  assert.match(javaRendered, /Double floatEnum/);
+
+  const phpRendered = renderPhpSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(phpRendered, /nullableNestedObj: array\{x: string\|null\|int\}\|null/);
+  assert.match(phpRendered, /nullableNestedArr: list<string\|null\|int>\|null/);
+  assert.match(phpRendered, /emptyUnion: mixed/);
+  assert.match(phpRendered, /doubleNullableRef\?: Inner\|null/);
+  assert.match(phpRendered, /closedObj: array\{\}/);
+});

@@ -579,6 +579,20 @@ describe('DockerService.getContainerSpec (postgres split-DB password)', () => {
     expect(getPostgresEnv()).toEqual(['POSTGRES_USER=openwa', 'POSTGRES_PASSWORD=openwa', 'POSTGRES_DB=openwa']);
   });
 
+  it('falls back to DATABASE_PASSWORD when MAIN_DATABASE_PASSWORD is whitespace-only in split-DB bundled-main mode', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = '   ';
+    process.env.DATABASE_PASSWORD = 'shared-fallback-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=shared-fallback-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
   it('keeps DATABASE_PASSWORD when data uses bundled postgres even if MAIN_DATABASE_PASSWORD is set', () => {
     process.env.DATABASE_TYPE = 'postgres';
     process.env.DATABASE_HOST = 'postgres';
