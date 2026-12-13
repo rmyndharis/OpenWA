@@ -747,6 +747,36 @@ describe('BrowserSessionService & CreateBrowserSessions migration (SQLite)', () 
     });
   });
 
+  it('still notifies keyIndex.invalidate() with per-key evicted tokenHashes if global-cap count() throws', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    const invalidate = jest.fn();
+    const refreshSoon = jest.fn();
+    const cappedService = new BrowserSessionService(repo, authService, moduleRef, {
+      invalidate,
+      refreshSoon,
+    } as unknown as ActiveKeyIndex);
+    Object.defineProperty(cappedService, 'maxSessionsPerKey', { value: 2 });
+
+    const s1 = await cappedService.createSession(activeKey);
+    const s2 = await cappedService.createSession(activeKey);
+    invalidate.mockClear();
+
+    const countSpy = jest.spyOn(repo, 'count').mockRejectedValueOnce(new Error('global count failed'));
+    try {
+      await expect(cappedService.createSession(activeKey)).rejects.toThrow('global count failed');
+    } finally {
+      countSpy.mockRestore();
+    }
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s1.session.tokenHash],
+    });
+    expect((await repo.findOneByOrFail({ id: s1.session.id })).revokedAt).not.toBeNull();
+    expect((await repo.findOneByOrFail({ id: s2.session.id })).revokedAt).toBeNull();
+  });
+
   it('prunes expired and stale revoked sessions while keeping active sessions intact', async () => {
     const repo = ds.getRepository(BrowserSession);
     const { session: active } = await service.createSession(activeKey);

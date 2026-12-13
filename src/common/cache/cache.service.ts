@@ -287,7 +287,10 @@ export class CacheService implements OnModuleDestroy {
    */
   async awaitSubscribed(channel: string, timeoutMs = 2_000): Promise<boolean> {
     if (!this.isEnabled() || this.destroyed) return false;
-    const subscriber = this.ensureSubscriber();
+    const subscriber = this.subscriber;
+    if (!subscriber || !this.channelListeners.has(channel)) {
+      return false;
+    }
 
     return new Promise<boolean>(resolve => {
       let settled = false;

@@ -133,31 +133,38 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
       }
     }
 
-    let activeGlobal = await this.sessionRepository.count({
-      where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
-    });
-    if (activeGlobal >= this.maxSessionsGlobal) {
-      await this.pruneExpired(now);
-      activeGlobal = await this.sessionRepository.count({
+    try {
+      let activeGlobal = await this.sessionRepository.count({
         where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
       });
       if (activeGlobal >= this.maxSessionsGlobal) {
-        const excess = activeGlobal - this.maxSessionsGlobal + 1;
-        const oldest = await this.sessionRepository.find({
-          select: { id: true, tokenHash: true },
+        await this.pruneExpired(now);
+        activeGlobal = await this.sessionRepository.count({
           where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
-          order: { createdAt: 'ASC', id: 'ASC' },
-          take: excess,
         });
-        if (oldest.length > 0) {
-          const ids = oldest.map(row => row.id);
-          await this.sessionRepository.update({ id: In(ids), revokedAt: IsNull() }, { revokedAt: now });
-          for (const victim of oldest) {
-            if (victim.tokenHash) evictedTokenHashes.add(victim.tokenHash);
-            this.evictSessionSockets(victim.id, 'revoked');
+        if (activeGlobal >= this.maxSessionsGlobal) {
+          const excess = activeGlobal - this.maxSessionsGlobal + 1;
+          const oldest = await this.sessionRepository.find({
+            select: { id: true, tokenHash: true },
+            where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
+            order: { createdAt: 'ASC', id: 'ASC' },
+            take: excess,
+          });
+          if (oldest.length > 0) {
+            const ids = oldest.map(row => row.id);
+            await this.sessionRepository.update({ id: In(ids), revokedAt: IsNull() }, { revokedAt: now });
+            for (const victim of oldest) {
+              if (victim.tokenHash) evictedTokenHashes.add(victim.tokenHash);
+              this.evictSessionSockets(victim.id, 'revoked');
+            }
           }
         }
       }
+    } catch (error) {
+      if (evictedTokenHashes.size > 0) {
+        this.notifyKeyIndex({ evictTokenHashes: Array.from(evictedTokenHashes) });
+      }
+      throw error;
     }
     return Array.from(evictedTokenHashes);
   }

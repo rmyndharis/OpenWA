@@ -611,4 +611,59 @@ describe('CacheService pub/sub (publish, subscribe, awaitSubscriptionsReady, par
       jest.useRealTimers();
     }
   });
+
+  it('awaitSubscribed() on an unsubscribed channel returns false immediately on cold and connecting services without creating a subscriber, ping timer, or disconnect flag', async () => {
+    jest.useFakeTimers();
+    try {
+      // Cold CacheService: never subscribed to any channel
+      const coldService = new CacheService(enabledConfig());
+      const coldInternals = coldService as unknown as {
+        subscriber: unknown;
+        subscriberPingTimer?: unknown;
+        subscriberHadDisconnect: boolean;
+      };
+
+      await expect(coldService.awaitSubscribed('unsubscribed', 5_000)).resolves.toBe(false);
+      expect(RedisMock).not.toHaveBeenCalled();
+      expect(coldInternals.subscriber).toBeNull();
+      expect(coldInternals.subscriberPingTimer).toBeUndefined();
+      expect(coldInternals.subscriberHadDisconnect).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS * 2);
+      expect(RedisMock).not.toHaveBeenCalled();
+      expect(coldInternals.subscriberHadDisconnect).toBe(false);
+      await coldService.onModuleDestroy();
+
+      // Connecting CacheService: subscribed to another channel while still connecting
+      const subConnecting = new FakePubSubClient();
+      subConnecting.status = 'connecting';
+      RedisMock.mockImplementation(() => subConnecting);
+
+      const connectingService = new CacheService(enabledConfig());
+      const connectingInternals = connectingService as unknown as {
+        subscriberHadDisconnect: boolean;
+      };
+      const onReconnect = jest.fn();
+      connectingService.subscribe('chan:active', jest.fn(), onReconnect);
+      expect(RedisMock).toHaveBeenCalledTimes(1);
+
+      await expect(connectingService.awaitSubscribed('unsubscribed', 5_000)).resolves.toBe(false);
+      expect(RedisMock).toHaveBeenCalledTimes(1);
+      expect(connectingInternals.subscriberHadDisconnect).toBe(false);
+
+      // Advance past the timeout window: no dangling timer may flip subscriberHadDisconnect
+      await jest.advanceTimersByTimeAsync(6_000);
+      expect(connectingInternals.subscriberHadDisconnect).toBe(false);
+
+      // Clean initial ready must not spuriously invoke onReconnect
+      subConnecting.status = 'ready';
+      subConnecting.emit('ready');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(onReconnect).not.toHaveBeenCalled();
+
+      await connectingService.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
