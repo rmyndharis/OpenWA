@@ -1340,4 +1340,390 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     storage.onModuleDestroy();
     shutStorage.onModuleDestroy();
   });
+
+  it('prunes stale restorePending ids and converges remote re-enable flips during boot restore without retrying ERROR', async () => {
+    const { pg, cache, storage, loader } = createHarness();
+    const writePackage = (id: string) => {
+      const dir = path.join(dataDir, 'plugins', id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'manifest.json'),
+        JSON.stringify({ id, name: id, version: '1.0.0', type: PluginType.EXTENSION, main: 'index.js' }),
+      );
+      fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+    };
+
+    writePackage('boot-a');
+    writePackage('boot-b');
+    writePackage('boot-err');
+    writePackage('boot-flap');
+
+    for (const id of ['boot-a', 'boot-b', 'boot-err', 'boot-flap']) {
+      pg.registryRows.set(id, {
+        pluginId: id,
+        entryJson: JSON.stringify(makeEntry(id, { enabledByOperator: true })),
+        updatedAt: new Date(),
+      });
+    }
+
+    await storage.onModuleInit();
+    loader.onModuleInit();
+    await storage.flushRegistryWrites();
+
+    expect(loader.isRestorePending('boot-a')).toBe(true);
+    expect(loader.isRestorePending('boot-b')).toBe(true);
+
+    const emitRemoteState = async (id: string, enabledByOperator: boolean) => {
+      pg.registryRows.set(id, {
+        pluginId: id,
+        entryJson: JSON.stringify(makeEntry(id, { enabledByOperator })),
+        updatedAt: new Date(),
+      });
+      cache.emitMessage(PLUGIN_REGISTRY_INVALIDATION_CHANNEL, JSON.stringify({ origin: 'peer-1', pluginId: id }));
+      await storage.flushRegistryWrites();
+      await new Promise(resolve => setImmediate(resolve));
+    };
+
+    // Remote peer disables boot-b between onModuleInit() and onApplicationBootstrap().
+    await emitRemoteState('boot-b', false);
+    expect(storage.getPluginEntry('boot-b')?.enabledByOperator).toBe(false);
+
+    const enableCalls: Array<{ id: string; opts?: { persistStatus?: boolean } }> = [];
+    const disableCalls: Array<{ id: string; opts?: { unload?: boolean; persistStatus?: boolean } }> = [];
+    let bootBPrunedBeforeRestore: boolean | undefined;
+    let bootAEnableCount = 0;
+    let bootFlapFlips = 0;
+
+    jest.spyOn(loader, 'enablePlugin').mockImplementation(async (id, opts) => {
+      enableCalls.push({ id, opts });
+      if (id === 'boot-a') {
+        bootAEnableCount += 1;
+        if (bootAEnableCount === 1) {
+          bootBPrunedBeforeRestore = !loader.isRestorePending('boot-b');
+          // Remote peer re-enables boot-b while boot-a is restoring (requires stale restorePending pruning),
+          // and disables boot-a while its restore enable is in flight.
+          await emitRemoteState('boot-b', true);
+          await emitRemoteState('boot-a', false);
+        }
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.ENABLED;
+      } else if (id === 'boot-b') {
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.ENABLED;
+      } else if (id === 'boot-err') {
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.ERROR;
+        throw new Error('boot failure');
+      } else if (id === 'boot-flap') {
+        if (bootFlapFlips < 5) {
+          bootFlapFlips += 1;
+          await emitRemoteState('boot-flap', false);
+        }
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.ENABLED;
+      }
+    });
+
+    jest.spyOn(loader, 'disablePlugin').mockImplementation(async (id, opts) => {
+      disableCalls.push({ id, opts });
+      if (id === 'boot-a') {
+        expect(loader.isRestorePending('boot-a')).toBe(true);
+        // Remote peer flips boot-a back to enabled while reconcilePostRestore awaits disablePlugin.
+        await emitRemoteState('boot-a', true);
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.DISABLED;
+      } else if (id === 'boot-flap') {
+        if (bootFlapFlips < 6) {
+          bootFlapFlips += 1;
+          await emitRemoteState('boot-flap', true);
+        }
+        const p = loader.getPlugin(id);
+        if (p) p.status = PluginStatus.DISABLED;
+      }
+    });
+
+    await loader.onApplicationBootstrap();
+    await new Promise(resolve => setImmediate(resolve));
+    await storage.flushRegistryWrites();
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(bootBPrunedBeforeRestore).toBe(true);
+    expect(loader.getPlugin('boot-b')?.status).toBe(PluginStatus.ENABLED);
+    expect(loader.getPlugin('boot-a')?.status).toBe(PluginStatus.ENABLED);
+    expect(loader.getPlugin('boot-err')?.status).toBe(PluginStatus.ERROR);
+    expect(loader.getPlugin('boot-flap')?.status).toBe(PluginStatus.ENABLED);
+    expect(enableCalls.filter(c => c.id === 'boot-b')).toEqual([{ id: 'boot-b', opts: { persistStatus: false } }]);
+    expect(enableCalls.filter(c => c.id === 'boot-a')).toEqual([
+      { id: 'boot-a', opts: { persistStatus: false } },
+      { id: 'boot-a', opts: { persistStatus: false } },
+    ]);
+    expect(disableCalls.filter(c => c.id === 'boot-a')).toEqual([{ id: 'boot-a', opts: { persistStatus: false } }]);
+    expect(enableCalls.filter(c => c.id === 'boot-err')).toHaveLength(1);
+    expect(enableCalls.filter(c => c.id === 'boot-flap')).toHaveLength(4);
+    expect(disableCalls.filter(c => c.id === 'boot-flap')).toHaveLength(3);
+    expect(loader.restorePendingIds()).toEqual([]);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('rejects enablePlugin while uninstall is clearing settings or unloadPlugin is awaiting onUnload without orphaning workers', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    let createdHostCount = 0;
+    let gateSandboxOnUnload = false;
+    let releaseSandboxOnUnload!: () => void;
+    let sandboxOnUnloadStarted!: () => void;
+    const sandboxUnloadStartedPromise = new Promise<void>(resolve => (sandboxOnUnloadStarted = resolve));
+
+    class CountingSandboxLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        createdHostCount += 1;
+        const fakeHost = {
+          load: jest.fn(() => Promise.resolve()),
+          runLifecycle: jest.fn((method: string) => {
+            if (method === 'onUnload' && gateSandboxOnUnload) {
+              gateSandboxOnUnload = false;
+              sandboxOnUnloadStarted();
+              return new Promise<void>(resolve => {
+                releaseSandboxOnUnload = resolve;
+              });
+            }
+            return Promise.resolve();
+          }),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => Promise.resolve()),
+        };
+        return fakeHost as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new CountingSandboxLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    const writePackage = (id: string) => {
+      const dir = path.join(dataDir, 'plugins', id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'manifest.json'),
+        JSON.stringify({ id, name: id, version: '1.0.0', type: PluginType.EXTENSION, main: 'index.js' }),
+      );
+      fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+      return dir;
+    };
+
+    // (1) Reject enablePlugin while uninstallPlugin is awaiting clearOperatorSettingsDurable.
+    loader.loadPlugin(writePackage('fence-uninst'));
+    await storage.flushRegistryWrites();
+
+    let releaseClear!: () => void;
+    let clearStarted!: () => void;
+    const clearStartedPromise = new Promise<void>(resolve => (clearStarted = resolve));
+    const baseQuery = pg.query.getMockImplementation()!;
+    let gateClear = true;
+    pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
+      if (gateClear && sql.includes('INSERT INTO "plugin_registry"')) {
+        gateClear = false;
+        clearStarted();
+        return new Promise<unknown[]>(resolve => {
+          releaseClear = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    const uninstalling = loader.uninstallPlugin('fence-uninst');
+    await clearStartedPromise;
+
+    await expect(loader.enablePlugin('fence-uninst', { persistStatus: false })).rejects.toThrow(
+      PluginUninstallingError,
+    );
+    expect(createdHostCount).toBe(0);
+    expect(
+      (loader as unknown as { sandboxHosts: Map<string, PluginWorkerHost> }).sandboxHosts.has('fence-uninst'),
+    ).toBe(false);
+
+    releaseClear();
+    await uninstalling;
+    expect(loader.getPlugin('fence-uninst')).toBeUndefined();
+    expect(createdHostCount).toBe(0);
+
+    // (2) Reject enablePlugin while unloadPlugin is awaiting in-process onUnload (INSTALLED status).
+    let releaseInprocOnUnload!: () => void;
+    let inprocOnUnloadStarted!: () => void;
+    const inprocOnUnloadStartedPromise = new Promise<void>(resolve => (inprocOnUnloadStarted = resolve));
+    const inprocOnEnable = jest.fn();
+    loader.registerBuiltInPlugin(
+      {
+        id: 'fence-unload-inproc',
+        name: 'Fence Unload Inproc',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        permissions: [],
+      },
+      {
+        onEnable: inprocOnEnable,
+        onUnload: () => {
+          inprocOnUnloadStarted();
+          return new Promise<void>(resolve => {
+            releaseInprocOnUnload = resolve;
+          });
+        },
+      },
+    );
+    await storage.flushRegistryWrites();
+
+    const unloadingInproc = loader.unloadPlugin('fence-unload-inproc', { persistStatus: false });
+    await inprocOnUnloadStartedPromise;
+
+    await expect(loader.enablePlugin('fence-unload-inproc', { persistStatus: false })).rejects.toThrow(
+      /is being unloaded/,
+    );
+    expect(inprocOnEnable).not.toHaveBeenCalled();
+
+    releaseInprocOnUnload();
+    await unloadingInproc;
+    expect(loader.getPlugin('fence-unload-inproc')).toBeUndefined();
+    expect(inprocOnEnable).not.toHaveBeenCalled();
+
+    // (3) Reject enablePlugin while unloadPlugin is awaiting sandboxed onUnload, preventing orphaned workers.
+    loader.loadPlugin(writePackage('fence-unload-sandbox'));
+    await storage.flushRegistryWrites();
+    await loader.enablePlugin('fence-unload-sandbox', { persistStatus: false });
+    expect(createdHostCount).toBe(1);
+
+    gateSandboxOnUnload = true;
+    const unloadingSandbox = loader.unloadPlugin('fence-unload-sandbox', { persistStatus: false });
+    await sandboxUnloadStartedPromise;
+
+    await expect(loader.enablePlugin('fence-unload-sandbox', { persistStatus: false })).rejects.toThrow(
+      /is being unloaded/,
+    );
+    expect(createdHostCount).toBe(1);
+
+    releaseSandboxOnUnload();
+    await unloadingSandbox;
+    expect(loader.getPlugin('fence-unload-sandbox')).toBeUndefined();
+    expect(
+      (loader as unknown as { sandboxHosts: Map<string, PluginWorkerHost> }).sandboxHosts.has('fence-unload-sandbox'),
+    ).toBe(false);
+    expect(createdHostCount).toBe(1);
+
+    // (4) If onUnload fails, the unloading guard is released in finally so a subsequent enable succeeds.
+    loader.registerBuiltInPlugin(
+      {
+        id: 'fence-unload-fail',
+        name: 'Fence Unload Fail',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        permissions: [],
+      },
+      {
+        onUnload: () => Promise.reject(new Error('unload boom')),
+      },
+    );
+    await storage.flushRegistryWrites();
+
+    await expect(loader.unloadPlugin('fence-unload-fail', { persistStatus: false })).rejects.toThrow('unload boom');
+    await expect(loader.enablePlugin('fence-unload-fail', { persistStatus: false })).resolves.toBeUndefined();
+    expect(loader.getPlugin('fence-unload-fail')?.status).toBe(PluginStatus.ENABLED);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('drains in-flight updatePluginConfigDurable in configQueues during unloadPlugin so reload cannot clobber committed config', async () => {
+    const { pg, storage, loader } = createHarness();
+    await storage.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'cfg-drain');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'cfg-drain',
+        name: 'Cfg Drain',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    await updatePluginConfigDurable(loader.getPlugin('cfg-drain')!, { endpoint: 'OLD' }, { mustPersist: true });
+    expect(storage.getPluginConfig('cfg-drain')).toEqual({ endpoint: 'OLD' });
+
+    let releaseUpsert!: () => void;
+    let upsertStarted!: () => void;
+    const upsertStartedPromise = new Promise<void>(resolve => (upsertStarted = resolve));
+    const baseQuery = pg.query.getMockImplementation()!;
+    let gateUpsert = true;
+    pg.query.mockImplementation((sql: string, params: unknown[] = []) => {
+      if (gateUpsert && sql.includes('INSERT INTO "plugin_registry"')) {
+        gateUpsert = false;
+        upsertStarted();
+        return new Promise<unknown[]>(resolve => {
+          releaseUpsert = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    const saving = updatePluginConfigDurable(
+      loader.getPlugin('cfg-drain')!,
+      { endpoint: 'NEW' },
+      { mustPersist: true },
+    );
+    await upsertStartedPromise;
+
+    let unloadSettled = false;
+    const unloading = loader.unloadPlugin('cfg-drain', { persistStatus: false }).then(() => {
+      unloadSettled = true;
+    });
+    await new Promise(resolve => setImmediate(resolve));
+
+    // Plugin is already removed from the live map so no new mutation can enqueue, while unloadPlugin
+    // waits for the in-flight config write to settle and keeps the unloading fence active until then.
+    expect(loader.getPlugin('cfg-drain')).toBeUndefined();
+    expect(unloadSettled).toBe(false);
+    expect((loader as unknown as { lifecycle: { unloading: Set<string> } }).lifecycle.unloading.has('cfg-drain')).toBe(
+      true,
+    );
+
+    releaseUpsert();
+    await Promise.all([saving, unloading]);
+
+    expect(unloadSettled).toBe(true);
+    expect((loader as unknown as { lifecycle: { unloading: Set<string> } }).lifecycle.unloading.has('cfg-drain')).toBe(
+      false,
+    );
+
+    // Reloading immediately after unload sees the committed NEW config and never clobbers it with stale OLD.
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+
+    expect(loader.getPlugin('cfg-drain')?.config).toEqual({ endpoint: 'NEW' });
+    expect(storage.getPluginConfig('cfg-drain')).toEqual({ endpoint: 'NEW' });
+    const persisted = JSON.parse(pg.registryRows.get('cfg-drain')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({ endpoint: 'NEW' });
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
 });

@@ -89,6 +89,8 @@ export class PluginLifecycle {
   private readonly enabling = new Map<string, Promise<void>>();
   /** In-flight disables by plugin id, so a concurrent disable joins the running teardown. */
   private readonly disabling = new Map<string, Promise<void>>();
+  /** In-flight unloads by plugin id, so concurrent enables are rejected before spawning a worker. */
+  private readonly unloading = new Set<string>();
   /** Per-plugin serialization chain for durable config, session-config, and session-activation writes. */
   private readonly configQueues = new Map<string, Promise<void>>();
   /** The env-derived config each built-in was registered with, under the operator's stored keys. */
@@ -147,6 +149,10 @@ export class PluginLifecycle {
     const plugin = this.plugins.get(pluginId);
     if (!plugin) {
       throw new Error(`Plugin ${pluginId} not found`);
+    }
+    assertNotUninstalling(pluginId, plugin);
+    if (this.unloading.has(pluginId)) {
+      throw new Error(`Plugin ${pluginId} is being unloaded`);
     }
 
     if (plugin.status === PluginStatus.ENABLED) {
@@ -311,39 +317,53 @@ export class PluginLifecycle {
       throw new Error(`Plugin ${pluginId} not found`);
     }
 
-    // Wait for any in-flight enable to settle before checking status and tearing down so a worker
-    // spawned mid-enable is cleanly disabled and terminated instead of orphaned.
-    while (this.enabling.has(pluginId)) {
-      await this.enabling.get(pluginId)?.catch(() => undefined);
-    }
-    if (this.plugins.get(pluginId) !== plugin) {
-      return;
-    }
-
-    // Disable first if enabled or errored. `unload: true` so a SANDBOXED plugin also gets its
-    // onUnload hook, and an ERROR plugin releases any retained fail-closed pre-egress shims.
-    if (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR) {
-      await this.disablePlugin(pluginId, { unload: true, persistStatus: opts?.persistStatus });
-    }
-    this.hookManager.unregisterPlugin(pluginId);
-
-    // Call onUnload (in-process plugins; a sandboxed one received it above, before terminate)
+    const addedUnloading = !this.unloading.has(pluginId);
+    this.unloading.add(pluginId);
     try {
-      if (plugin.instance?.onUnload) {
-        const context = this.capabilities.createPluginContext(plugin);
-        await plugin.instance.onUnload(context);
+      // Wait for any in-flight enable to settle before checking status and tearing down so a worker
+      // spawned mid-enable is cleanly disabled and terminated instead of orphaned.
+      while (this.enabling.has(pluginId)) {
+        await this.enabling.get(pluginId)?.catch(() => undefined);
       }
+      if (this.plugins.get(pluginId) !== plugin) {
+        return;
+      }
+
+      // Disable first if enabled or errored. `unload: true` so a SANDBOXED plugin also gets its
+      // onUnload hook, and an ERROR plugin releases any retained fail-closed pre-egress shims.
+      if (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR) {
+        await this.disablePlugin(pluginId, { unload: true, persistStatus: opts?.persistStatus });
+      }
+      this.hookManager.unregisterPlugin(pluginId);
+
+      // Call onUnload (in-process plugins; a sandboxed one received it above, before terminate)
+      try {
+        if (plugin.instance?.onUnload) {
+          const context = this.capabilities.createPluginContext(plugin);
+          await plugin.instance.onUnload(context);
+        }
+      } finally {
+        // Ensure all async KV writes settle before callers copy state files or swap directories.
+        await this.pluginStorage?.flushPluginStorage?.(pluginId);
+      }
+
+      this.plugins.delete(pluginId);
+
+      // Drain any in-flight durable config/session mutations after removing the plugin from the live
+      // map (so no new mutation can start) before returning to callers that may immediately reload it.
+      while (this.configQueues.has(pluginId)) {
+        await this.configQueues.get(pluginId)?.catch(() => undefined);
+      }
+
+      this.logger.log(`Plugin unloaded: ${plugin.manifest.name}`, {
+        pluginId,
+        action: 'plugin_unloaded',
+      });
     } finally {
-      // Ensure all async KV writes settle before callers copy state files or swap directories.
-      await this.pluginStorage?.flushPluginStorage?.(pluginId);
+      if (addedUnloading) {
+        this.unloading.delete(pluginId);
+      }
     }
-
-    this.plugins.delete(pluginId);
-
-    this.logger.log(`Plugin unloaded: ${plugin.manifest.name}`, {
-      pluginId,
-      action: 'plugin_unloaded',
-    });
   }
 
   private planConfigUpdate(plugin: PluginInstance, pluginId: string, config: Record<string, unknown>) {

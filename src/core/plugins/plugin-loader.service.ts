@@ -449,6 +449,12 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   private async restorePlugins(): Promise<void> {
     const restorable = this.queueRestore();
+    const restorableSet = new Set(restorable);
+    for (const id of this.restorePending) {
+      if (!restorableSet.has(id)) {
+        this.restorePending.delete(id);
+      }
+    }
     const isPostgres = this.pluginStorage.isPostgresBacked?.() === true;
     try {
       for (let i = 0; i < restorable.length; i++) {
@@ -460,6 +466,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
         }
         const pluginId = restorable[i];
         let attemptedEnable = false;
+        let reconcileOutcome: 'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed' = 'ok';
         try {
           if (this.pluginStorage.getPluginEntry(pluginId)?.enabledByOperator !== true) {
             continue;
@@ -474,9 +481,12 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
           );
         } finally {
           if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
-            await this.reconcilePostRestore(pluginId, attemptedEnable);
+            reconcileOutcome = await this.reconcilePostRestore(pluginId, attemptedEnable);
           }
           this.restorePending.delete(pluginId);
+          if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
+            this.reconcileDivergenceAfterRestore(pluginId, attemptedEnable, reconcileOutcome);
+          }
         }
       }
     } finally {
@@ -485,38 +495,89 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     }
   }
 
-  private async reconcilePostRestore(pluginId: string, attemptedEnable: boolean): Promise<void> {
+  private async reconcilePostRestore(
+    pluginId: string,
+    attemptedEnable: boolean,
+  ): Promise<'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed'> {
+    const maxIterations = 5;
+    let canEnableInstalled = !attemptedEnable;
+    for (let iteration = 0; iteration < maxIterations; iteration++) {
+      if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return 'ok';
+      const plugin = this.plugins.get(pluginId);
+      if (!plugin || plugin.builtIn) return 'ok';
+      const latestEntry = this.pluginStorage.getPluginEntry(pluginId);
+      if (!latestEntry) {
+        try {
+          await this.unloadPlugin(pluginId, { persistStatus: false });
+          return 'ok';
+        } catch (error) {
+          this.logger.warn(
+            `Failed to unload remotely removed plugin ${pluginId} after boot restore: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { pluginId, action: 'plugin_remote_unload_failed' },
+          );
+          return 'unload_failed';
+        }
+      }
+      if (
+        latestEntry.enabledByOperator === false &&
+        (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+      ) {
+        try {
+          await this.disablePlugin(pluginId, { persistStatus: false });
+        } catch (error) {
+          this.logger.warn(
+            `Failed to disable plugin ${pluginId} after remote disable during boot restore: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { pluginId, action: 'plugin_remote_disable_failed' },
+          );
+          return 'disable_failed';
+        }
+        continue;
+      }
+      if (
+        latestEntry.enabledByOperator === true &&
+        (plugin.status === PluginStatus.DISABLED || (canEnableInstalled && plugin.status === PluginStatus.INSTALLED))
+      ) {
+        canEnableInstalled = false;
+        try {
+          await this.enablePlugin(pluginId, { persistStatus: false });
+        } catch (error) {
+          this.logger.warn(
+            `Failed to enable plugin ${pluginId} after remote re-enable during boot restore: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { pluginId, action: 'plugin_remote_enable_failed' },
+          );
+          return 'enable_failed';
+        }
+        continue;
+      }
+      return 'ok';
+    }
+    return 'ok';
+  }
+
+  private reconcileDivergenceAfterRestore(
+    pluginId: string,
+    attemptedEnable: boolean,
+    reconcileOutcome: 'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed',
+  ): void {
     const plugin = this.plugins.get(pluginId);
     if (!plugin || plugin.builtIn) return;
     const latestEntry = this.pluginStorage.getPluginEntry(pluginId);
-    if (!latestEntry) {
-      try {
-        await this.unloadPlugin(pluginId, { persistStatus: false });
-      } catch (error) {
-        this.logger.warn(
-          `Failed to unload remotely removed plugin ${pluginId} after boot restore: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          { pluginId, action: 'plugin_remote_unload_failed' },
-        );
-      }
-      return;
-    }
-    if (
-      attemptedEnable &&
-      latestEntry.enabledByOperator === false &&
-      (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
-    ) {
-      try {
-        await this.disablePlugin(pluginId, { persistStatus: false });
-      } catch (error) {
-        this.logger.warn(
-          `Failed to disable plugin ${pluginId} after remote disable during boot restore: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-          { pluginId, action: 'plugin_remote_disable_failed' },
-        );
-      }
+    const diverged =
+      (!latestEntry && reconcileOutcome !== 'unload_failed') ||
+      (latestEntry?.enabledByOperator === true &&
+        reconcileOutcome !== 'enable_failed' &&
+        (plugin.status === PluginStatus.DISABLED || (!attemptedEnable && plugin.status === PluginStatus.INSTALLED))) ||
+      (latestEntry?.enabledByOperator === false &&
+        reconcileOutcome !== 'disable_failed' &&
+        (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR));
+    if (diverged) {
+      void this.enqueueRemoteReconcile(pluginId);
     }
   }
 
