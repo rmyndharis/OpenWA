@@ -508,7 +508,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       change?: Record<string, unknown> | null;
       lost?: 'kept' | 'taken';
       changeOwed: boolean;
+      changeVersion: number;
       releaseOwed: boolean;
+      releaseVersion: number;
     }
   >();
   private jobMarkRenewal?: ReturnType<typeof setInterval>;
@@ -527,9 +529,19 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       message?: string;
     },
   ): void {
-    const entry = this.jobMarks.get(deliveryId) ?? { held: false, edit: false, changeOwed: false, releaseOwed: false };
+    const entry = this.jobMarks.get(deliveryId) ?? {
+      held: false,
+      edit: false,
+      changeOwed: false,
+      changeVersion: 0,
+      releaseOwed: false,
+      releaseVersion: 0,
+    };
     if (mark.held !== undefined) {
-      if (entry.held && !mark.held) entry.releaseOwed = true;
+      if (entry.held && !mark.held) {
+        entry.releaseOwed = true;
+        entry.releaseVersion++;
+      }
       entry.held = mark.held;
     }
     if (mark.edit !== undefined) entry.edit = mark.edit;
@@ -537,10 +549,12 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     if ('change' in mark) {
       entry.change = mark.change;
       entry.changeOwed = true;
+      entry.changeVersion++;
     }
     if (mark.lost) {
       entry.lost = mark.lost;
       entry.changeOwed = true;
+      entry.changeVersion++;
     }
     this.jobMarks.set(deliveryId, entry);
     if (!this.jobMarkRenewal) {
@@ -582,17 +596,22 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               continue;
             }
             if (entry.changeOwed) {
-              await job.updateData({
-                ...job.data,
+              const changeVersion = entry.changeVersion;
+              const patch = {
                 ...('change' in entry ? { unwrittenChange: entry.change } : {}),
                 ...(entry.lost ? { unwrittenLost: entry.lost } : {}),
+              };
+              await job.updateData({
+                ...job.data,
+                ...patch,
               });
-              entry.changeOwed = false;
+              if (entry.changeVersion === changeVersion) entry.changeOwed = false;
             }
             if (entry.held) await redis.set(lease, '1', { PX: JOB_HOLD_LEASE_MS });
             else if (entry.releaseOwed) {
+              const releaseVersion = entry.releaseVersion;
               await redis.del(lease);
-              entry.releaseOwed = false;
+              if (entry.releaseVersion === releaseVersion) entry.releaseOwed = false;
             }
             if (!entry.held && !entry.changeOwed && !entry.releaseOwed) this.jobMarks.delete(deliveryId);
           } catch (error) {
@@ -1965,8 +1984,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
                   changed !== null &&
                   this.isMessageHeld(idempotencyKey, webhook.id, { ...ctx, data: ctx.baseData })
                 ) {
-                  const delay = this.configService.get<number>('webhook.retryDelay', 5000);
-                  await yieldSlot(() => setTimeout(delay, undefined, { signal: this.shutdownAbort.signal }));
+                  const rawDelay = this.configService.get<number>('webhook.retryDelay', 5000);
+                  const holdDelay = rawDelay > 0 ? rawDelay : 1000;
+                  await yieldSlot(() => setTimeout(holdDelay, undefined, { signal: this.shutdownAbort.signal }));
                   changed = await this.messageChange(webhook.id, idempotencyKey, ctx);
                 }
                 if (changed === null) {
@@ -2262,7 +2282,8 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         ) {
           // A change of the message kept on this node may still withdraw or rewrite this copy. Not an attempt: the
           // backoff that came before this one again, then the same check.
-          await yieldSlot(() => setTimeout(delay * 2 ** (attempt - 2), undefined, { signal: backoffSignal }));
+          const holdBase = delay > 0 ? delay : 1000;
+          await yieldSlot(() => setTimeout(holdBase * 2 ** (attempt - 2), undefined, { signal: backoffSignal }));
           attempt--;
           continue;
         }

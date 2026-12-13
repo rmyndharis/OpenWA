@@ -1301,7 +1301,7 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   async countAttempt(id: string, attempts: number): Promise<boolean> {
     try {
       const result = await this.outbox.update(
-        { id, state: In(['pending', 'queued']) },
+        { id, state: In(['pending', 'queued']), attempts },
         { attempts: attempts + 1, lastAttemptAt: new Date() },
       );
       return (result.affected ?? 0) > 0;

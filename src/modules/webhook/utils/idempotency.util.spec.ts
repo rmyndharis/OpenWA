@@ -386,6 +386,30 @@ describe('Idempotency Utils', () => {
       expect(key).toMatch(/^evt_custom_event_[a-f0-9]{12}$/);
     });
 
+    it('hashes nested object fields deterministically in fallback keys instead of dropping them', () => {
+      const a = generateIdempotencyKey('custom.event', { nested: { b: 2, a: 1 } });
+      const b = generateIdempotencyKey('custom.event', { nested: { a: 1, b: 2 } });
+      const c = generateIdempotencyKey('custom.event', { nested: { a: 1, b: 3 } });
+      expect(a).toBe(b);
+      expect(a).not.toBe(c);
+    });
+
+    it('keys status.received by sessionId and statusId', () => {
+      const key = generateIdempotencyKey('status.received', {
+        sessionId: 'A',
+        statusId: 'ST-1',
+        contact: { id: '628111@c.us' },
+      });
+      expect(key).toBe('status_A_ST-1');
+      expect(
+        generateIdempotencyKey('status.received', {
+          sessionId: 'B',
+          statusId: 'ST-1',
+          contact: { id: '628111@c.us' },
+        }),
+      ).not.toBe(key);
+    });
+
     // An engine that cannot read a message's id reports the empty string, and the pipeline still announces the
     // message. Such a message has nothing to dedupe on, so every dispatch of one is its own event: a key shared by
     // all of them made a receiver that dedupes on it keep the first message and drop the rest, and made the outbox

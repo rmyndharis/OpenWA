@@ -579,9 +579,44 @@ export class WebhookProcessor extends WorkerHost {
   private async replayCopy(job: Job<WebhookJobData>): Promise<WebhookJobData['replayData']> {
     const { replayData, webhookId, event, payload, baseHash } = job.data;
     if (!replayData) return undefined;
-    const held = await this.outbox
+    let held = await this.outbox
       .currentMessagePayload(webhookId, payload.idempotencyKey, event)
       .catch(() => undefined);
+    if (held === undefined && job.data.unwritten) {
+      // Re-read the job from Redis when available so marks written while the attempt ran or stalled are seen.
+      const freshJob =
+        (this.webhookQueue && job.id
+          ? await this.webhookQueue.getJob(String(job.id)).catch(() => undefined)
+          : undefined) ?? job;
+      const data = freshJob.data;
+      if (data.unwrittenChange === null) {
+        return undefined;
+      }
+      if (data.unwrittenLost) {
+        return this.lostCopyTaken(freshJob) ? undefined : replayData;
+      }
+      try {
+        if (await this.heldByQueuingNode(payload.deliveryId)) return undefined;
+      } catch {
+        // Cannot check whether the queuing node still holds a revoke/edit; withhold the replay copy.
+        return undefined;
+      }
+      if (data.unwrittenChange !== undefined) {
+        const changed = changedData(data.unwrittenChange, baseHash);
+        return changed === undefined ? data.unwrittenChange : (changed ?? undefined);
+      }
+      try {
+        held = await this.storedChange(payload.sessionId, event, data.unwritten ?? job.data.unwritten);
+      } catch {
+        // Cannot verify whether an unwritten message was revoked or edited; withhold the replay copy.
+        return undefined;
+      }
+      if (held === null) return undefined;
+      if (held !== undefined) {
+        const changed = changedData(held, baseHash);
+        return changed === undefined ? held : (changed ?? undefined);
+      }
+    }
     if (held === 'lost') return this.lostCopyTaken(job) ? undefined : replayData;
     const changed = changedData(held, baseHash);
     return changed === undefined ? replayData : (changed ?? undefined);

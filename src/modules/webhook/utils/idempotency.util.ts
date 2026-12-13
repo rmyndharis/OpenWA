@@ -11,11 +11,34 @@ function toStr(value: unknown, fallback = 'unknown'): string {
 }
 
 /**
+ * Recursively normalize plain objects with sorted keys so nested objects serialize deterministically
+ * instead of being dropped by a top-level JSON.stringify array replacer.
+ */
+function canonicalizeForHash(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date) return value.toISOString();
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map(item => canonicalizeForHash(item, seen));
+    }
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalizeForHash((value as Record<string, unknown>)[key], seen);
+    }
+    return sorted;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+/**
  * Generate a short hash from data for use in idempotency keys.
  * Used when no unique identifier is available in the payload.
  */
 function hashData(data: Record<string, unknown>): string {
-  const str = JSON.stringify(data, Object.keys(data).sort());
+  const str = JSON.stringify(canonicalizeForHash(data));
   return createHash('sha256').update(str).digest('hex').substring(0, 12);
 }
 
@@ -185,6 +208,11 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
       // distinct key with no occurrenceId salt, while retries of the same dispatch regenerate the
       // same key (same stability contract as the message.* keys). Scoped by sessionId like `msg_`.
       return `call_${toStr(data.sessionId)}_${toStr(data.callId)}`;
+
+    case 'status.received': {
+      const statusId = toStr(data.statusId, '');
+      return `status_${toStr(data.sessionId)}_${statusId.trim() ? statusId : hashData(data)}`;
+    }
 
     default:
       // Fallback: hash entire payload for determinism

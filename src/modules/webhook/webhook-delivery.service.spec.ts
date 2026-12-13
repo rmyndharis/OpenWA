@@ -2218,6 +2218,31 @@ describe('WebhookDeliveryService', () => {
         await service.onModuleDestroy();
       });
 
+      it('does not lose a concurrent revoke that arrives while an earlier updateData is in flight', async () => {
+        const service = await buildQueueService(queueOn);
+        const changed = listener();
+        let resolveFirst!: () => void;
+        job.updateData.mockImplementationOnce((next: Record<string, unknown>) => {
+          job.data = next;
+          return new Promise<void>(resolve => {
+            resolveFirst = resolve;
+          });
+        });
+
+        changed('d', { id: 'M-1', body: 'edited-1' });
+        await jest.advanceTimersByTimeAsync(0);
+        // Revoke arrives while the first updateData call is still pending in Redis.
+        changed('d', null);
+        resolveFirst();
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(written()).toEqual([
+          expect.objectContaining({ unwrittenChange: { id: 'M-1', body: 'edited-1' } }),
+          expect.objectContaining({ unwrittenChange: null }),
+        ]);
+        await service.onModuleDestroy();
+      });
+
       it('holds the job while a change of the message is kept, renewing the lease, and lets it go after', async () => {
         const service = await buildQueueService(queueOn);
 
