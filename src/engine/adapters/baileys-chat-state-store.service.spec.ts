@@ -1,5 +1,5 @@
 import { DataSource, Repository } from 'typeorm';
-import { ChatStateStoreService, mergeTwinStates } from './baileys-chat-state-store.service';
+import { CHAT_STATE_CACHE_DEFAULT, ChatStateStoreService, mergeTwinStates } from './baileys-chat-state-store.service';
 import { ChatState } from './baileys-chat-state.entity';
 import { BaileysSessionStore } from './baileys-session-store';
 
@@ -1099,6 +1099,67 @@ describe('ChatStateStoreService', () => {
 
       releaseWrite();
       await activeWrite;
+    });
+  });
+
+  describe('unbounded cache mode (BAILEYS_CHAT_STATE_CACHE_MAX=0)', () => {
+    it('does not accumulate absent entries on misses, no-op patches, folds, or forgets', async () => {
+      process.env[ENV] = '0';
+      const repo = makeRepo();
+      const svc = svcWith(repo);
+      const internal = svc as unknown as { absent: Set<string>; states: Map<string, unknown> };
+
+      for (let i = 0; i < 20; i++) {
+        expect(svc.get('s', `missing-${i}@c.us`)).toBeUndefined();
+      }
+      await tick();
+      await svc.remember('s', 'noop@c.us', { archived: false }, false);
+      await svc.fold('s', 'fold-target@c.us', ['fold-twin@lid'], { archived: false }, false);
+      await svc.forget('s', ['forgotten@c.us']);
+
+      expect(internal.absent.size).toBe(0);
+      // Real state rows remain unbounded when cap is 0.
+      await svc.remember('s', 'real-1@c.us', { pinned: true });
+      await svc.remember('s', 'real-2@c.us', { archived: true });
+      expect(internal.states.size).toBe(2);
+    });
+
+    it('still prevents a concurrent get from re-warming a forgotten row while delete is in flight', async () => {
+      process.env[ENV] = '0';
+      const repo = makeRepo([{ sessionId: 's', chatId: 'c', pinned: true }]);
+      const svc = svcWith(repo);
+      svc.get('s', 'c');
+      await tick();
+      expect(svc.chatIds('s')).toEqual(['c']);
+
+      let release!: () => void;
+      repo.delete.mockImplementationOnce(() => new Promise(resolve => (release = () => resolve(undefined))));
+      const done = svc.forget('s', ['c']);
+      expect(svc.chatIds('s')).toEqual([]);
+      expect(svc.get('s', 'c')).toBeUndefined();
+      await tick();
+      expect(svc.chatIds('s')).toEqual([]);
+      release();
+      await done;
+      expect(svc.chatIds('s')).toEqual([]);
+    });
+
+    it('bounds the touched conflict map even when the state cache is unbounded', () => {
+      process.env[ENV] = '0';
+      const repo = makeRepo();
+      const svc = svcWith(repo);
+      const internal = svc as unknown as {
+        touched: Map<string, number>;
+        touchedFloor: number;
+        touch: (key: string) => void;
+      };
+
+      for (let i = 0; i < CHAT_STATE_CACHE_DEFAULT + 50; i++) {
+        internal.touch(`s\u0000chat-${i}@c.us`);
+      }
+
+      expect(internal.touched.size).toBeLessThanOrEqual(CHAT_STATE_CACHE_DEFAULT);
+      expect(internal.touchedFloor).toBeGreaterThan(0);
     });
   });
 });

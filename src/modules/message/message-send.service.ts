@@ -1773,17 +1773,28 @@ export class MessageSendService {
    * The pending reaper's pass over API sends whose merge onto the echo row was left (see settleEchoTwin): the rows
    * with `echoOf` stored before `before`, oldest first, at most `limit`, until `stopped`. Resolves how many settled.
    */
-  async reconcileEchoTwins(before: Date, limit: number, stopped: () => boolean = () => false): Promise<number> {
+  async reconcileEchoTwins(
+    before: Date,
+    limit: number,
+    stopped: () => boolean = () => false,
+    excludedSessionIds: readonly string[] = [],
+  ): Promise<number> {
     const columns = Object.fromEntries(
       this.messageRepository.metadata.columns.map(column => [column.propertyName, true]),
     ) as FindOptionsSelect<Message>;
+    const excluded = excludedSessionIds.length > 0 ? [...new Set(excludedSessionIds)] : [];
     const options: FindManyOptions<Message> = {
-      where: { echoOf: Not(IsNull()), createdAt: LessThan(before) },
+      where: {
+        echoOf: Not(IsNull()),
+        createdAt: LessThan(before),
+        ...(excluded.length > 0 ? { sessionId: Not(In(excluded)) } : {}),
+      },
       select: columns,
       order: { createdAt: 'ASC' },
       take: limit,
     };
     await warmFind(this.messageRepository, options);
+    if (stopped()) return 0;
     const twins = await this.messageRepository.find(options);
     let settled = 0;
     for (const twin of twins) {

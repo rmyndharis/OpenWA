@@ -339,4 +339,47 @@ describe('a sent row the own-send echo row took the id from, kept as its twin un
       engineRef: { chatId: LID, direction: 'outgoing', addressed: true },
     });
   });
+
+  it('excludes echo twins of peer-leased sessions in SQL without starving claimable sessions', async () => {
+    const base = {
+      chatId: PHONE,
+      from: '628999@c.us',
+      to: PHONE,
+      direction: MessageDirection.OUTGOING,
+      status: MessageStatus.SENT,
+    };
+    const old = (minutesAgoVal: number) => new Date(Date.now() - minutesAgoVal * 60_000);
+    // Peer session holds two older echo twins (exceeding batchSize=1) ahead of s1.
+    for (const [idx, waId] of ['P1', 'P2'].entries()) {
+      await messages.insert({ ...base, sessionId: 'sess-peer', waMessageId: waId, createdAt: old(10 - idx) });
+      await messages.insert({
+        ...base,
+        sessionId: 'sess-peer',
+        echoOf: waId,
+        metadata: { poll: { name: waId } },
+        createdAt: old(10 - idx),
+      });
+    }
+    await messages.insert({ ...base, sessionId: 's1', waMessageId: 'OWN1', createdAt: old(5) });
+    await messages.insert({
+      ...base,
+      sessionId: 's1',
+      echoOf: 'OWN1',
+      metadata: { poll: { name: 'OWN1' } },
+      createdAt: old(5),
+    });
+
+    const ownership = { heldByOtherNodes: jest.fn().mockResolvedValue(['sess-peer']) };
+    const peerAwareReaper = new PendingMessageReaperService(messages, new HookManager(), sender, ownership as never);
+    await peerAwareReaper.sweep({ intervalMs: 600_000, graceMs: 0, batchSize: 1 }, new Date());
+    await peerAwareReaper.onModuleDestroy();
+
+    // s1 twin settled in a single batchSize=1 pass; both peer twins remain untouched.
+    expect(await twins()).toEqual([]);
+    const peerTwins = (await messages.find({ where: { sessionId: 'sess-peer' }, select: { id: true, echoOf: true } }))
+      .map(r => r.echoOf)
+      .filter(Boolean)
+      .sort();
+    expect(peerTwins).toEqual(['P1', 'P2']);
+  });
 });
