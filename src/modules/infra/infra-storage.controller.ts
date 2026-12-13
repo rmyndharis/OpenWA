@@ -192,7 +192,10 @@ export class InfraStorageController implements OnApplicationBootstrap {
       'POST /api/infra/storage/import.',
     type: StorageExportResponseDto,
   })
-  @ApiResponse({ status: 409, description: WALK_REFUSED_DESCRIPTION })
+  @ApiResponse({
+    status: 409,
+    description: `${WALK_REFUSED_DESCRIPTION} Also returned when another storage export is already in progress.`,
+  })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async exportStorage(): Promise<{ message: string; download: string }> {
     if (this.exportInFlight) {

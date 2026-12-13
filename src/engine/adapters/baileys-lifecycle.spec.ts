@@ -978,7 +978,9 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
       const closeSpy = jest.spyOn(limiterFailedLogout, 'close');
       await expect(failedEngine.logout()).rejects.toThrow('iq timeout');
       expect(failedHost.fenceStoredWrites).toHaveBeenCalledTimes(1);
-      expect(failedHost.fenceStoredWrites.mock.invocationCallOrder[0]).toBeLessThan(closeSpy.mock.invocationCallOrder[0]);
+      expect(failedHost.fenceStoredWrites.mock.invocationCallOrder[0]).toBeLessThan(
+        closeSpy.mock.invocationCallOrder[0],
+      );
       await expect(limiterFailedLogout.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
 
       const limiterRemote = new ConcurrencyLimiter(1);

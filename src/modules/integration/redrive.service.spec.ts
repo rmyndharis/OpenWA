@@ -659,14 +659,18 @@ describe('RedriveService', () => {
         attempts: 0,
       };
       const repo = {
-        find: jest.fn().mockResolvedValueOnce([{ id: 'f-bad' }]).mockResolvedValueOnce([]),
+        find: jest
+          .fn()
+          .mockResolvedValueOnce([{ id: 'f-bad' }])
+          .mockResolvedValueOnce([]),
         findOneBy: jest.fn().mockResolvedValue(malformed),
         update: jest.fn().mockResolvedValue({ affected: 1 }),
         increment: jest.fn().mockResolvedValue({ affected: 1 }),
         count: jest.fn().mockResolvedValue(0),
       };
+      const events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
       const ingressEnqueue = { enqueue: jest.fn() };
-      const svc = new RedriveService(repo as never, ingressEnqueue as never);
+      const svc = new RedriveService(repo as never, events as never, ingressEnqueue as never);
 
       const res = await svc.redriveInstance('p', 'i', null);
 

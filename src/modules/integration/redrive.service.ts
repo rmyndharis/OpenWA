@@ -193,7 +193,7 @@ export class RedriveService implements OnModuleDestroy {
             deliveryId: row.deliveryId ?? row.id,
             sessionId: row.sessionId ?? undefined,
             providerConversationId: stored.providerConversationId,
-            payload: stored.ingress as IngressJobData['payload'],
+            payload: stored.ingress,
           },
           jobId,
           this.stop.signal,

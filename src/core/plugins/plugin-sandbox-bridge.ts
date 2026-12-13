@@ -271,8 +271,7 @@ export class PluginSandboxBridge {
     const scopeKey = sessionScopeKey(instance?.sessionScope ?? undefined);
     const isWildcard = scopeKey === '*';
     const scopeIsAttributable = await this.scopeHasAtMostOneInstance(d.pluginId, scopeKey);
-    const baseConfig =
-      isWildcard && !scopeIsAttributable ? {} : plugin?.config;
+    const baseConfig = isWildcard && !scopeIsAttributable ? {} : plugin?.config;
     const config = plugin
       ? resolveInstanceConfig(
           isWildcard

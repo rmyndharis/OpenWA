@@ -1114,12 +1114,10 @@ describe('redactSsrfError redacts network topology', () => {
 });
 
 describe('isBlockedAddress zone-id fail-closed handling', () => {
-  it.each([
-    '2002:7f00:1::%eth0',
-    '2001:0:a9fe:a9fe::%eth0',
-    '2606:4700:4700::1111%eth0',
-    'fe80::1%eth0',
-  ])('blocks scoped IPv6 address with zone id %s', ip => {
-    expect(isBlockedAddress(ip)).toBe(true);
-  });
+  it.each(['2002:7f00:1::%eth0', '2001:0:a9fe:a9fe::%eth0', '2606:4700:4700::1111%eth0', 'fe80::1%eth0'])(
+    'blocks scoped IPv6 address with zone id %s',
+    ip => {
+      expect(isBlockedAddress(ip)).toBe(true);
+    },
+  );
 });

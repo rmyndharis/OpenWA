@@ -840,10 +840,14 @@ export class PluginWorkerHost {
     try {
       this.channel.postMessage({ kind: 'ping', id });
     } catch {
-      if (this.probe?.id === id) {
-        clearTimeout(this.probe.timer);
-        this.probe = undefined;
-      }
+      this.disarmProbe(id);
+    }
+  }
+
+  private disarmProbe(id: number): void {
+    if (this.probe?.id === id) {
+      clearTimeout(this.probe.timer);
+      this.probe = undefined;
     }
   }
 

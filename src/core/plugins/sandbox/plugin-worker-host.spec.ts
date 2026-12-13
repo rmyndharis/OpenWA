@@ -4131,12 +4131,10 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
     it('matches parallel sends by payload hash even when retry delivery reorders them', async () => {
       const ch = new FakeChannel();
-      const dispatcher = jest
-        .fn()
-        .mockImplementation((_verb: string, args: unknown[]) => {
-          const text = (args[0] as { text?: string })?.text;
-          return Promise.resolve({ messageId: `wamid-${text}` });
-        });
+      const dispatcher = jest.fn().mockImplementation((_verb: string, args: unknown[]) => {
+        const text = (args[0] as { text?: string })?.text;
+        return Promise.resolve({ messageId: `wamid-${text}` });
+      });
       const host = new PluginWorkerHost(ch, dispatcher);
 
       const opts = {
@@ -4177,9 +4175,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
       // Attempt 2 sends beta before alpha: each must resolve to its own prior outcome without re-sending.
       const attempt2 = host.dispatchWebhook(opts);
-      const w2 = ch.sent.filter(
-        (m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook',
-      )[1];
+      const w2 = ch.sent.filter((m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook')[1];
       ch.reply({
         kind: 'cap',
         id: 3,

@@ -345,9 +345,7 @@ export class AutomationRulesService {
         }
       });
       if (!rule) return;
-      const cooldownChatId = rule.cooldownSeconds
-        ? await this.canonicalCooldownChatId(chatId, resolveLid)
-        : chatId;
+      const cooldownChatId = rule.cooldownSeconds ? await this.canonicalCooldownChatId(chatId, resolveLid) : chatId;
       if (token.invalidated) return;
       if (this.inCooldown(sessionId, rule, cooldownChatId)) return;
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
@@ -433,10 +431,7 @@ export class AutomationRulesService {
     return rules;
   }
 
-  private async canonicalCooldownChatId(
-    chatId: string,
-    resolveLid?: (jid: string) => string | null,
-  ): Promise<string> {
+  private async canonicalCooldownChatId(chatId: string, resolveLid?: (jid: string) => string | null): Promise<string> {
     const parsed = parseWaId(chatId);
     if (parsed.kind === 'lid') {
       const cached = resolveLid?.(chatId) ?? this.lidMappingStore?.resolveLid(chatId) ?? null;

@@ -645,10 +645,10 @@ describe('InfraStorageController export setup failure', () => {
     expect(createExportStream).toHaveBeenCalledTimes(1);
 
     releaseFirst();
-    await expect(inFlight).resolves.toMatchObject({ download: expect.stringMatching(/^data\/exports\/storage-export-/) });
-    await expect(controller.exportStorage()).resolves.toMatchObject({
-      download: expect.stringMatching(/^data\/exports\/storage-export-/),
-    });
+    const first = await inFlight;
+    expect(first.download).toMatch(/^data\/exports\/storage-export-/);
+    const second = await controller.exportStorage();
+    expect(second.download).toMatch(/^data\/exports\/storage-export-/);
     expect(createExportStream).toHaveBeenCalledTimes(2);
   });
 });

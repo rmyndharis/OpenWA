@@ -112,7 +112,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     const dbType = String(this.keys.manager?.connection?.options?.type ?? '');
     if (dbType === 'postgres' && typeof this.keys.manager?.query === 'function') {
       try {
-        const rows = (await this.keys.manager.query('SELECT NOW() AS now')) as Array<{ now?: Date | string }>;
+        const rows = await this.keys.manager.query<Array<{ now?: Date | string }>>('SELECT NOW() AS now');
         const raw = rows?.[0]?.now;
         if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw;
         if (typeof raw === 'string') {

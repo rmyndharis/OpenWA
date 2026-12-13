@@ -579,9 +579,7 @@ export class WebhookProcessor extends WorkerHost {
   private async replayCopy(job: Job<WebhookJobData>): Promise<WebhookJobData['replayData']> {
     const { replayData, webhookId, event, payload, baseHash } = job.data;
     if (!replayData) return undefined;
-    let held = await this.outbox
-      .currentMessagePayload(webhookId, payload.idempotencyKey, event)
-      .catch(() => undefined);
+    let held = await this.outbox.currentMessagePayload(webhookId, payload.idempotencyKey, event).catch(() => undefined);
     if (held === undefined && job.data.unwritten) {
       // Re-read the job from Redis when available so marks written while the attempt ran or stalled are seen.
       const freshJob =

@@ -251,7 +251,7 @@ describe('PendingMessageReaperService.sweep', () => {
     const ownedId = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
     const peerId = await insertMessage({ sessionId: 'sess-peer', createdAt: hoursAgo(4) });
     const ownership = {
-      claimable: jest.fn(async (ids: string[]) => ids.filter(id => id !== 'sess-peer')),
+      claimable: jest.fn((ids: string[]) => Promise.resolve(ids.filter(id => id !== 'sess-peer'))),
     };
     const ownedReaper = new PendingMessageReaperService(
       messages,
