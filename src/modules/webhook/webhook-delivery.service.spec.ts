@@ -2243,6 +2243,39 @@ describe('WebhookDeliveryService', () => {
         await service.onModuleDestroy();
       });
 
+      it('does not drop a mark scheduled in the microtask immediately after writeJobMarks finishes a pass', async () => {
+        const service = await buildQueueService(queueOn);
+        const changed = listener();
+        const internals = service as unknown as {
+          writeJobMarks: () => Promise<void>;
+          markingJobs?: Promise<void>;
+        };
+
+        // First mark completes a write pass; immediately in its .then() microtask, schedule a second mark.
+        // Without clearing markingJobs inside the async IIFE finally block, this microtask would see
+        // markingJobs still defined and set markJobsAgain on a loop that already exited.
+        changed('d', { id: 'M-1', body: 'first' });
+        const firstPass = internals.markingJobs;
+        expect(firstPass).toBeDefined();
+        let secondScheduled = false;
+        void firstPass!.then(() => {
+          secondScheduled = true;
+          changed('d', null);
+        });
+        await jest.advanceTimersByTimeAsync(0);
+
+        expect(secondScheduled).toBe(true);
+        expect(written()).toEqual([
+          expect.objectContaining({ unwrittenChange: { id: 'M-1', body: 'first' } }),
+          expect.objectContaining({ unwrittenChange: null }),
+        ]);
+
+        // Synchronous exit on an empty map leaves markingJobs cleared so later passes still start.
+        await expect(internals.writeJobMarks()).resolves.toBeUndefined();
+        expect(internals.markingJobs).toBeUndefined();
+        await service.onModuleDestroy();
+      });
+
       it('holds the job while a change of the message is kept, renewing the lease, and lets it go after', async () => {
         const service = await buildQueueService(queueOn);
 
@@ -4662,6 +4695,82 @@ describe('WebhookDeliveryService', () => {
       service.forgetWebhook('wh-10000');
       expect(internal.failingWebhooks.has('wh-10000')).toBe(false);
       mockFetch.mockReset();
+    });
+  });
+
+  describe('hold-wait delay floor and finiteness guard', () => {
+    it.each([
+      [0, 1000],
+      [-100, 1000],
+      [Number.NaN, 1000],
+      [Number.POSITIVE_INFINITY, 1000],
+      [10, 1000],
+      [3_000_000_000, 2_147_483_647],
+    ])('clamps hold-wait delay to %i ms when webhook.retryDelay is %s', async (configuredDelay, expectedDelay) => {
+      const webhook = createMockWebhook({ id: 'wh-hold', events: ['message.received'], retryCount: 2 });
+      (repository.find as jest.Mock).mockResolvedValue([webhook]);
+      (repository.findOne as jest.Mock).mockResolvedValue(webhook);
+      (hookManager.execute as jest.Mock).mockResolvedValue({ continue: true, data: {} });
+      (configService.get as jest.Mock).mockImplementation(<T>(key: string, defaultValue?: T) => {
+        if (key === 'webhook.retryDelay') return configuredDelay;
+        if (key === 'webhook.timeout') return 5000;
+        if (key === 'queue.enabled') return false;
+        return defaultValue;
+      });
+
+      let holding = true;
+      outboxService.isMessageHeld.mockImplementation(() => holding);
+      outboxService.currentMessagePayload.mockResolvedValue(undefined);
+
+      const observedDelays: number[] = [];
+      const backoff = sleep as unknown as jest.Mock;
+      const realSleep = backoff.getMockImplementation();
+      backoff.mockImplementation((ms: number) => {
+        observedDelays.push(ms);
+        holding = false;
+        return Promise.resolve();
+      });
+      const mockFetch = undiciFetch as jest.Mock;
+      mockFetch.mockReset();
+      mockFetch.mockRejectedValueOnce(new Error('transient')).mockResolvedValueOnce({ ok: true, status: 200 });
+
+      try {
+        // Exercise initial hold-wait path (deliverToWebhook)
+        await service.dispatch('sess-1', 'message.received', { id: 'M-hold-1', body: 'hi' });
+        expect(observedDelays[0]).toBe(expectedDelay);
+
+        // Exercise retry hold-wait path (deliverWebhook)
+        observedDelays.length = 0;
+        holding = false;
+        let attempts = 0;
+        mockFetch.mockReset();
+        mockFetch.mockImplementation(() => {
+          attempts++;
+          if (attempts === 1) {
+            holding = true;
+            return Promise.reject(new Error('receiver down'));
+          }
+          return Promise.resolve({ ok: true, status: 200 });
+        });
+        backoff.mockImplementation((ms: number) => {
+          observedDelays.push(ms);
+          // First backoff is the retry delay between attempt 1 and attempt 2; second is the hold-wait.
+          if (observedDelays.length >= 2) holding = false;
+          return Promise.resolve();
+        });
+
+        await expect(
+          service.redeliver(webhook, 'sess-1', 'message.received', 'msg_sess-1_M-hold-2_wh-hold', {
+            id: 'M-hold-2',
+            body: 'hi',
+          }),
+        ).resolves.toBe('delivered');
+        expect(observedDelays.length).toBeGreaterThanOrEqual(2);
+        expect(observedDelays[1]).toBe(expectedDelay);
+      } finally {
+        backoff.mockImplementation(realSleep);
+        mockFetch.mockReset();
+      }
     });
   });
 });

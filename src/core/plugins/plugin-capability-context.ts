@@ -507,20 +507,15 @@ export class PluginCapabilityContext {
               const targetScope = sessionScopeKey(sid);
               const scopeIsAttributable =
                 listed && rows.filter(row => sessionScopeKey(row.sessionScope) === targetScope).length <= 1;
-              const wildcardBase = !hasConcreteSession && !scopeIsAttributable ? {} : (plugin.config ?? {});
+              const hasEnabledWildcard = listed && rows.some(row => isAllSessionsScope(row.sessionScope));
+              const withholdBase = hasConcreteSession ? hasEnabledWildcard : !scopeIsAttributable;
+              const baseConfig = withholdBase ? {} : (plugin.config ?? {});
               const resolvedBase = hasConcreteSession
                 ? scopeIsAttributable
-                  ? resolvePluginConfig(plugin.config ?? {}, plugin.sessionConfig, sid, scoped, plugin.manifest)
-                  : (plugin.config ?? {})
-                : wildcardBase;
-              netConfigs.push(
-                resolveInstanceConfig(
-                  resolvedBase,
-                  match.config,
-                  plugin.manifest,
-                  hasConcreteSession ? plugin.config : wildcardBase,
-                ),
-              );
+                  ? resolvePluginConfig(baseConfig, plugin.sessionConfig, sid, scoped, plugin.manifest)
+                  : baseConfig
+                : baseConfig;
+              netConfigs.push(resolveInstanceConfig(resolvedBase, match.config, plugin.manifest, baseConfig));
             }
           } else if (store?.sessionId && !isAllSessionsScope(store.sessionId)) {
             netConfigs.push(...(await this.collectConcreteSessionNetConfigs(plugin, store.sessionId, scoped)));

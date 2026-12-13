@@ -1121,6 +1121,48 @@ describe('PluginLoaderService capability facade — ctx.net', () => {
       });
     });
 
+    it('inside a concrete ingress dispatch, withholds plugin.config hosts while an enabled wildcard instance exists and keeps them when none exist', async () => {
+      const concrete = {
+        ...instanceRow('inst-conc', 'sess-1', 'https://unused.example'),
+        config: { apiToken: 'tok-c' } as Record<string, unknown>,
+      };
+      const wildcard = instanceRow('inst-wild', null, 'https://wild-projected.example');
+      const { loader } = buildNetLoader([concrete, wildcard]);
+      const plugin = scopedNetPlugin({
+        allow: ['static.example:443'],
+        config: { baseUrl: 'https://wild-projected.example' },
+        sessionConfig: { 'sess-1': { baseUrl: 'https://concrete-override.example' } },
+        activeSessions: ['*'],
+      });
+      const ctx = contextFor(loader, plugin);
+      const caps = capabilitiesOf(loader);
+
+      // Even without sessionConfig override on sess-1, wildcard-projected plugin.config host is withheld.
+      const pluginNoSessionOverride = scopedNetPlugin({
+        allow: ['static.example:443'],
+        config: { baseUrl: 'https://wild-projected.example' },
+        activeSessions: ['*'],
+      });
+      const ctxNoOverride = contextFor(loader, pluginNoSessionOverride);
+      await caps.runWithDispatchContext({ sessionId: 'sess-1', instanceId: 'inst-conc' }, async () => {
+        await expect(ctxNoOverride.net.fetch('https://static.example/ok')).resolves.toMatchObject({ ok: true });
+        await expect(ctxNoOverride.net.fetch('https://wild-projected.example/no')).rejects.toBeInstanceOf(
+          PluginCapabilityError,
+        );
+        // Its own concrete sessionConfig override remains allowed when lone on its concrete scope.
+        await expect(ctx.net.fetch('https://concrete-override.example/ok')).resolves.toMatchObject({ ok: true });
+      });
+
+      // With zero enabled wildcard instances, concrete instance keeps inheriting plugin.config hosts.
+      const disabledWildcard = instanceRow('inst-wild', null, 'https://wild-projected.example', false);
+      const noWild = buildNetLoader([concrete, disabledWildcard]);
+      const noWildCtx = contextFor(noWild.loader, pluginNoSessionOverride);
+      const noWildCaps = capabilitiesOf(noWild.loader);
+      await noWildCaps.runWithDispatchContext({ sessionId: 'sess-1', instanceId: 'inst-conc' }, async () => {
+        await expect(noWildCtx.net.fetch('https://wild-projected.example/ok')).resolves.toMatchObject({ ok: true });
+      });
+    });
+
     it('inside a wildcard ingress dispatch, withholds base config hosts when listing instances fails', async () => {
       const sparse = {
         ...instanceRow('inst-wild-a', null, 'https://unused.example'),

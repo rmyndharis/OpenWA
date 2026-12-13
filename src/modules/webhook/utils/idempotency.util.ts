@@ -15,8 +15,9 @@ function toStr(value: unknown, fallback = 'unknown'): string {
  * instead of being dropped by a top-level JSON.stringify array replacer.
  */
 function canonicalizeForHash(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (typeof value === 'bigint') return value.toString();
   if (value === null || typeof value !== 'object') return value;
-  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString();
   if (seen.has(value)) return '[Circular]';
   seen.add(value);
   try {
@@ -211,7 +212,7 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
 
     case 'status.received': {
       const statusId = toStr(data.statusId, '');
-      return `status_${toStr(data.sessionId)}_${statusId.trim() ? statusId : hashData(data)}`;
+      return `status_${toStr(data.sessionId)}_${statusId.trim() ? statusId : `noid${occurrence || `_${hashData(data)}`}`}`;
     }
 
     default:

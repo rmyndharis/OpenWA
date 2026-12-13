@@ -19,6 +19,7 @@ import { PluginStorageService } from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
 import { PluginCapabilityContext } from './plugin-capability-context';
 import {
+  isAllSessionsScope,
   isPluginActiveForSession,
   resolveInstanceConfig,
   resolvePluginConfig,
@@ -267,24 +268,27 @@ export class PluginSandboxBridge {
     //
     // Wildcard instances project into the base config (`plugin.config`) rather than `sessionConfig`.
     // When more than one enabled wildcard instance exists (or listing fails), withhold `plugin.config`
-    // so a sparse wildcard instance never inherits a sibling's projected credentials or endpoints.
+    // from wildcard instances; when any enabled wildcard instance exists, withhold `plugin.config` from
+    // concrete instances too so a wildcard tenant's projected credentials or endpoints never leak into
+    // another tenant. When zero enabled wildcards exist, `plugin.config` remains intact for concrete instances.
     const scopeKey = sessionScopeKey(instance?.sessionScope ?? undefined);
     const isWildcard = scopeKey === '*';
-    const scopeIsAttributable = await this.scopeHasAtMostOneInstance(d.pluginId, scopeKey);
-    const baseConfig = isWildcard && !scopeIsAttributable ? {} : plugin?.config;
+    const { scopeIsAttributable, hasEnabledWildcard } = await this.inspectScopeAttribution(d.pluginId, scopeKey);
+    const withholdBase = isWildcard ? !scopeIsAttributable : hasEnabledWildcard;
+    const baseConfig = withholdBase ? {} : (plugin?.config ?? {});
     const config = plugin
       ? resolveInstanceConfig(
           isWildcard
-            ? (baseConfig ?? {})
+            ? baseConfig
             : scopeIsAttributable
               ? resolvePluginConfig(
-                  plugin.config,
+                  baseConfig,
                   plugin.sessionConfig,
                   instance?.sessionScope ?? undefined,
                   plugin.manifest.sessionScoped !== false,
                   plugin.manifest,
                 )
-              : plugin.config,
+              : baseConfig,
           instance?.config,
           plugin.manifest,
           baseConfig,
@@ -316,22 +320,34 @@ export class PluginSandboxBridge {
   }
 
   /**
-   * Whether the scope-keyed config slice can be attributed to the instance being dispatched.
+   * Determine whether the scope-keyed config slice can be attributed to the instance being dispatched
+   * and whether any enabled wildcard instance exists for the plugin.
    *
-   * Provisioning projects each instance's config into that slice keyed by SCOPE, so with siblings it
-   * holds whichever was written last and says nothing about whose delivery this is. With one enabled
-   * instance it is either that instance's own projection or an operator's deliberate per-session
-   * override — both of which must keep applying, so a single-instance deployment is unchanged.
+   * Provisioning projects each instance's config into a shared slice keyed by SCOPE (and wildcard
+   * instances project into base `plugin.config`), so with siblings the shared slice holds whichever
+   * was written last and cannot be attributed to this delivery. With one enabled instance on a scope
+   * it is either that instance's own projection or an operator's deliberate override. When any enabled
+   * wildcard instance exists, concrete instances must also withhold `plugin.config` so wildcard-projected
+   * keys never leak into a concrete tenant.
    *
-   * A lookup failure is treated as NOT attributable: the instance's own config still applies, and the
-   * cost of being wrong that way is a missing default rather than another tenant's credential.
+   * A lookup failure treats the scope slice as NOT attributable (withholding `sessionConfig` on concrete
+   * scopes and `plugin.config` on wildcard scopes).
    */
-  private async scopeHasAtMostOneInstance(pluginId: string, scope: string | undefined): Promise<boolean> {
-    if (!scope) return false;
+  private async inspectScopeAttribution(
+    pluginId: string,
+    scope: string | undefined,
+  ): Promise<{ scopeIsAttributable: boolean; hasEnabledWildcard: boolean }> {
+    if (!scope) return { scopeIsAttributable: false, hasEnabledWildcard: false };
     const targetScope = sessionScopeKey(scope);
     try {
       const rows = await this.hostServices.getPluginInstancePort().list(pluginId);
-      return rows.filter(row => row.enabled && sessionScopeKey(row.sessionScope) === targetScope).length <= 1;
+      const enabled = rows.filter(row => row.enabled);
+      const sameScopeCount = enabled.filter(row => sessionScopeKey(row.sessionScope) === targetScope).length;
+      const wildcardCount = enabled.filter(row => isAllSessionsScope(row.sessionScope)).length;
+      return {
+        scopeIsAttributable: sameScopeCount <= 1,
+        hasEnabledWildcard: wildcardCount > 0,
+      };
     } catch (error) {
       // Logged rather than swallowed: this drops the operator's per-session override (or wildcard base)
       // for the deliveries it affects, and a silent config change is what made the collapse hard to see.
@@ -340,7 +356,7 @@ export class PluginSandboxBridge {
         scope,
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return { scopeIsAttributable: false, hasEnabledWildcard: false };
     }
   }
 

@@ -275,10 +275,10 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     expect(plugin.config.baseUrl).toBe('https://a.example');
   });
 
-  it('control: preserves an operator base secret that differs from the retired wildcard instance', async () => {
+  it('control: preserves operator base keys that differ from the retired wildcard instance while retracting projected ones', async () => {
     const { plugin, loader, updatePluginConfig } = buildStatefulLoader({
       apiToken: 'tok-operator-override',
-      baseUrl: 'https://crm.example',
+      baseUrl: 'https://operator.example',
     });
     const svc = new ScopeBindingService(
       {
@@ -302,7 +302,35 @@ describe('Post-import scope-binding resync retracts secrets of retired or rolled
     ]);
 
     expect(plugin.config.apiToken).toBe('tok-operator-override');
+    expect(plugin.config.baseUrl).toBe('https://operator.example');
     expect(updatePluginConfig).not.toHaveBeenCalled();
+
+    // When a non-secret key in base config still matches what the dropped wildcard projected, it is retracted to null.
+    const mixed = buildStatefulLoader({
+      apiToken: 'tok-operator-override',
+      baseUrl: 'https://crm.example',
+    });
+    const mixedSvc = new ScopeBindingService(
+      {
+        releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+        listAll: jest.fn().mockResolvedValue([]),
+        list: jest.fn().mockResolvedValue([]),
+      } as unknown as PluginInstanceService,
+      mixed.loader as unknown as PluginLoaderService,
+      { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService,
+      { findOne: jest.fn().mockResolvedValue({ id: 'sess-1' }) } as unknown as Repository<Session>,
+    );
+    await mixedSvc.resyncAfterImport([
+      {
+        pluginId: 'chatwoot',
+        instanceId: 'wild',
+        sessionScope: null,
+        enabled: true,
+        config: { apiToken: 'tok-wildcard', baseUrl: 'https://crm.example' },
+      },
+    ]);
+    expect(mixed.plugin.config.apiToken).toBe('tok-operator-override');
+    expect(mixed.plugin.config.baseUrl).toBeNull();
   });
 
   it('control: clears the sessionConfig slice when import-data drops an enabled concrete-scoped instance', async () => {

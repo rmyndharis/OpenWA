@@ -28,6 +28,14 @@ interface StoredDlqPayload {
   ingress?: IngressJobData['payload'];
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function isValidStoredIngress(value: unknown): value is IngressJobData['payload'] {
+  if (!isPlainObject(value)) return false;
+  return typeof value.rawBody === 'string' && isPlainObject(value.headers) && isPlainObject(value.query);
+}
+
 @Injectable()
 export class RedriveService implements OnModuleDestroy {
   private readonly logger = createLogger('IntegrationRedrive');
@@ -137,14 +145,19 @@ export class RedriveService implements OnModuleDestroy {
       }
       if (!row) continue;
       if (this.stop.signal.aborted) break;
-      const stored = (row.payload ?? {}) as StoredDlqPayload;
-      if (!stored.ingress || typeof stored.ingress !== 'object' || Array.isArray(stored.ingress)) {
-        this.logger.error('Skipping a dead letter with missing or malformed ingress payload', undefined, {
+      const stored = isPlainObject(row.payload) ? (row.payload as StoredDlqPayload) : undefined;
+      if (!stored || !isValidStoredIngress(stored.ingress)) {
+        this.logger.error('Retiring a dead letter with missing or malformed ingress payload', undefined, {
           id: row.id,
           deliveryId: row.deliveryId,
           action: 'ingress_redrive_malformed_payload',
         });
-        await this.repo.increment({ id: row.id }, 'attempts', 1).catch(() => undefined);
+        await this.repo
+          .update(
+            { id: row.id, redriven: false },
+            { redriven: true, claimedAt: null, lastError: 'malformed stored ingress payload' },
+          )
+          .catch(() => undefined);
         continue;
       }
       // The delivery is taken before it goes out. The row first, taken only while no other redrive holds it, so a

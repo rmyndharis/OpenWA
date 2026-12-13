@@ -535,4 +535,35 @@ describe('ingress dispatch keeps what was decided when the delivery was admitted
     expect(calls[0].config).toEqual({ apiUrl: 'https://b.example' });
     expect(calls[0].config).not.toHaveProperty('apiToken');
   });
+
+  it('withholds plugin.config from concrete instances while an enabled wildcard instance exists, and restores it when no wildcard is enabled', async () => {
+    const wildcard = instanceRow('acct-wild', { apiUrl: 'https://wild.example', apiToken: 'token-W' }, null);
+    const concrete = instanceRow('acct-conc', { label: 'tenant-1' }, 'S1');
+    const { bridge, calls } = makeBridge({
+      rows: [wildcard, concrete],
+      baseConfig: { apiUrl: 'https://wild.example', apiToken: 'token-W' },
+      sessionConfig: { S1: { inboxId: '42' } },
+    });
+
+    await bridge.dispatchWebhookForInstance(job('acct-conc', 'S1'));
+
+    expect(calls).toHaveLength(1);
+    // Concrete instance still receives its own sessionConfig slice and instance config,
+    // without inheriting the wildcard-projected plugin.config keys.
+    expect(calls[0].config).toEqual({ inboxId: '42', label: 'tenant-1' });
+    expect(calls[0].config).not.toHaveProperty('apiUrl');
+    expect(calls[0].config).not.toHaveProperty('apiToken');
+
+    // Once the wildcard instance is disabled (wildcardCount === 0), plugin.config applies again.
+    const disabledWildcard = { ...wildcard, enabled: false };
+    const { bridge: noWildBridge, calls: noWildCalls } = makeBridge({
+      rows: [disabledWildcard, concrete],
+      baseConfig: { apiUrl: 'https://base.example' },
+      sessionConfig: { S1: { inboxId: '42' } },
+    });
+
+    await noWildBridge.dispatchWebhookForInstance(job('acct-conc', 'S1'));
+
+    expect(noWildCalls[0].config).toEqual({ apiUrl: 'https://base.example', inboxId: '42', label: 'tenant-1' });
+  });
 });

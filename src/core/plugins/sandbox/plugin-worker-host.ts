@@ -44,6 +44,42 @@ function workerText(value: unknown): string {
   return value.length > MAX_WORKER_TEXT_CHARS ? `${value.slice(0, MAX_WORKER_TEXT_CHARS)}…[truncated]` : value;
 }
 
+/** Recursively normalize plain object keys in sorted order with cycle protection for deterministic send digests. */
+function normalizeForDigest(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date || value instanceof RegExp || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return value;
+  }
+  if (seen.has(value)) return '[Circular]';
+  if (Array.isArray(value)) {
+    seen.add(value);
+    try {
+      return value.map(item => normalizeForDigest(item, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  seen.add(value);
+  try {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      Object.defineProperty(sorted, key, {
+        value: normalizeForDigest((value as Record<string, unknown>)[key], seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return sorted;
+  } finally {
+    seen.delete(value);
+  }
+}
+
 /**
  * Timed-out hook dispatches whose in-flight claim is still honoured, per worker. A handler that never
  * returns would otherwise keep one entry per dispatch for as long as the worker lives; past this many,
@@ -1053,59 +1089,53 @@ export class PluginWorkerHost {
     }
   }
 
+  private postCapError(id: number, error: string): void {
+    try {
+      this.channel.postMessage({ kind: 'cap-result', id, ok: false, error });
+    } catch {
+      // Channel closed or unreadable; worker teardown settles pending calls.
+    }
+  }
+
   private async handleCapRequest(message: Extract<WorkerToHostMessage, { kind: 'cap' }>): Promise<void> {
     if (this.dead || this.terminated) return;
     if (typeof message.verb !== 'string') {
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: NON_STRING_WORKER_VALUE });
+      this.postCapError(message.id, NON_STRING_WORKER_VALUE);
       return;
     }
     if (this.maxInFlightCaps !== undefined && this.inFlightCaps >= this.maxInFlightCaps) {
-      this.channel.postMessage({
-        kind: 'cap-result',
-        id: message.id,
-        ok: false,
-        error: `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
-      });
+      this.postCapError(
+        message.id,
+        `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
+      );
       return;
     }
     if (
       this.maxInFlightCaps !== undefined &&
       this.inFlightCaps + this.unsettledTimedOutCaps >= this.maxInFlightCaps * 2
     ) {
-      this.channel.postMessage({
-        kind: 'cap-result',
-        id: message.id,
-        ok: false,
-        error: `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
-      });
+      this.postCapError(
+        message.id,
+        `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
+      );
       return;
     }
     if (!this.capDispatcher) {
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: 'no capability dispatcher' });
+      this.postCapError(message.id, 'no capability dispatcher');
       return;
     }
     let dispatchEntry: InFlightDispatchEntry | undefined;
     let dispatchContext: SandboxDispatchContext | undefined;
     if (message.dispatchId !== undefined) {
       if (typeof message.dispatchId !== 'string' || !this.inFlightDispatches.has(message.dispatchId)) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: 'capability call rejected: unknown or expired dispatch context',
-        });
+        this.postCapError(message.id, 'capability call rejected: unknown or expired dispatch context');
         return;
       }
       dispatchEntry = this.inFlightDispatches.get(message.dispatchId);
       dispatchContext = dispatchEntry?.context;
     } else if (message.verb === 'net.fetch' && message.netScopeId !== undefined) {
       if (typeof message.netScopeId !== 'string' || !this.netScopeIdToSession.has(message.netScopeId)) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: 'capability call rejected: unknown or expired net scope context',
-        });
+        this.postCapError(message.id, 'capability call rejected: unknown or expired net scope context');
         return;
       }
       dispatchContext = { sessionId: this.netScopeIdToSession.get(message.netScopeId)! };
@@ -1147,30 +1177,12 @@ export class PluginWorkerHost {
         try {
           this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
         } catch (postError) {
-          try {
-            this.channel.postMessage({
-              kind: 'cap-result',
-              id: message.id,
-              ok: false,
-              error: postError instanceof Error ? postError.message : String(postError),
-            });
-          } catch {
-            // Channel closed or unreadable; worker teardown settles pending calls.
-          }
+          this.postCapError(message.id, postError instanceof Error ? postError.message : String(postError));
         }
       }
     } catch (error) {
       if (!cancelledByTeardown && !this.dead && !this.terminated) {
-        try {
-          this.channel.postMessage({
-            kind: 'cap-result',
-            id: message.id,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        } catch {
-          // Channel closed; worker teardown settles pending calls.
-        }
+        this.postCapError(message.id, error instanceof Error ? error.message : String(error));
       }
     } finally {
       this.activeCaps.delete(capEntry);
@@ -1195,7 +1207,10 @@ export class PluginWorkerHost {
     if (!explicitKey && dispatchEntry.deliveryKey) {
       let argsDigest: string;
       try {
-        argsDigest = createHash('sha256').update(serialize(args)).digest('hex').slice(0, 16);
+        argsDigest = createHash('sha256')
+          .update(serialize(normalizeForDigest(args)))
+          .digest('hex')
+          .slice(0, 16);
       } catch {
         argsDigest = 'unserializable';
       }

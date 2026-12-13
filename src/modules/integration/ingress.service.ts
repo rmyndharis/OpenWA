@@ -13,6 +13,7 @@ import { resolveBodyLimit } from '../../config/bootstrap-security';
 import { createLogger } from '../../common/services/logger.service';
 import { incrementIngressDedupBodyMismatches } from '../../common/metrics/ingress-metrics';
 import type { IngressEventKey } from './ingress-event.service';
+import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 
 export interface IngressRequest {
   pluginId: string;
@@ -91,8 +92,6 @@ export interface IngressDeps {
  * body → per-instance rate bucket → dedup (persist-before-ack) → best-effort conversation id →
  * enqueue (or inline) → 202.
  */
-const INGRESS_DRAIN_WAIT_MS = 5_000;
-
 export class IngressService {
   private readonly logger = createLogger('IngressService');
   private readonly inFlightSyncEnqueues = new Set<Promise<void>>();
@@ -100,18 +99,28 @@ export class IngressService {
   constructor(private readonly deps: IngressDeps) {}
 
   async onModuleDestroy(): Promise<void> {
-    if (this.inFlightSyncEnqueues.size === 0) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await Promise.race([
-        Promise.all([...this.inFlightSyncEnqueues]),
-        new Promise<void>(resolve => {
-          timer = setTimeout(resolve, INGRESS_DRAIN_WAIT_MS);
-          timer.unref?.();
-        }),
-      ]);
-    } finally {
-      if (timer) clearTimeout(timer);
+    const deadline = Date.now() + INGRESS_SHUTDOWN_WAIT_MS;
+    while (this.inFlightSyncEnqueues.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      const batch = [...this.inFlightSyncEnqueues];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      try {
+        await Promise.race([
+          Promise.allSettled(batch),
+          new Promise<void>(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, remainingMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (timedOut) break;
     }
   }
 
@@ -348,15 +357,24 @@ export class IngressService {
         .enqueue(jobData, storedDeliveryId)
         .then(() => undefined)
         .catch(err => {
-          this.deps.log?.('ingress_enqueue_unhandled', {
-            pluginId: req.pluginId,
-            instanceId: req.instanceId,
-            deliveryId,
-            error: err instanceof Error ? err.message : String(err),
-          });
+          try {
+            this.deps.log?.('ingress_enqueue_unhandled', {
+              pluginId: req.pluginId,
+              instanceId: req.instanceId,
+              deliveryId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } catch (logErr) {
+            this.logger.error(
+              'Failed to log unhandled ingress enqueue error',
+              logErr instanceof Error ? logErr.message : String(logErr),
+            );
+          }
+        })
+        .finally(() => {
+          this.inFlightSyncEnqueues.delete(pending);
         });
       this.inFlightSyncEnqueues.add(pending);
-      void pending.finally(() => this.inFlightSyncEnqueues.delete(pending));
     } else {
       await this.deps.enqueue(jobData, storedDeliveryId);
     }

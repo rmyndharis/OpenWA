@@ -410,6 +410,39 @@ describe('Idempotency Utils', () => {
       ).not.toBe(key);
     });
 
+    it('salts status.received per occurrence when statusId is missing or blank, and stays retry-stable', () => {
+      const payload = { sessionId: 'A', statusId: '', contact: { id: '628111@c.us' } };
+      const first = generateIdempotencyKey('status.received', payload, 'occ-1');
+      const second = generateIdempotencyKey('status.received', payload, 'occ-2');
+
+      expect(first).toBe('status_A_noid_occ-1');
+      expect(second).toBe('status_A_noid_occ-2');
+      expect(first).not.toBe(second);
+      expect(generateIdempotencyKey('status.received', { sessionId: 'A' }, 'occ-1')).toBe(first);
+      expect(generateIdempotencyKey('status.received', { sessionId: 'A', statusId: '   ' }, 'occ-1')).toBe(first);
+
+      // Without an occurrenceId, falls back to hashing the payload deterministically.
+      const fallback = generateIdempotencyKey('status.received', { sessionId: 'A', statusId: '', body: 'hi' });
+      expect(fallback).toMatch(/^status_A_noid_[a-f0-9]{12}$/);
+      expect(generateIdempotencyKey('status.received', { sessionId: 'A', statusId: '', body: 'hi' })).toBe(fallback);
+      expect(generateIdempotencyKey('status.received', { sessionId: 'A', statusId: '', body: 'bye' })).not.toBe(
+        fallback,
+      );
+    });
+
+    it('handles Invalid Date and BigInt values in hashed fallback keys without throwing', () => {
+      const invalidDateKey = generateIdempotencyKey('custom.event', { at: new Date('invalid') });
+      const nullDateKey = generateIdempotencyKey('custom.event', { at: null });
+      expect(invalidDateKey).toMatch(/^evt_custom_event_[a-f0-9]{12}$/);
+      expect(invalidDateKey).toBe(nullDateKey);
+
+      const bigA = generateIdempotencyKey('custom.event', { amount: 9007199254740993n });
+      const bigB = generateIdempotencyKey('custom.event', { amount: 9007199254740994n });
+      expect(bigA).toMatch(/^evt_custom_event_[a-f0-9]{12}$/);
+      expect(bigA).not.toBe(bigB);
+      expect(generateIdempotencyKey('custom.event', { amount: 9007199254740993n })).toBe(bigA);
+    });
+
     // An engine that cannot read a message's id reports the empty string, and the pipeline still announces the
     // message. Such a message has nothing to dedupe on, so every dispatch of one is its own event: a key shared by
     // all of them made a receiver that dedupes on it keep the first message and drop the rest, and made the outbox

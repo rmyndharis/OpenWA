@@ -980,6 +980,24 @@ describe('IngressReconcilerService.sweep', () => {
       expect(await stored(id)).toMatchObject({ dispatchState: 'dispatched', dispatchAttempts: 0, payload: null });
     });
 
+    it('does not retire a fresh DLQ row when the worker already settled the event as failed before the CAS update', async () => {
+      const id = await insertEvent();
+      queue.getJobState.mockResolvedValue('unknown');
+      let freshDlqId = '';
+      queue.add.mockImplementation(async () => {
+        // Worker runs the newly added job immediately, exhausts attempts, marks event 'failed',
+        // and inserts a fresh open DLQ row before enqueue() returns to the reconciler.
+        await events.update({ id }, { dispatchState: 'failed', payload: null });
+        const fresh = await processorDeadLetter();
+        freshDlqId = fresh.id;
+      });
+
+      await service.sweep(OPTS);
+
+      expect(await stored(id)).toMatchObject({ dispatchState: 'failed', dispatchAttempts: 0, payload: null });
+      expect((await failures.findOneByOrFail({ id: freshDlqId })).redriven).toBe(false);
+    });
+
     it('spends one attempt of the budget per replay of a job that keeps vanishing, then dead-letters it', async () => {
       const id = await insertEvent();
       queue.getJobState.mockResolvedValue('unknown');
