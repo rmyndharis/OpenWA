@@ -154,6 +154,33 @@ test('planSteps: non-JS npm_execpath (e.g. bun binary) falls back to npm / npm.c
   assert.equal(winSteps[0].options.shell, true);
 });
 
+test('planSteps: non-npm JS npm_execpath (pnpm.cjs, yarn.js, yarn berry) falls back to npm / npm.cmd', () => {
+  const root = makeRoot({ dashboard: true });
+  for (const execpath of [
+    '/usr/local/lib/node_modules/pnpm/bin/pnpm.cjs',
+    '/usr/local/lib/node_modules/yarn/bin/yarn.js',
+    '/repo/.yarn/releases/yarn-4.0.0.cjs',
+    '/usr/local/bin/custom-npm-cli.js',
+  ]) {
+    const posixSteps = planSteps(root, { PATH: '/usr/bin', npm_execpath: execpath }, 'linux');
+    assert.equal(posixSteps.length, 1);
+    assert.equal(posixSteps[0].command, 'npm');
+    assert.deepEqual(posixSteps[0].args, ['ci']);
+    assert.equal(posixSteps[0].options.shell, undefined);
+  }
+  for (const execpath of [
+    'C:\\Users\\dev\\AppData\\Roaming\\npm\\node_modules\\pnpm\\bin\\pnpm.cjs',
+    'C:\\Program Files\\yarn\\bin\\yarn.js',
+    'C:\\repo\\.yarn\\releases\\yarn-4.0.0.cjs',
+  ]) {
+    const winSteps = planSteps(root, { PATH: 'C:\\Windows', npm_execpath: execpath }, 'win32');
+    assert.equal(winSteps.length, 1);
+    assert.equal(winSteps[0].command, 'npm.cmd');
+    assert.deepEqual(winSteps[0].args, ['ci']);
+    assert.equal(winSteps[0].options.shell, true);
+  }
+});
+
 test('planSteps: OPENWA_SKIP_DASHBOARD_POSTINSTALL skips dashboard install while keeping patchers', () => {
   const root = makeRoot({ dashboard: true, previewPatcher: true });
   for (const flag of ['1', 'true', 'TRUE']) {

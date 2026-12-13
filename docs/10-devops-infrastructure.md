@@ -225,20 +225,19 @@ volumes:
 ```
 
 > [!IMPORTANT]
-> **Keep `replicas: 1`.** Session ownership gained claim/lease fencing (`nodeId` owner +
-> `leaseExpiresAt`), which, while the holder can reach the database, bounds any two-engine overlap on
-> one session to roughly one heartbeat interval instead of eliminating it — and docs/13 still says
-> DO NOT run its multi-replica examples yet: a holder cut off from the database keeps its engines for
-> the length of the outage, API keys and the audit log live in each node's own `main.sqlite` (a key
-> created, revoked or narrowed on one node is unchanged on the others), and WebSocket rate-limit
-> buckets, the unfenced liveness watchdog, bulk-batch state and MCP locality all remain per-process.
-> Follow [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for the full list and the design
-> sketch. What multi-node eventually buys is engine capacity, not shared engine state: live engine
-> handles live in exactly one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
-> and the hard requirements include a stable `NODE_ID` across restarts, NTP-synced clocks (lease skew
-> beyond the TTL minus one heartbeat, about 40s at defaults, wrongfully transfers a session; the zone each node runs in no longer matters, since
-> the Postgres data connection is pinned to UTC), sticky sessions, `TRUSTED_PROXIES` for forwarded
-> calls, Redis and Postgres.
+> **Keep `replicas: 1` for this single-volume Compose stack.** The example above mounts one local
+> `openwa-data` volume and leaves `MAIN_DATABASE_TYPE=sqlite` (the default), so scaling this stack
+> would share one local session directory across tasks and keep `main.sqlite` node-local. For
+> supported multi-replica HA, deploy the Kubernetes StatefulSet Helm chart below (`replicaCount > 1`)
+> with per-pod PVCs, shared PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), shared `SESSION_PROXY_SECRET` and
+> `API_KEY_PEPPER`, stable `NODE_ID`/`NODE_URL`, and `TRUSTED_PROXIES` for forwarded calls. Live
+> engine handles remain in one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
+> and PostgreSQL leases use the database clock (`clock_timestamp() AT TIME ZONE 'UTC'`), while
+> ordinary NTP sync keeps `SESSION_PROXY_SECRET` 30-second hop signatures aligned. See
+> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full details and remaining
+> pod-local limits (third-party `.zip` plugin bundles, per-process WebSocket rate-limit buckets,
+> engine watchdogs, bulk-batch drivers, and MCP locality).
 
 ### Helm Chart (Kubernetes)
 
@@ -249,14 +248,18 @@ helm install openwa ./charts/openwa \
   --set secretEnv.API_MASTER_KEY=$(openssl rand -base64 32)
 ```
 
-It renders a single-replica StatefulSet (`replicaCount: 1` — the same constraint as
-the compose warning above) with a PVC for `/app/data`, the compose hardening mirrored
-(read-only rootfs, dropped capabilities, writable `emptyDir` at `/tmp`), and optional
-Ingress / PodDisruptionBudget / ServiceMonitor. Configuration goes through free-form
-`env` and `secretEnv` maps — any variable from `.env.example` works; see
-`charts/openwa/README.md` and the inline comments in `charts/openwa/values.yaml`.
-The k8s manifests in [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are
-an illustrative design sketch; the chart is the authoritative artifact.
+It renders a StatefulSet defaulting to a single replica (`replicaCount: 1` on SQLite) with opt-in
+multi-replica HA (`replicaCount > 1` once shared PostgreSQL for both `data` and `main` via
+`env.DATABASE_TYPE=postgres` and `env.MAIN_DATABASE_TYPE=postgres`, Redis via
+`env.REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET` are configured; the chart then injects
+Downward-API `POD_NAME`/`NODE_ID` and headless-Service `NODE_URL` automatically). Each pod gets a
+PVC for `/app/data`, the compose hardening mirrored (read-only rootfs, dropped capabilities,
+bounded writable `emptyDir` at `/tmp`), and optional Ingress / PodDisruptionBudget /
+ServiceMonitor. Configuration goes through free-form `env` and `secretEnv` maps (any variable from
+`.env.example` works; see `charts/openwa/README.md` and the inline comments in
+`charts/openwa/values.yaml`). The raw k8s manifests in
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are a reference for operators who do
+not use Helm; the chart is the authoritative artifact.
 
 ## 10.3 CI/CD Pipeline
 
@@ -321,10 +324,13 @@ flowchart TB
 
 ### Multi-Server Deployment
 
-> **Design sketch, not a supported topology.** OpenWA is single-process with in-memory engine state,
-> so the multi-`OpenWA` fan-out below would corrupt WhatsApp auth across replicas. It is retained only
-> as the target architecture once the remaining gaps listed in
-> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are closed. Deploy with `replicas: 1`.
+> **Opt-in multi-replica HA (single-replica default).** OpenWA defaults to `replicaCount: 1` on
+> SQLite. Running multiple `OpenWA` replicas is supported when every replica uses its own
+> persistent volume (such as a Kubernetes StatefulSet PVC), shares PostgreSQL for both `data` and
+> `main` (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`), enables Redis
+> (`REDIS_ENABLED=true`), and sets a shared `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and per-node
+> `NODE_ID`/`NODE_URL`. See [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full
+> prerequisites, session leasing, inter-node forwarding, and remaining pod-local limits.
 
 ```mermaid
 flowchart TB

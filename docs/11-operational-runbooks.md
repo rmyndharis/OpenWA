@@ -832,8 +832,8 @@ curl -H "X-API-Key: $API_KEY" http://localhost:2785/api/health
 **Impact:** The databases are snapshotted consistently online (`sqlite3 .backup`, `pg_dump`). With
 the default `SQLITE_JOURNAL_MODE=WAL`, `sqlite3 .backup` captures both the base `.sqlite` file and
 any uncheckpointed `-wal` transactions consistently without blocking concurrent writers; under
-`SQLITE_JOURNAL_MODE=DELETE` (rollback-journal mode), each SQLite file (`main.sqlite` on every
-deployment, plus the data database with `DATABASE_TYPE=sqlite`) is copied under a read lock, so an
+`SQLITE_JOURNAL_MODE=DELETE` (rollback-journal mode), each SQLite file (`main.sqlite` when
+`MAIN_DATABASE_TYPE=sqlite`, plus the data database when `DATABASE_TYPE=sqlite`) is copied under a read lock, so an
 app write waits up to the 30 s busy timeout (blocking the synchronous SQLite driver on the event
 loop). If the `sqlite3` CLI is unavailable on the backup host and a non-empty `-wal` sidecar exists,
 `scripts/backup.sh` refuses to run rather than silently dropping uncheckpointed WAL transactions:
@@ -860,7 +860,11 @@ User-managed files outside that list (for example the project-level `.env`) must
 
 ```bash
 # scripts/backup.sh captures:
-#   - main.sqlite   — auth (API keys) + audit log   (ALWAYS SQLite; MAIN_DATABASE_NAME, default ./data/main.sqlite)
+#   - main.sqlite   - auth (API keys), audit log, and plugin state
+#                     (when MAIN_DATABASE_TYPE=sqlite, default: MAIN_DATABASE_NAME / ./data/main.sqlite;
+#                     omitted when MAIN_DATABASE_TYPE=postgres, where it is captured by pg_dump when
+#                     sharing PostgreSQL with DATABASE_TYPE=postgres, or must be dumped separately when
+#                     targeting a separate PostgreSQL host/database/schema or when DATABASE_TYPE=sqlite)
 #   - openwa.sqlite — user data                      (DATABASE_NAME, default ./data/openwa.sqlite;
 #                                                     or a pg_dump when DATABASE_TYPE=postgres; a
 #                                                     POSTGRES_SCHEMA other than public is dumped
@@ -1027,8 +1031,10 @@ OPENWA_DATA_DIR=/srv/openwa/data \
 **Verification:**
 
 ```bash
-# The archive MUST contain main.sqlite, the configured data store, and the auth directory for the
-# selected engine (sessions/ for whatsapp-web.js or baileys/ for Baileys). Lists the newest archive.
+# The archive MUST contain main.sqlite (when MAIN_DATABASE_TYPE=sqlite; omitted when
+# MAIN_DATABASE_TYPE=postgres), the configured data store (openwa.sqlite or database.sql), and
+# the auth directory for the selected engine (sessions/ for whatsapp-web.js or baileys/ for Baileys).
+# Lists the newest archive.
 tar -tzf "$(ls -t ./backups/openwa-backup-*.tar.gz | head -n 1)"
 ```
 
@@ -1052,12 +1058,18 @@ tar -tzf "$(ls -t ./backups/openwa-backup-*.tar.gz | head -n 1)"
 
 **Steps:**
 
-Use the repo's `scripts/restore.sh`. It restores `main.sqlite` (auth/audit) and a SQLite data store;
-for PostgreSQL it stages `database.sql` for the explicit import below. An archive that holds the SQLite
-data store is refused, before anything is written, while `DATABASE_TYPE` is `postgres`: restore it into a
-SQLite install, then move that install as [14.3](./14-migration-guide.md#143-database-migration-sqlite--postgresql)
-shows. It also restores whatsapp-web.js/Baileys auth state, local media, plugins, and generated
-secret/config files, all as the archive holds them, so restore only archives you made. It snapshots the
+Use the repo's `scripts/restore.sh`. It restores `main.sqlite` (auth/audit, when present in the archive
+under `MAIN_DATABASE_TYPE=sqlite`; omitted when `MAIN_DATABASE_TYPE=postgres`) and a SQLite data store;
+for PostgreSQL it stages `database.sql` for the explicit import below (covering both data and main
+tables when they share PostgreSQL, or only the data target when `MAIN_DATABASE_TYPE=postgres` points at
+a separate host, database, or non-public schema, which must be restored separately). An archive that
+holds `main.sqlite` is refused, before anything is written, while `MAIN_DATABASE_TYPE` is `postgres`
+(switch `MAIN_DATABASE_TYPE` back to `sqlite` first if you intend to restore `main.sqlite`). Likewise,
+an archive that holds the SQLite data store (`openwa.sqlite`) is refused, before anything is written,
+while `DATABASE_TYPE` is `postgres`: restore it into a SQLite install, then move that install as
+[14.3](./14-migration-guide.md#143-database-migration-sqlite--postgresql) shows. It also restores
+whatsapp-web.js/Baileys auth state, local media, plugins, and generated secret/config files, all as the
+archive holds them, so restore only archives you made. It snapshots the
 current data dir first so a bad restore can be undone. When it replaces the SQLite data store or stages
 `database.sql`, it moves the recovery journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`)
 aside to `recovery-journal.jsonl.pre-restore-<ts>` beside it and prints where: what the stopped app kept to
