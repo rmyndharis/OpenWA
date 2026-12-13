@@ -432,10 +432,82 @@ describe('prestartBuiltinDatabase', () => {
     ['an sqlite deployment', { DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'true' }],
     ['an external postgres', { DATABASE_TYPE: 'postgres', POSTGRES_BUILTIN: 'false' }],
     ['no built-in flag', { DATABASE_TYPE: 'postgres' }],
+    [
+      'sqlite data + postgres main targeting an external host',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'external-pg.internal',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main without built-in flag',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'false',
+      },
+    ],
   ])('does nothing for %s', async (_label, env) => {
     const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
     await prestartBuiltinDatabase(env, service);
     expect(service.startBuiltinDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=openwa-postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'openwa-postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main inheriting bundled DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+  ])('starts built-in postgres for %s', async (_label, env) => {
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    await prestartBuiltinDatabase(env, service);
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts built-in postgres when DATABASE_HOST is pinned externally but MAIN_DATABASE_HOST targets bundled postgres', async () => {
+    recordPinnedEnvKeys({ DATABASE_HOST: 'external-pg.internal' });
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    try {
+      await prestartBuiltinDatabase(
+        {
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'external-pg.internal',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          POSTGRES_BUILTIN: 'true',
+        },
+        service,
+      );
+    } finally {
+      recordPinnedEnvKeys({});
+    }
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
   });
 
   it.each([

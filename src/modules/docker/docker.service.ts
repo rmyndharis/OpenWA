@@ -913,8 +913,11 @@ export async function prestartBuiltinDatabase(
   service: Pick<DockerService, 'startBuiltinDatabase'> = new DockerService(),
   timeoutMs = 15_000,
 ): Promise<void> {
-  if (env.DATABASE_TYPE !== 'postgres' || env.POSTGRES_BUILTIN !== 'true' || hostPinnedElsewhere('postgres', env))
-    return;
+  if (env.POSTGRES_BUILTIN !== 'true') return;
+  const dataUsesBuiltin = env.DATABASE_TYPE === 'postgres' && !hostPinnedElsewhere('postgres', env);
+  const mainHost = env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim();
+  const mainUsesBuiltin = env.MAIN_DATABASE_TYPE === 'postgres' && namesBundledContainer('postgres', mainHost);
+  if (!dataUsesBuiltin && !mainUsesBuiltin) return;
   const logger = createLogger('DockerService');
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<void>(resolve => {

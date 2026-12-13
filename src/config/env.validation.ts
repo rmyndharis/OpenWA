@@ -313,7 +313,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     }
     const mainDbHost = str('MAIN_DATABASE_HOST') ?? str('DATABASE_HOST');
     if (
-      dbType !== 'postgres' &&
+      !(dbType === 'postgres' && namesBundledContainer('postgres', str('DATABASE_HOST'))) &&
       config.POSTGRES_BUILTIN === 'true' &&
       config.DATABASE_SSL === 'true' &&
       namesBundledContainer('postgres', mainDbHost)

@@ -1216,5 +1216,38 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
         MAIN_DATABASE_PORT: '99999',
       }),
     ).toThrow(/MAIN_DATABASE_PORT/);
+
+    // Rejects DATABASE_SSL=true when MAIN_DATABASE_HOST targets the built-in postgres container
+    // even if DATABASE_TYPE=postgres points at an external DATABASE_HOST
+    expect(() =>
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'external-pg.example.com',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+        DATABASE_SSL: 'true',
+      }),
+    ).toThrow(/DATABASE_SSL=true cannot reach the built-in PostgreSQL container.*MAIN_DATABASE_HOST=postgres/);
+
+    // Does not emit a duplicate error when both DATABASE_HOST and MAIN_DATABASE_HOST target the built-in container
+    let bothBundledMsg = '';
+    try {
+      validateEnv({
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        DATABASE_USERNAME: 'openwa',
+        DATABASE_PASSWORD: 'strong-password-1234',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+        DATABASE_SSL: 'true',
+      });
+    } catch (err) {
+      bothBundledMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(bothBundledMsg.match(/DATABASE_SSL=true cannot reach the built-in PostgreSQL container/g)).toHaveLength(1);
   });
 });

@@ -713,6 +713,40 @@ describe('BrowserSessionService & CreateBrowserSessions migration (SQLite)', () 
     await expect(service.validateSessionToken(fourth.token, '127.0.0.1')).resolves.toBeDefined();
   });
 
+  it('passes evicted tokenHashes to keyIndex.invalidate() on per-key and global cap evictions', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    const invalidate = jest.fn();
+    const refreshSoon = jest.fn();
+    const cappedService = new BrowserSessionService(repo, authService, moduleRef, {
+      invalidate,
+      refreshSoon,
+    } as unknown as ActiveKeyIndex);
+    Object.defineProperty(cappedService, 'maxSessionsPerKey', { value: 2 });
+    Object.defineProperty(cappedService, 'maxSessionsGlobal', { value: 3 });
+
+    const s1 = await cappedService.createSession(activeKey);
+    const s2 = await cappedService.createSession(activeKey);
+    expect(invalidate).toHaveBeenLastCalledWith({ reason: 'browser_session' });
+
+    // Third session for activeKey triggers per-key cap eviction of s1
+    invalidate.mockClear();
+    await cappedService.createSession(activeKey);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s1.session.tokenHash],
+    });
+
+    // Another key creates two sessions; the second crosses the global cap (3) and evicts s2 (oldest remaining)
+    const backupKey = await ds.getRepository(ApiKey).findOneByOrFail({ name: 'Backup Admin' });
+    await cappedService.createSession(backupKey);
+    invalidate.mockClear();
+    await cappedService.createSession(backupKey);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s2.session.tokenHash],
+    });
+  });
+
   it('prunes expired and stale revoked sessions while keeping active sessions intact', async () => {
     const repo = ds.getRepository(BrowserSession);
     const { session: active } = await service.createSession(activeKey);
