@@ -1,12 +1,26 @@
+import { crc32 } from 'zlib';
 import { BadRequestException } from '@nestjs/common';
 import type { WASocket } from '@whiskeysockets/baileys';
-import { BaileysMessaging, type BaileysMessagingHost } from './baileys-messaging';
+import { BaileysMessaging, IMAGE_MAX_INPUT_PIXELS, type BaileysMessagingHost } from './baileys-messaging';
 import * as loadRemoteMedia from '../../common/media/load-remote-media';
 import { SsrfBlockedError } from '../../common/security/ssrf-guard';
 import { BaileysLifecycle, type BaileysLifecycleHost } from './baileys-lifecycle';
 import { RecipientUnreachableError } from '../../common/errors/recipient-unreachable.error';
 import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { sentNothing } from '../../modules/message/send-pacing.service';
+
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+function pngWithDeclaredDimensions(width: number, height: number): Buffer {
+  const buf = Buffer.from(PNG_BYTES);
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf.writeUInt32BE(crc32(buf.subarray(12, 29)) >>> 0, 29);
+  return buf;
+}
 
 type FakeSock = {
   onWhatsApp: jest.Mock;
@@ -452,10 +466,10 @@ describe('BaileysMessaging onWhatsApp send cache', () => {
     const host = makeHost(() => sock);
     host.sessionProxyUrl = () => 'http://proxy.internal:8080';
     const messaging = new BaileysMessaging(host);
-    const buf = Buffer.from([0xff, 0xd8, 0xff]);
+    const buf = PNG_BYTES;
     const spy = jest.spyOn(loadRemoteMedia, 'loadRemoteMediaBuffer').mockResolvedValue({
       data: buf,
-      mimetype: 'image/jpeg',
+      mimetype: 'image/png',
     });
     try {
       await messaging.sendProductMessage('120363999@newsletter', {
@@ -506,5 +520,43 @@ describe('BaileysMessaging onWhatsApp send cache', () => {
       expect(sentNothing(error)).toBe(true);
     }
     expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects oversized pixel-count PNGs in sendImageMessage and sendProductMessage with 400 and provesNothingSent', async () => {
+    const sock = makeFakeSock();
+    const messaging = new BaileysMessaging(makeHost(() => sock));
+    const oversizedPng = pngWithDeclaredDimensions(8000, 7000);
+    expect(8000 * 7000).toBeGreaterThan(IMAGE_MAX_INPUT_PIXELS);
+
+    const imageError: unknown = await messaging
+      .sendImageMessage('628111@c.us', { data: oversizedPng, mimetype: 'image/png' })
+      .catch((e: unknown) => e);
+    expect(imageError).toBeInstanceOf(BadRequestException);
+    expect((imageError as Error).message).toMatch(/pixel limit/i);
+    expect(provesNothingSent(imageError)).toBe(true);
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+
+    const spy = jest.spyOn(loadRemoteMedia, 'loadRemoteMediaBuffer').mockResolvedValueOnce({
+      data: oversizedPng,
+      mimetype: 'image/png',
+    });
+    try {
+      const productError: unknown = await messaging
+        .sendProductMessage('628111@c.us', {
+          id: 'P-BOMB',
+          name: 'Bomb',
+          description: 'Oversized image',
+          imageUrl: 'https://cdn.example/bomb.png',
+          url: 'https://shop.example/p-bomb',
+          isAvailable: true,
+        })
+        .catch((e: unknown) => e);
+      expect(productError).toBeInstanceOf(BadRequestException);
+      expect((productError as Error).message).toMatch(/pixel limit/i);
+      expect(provesNothingSent(productError)).toBe(true);
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

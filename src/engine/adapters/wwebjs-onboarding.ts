@@ -227,6 +227,9 @@ export class WwebjsOnboardingWatcher {
   // Self-rescheduling setTimeout so a hung probe can't stall the loop; cleared on teardown exactly
   // like the reconcile timer.
   private onboardingWatcherTimer: ReturnType<typeof setTimeout> | null = null;
+  private onboardingProbeTimer: ReturnType<typeof setTimeout> | null = null;
+  private cancelActiveProbe: (() => void) | null = null;
+  private onboardingStopGeneration = 0;
   private onboardingWatcherStartedAt = 0;
   private onboardingWatcherStarted = false;
   // How many times we have clicked the modal's Continue button over the engine's lifetime, for the logs.
@@ -304,10 +307,18 @@ export class WwebjsOnboardingWatcher {
   }
 
   clearOnboardingWatcher(): void {
+    this.onboardingStopGeneration += 1;
     if (this.onboardingWatcherTimer) {
       clearTimeout(this.onboardingWatcherTimer);
       this.onboardingWatcherTimer = null;
     }
+    if (this.onboardingProbeTimer) {
+      clearTimeout(this.onboardingProbeTimer);
+      this.onboardingProbeTimer = null;
+    }
+    const cancel = this.cancelActiveProbe;
+    this.cancelActiveProbe = null;
+    cancel?.();
     this.onboardingWatcherStartedAt = 0;
   }
 
@@ -320,6 +331,13 @@ export class WwebjsOnboardingWatcher {
     if (this.onboardingProbeInFlight) return;
     const client = this.host.getClient();
     if (!client) return;
+    const generation = this.onboardingStopGeneration;
+    const isActive = (): boolean =>
+      generation === this.onboardingStopGeneration &&
+      !this.host.isTearingDown() &&
+      !this.host.isDisconnectReported() &&
+      this.host.getStatus() === EngineStatus.READY;
+    if (!isActive()) return;
     this.onboardingProbeInFlight = true;
     this.onboardingProbes += 1;
     const page = (
@@ -337,16 +355,22 @@ export class WwebjsOnboardingWatcher {
       if (!promise) return undefined;
       void promise.catch(() => undefined);
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancel: (() => void) | undefined;
       try {
         return await Promise.race([
           promise,
-          new Promise<never>((_, reject) => {
+          new Promise<undefined>((resolve, reject) => {
+            cancel = () => resolve(undefined);
+            this.cancelActiveProbe = cancel;
             timer = setTimeout(() => reject(new Error(label)), ONBOARDING_MODAL_PROBE_TIMEOUT_MS);
             timer.unref?.();
+            this.onboardingProbeTimer = timer;
           }),
         ]);
       } finally {
         if (timer) clearTimeout(timer);
+        if (this.onboardingProbeTimer === timer) this.onboardingProbeTimer = null;
+        if (this.cancelActiveProbe === cancel) this.cancelActiveProbe = null;
       }
     };
 
@@ -355,6 +379,7 @@ export class WwebjsOnboardingWatcher {
         page?.evaluate(probeOnboardingModal, { labels, headingOptionalFor }),
         'onboarding modal probe timed out',
       );
+      if (!isActive()) return;
 
       // The probe found nothing to click: ask the page what dialogs ARE on screen, so a modal whose
       // title or button label the detector does not recognise is visible in the logs instead of
@@ -366,6 +391,7 @@ export class WwebjsOnboardingWatcher {
           page?.evaluate(collectDialogDiagnostics),
           'onboarding dialog diagnostics timed out',
         );
+        if (!isActive()) return;
         if (Array.isArray(dialogs) && dialogs.length > 0) {
           const signature = JSON.stringify(dialogs);
           if (!this.onboardingDialogSignatures.has(signature)) {
@@ -389,6 +415,7 @@ export class WwebjsOnboardingWatcher {
       // The modal is gone: whatever was clicked before did land.
       if (result?.dismissed === false) this.onboardingClickRun = 0;
       if (!result?.dismissed) return;
+      if (!isActive()) return;
 
       // We clicked. A modal that is really dismissed is gone by the next tick, so a click here is
       // normally a one-off. A modal that is still there after repeated clicks means the click is not

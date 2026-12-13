@@ -886,6 +886,7 @@ export class BaileysMessaging {
     // Pre-fetch via loadRemoteMediaBuffer so session proxy, SSRF guard, timeout, and size cap apply
     // consistently (including on @newsletter recipients) instead of passing a raw URL to Baileys.
     const { data: productImage } = await loadRemoteMediaBuffer(product.imageUrl, this.host.sessionProxyUrl());
+    await assertReadableImage(productImage);
     const content: AnyMessageContent = {
       product: {
         productId: product.id,
@@ -906,6 +907,7 @@ export class BaileysMessaging {
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'image/jpeg');
+    await assertReadableImage(data);
     return this.sendContent(
       chatId,
       {

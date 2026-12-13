@@ -996,6 +996,10 @@ export class BaileysLifecycle {
 
       this.proxyAgent = proxyAgent;
       agentAdopted = true;
+      // Clear the in-flight connect guard before exposing the new socket: a close queued in a
+      // microtask during socket setup runs before connect()'s finally block, and must not be
+      // dropped as a duplicate close.
+      this.connecting = false;
       this.sock = sock;
       this.connectingTimer = setTimeout(() => {
         if (this.sock === sock && sock.ws.isConnecting) {
@@ -1579,7 +1583,7 @@ export class BaileysLifecycle {
     // registered for the whole reconnect backoff.
     const sourceSock = this.sock;
     if (!sourceSock) {
-      this.closeFetchDispatcher();
+      this.localSocketShutdown(null);
       throw new Error('No live WhatsApp socket — the unlink was not sent');
     }
 
@@ -1682,7 +1686,7 @@ export class BaileysLifecycle {
    * points at the same object (a concurrent reconnect could have swapped in a fresh one). Called at
    * every logout exit so the service's 502 genuinely means "stopped locally, operation incomplete".
    */
-  private localSocketShutdown(sourceSock: WASocket): void {
+  private localSocketShutdown(sourceSock?: WASocket | null): void {
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
@@ -1690,20 +1694,23 @@ export class BaileysLifecycle {
       this.reconnectTimer = undefined;
     }
     clearTimeout(this.connectingTimer);
+    this.connectingTimer = undefined;
     this.cancelAddressbookRestore();
     this.cancelPairingWindow();
-    this.detachSocketListeners(sourceSock);
-    try {
-      void sourceSock.end(undefined);
-    } catch {
-      // end() may already have run from Baileys' own close handler: a safe no-op.
+    if (sourceSock) {
+      this.detachSocketListeners(sourceSock);
+      try {
+        void sourceSock.end(undefined);
+      } catch {
+        // end() may already have run from Baileys' own close handler: a safe no-op.
+      }
     }
     this.destroyProxyAgent();
     this.closeFetchDispatcher();
     // Cached call handles die with the connection — drop them so a later rejectCall() reports
     // not-found (404) instead of acting on a dead socket (mirrors disconnect/destroy).
     this.dropConnectionState();
-    if (this.sock === sourceSock) {
+    if (sourceSock && this.sock === sourceSock) {
       this.sock = null;
     }
     this.setStatus(EngineStatus.DISCONNECTED);

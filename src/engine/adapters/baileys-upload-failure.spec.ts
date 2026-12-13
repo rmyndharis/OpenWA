@@ -28,7 +28,13 @@ describe('a Baileys send whose media upload fails', () => {
     sendMessage: jest.Mock;
   };
 
-  const png = { data: Buffer.from('png'), mimetype: 'image/png' };
+  const png = {
+    data: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+    mimetype: 'image/png',
+  };
   const pdf = { data: Buffer.from('pdf'), mimetype: 'application/pdf', filename: 'a.pdf' };
   const recipients = { recipients: ['628111@c.us'] };
 

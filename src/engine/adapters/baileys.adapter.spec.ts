@@ -5651,7 +5651,7 @@ describe('BaileysAdapter media sends', () => {
 
   it('sendImageMessage sends a Buffer image with caption + mimetype', async () => {
     const adapter = await ready();
-    const buf = Buffer.from([1, 2, 3]);
+    const buf = PNG_BYTES;
     const res = await adapter.sendImageMessage('628111@s.whatsapp.net', {
       mimetype: 'image/png',
       data: buf,
@@ -5673,7 +5673,7 @@ describe('BaileysAdapter media sends', () => {
     const adapter = await ready();
     await adapter.sendImageMessage('120@g.us', {
       mimetype: 'image/png',
-      data: Buffer.from([1]),
+      data: PNG_BYTES,
       caption: 'look @62811',
       mentions: ['62811@c.us'],
     });
@@ -5905,14 +5905,14 @@ describe('BaileysAdapter media sends', () => {
     ['document', 'application/octet-stream', ''],
     ['document', 'application/octet-stream', 'binary/octet-stream'],
   ] as const)('labels an undeclared %s URL as %s when the host answers %j', async (kind, fallback, fetchedType) => {
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: Buffer.from([1]), mimetype: fetchedType });
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: PNG_BYTES, mimetype: fetchedType });
     const adapter = await ready();
     await sendByKind[kind](adapter, 'https://cdn.example/m');
     expect(sentMimetype()).toBe(fallback);
   });
 
   it('keeps a specific fetched type for an undeclared media URL', async () => {
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: Buffer.from([1]), mimetype: 'image/png' });
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: PNG_BYTES, mimetype: 'image/png' });
     const adapter = await ready();
     await sendByKind.image(adapter, 'https://cdn.example/m');
     expect(sentMimetype()).toBe('image/png');
@@ -5927,7 +5927,7 @@ describe('BaileysAdapter media sends', () => {
 
   it('uses the caller-declared mimetype over the fetched content-type for a URL', async () => {
     (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({
-      data: Buffer.from([1]),
+      data: PNG_BYTES,
       mimetype: 'application/octet-stream',
     });
     const adapter = await ready();
@@ -5935,7 +5935,7 @@ describe('BaileysAdapter media sends', () => {
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       '628111@s.whatsapp.net',
       {
-        image: Buffer.from([1]),
+        image: PNG_BYTES,
         caption: undefined,
         mimetype: 'image/png',
       },
@@ -6428,10 +6428,10 @@ describe('BaileysAdapter store-backed ops', () => {
   it('media sends honor the chat disappearing timer via the funnel (#473)', async () => {
     const adapter = await ready();
     fakeSock.fire('chats.upsert', [{ id: '628111@s.whatsapp.net', ephemeralExpiration: 86400 }]);
-    await adapter.sendImageMessage('628111@s.whatsapp.net', { mimetype: 'image/png', data: Buffer.from([1]) });
+    await adapter.sendImageMessage('628111@s.whatsapp.net', { mimetype: 'image/png', data: PNG_BYTES });
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       '628111@s.whatsapp.net',
-      expect.objectContaining({ image: Buffer.from([1]) }),
+      expect.objectContaining({ image: PNG_BYTES }),
       { ephemeralExpiration: 86400, upload: expect.any(Function) as unknown },
     );
   });
@@ -6491,7 +6491,7 @@ describe('BaileysAdapter store-backed ops', () => {
     await adapter.editMessage(rawChat, 'TARGET', 'edited');
     await adapter.deleteMessage(rawChat, 'TARGET', true);
     await adapter.sendTextMessage(rawChat, 'hola');
-    await adapter.sendImageMessage(rawChat, { mimetype: 'image/png', data: Buffer.from([1]) });
+    await adapter.sendImageMessage(rawChat, { mimetype: 'image/png', data: PNG_BYTES });
 
     const calls = fakeSock.sendMessage.mock.calls as Array<[string, Record<string, unknown>, Record<string, unknown>]>;
     expect(calls).toHaveLength(7);
@@ -8478,7 +8478,7 @@ describe('BaileysAdapter contact + chat reads', () => {
     fakeSock.fire('chats.upsert', chats);
     if (path === 'API') {
       fakeSock.sendMessage.mockResolvedValueOnce(messages[0]);
-      await adapter.sendImageMessage('628111@s.whatsapp.net', { data: Buffer.from('photo'), mimetype: 'image/jpeg' });
+      await adapter.sendImageMessage('628111@s.whatsapp.net', { data: PNG_BYTES, mimetype: 'image/png' });
       fakeSock.sendMessage.mockResolvedValueOnce(messages[1]);
       await adapter.sendAudioMessage('628222@s.whatsapp.net', {
         data: Buffer.from('voice'),
@@ -8582,7 +8582,7 @@ describe('BaileysAdapter contact + chat reads', () => {
       throw new Error('unavailable metadata');
     });
     await expect(
-      adapter.sendImageMessage('628111@s.whatsapp.net', { data: Buffer.from('photo'), mimetype: 'image/jpeg' }),
+      adapter.sendImageMessage('628111@s.whatsapp.net', { data: PNG_BYTES, mimetype: 'image/png' }),
     ).resolves.toEqual({ id: 'OUT', timestamp: 100 });
     expect(fakeSock.sendMessage).toHaveBeenCalledTimes(1);
   });
@@ -11398,12 +11398,12 @@ describe('BaileysAdapter status posting', () => {
     fakeSock.sendMessage.mockResolvedValue({ key: { id: 'IMG1' }, messageTimestamp: 1719600000 });
     const adapter = await ready();
     await adapter.postImageStatus(
-      { mimetype: 'image/png', data: Buffer.from([1, 2, 3]) },
+      { mimetype: 'image/png', data: PNG_BYTES },
       { recipients: ['628111@c.us'], caption: 'cap' },
     );
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       'status@broadcast',
-      { image: Buffer.from([1, 2, 3]), caption: 'cap', mimetype: 'image/png' },
+      { image: PNG_BYTES, caption: 'cap', mimetype: 'image/png' },
       {
         statusJidList: ['628111@s.whatsapp.net'],
         backgroundColor: undefined,
@@ -11449,7 +11449,7 @@ describe('BaileysAdapter status posting', () => {
     ['image', 'application/octet-stream', 'image/jpeg'],
     ['video', '', 'video/mp4'],
   ] as const)('a %s status from a URL served as %j goes out as %s', async (kind, served, expected) => {
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: Buffer.from([9]), mimetype: served });
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValue({ data: PNG_BYTES, mimetype: served });
     fakeSock.sendMessage.mockResolvedValue({ key: { id: 'URL1' }, messageTimestamp: 1719600000 });
     const adapter = await ready();
     const media = { mimetype: 'application/octet-stream', data: 'https://cdn.example/m' };
@@ -11457,7 +11457,7 @@ describe('BaileysAdapter status posting', () => {
     await (kind === 'image' ? adapter.postImageStatus(media, options) : adapter.postVideoStatus(media, options));
     expect(fakeSock.sendMessage).toHaveBeenCalledWith(
       'status@broadcast',
-      expect.objectContaining({ [kind]: Buffer.from([9]), mimetype: expected }),
+      expect.objectContaining({ [kind]: PNG_BYTES, mimetype: expected }),
       expect.anything(),
     );
   });
@@ -11812,8 +11812,8 @@ describe('BaileysAdapter catalog (#905)', () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct()], nextPageCursor: undefined });
     fakeSock.sendMessage.mockResolvedValue({ key: { id: 'M1' }, messageTimestamp: 1700000005 });
-    const imgBuf = Buffer.from([1, 2, 3]);
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: imgBuf, mimetype: 'image/jpeg' });
+    const imgBuf = PNG_BYTES;
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: imgBuf, mimetype: 'image/png' });
 
     const res = await adapter.sendProduct('628111@s.whatsapp.net', 'p1', 'check this');
 
@@ -11843,7 +11843,7 @@ describe('BaileysAdapter catalog (#905)', () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct({ price: NaN })], nextPageCursor: undefined });
     fakeSock.sendMessage.mockResolvedValue({ key: { id: 'M1' }, messageTimestamp: 1700000005 });
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: Buffer.from([1]), mimetype: 'image/jpeg' });
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: PNG_BYTES, mimetype: 'image/png' });
 
     await adapter.sendProduct('628111@s.whatsapp.net', 'p1');
 
@@ -11922,7 +11922,7 @@ describe('BaileysAdapter catalog (#905)', () => {
   it('sendProduct leaves a failed write as unknown', async () => {
     const adapter = await ready();
     fakeSock.getCatalog.mockResolvedValue({ products: [baileysProduct()], nextPageCursor: undefined });
-    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: Buffer.from([1]), mimetype: 'image/jpeg' });
+    (loadRemoteMediaBuffer as jest.Mock).mockResolvedValueOnce({ data: PNG_BYTES, mimetype: 'image/png' });
     fakeSock.sendMessage.mockRejectedValue(new Boom('write failed', { statusCode: 500 }));
 
     const error: unknown = await adapter.sendProduct('628111@s.whatsapp.net', 'p1').catch((e: unknown) => e);
@@ -13393,7 +13393,7 @@ describe('BaileysAdapter keeps the message store in step with edits and deletes'
     [
       'a quoted send',
       (a: BaileysAdapter) =>
-        a.sendImageMessage(PEER, { mimetype: 'image/png', data: Buffer.from([1]), quotedMessageId: 'TARGET' }),
+        a.sendImageMessage(PEER, { mimetype: 'image/png', data: PNG_BYTES, quotedMessageId: 'TARGET' }),
     ],
     ['forwardMessage', (a: BaileysAdapter) => a.forwardMessage(PEER, '628555@c.us', 'TARGET')],
     ['reactToMessage', (a: BaileysAdapter) => a.reactToMessage(PEER, 'TARGET', '👍')],

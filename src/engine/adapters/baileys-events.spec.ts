@@ -1077,6 +1077,42 @@ describe('BaileysEvents group message acks', () => {
     await settle();
     expect(onMessageAck.mock.calls).toEqual([['OUT1', 'delivered', group]]);
   });
+
+  it('drops an in-flight group receipt ack whose roster lookup resolves after fenceStoredWrites()', async () => {
+    let resolveRoster!: (rows: string[][]) => void;
+    const readGroupRoster = jest.fn(
+      () =>
+        new Promise<string[][]>(resolve => {
+          resolveRoster = resolve;
+        }),
+    );
+    const { events, onMessageAck } = setup({ readGroupRoster });
+
+    events.handleMessageReceiptUpdate([delivered(alice), delivered(bob)]);
+    expect(readGroupRoster).toHaveBeenCalledTimes(1);
+
+    events.fenceStoredWrites();
+    resolveRoster(roster);
+    await settle();
+
+    expect(onMessageAck).not.toHaveBeenCalled();
+  });
+
+  it('drops a queued microtask group receipt ack when fenceStoredWrites() runs before it settles', async () => {
+    const { events, onMessageAck } = setup();
+
+    // Prime the cached roster entry with Alice's receipt first.
+    events.handleMessageReceiptUpdate([delivered(alice)]);
+    await settle();
+    expect(onMessageAck).not.toHaveBeenCalled();
+
+    // Bob's receipt completes delivery on the next microtask, but teardown fences before it runs.
+    events.handleMessageReceiptUpdate([delivered(bob)]);
+    events.fenceStoredWrites();
+    await settle();
+
+    expect(onMessageAck).not.toHaveBeenCalled();
+  });
 });
 
 // Baileys' event buffer merges a receipt that lands while a message's own upsert is still buffered (about

@@ -649,8 +649,9 @@ export class BaileysEvents {
    * one leave a lid-only row with nothing else to be recognised by).
    */
   private async readMemberRoster(groupId: string): Promise<string[][] | null> {
+    const generation = this.storeGeneration;
     const roster = await this.host.readGroupRoster?.(groupId);
-    if (!roster) return null;
+    if (!roster || this.storeGeneration !== generation) return null;
     const isSelf = this.selfMatcher();
     const ownPhone = userPart(this.host.normalizedSelfJid());
     const isOwnLid = (jid: string): boolean =>
@@ -665,6 +666,7 @@ export class BaileysEvents {
   /** Drop the store writes of every message that arrived before now; call before wiping the store. */
   fenceStoredWrites(): void {
     this.storeGeneration++;
+    this.groupAcks.clear();
     for (const waiting of this.changesAwaitingEmit.values()) clearTimeout(waiting.timer);
     this.changesAwaitingEmit.clear();
     this.changesAwaiting = 0;
@@ -2690,12 +2692,16 @@ export class BaileysEvents {
           timestamp: toUnixSeconds(ts),
         };
         onReceipt?.(event);
-        void this.groupAcks.record(event).catch(error =>
-          this.host.logger.warn('Following the acks of a group message failed', {
-            messageId: event.messageId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        const generation = this.storeGeneration;
+        void this.groupAcks
+          .record(event, () => this.storeGeneration === generation)
+          .catch(error => {
+            if (this.storeGeneration !== generation) return;
+            this.host.logger.warn('Following the acks of a group message failed', {
+              messageId: event.messageId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
       }
     }
   }

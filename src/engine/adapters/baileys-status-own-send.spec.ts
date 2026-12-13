@@ -111,7 +111,13 @@ describe('BaileysStatus addresses a status revoke to the status recipients', () 
 });
 
 describe('BaileysStatus media upload deadline', () => {
-  const image = { data: Buffer.from([0xff, 0xd8, 0xff]), mimetype: 'image/jpeg' };
+  const image = {
+    data: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+    mimetype: 'image/png',
+  };
 
   // Baileys sets none, and a session proxy's agent has no idle timeout to end a stalled upload.
   it('bounds the upload of a status posted through a session proxy', async () => {

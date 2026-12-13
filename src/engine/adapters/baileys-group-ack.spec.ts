@@ -590,4 +590,40 @@ describe('GroupAckAggregator', () => {
       expect(reports).toHaveLength(3);
     });
   });
+
+  describe('clear() and external fencing', () => {
+    it('retires an in-flight roster load on clear() and prevents stale reports or stale unreadable marks', async () => {
+      let resolveFirst!: (rows: string[][] | null) => void;
+      const readRoster = jest
+        .fn<Promise<string[][] | null>, [string]>()
+        .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)))
+        .mockResolvedValueOnce([ALICE]);
+      const { aggregator, reports, warn } = setup(readRoster);
+
+      const first = aggregator.record(receipt(ALICE[0], 'delivered', 'M1'));
+      aggregator.clear();
+      resolveFirst([ALICE]);
+      await first;
+      expect(reports).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+
+      // A fresh receipt after clear() loads cleanly rather than reusing stale state.
+      await aggregator.record(receipt(ALICE[0], 'delivered', 'M2'));
+      expect(readRoster).toHaveBeenCalledTimes(2);
+      expect(reports).toEqual([['M2', 'delivered', GROUP]]);
+    });
+
+    it('skips reporting when isCurrent turns false before an async roster lookup settles', async () => {
+      let resolveRoster!: (rows: string[][] | null) => void;
+      const { aggregator, reports } = setup(() => new Promise(resolve => (resolveRoster = resolve)));
+      let current = true;
+
+      const pending = aggregator.record(receipt(ALICE[0], 'delivered', 'M1'), () => current);
+      current = false;
+      resolveRoster([ALICE]);
+      await pending;
+
+      expect(reports).toEqual([]);
+    });
+  });
 });
