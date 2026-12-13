@@ -26,7 +26,7 @@ function applyPatch(wwjsDir = DEFAULT_WWJS) {
   if (!REPLACEMENTS.every(([before, after]) => occurrences(source, before) === 1 && occurrences(source, after) === 0)) {
     throw new Error('unsupported Client.js shape; recheck Puppeteer browser teardown compatibility');
   }
-  for (const [before, after] of REPLACEMENTS) source = source.replace(before, after);
+  for (const [before, after] of REPLACEMENTS) source = source.replace(before, () => after);
   writeFileAtomic(file, source);
   return { skipped: false };
 }

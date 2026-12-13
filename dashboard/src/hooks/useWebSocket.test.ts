@@ -800,3 +800,105 @@ test('a chat.update frame reaches the page with the state it names, and one with
     },
   ]);
 });
+
+test('UNAUTHORIZED error frame probes /api/auth/session (deduped) and clears session on 401 while keeping session on 500', async () => {
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  const authErrors: Array<{ code: string; message: string }> = [];
+  const fetchCalls: string[] = [];
+  let statusToReturn = 500;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    fetchCalls.push(String(input));
+    return new Response(JSON.stringify({ message: statusToReturn === 401 ? 'Invalid API key' : 'db down' }), {
+      status: statusToReturn,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  try {
+    const { result } = rtl.renderHook(() =>
+      useWebSocket({
+        onServerError: err => authErrors.push(err),
+      }),
+    );
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    // Transient 500 from /api/auth/session must NOT clear the active session.
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(authErrors.length, 2);
+    assert.equal(fetchCalls.length, 1, 'concurrent UNAUTHORIZED frames must dedupe /api/auth/session probe');
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), 'key-ws-1');
+
+    // A confirmed 401 clears session metadata and broadcasts logout.
+    statusToReturn = 401;
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), null);
+    assert.equal(result.current.isConnected, true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});
+
+test('FORBIDDEN_PERMISSION error frame refreshes deniedPermissions from /api/auth/session', async () => {
+  const { createElement } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let updatedDenied: string[] = [];
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ valid: true, role: 'admin', deniedPermissions: ['events:read'] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  const value = {
+    role: 'admin' as const,
+    setRole: () => undefined,
+    isAdmin: true,
+    isOperator: false,
+    isViewer: false,
+    canWrite: true,
+    deniedPermissions: [] as string[],
+    setDeniedPermissions: (next: readonly string[]) => {
+      updatedDenied = [...next];
+    },
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    apiKeyId: 'key-ws-1',
+    setApiKeyId: () => undefined,
+  };
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    rtl.render(createElement(RoleContext.Provider, { value }, createElement(Probe)));
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'FORBIDDEN_PERMISSION', message: 'events:read denied' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(updatedDenied, ['events:read']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});

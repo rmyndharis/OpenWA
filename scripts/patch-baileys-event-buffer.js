@@ -140,6 +140,16 @@ function releaseWaitingChatUpdates(data, chatId) {
 }
 ${RELEASE_FIND}`;
 
+const FLUSH_TAIL_PRISTINE = `        const consolidatedData = consolidateEvents(data);
+        // M6 fix: swap \`data\` to the new (empty) buffer BEFORE invoking the
+        // synchronous \`ev.emit\`. EventEmitter listeners run synchronously
+        // inside \`emit\`; if a listener re-enters \`buffer() + emit(...)\`, the
+        // re-entrant event must land in the NEW buffer instead of the
+        // about-to-be-overwritten old one. Previously this swap happened
+        // AFTER the emit, opening a silent lost-event window.
+        data = newData;
+`;
+
 const FLUSH_FIND = `        const newData = makeBufferData();
         const chatUpdates = Object.values(data.chatUpdates);
         let conditionalChatUpdatesLeft = 0;
@@ -150,7 +160,22 @@ const FLUSH_FIND = `        const newData = makeBufferData();
                 delete data.chatUpdates[update.id];
             }
         }
+${FLUSH_TAIL_PRISTINE}`;
+
+const FLUSH_ORDER_MARKER = 'OpenWA: emit released first-sync chat updates after buffer swap';
+
+const LEGACY_FLUSH_TAIL = `        if (data.releasedChatUpdates?.length) {
+            ev.emit('event', { 'chats.update': data.releasedChatUpdates });
+        }
+${FLUSH_TAIL_PRISTINE}`;
+
+const FIXED_FLUSH_TAIL = `        const releasedChatUpdates = data.releasedChatUpdates;
+${FLUSH_TAIL_PRISTINE}        // ${FLUSH_ORDER_MARKER}.
+        if (releasedChatUpdates?.length) {
+            ev.emit('event', { 'chats.update': releasedChatUpdates });
+        }
 `;
+
 const FLUSH_REPLACE = `        const newData = makeBufferData();
         // First-sync updates still waiting on their chats go on to the next window until no chunk is due (see emit).
         // The released leave ahead of this window's events, so a later change of the chat wins over them.
@@ -162,10 +187,7 @@ const FLUSH_REPLACE = `        const newData = makeBufferData();
         newData.firstSyncSettled = data.firstSyncSettled;
         newData.pendingChatUpdates = data.pendingChatUpdates;
         const conditionalChatUpdatesLeft = Object.keys(data.pendingChatUpdates || {}).length;
-        if (data.releasedChatUpdates?.length) {
-            ev.emit('event', { 'chats.update': data.releasedChatUpdates });
-        }
-`;
+${FIXED_FLUSH_TAIL}`;
 
 const EMIT_FIND = '            if (isBuffering && BUFFERABLE_EVENT_SET.has(event)) {\n';
 const EMIT_REPLACE = `            // No chunk is due for a chat a first-sync update waits on once the recent history is in (3 is
@@ -294,6 +316,8 @@ const DATED_ABSORB_REPLACE = `                // ${DATED_MARKER}.
 
 const DATED_SITES = [['dated chat absorb', DATED_ABSORB_FIND, DATED_ABSORB_REPLACE]];
 
+const FLUSH_ORDER_SITES = [['flush emit order', LEGACY_FLUSH_TAIL, FIXED_FLUSH_TAIL]];
+
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 
 /** A site that replaces its line, so a library that fixes it no longer has the line; an insertion keeps its line either way. */
@@ -338,6 +362,13 @@ const PARTS = [
     upstream: 'the library merges no held chat update into a chunk of its chat',
     note: 'a dated change of a chat wins over the history chunk the event buffer merges it into',
   },
+  {
+    marker: FLUSH_ORDER_MARKER,
+    sites: FLUSH_ORDER_SITES,
+    carriesFix: source => carriesChatFix(source) || !source.includes(LEGACY_FLUSH_TAIL),
+    upstream: 'the library has no first-sync chat updates waiting on their chats',
+    note: 'released first-sync chat updates emit after swapping the event buffer',
+  },
 ];
 
 /** Apply the transform, part by part. Returns {skipped, reason} or {note}, never a partial write. */
@@ -351,16 +382,16 @@ function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
   const notes = [];
   const reasons = [];
   for (const part of PARTS) {
-    if (source.includes(part.marker)) {
+    if (patched.includes(part.marker)) {
       reasons.push('already patched');
       continue;
     }
-    if (part.carriesFix(source)) {
+    if (part.carriesFix(patched)) {
       reasons.push(part.upstream);
       continue;
     }
     for (const [label, find] of part.sites) {
-      const count = source.split(find).length - 1;
+      const count = patched.split(find).length - 1;
       if (count !== 1) {
         throw new Error(
           `expected exactly 1 ${label} site in ${BUFFER_PATH}, found ${count}; ` +
@@ -412,13 +443,17 @@ module.exports = {
   SITES,
   CHAT_SITES,
   DATED_SITES,
+  FLUSH_ORDER_SITES,
   GROUPS_FIND,
   GROUP_LIST_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
   RSVP_FIND,
   CHAT_UPDATE_FIND,
+  LEGACY_FLUSH_TAIL,
+  FIXED_FLUSH_TAIL,
   MARKER,
   CHAT_MARKER,
   DATED_MARKER,
+  FLUSH_ORDER_MARKER,
 };

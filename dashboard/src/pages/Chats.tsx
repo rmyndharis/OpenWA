@@ -71,7 +71,13 @@ import {
   shouldAlert,
   waitAtMost,
 } from '../utils/messageAlerts';
-import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } from '../utils/sessionFeedSubscription';
+import {
+  createSessionFeedState,
+  noteSessionFeedError,
+  noteSessionFeedSubscribed,
+  resetSessionFeedSubscriptions,
+  subscribeSessionFeed,
+} from '../utils/sessionFeedSubscription';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
 import { useDeniedPermissions, useRole } from '../hooks/useRole';
@@ -1625,11 +1631,14 @@ export function Chats() {
     [applyChatPatch],
   );
 
-  // The events object must be referentially stable: useWebSocket re-registers its socket handler
-  // on every identity change, so an inline literal would tear down and re-attach per render.
+  const handleSubscribed = useCallback((event: { sessionId: string }) => {
+    noteSessionFeedSubscribed(sessionFeedRef.current, event.sessionId);
+  }, []);
+
   const wsEvents = useMemo(
     () => ({
       onSessionStatus: handleSessionStatus,
+      onSubscribed: handleSubscribed,
       onServerError: handleServerError,
       onMessage: handleIncomingMessage,
       onMessageAck: handleIncomingMessageAck,
@@ -1641,6 +1650,7 @@ export function Chats() {
     }),
     [
       handleSessionStatus,
+      handleSubscribed,
       handleServerError,
       handleIncomingMessage,
       handleIncomingMessageAck,
@@ -1669,7 +1679,7 @@ export function Chats() {
   // listed sessions subscribable again.
   useEffect(() => {
     if (!isConnected) {
-      sessionFeedRef.current.subscribedIds.clear();
+      resetSessionFeedSubscriptions(sessionFeedRef.current);
       tooManyNotedRef.current = false;
       chatUpdatedAtRef.current.clear();
       return;

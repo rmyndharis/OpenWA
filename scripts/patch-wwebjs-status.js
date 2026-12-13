@@ -158,7 +158,7 @@ function applyStatusPatches(wwjsDir = DEFAULT_WWJS) {
     }
     if (finds.every((count) => count === 1) && replaces.every((count) => count === 0)) {
       for (const edit of group.edits) {
-        source = source.replace(edit.find, edit.replace);
+        source = source.replace(edit.find, () => edit.replace);
       }
       applied.push(group.name);
       continue;

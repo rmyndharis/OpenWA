@@ -1,8 +1,14 @@
-import { useEffect, useRef, useCallback, useState, useContext } from 'react';
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, useContext } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { API_ORIGIN } from '../services/api';
+import { API_ORIGIN, authApi } from '../services/api';
 import { resolveSocketUrl, warnIfInsecureHttpUrl } from '../utils/urlSecurity';
-import { getActiveApiKeyId } from '../utils/authLifecycle';
+import {
+  broadcastAuthEvent,
+  clearSessionMetadata,
+  getActiveApiKeyId,
+  isKeyUnusable,
+  normalizeDeniedPermissions,
+} from '../utils/authLifecycle';
 import { RoleContext } from './useRole';
 
 interface SessionStatusEvent {
@@ -191,11 +197,15 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   // retry instead of silently going stale. A key that blocks events:read is reported the same way
   // (see the return): it is never given a socket, so nothing it holds is kept current.
   const [connectionFailed, setConnectionFailed] = useState(false);
-  // Bumped every time connect() creates a NEW socket instance. The envelope-handler effect below
-  // captures socketRef.current when it runs; without this epoch in its deps, a manual reconnect()
-  // (which swaps in a fresh socket) leaves the new socket with NO 'message' listener while
-  // isConnected still reports true - realtime events stop arriving with no signal anywhere.
-  const [socketEpoch, setSocketEpoch] = useState(0);
+  const eventsRef = useRef(events);
+  const roleContextRef = useRef(roleContext);
+  const activeActorIdRef = useRef<string | null>(null);
+  const sessionProbeInFlightRef = useRef<Promise<void> | null>(null);
+
+  useLayoutEffect(() => {
+    eventsRef.current = events;
+    roleContextRef.current = roleContext;
+  }, [events, roleContext]);
 
   // A subscribe the gateway could not judge, because its key store failed, is answered INTERNAL_ERROR, and one over the
   // key's frame budget RATE_LIMITED: it joins nothing and the socket stays open, so nothing else would send it again.
@@ -354,6 +364,160 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     [scheduleRetry],
   );
 
+  const verifySessionOnAuthError = useCallback((sentActorId: string | null) => {
+    if (sessionProbeInFlightRef.current) return;
+    sessionProbeInFlightRef.current = authApi
+      .getSession()
+      .then(async res => {
+        const body = (await res.json().catch(() => null)) as {
+          message?: unknown;
+          deniedPermissions?: unknown;
+        } | null;
+        const storedActorId = getActiveApiKeyId();
+        if (isKeyUnusable(res.status, body?.message) && (storedActorId === sentActorId || storedActorId === null)) {
+          clearSessionMetadata();
+          if (sentActorId !== null && storedActorId === sentActorId) {
+            broadcastAuthEvent({ type: 'logout' });
+            if (typeof window !== 'undefined') window.location.assign('/');
+          }
+          return;
+        }
+        if (res.ok && Array.isArray(body?.deniedPermissions) && storedActorId === sentActorId) {
+          roleContextRef.current?.setDeniedPermissions?.(normalizeDeniedPermissions(body.deniedPermissions));
+        }
+      })
+      .catch(() => {
+        // Network/proxy errors prove nothing about session validity; leave current state intact.
+      })
+      .finally(() => {
+        sessionProbeInFlightRef.current = null;
+      });
+  }, []);
+
+  const handleIncomingMessage = useCallback(
+    (msg: ServerEventEnvelope | ServerAckFrame | ServerErrorFrame) => {
+      if (!msg || typeof msg.type !== 'string') return;
+      const currentEvents = eventsRef.current;
+
+      if (msg.type === 'error') {
+        const code = String(msg.code ?? '');
+        currentEvents.onServerError?.({ code, message: String(msg.message ?? '') });
+        if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN_PERMISSION') {
+          verifySessionOnAuthError(activeActorIdRef.current);
+        }
+        return;
+      }
+      if (msg.type === 'subscribed') {
+        currentEvents.onSubscribed?.({
+          sessionId: String(msg.sessionId ?? ''),
+          events: Array.isArray(msg.events) ? msg.events : [],
+        });
+        return;
+      }
+      if (msg.type !== 'event' || !msg.payload) return;
+
+      const { event, sessionId, data } = msg.payload;
+
+      switch (event) {
+        case 'session.status':
+          currentEvents.onSessionStatus?.({ sessionId, status: String(data.status), timestamp: msg.timestamp });
+          break;
+        case 'session.qr':
+          currentEvents.onQRCode?.({ sessionId, qrCode: String(data.qrCode), timestamp: msg.timestamp });
+          break;
+        case 'message.received':
+        case 'message.sent':
+          currentEvents.onMessage?.({ sessionId, message: data, timestamp: msg.timestamp });
+          break;
+        case 'status.received':
+          currentEvents.onStatusReceived?.({ sessionId, timestamp: msg.timestamp });
+          break;
+        case 'session.restriction':
+          currentEvents.onSessionRestriction?.({ sessionId, timestamp: msg.timestamp });
+          break;
+        case 'chat.update':
+          // A frame without the state changes nothing: the list keeps what it last loaded.
+          if (
+            typeof data.chatId !== 'string' ||
+            !data.chatId ||
+            typeof data.muted !== 'boolean' ||
+            typeof data.archived !== 'boolean'
+          ) {
+            break;
+          }
+          currentEvents.onChatUpdate?.({
+            sessionId,
+            chatId: data.chatId,
+            muted: data.muted,
+            muteExpiration: typeof data.muteExpiration === 'number' ? data.muteExpiration : undefined,
+            archived: data.archived,
+            changedAt: typeof data.changedAt === 'number' ? data.changedAt : undefined,
+          });
+          break;
+        case 'message.ack':
+          currentEvents.onMessageAck?.({
+            sessionId,
+            id: String(data.id),
+            messageId: String(data.messageId),
+            status: data.status as MessageAckEvent['status'],
+            ack: typeof data.ack === 'number' ? data.ack : undefined,
+            timestamp: msg.timestamp,
+          });
+          break;
+        case 'message.reaction':
+          currentEvents.onMessageReaction?.({
+            sessionId,
+            messageId: String(data.messageId),
+            chatId: String(data.chatId),
+            reaction: String(data.reaction),
+            senderId: String(data.senderId),
+            // Carried through as-is, including absent: `|| {}` here would tell every consumer that
+            // the message has no reactions left, which is a different claim from "we do not know".
+            reactions: data.reactions as Record<string, string> | undefined,
+            timestamp: msg.timestamp,
+          });
+          break;
+        case 'message.revoked':
+          currentEvents.onMessageRevoked?.({
+            sessionId,
+            id: String(data.id),
+            // Not String()-coerced like its neighbours: the field is optional on the wire, and
+            // String(undefined) would yield the truthy literal "undefined" and defeat the fallback.
+            revokedId: typeof data.revokedId === 'string' ? data.revokedId : undefined,
+            chatId: String(data.chatId),
+            from: String(data.from),
+            to: String(data.to),
+            body: String(data.body ?? ''),
+            type: String(data.type),
+            timestamp: Number(data.timestamp),
+          });
+          break;
+        case 'message.edited':
+          // Keep optional/malformed wire fields from becoming the truthy strings "undefined"/"null"
+          // and accidentally matching an unrelated cached row.
+          if (
+            typeof data.messageId !== 'string' ||
+            !data.messageId ||
+            typeof data.chatId !== 'string' ||
+            typeof data.body !== 'string'
+          ) {
+            break;
+          }
+          currentEvents.onMessageEdited?.({
+            sessionId,
+            messageId: data.messageId,
+            chatId: data.chatId,
+            body: data.body,
+            timestamp: Number(data.timestamp),
+          });
+          break;
+        default:
+          break;
+      }
+    },
+    [verifySessionOnAuthError],
+  );
+
   const connect = useCallback(() => {
     if (socketRef.current?.connected) return;
     if (eventsDenied) return;
@@ -365,7 +529,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       return;
     }
 
-    setSocketEpoch(epoch => epoch + 1);
+    activeActorIdRef.current = activeActorId;
     clearSubscribeRetry();
     socketRef.current = io(`${SOCKET_URL}/events`, {
       autoConnect: true,
@@ -380,7 +544,10 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       setConnectionFailed(false);
     });
 
+    // Attach both message listeners synchronously on socket creation so no early frames emitted
+    // immediately after connect can be dropped while waiting for a follow-up React effect.
     socketRef.current.on('message', noteSubscribeAnswer);
+    socketRef.current.on('message', handleIncomingMessage);
 
     socketRef.current.on('disconnect', reason => {
       setIsConnected(false);
@@ -405,7 +572,14 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       console.warn('[WebSocket] Reconnection failed after max attempts');
       setConnectionFailed(true);
     });
-  }, [hasContextApiKeyId, contextApiKeyId, eventsDenied, clearSubscribeRetry, noteSubscribeAnswer]);
+  }, [
+    hasContextApiKeyId,
+    contextApiKeyId,
+    eventsDenied,
+    clearSubscribeRetry,
+    noteSubscribeAnswer,
+    handleIncomingMessage,
+  ]);
 
   // Manual retry after the socket permanently gave up: tear down the dead socket and reconnect.
   const reconnect = useCallback(() => {
@@ -440,137 +614,6 @@ export function useWebSocket(events: WebSocketEvents = {}) {
     lastSessionEpochRef.current = sessionEpoch;
     reconnect();
   }, [sessionEpoch, reconnect]);
-
-  // Register the single envelope handler and fan out to the typed callbacks.
-  useEffect(() => {
-    if (!socketRef.current) return;
-
-    const socket = socketRef.current;
-
-    const handleIncomingMessage = (msg: ServerEventEnvelope | ServerAckFrame | ServerErrorFrame) => {
-      if (!msg || typeof msg.type !== 'string') return;
-
-      if (msg.type === 'error') {
-        events.onServerError?.({ code: String(msg.code ?? ''), message: String(msg.message ?? '') });
-        return;
-      }
-      if (msg.type === 'subscribed') {
-        events.onSubscribed?.({
-          sessionId: String(msg.sessionId ?? ''),
-          events: Array.isArray(msg.events) ? msg.events : [],
-        });
-        return;
-      }
-      if (msg.type !== 'event' || !msg.payload) return;
-
-      const { event, sessionId, data } = msg.payload;
-
-      switch (event) {
-        case 'session.status':
-          events.onSessionStatus?.({ sessionId, status: String(data.status), timestamp: msg.timestamp });
-          break;
-        case 'session.qr':
-          events.onQRCode?.({ sessionId, qrCode: String(data.qrCode), timestamp: msg.timestamp });
-          break;
-        case 'message.received':
-        case 'message.sent':
-          events.onMessage?.({ sessionId, message: data, timestamp: msg.timestamp });
-          break;
-        case 'status.received':
-          events.onStatusReceived?.({ sessionId, timestamp: msg.timestamp });
-          break;
-        case 'session.restriction':
-          events.onSessionRestriction?.({ sessionId, timestamp: msg.timestamp });
-          break;
-        case 'chat.update':
-          // A frame without the state changes nothing: the list keeps what it last loaded.
-          if (
-            typeof data.chatId !== 'string' ||
-            !data.chatId ||
-            typeof data.muted !== 'boolean' ||
-            typeof data.archived !== 'boolean'
-          ) {
-            break;
-          }
-          events.onChatUpdate?.({
-            sessionId,
-            chatId: data.chatId,
-            muted: data.muted,
-            muteExpiration: typeof data.muteExpiration === 'number' ? data.muteExpiration : undefined,
-            archived: data.archived,
-            changedAt: typeof data.changedAt === 'number' ? data.changedAt : undefined,
-          });
-          break;
-        case 'message.ack':
-          events.onMessageAck?.({
-            sessionId,
-            id: String(data.id),
-            messageId: String(data.messageId),
-            status: data.status as MessageAckEvent['status'],
-            ack: typeof data.ack === 'number' ? data.ack : undefined,
-            timestamp: msg.timestamp,
-          });
-          break;
-        case 'message.reaction':
-          events.onMessageReaction?.({
-            sessionId,
-            messageId: String(data.messageId),
-            chatId: String(data.chatId),
-            reaction: String(data.reaction),
-            senderId: String(data.senderId),
-            // Carried through as-is, including absent: `|| {}` here would tell every consumer that
-            // the message has no reactions left, which is a different claim from "we do not know".
-            reactions: data.reactions as Record<string, string> | undefined,
-            timestamp: msg.timestamp,
-          });
-          break;
-        case 'message.revoked':
-          events.onMessageRevoked?.({
-            sessionId,
-            id: String(data.id),
-            // Not String()-coerced like its neighbours: the field is optional on the wire, and
-            // String(undefined) would yield the truthy literal "undefined" and defeat the fallback.
-            revokedId: typeof data.revokedId === 'string' ? data.revokedId : undefined,
-            chatId: String(data.chatId),
-            from: String(data.from),
-            to: String(data.to),
-            body: String(data.body ?? ''),
-            type: String(data.type),
-            timestamp: Number(data.timestamp),
-          });
-          break;
-        case 'message.edited':
-          // Keep optional/malformed wire fields from becoming the truthy strings "undefined"/"null"
-          // and accidentally matching an unrelated cached row.
-          if (
-            typeof data.messageId !== 'string' ||
-            !data.messageId ||
-            typeof data.chatId !== 'string' ||
-            typeof data.body !== 'string'
-          ) {
-            break;
-          }
-          events.onMessageEdited?.({
-            sessionId,
-            messageId: data.messageId,
-            chatId: data.chatId,
-            body: data.body,
-            timestamp: Number(data.timestamp),
-          });
-          break;
-        default:
-          break;
-      }
-    };
-
-    socket.on('message', handleIncomingMessage);
-
-    return () => {
-      socket.off('message', handleIncomingMessage);
-    };
-    // socketEpoch re-runs this effect for the socket a manual reconnect() swapped in; the cleanup
-    // above detaches the handler from the dead instance first.
-  }, [events, socketEpoch]);
 
   return {
     isConnected,

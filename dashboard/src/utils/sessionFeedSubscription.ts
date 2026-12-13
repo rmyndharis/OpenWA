@@ -14,16 +14,30 @@ export interface SessionFeedSink {
 
 export interface SessionFeedState {
   scope: 'wildcard' | 'per-session';
+  /** Whether the '*' wildcard room has been acknowledged on the current socket. */
+  wildcardSubscribed: boolean;
   /** Session ids already subscribed in per-session mode, so list updates don't re-emit. */
   subscribedIds: Set<string>;
 }
 
 export function createSessionFeedState(): SessionFeedState {
-  return { scope: 'wildcard', subscribedIds: new Set() };
+  return { scope: 'wildcard', wildcardSubscribed: false, subscribedIds: new Set() };
+}
+
+export function resetSessionFeedSubscriptions(state: SessionFeedState): void {
+  state.wildcardSubscribed = false;
+  state.subscribedIds.clear();
+}
+
+export function noteSessionFeedSubscribed(state: SessionFeedState, sessionId: string): void {
+  if (sessionId === '*') {
+    state.wildcardSubscribed = true;
+  }
 }
 
 export function subscribeSessionFeed(sink: SessionFeedSink, state: SessionFeedState, sessionIds: string[]): void {
   if (state.scope === 'wildcard') {
+    if (state.wildcardSubscribed) return;
     sink.subscribe('*', [...SESSION_FEED_EVENTS]);
     return;
   }
