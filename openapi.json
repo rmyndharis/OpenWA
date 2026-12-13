@@ -13966,16 +13966,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "labelId": {
-                    "type": "string",
-                    "description": "Label ID to add"
-                  }
-                },
-                "required": [
-                  "labelId"
-                ]
+                "$ref": "#/components/schemas/AddLabelDto"
               }
             }
           }
@@ -15174,17 +15165,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "inviteCode": {
-                    "type": "string",
-                    "description": "Channel invite code (from channel link)",
-                    "example": "ABC123xyz"
-                  }
-                },
-                "required": [
-                  "inviteCode"
-                ]
+                "$ref": "#/components/schemas/SubscribeChannelDto"
               }
             }
           }
@@ -24449,6 +24430,12 @@
               "type": "object"
             }
           },
+          "messageBatchResults": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
           "templates": {
             "type": "array",
             "items": {
@@ -24533,6 +24520,7 @@
           "webhooks",
           "messages",
           "messageBatches",
+          "messageBatchResults",
           "templates",
           "baileysStoredMessages",
           "lidMappings",
@@ -24564,6 +24552,10 @@
             "example": 1024
           },
           "messageBatches": {
+            "type": "number",
+            "example": 0
+          },
+          "messageBatchResults": {
             "type": "number",
             "example": 0
           },
@@ -24625,6 +24617,7 @@
           "webhooks",
           "messages",
           "messageBatches",
+          "messageBatchResults",
           "templates",
           "baileysStoredMessages",
           "lidMappings",
@@ -24714,7 +24707,7 @@
         "properties": {
           "tables": {
             "type": "object",
-            "description": "Every one of the 17 migration tables is emptied before the restore runs, so a key omitted here is restored EMPTY rather than left untouched. Post the whole GET /api/infra/export-data payload, not a hand-built subset.",
+            "description": "Every one of the 18 migration tables is emptied before the restore runs, so a key omitted here is restored EMPTY rather than left untouched. Post the whole GET /api/infra/export-data payload, not a hand-built subset.",
             "properties": {
               "sessions": {
                 "type": "array"
@@ -24726,6 +24719,9 @@
                 "type": "array"
               },
               "messageBatches": {
+                "type": "array"
+              },
+              "messageBatchResults": {
                 "type": "array"
               },
               "templates": {
@@ -25890,6 +25886,18 @@
           "success"
         ]
       },
+      "AddLabelDto": {
+        "type": "object",
+        "properties": {
+          "labelId": {
+            "type": "string",
+            "description": "Label ID to add to the chat"
+          }
+        },
+        "required": [
+          "labelId"
+        ]
+      },
       "ChannelDto": {
         "type": "object",
         "properties": {
@@ -26042,6 +26050,19 @@
         },
         "required": [
           "newOwnerId"
+        ]
+      },
+      "SubscribeChannelDto": {
+        "type": "object",
+        "properties": {
+          "inviteCode": {
+            "type": "string",
+            "description": "Channel invite code (from channel link)",
+            "example": "ABC123xyz"
+          }
+        },
+        "required": [
+          "inviteCode"
         ]
       },
       "OverviewSessionsDto": {

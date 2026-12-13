@@ -6278,7 +6278,7 @@ The document is streamed. It goes out in pieces of about 64 KiB while the rows a
 >
 > This bounds the media, not the export — a large enough text-only history still exceeds the import limit, because every row costs a few hundred bytes of scaffolding whatever was said. For a backup that keeps everything, use `scripts/backup.sh`: it snapshots the database file itself (and `pg_dump`s Postgres), so inline media rides along regardless of this budget.
 
-The migration set (`MigrationTables`) is, in payload-key order: `sessions`, `webhooks`, `messages`, `messageBatches`, `templates`, `baileysStoredMessages`, `lidMappings`, `chatStates`, `pluginInstances`, `conversationMappings`, `ingressEvents`, `webhookDeliveryFailures`, `webhookOutboxEvents`, `integrationDeliveryFailures`, `statusUpdates`, `automationRules`, `pacingChatSpellings`.
+The migration set (`MigrationTables`) is, in payload-key order: `sessions`, `webhooks`, `messages`, `messageBatches`, `messageBatchResults`, `templates`, `baileysStoredMessages`, `lidMappings`, `chatStates`, `pluginInstances`, `conversationMappings`, `ingressEvents`, `webhookDeliveryFailures`, `webhookOutboxEvents`, `integrationDeliveryFailures`, `statusUpdates`, `automationRules`, `pacingChatSpellings`.
 
 **Response** `200`
 
@@ -6306,6 +6306,7 @@ The migration set (`MigrationTables`) is, in payload-key order: `sessions`, `web
     "webhooks": [],
     "messages": [],
     "messageBatches": [],
+    "messageBatchResults": [],
     "templates": [],
     "baileysStoredMessages": [],
     "lidMappings": [],
@@ -6325,6 +6326,7 @@ The migration set (`MigrationTables`) is, in payload-key order: `sessions`, `web
     "webhooks": 0,
     "messages": 0,
     "messageBatches": 0,
+    "messageBatchResults": 0,
     "templates": 0,
     "baileysStoredMessages": 0,
     "lidMappings": 0,
@@ -6346,7 +6348,7 @@ The migration set (`MigrationTables`) is, in payload-key order: `sessions`, `web
 
 Rows are raw DB column shapes (e.g. `messageBatches` rows use snake_case columns: `batch_id`, `session_id`, `current_index`, `created_at`, …). **`webhooks` rows omit `secret` and `headers`** (webhook credentials are excluded from backups; they restore as `null`/`{}`). **`pluginInstances` rows redact `secret`, `verifyToken`, and `secret: true` config keys by default** (if the plugin manifest or config schema is unavailable, `config` is omitted rather than exported unredacted), and restored redacted instances are disabled with freshly generated secrets until reconfigured; pass `?includePluginSecrets=true` when migrating plugin credentials and treat the resulting payload as a credential dump. **`sessions` rows have any `user:pass` stripped from `proxyUrl`** (a value that does not parse as a URL exports as `null`), so a restored authenticated proxy reads `hasCredentials: false` and fails on the session's next start until the credentials are re-entered with `PATCH /api/sessions/:sessionId/proxy`. On Postgres the generated `body_ts` FTS column is stripped from `messages` so archives stay dialect-neutral.
 
-`sessions`/`webhooks` are queried directly, so a hard DB error there fails the export. The other 14 are queried tolerantly: a _genuinely missing_ table (an older DB that has not run the migration) exports as `[]` and its name is listed in `skippedTables`; any other error (lock, I/O, timeout) fails the export rather than reporting the table as empty. Check `skippedTables` before restoring — a skipped table is "not migrated yet", not "exported empty".
+`sessions`/`webhooks` are queried directly, so a hard DB error there fails the export. The other 16 are queried tolerantly: a _genuinely missing_ table (an older DB that has not run the migration) exports as `[]` and its name is listed in `skippedTables`; any other error (lock, I/O, timeout) fails the export rather than reporting the table as empty. Check `skippedTables` before restoring: a skipped table is "not migrated yet", not "exported empty".
 
 `omittedInlineMedia` counts, per table, the inline media payloads the `EXPORT_INLINE_MEDIA_BUDGET_BYTES` budget dropped. Zeroes mean everything fitted; an archive with a non-zero count still restores, but those rows come back without their media.
 
@@ -6358,7 +6360,7 @@ Rows are raw DB column shapes (e.g. `messageBatches` rows use snake_case columns
 
 Replace all Data DB rows with the supplied export. **Destructive and transactional (all-or-nothing).**
 
-> **The replace covers all 17 migration tables, not just the ones you send.** Inside the transaction every table in the migration set is emptied first and only then re-populated from the payload, so a table you omit ends up **empty**, not untouched. Always restore a payload produced by `GET /api/infra/export-data` of the same or a newer build — a hand-built body carrying only a subset silently wipes the rest.
+> **The replace covers all 18 migration tables, not just the ones you send.** Inside the transaction every table in the migration set is emptied first and only then re-populated from the payload, so a table you omit ends up **empty**, not untouched. Always restore a payload produced by `GET /api/infra/export-data` of the same or a newer build; a hand-built body carrying only a subset silently wipes the rest.
 
 **Auth:** API key (ADMIN) with no `allowedSessions`, `allowedChats` or `deniedPermissions`
 
@@ -6370,7 +6372,7 @@ Replace all Data DB rows with the supplied export. **Destructive and transaction
 | `tables.sessions`             | `SessionRow[]`      | No       | Inserted first; a row whose `id` or `name` is not a safe directory name refuses the whole restore before any engine is stopped or the transaction opens (`imported:false`, the row named in `warnings`; see the orphan-engine pre-flight below). An ACTIVE status in the backup (`ready`, `initializing`, ...) describes the source host's engines: restored as `disconnected` (a notice counts them), unless the session is held by a live peer whose claim the import preserves |
 | `tables.webhooks`             | `WebhookRow[]`      | No       | Export rows omit `secret`/`headers`; an absent key restores as `null`/`{}`                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `tables.messageBatches`       | `MessageBatchRow[]` | No       | snake_case columns                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `tables.*` (the remaining 13) | `Row[]`             | No       | Same keys as the export; an omitted table restores **zero** rows into an emptied table                                                                                                                                                                                                                                                                                                                                                                                            |
+| `tables.*` (the remaining 15) | `Row[]`             | No       | Same keys as the export; an omitted table restores **zero** rows into an emptied table                                                                                                                                                                                                                                                                                                                                                                                            |
 | `stopOrphans`                 | boolean             | No       | Stop the running engines for sessions the backup does not contain, inside this request and before the replace (best-effort, time-bounded per engine). Preferred over `force`                                                                                                                                                                                                                                                                                                      |
 | `force`                       | boolean             | No       | Legacy escape hatch: proceed despite orphaned engines and leave them running until a process restart (`restartRequired: true`)                                                                                                                                                                                                                                                                                                                                                    |
 
@@ -6396,6 +6398,7 @@ Replace all Data DB rows with the supplied export. **Destructive and transaction
     "webhooks": [],
     "messages": [],
     "messageBatches": [],
+    "messageBatchResults": [],
     "templates": [],
     "baileysStoredMessages": [],
     "lidMappings": [],
@@ -6424,6 +6427,7 @@ Replace all Data DB rows with the supplied export. **Destructive and transaction
     "webhooks": 0,
     "messages": 0,
     "messageBatches": 0,
+    "messageBatchResults": 0,
     "templates": 0,
     "baileysStoredMessages": 0,
     "lidMappings": 0,
@@ -6455,7 +6459,7 @@ Replace all Data DB rows with the supplied export. **Destructive and transaction
 
 Because that pre-flight runs _before_ the transaction, its teardown is not covered by the rollback. A response with `imported:false`, and a `409` raised once the pre-flight has run (`IMPORT_NESTED_TRANSACTION`, `IMPORT_SESSION_DELETE_RUNNING`), therefore still reports the engines it really stopped (`orphanedEngines`, `stoppedOrphanEngines`, `failedOrphanEngines`; such a `409` names in `notices` any start or relaunch the stop cancelled), and `restartRequired` on that path means only that a teardown **failed** — a cleanly stopped orphan leaves its session row intact (restart it with `POST /sessions/{sessionId}/start`), and an engine `force` left running was never orphaned after all, since the data that would have orphaned it was not replaced.
 
-Inside the transaction every migration table is emptied. `webhooks` and `sessions` are DELETEd directly, so a missing table there fails the restore; the other 15 go through a tolerant helper where a _genuinely missing_ table is skipped. Any other DELETE failure propagates to the rollback. Rows are then re-inserted, sessions first. JSON object/array fields are auto-stringified before insert, and the Postgres-form `$N` placeholders are rewritten for SQLite. Two guards return `imported:false` after a rollback: any `warnings`, and a payload that holds rows but restores **zero** of them (a wrong backup would otherwise commit a silent wipe — the response then carries `Backup contained no rows to restore; refused to replace existing data. Check the file.`). On commit the lid→phone mirror is reloaded from the restored rows.
+Inside the transaction every migration table is emptied. `webhooks` and `sessions` are DELETEd directly, so a missing table there fails the restore; the other 16 go through a tolerant helper where a _genuinely missing_ table is skipped. Any other DELETE failure propagates to the rollback. Rows are then re-inserted, sessions first. JSON object/array fields are auto-stringified before insert, and the Postgres-form `$N` placeholders are rewritten for SQLite. Two guards return `imported:false` after a rollback: any `warnings`, and a payload that holds rows but restores **zero** of them (a wrong backup would otherwise commit a silent wipe; the response then carries `Backup contained no rows to restore; refused to replace existing data. Check the file.`). On commit the lid→phone mirror is reloaded from the restored rows.
 
 On commit, plugin instance bindings are also re-applied: a session bound only by an enabled instance the backup lacks, restores disabled or binds to another session, is dropped from that plugin's active sessions and its per-session config is cleared, and once no restored instance binds it, enabled or not, the chats the plugin had taken over there are handed back as §6.4.17 describes; then every restored enabled instance is bound again, and a restored takeover on a session its plugin no longer runs on, no restored instance binds and no other node holds on a live lease is handed back too. Sessions activated through `PUT /api/plugins/:id/sessions` with no instance behind them are left alone. A plugin with no recorded activation on this host, such as one installed just before the restore, runs on every session, unless it had an enabled all-sessions instance and the backup restores none enabled: it then runs only on the sessions its restored enabled instances bind, as after deleting its all-sessions instances. Narrow it with `PUT /api/plugins/:id/sessions`. If that re-sync fails, or the restore drops, changes or adds the scope or config of an enabled instance of a plugin that is installed but not loaded, which the re-sync cannot reach, the import still commits, with a notice naming the cause and `restartRequired: true`. A restart re-applies the restored enabled instances but does not retire a binding the restore dropped, so check each plugin, once it is loaded, with `GET /api/plugins/:id` and correct it with `PUT /api/plugins/:id/sessions` and, for a session's config, `PUT /api/plugins/:id/config/:sessionId` with `{"config": {}}`, as the notice says. A session-wide (wildcard) instance's config was merged into the plugin's base config when it was bound. On commit, a restore retracts the secret fields that a wildcard instance it drops, disables, re-scopes or rolls back had contributed, and leaves that instance's other keys in place; overwrite those with `PUT /api/plugins/:id/config`. If the re-sync fails, or the plugin is not loaded, the secrets stay in the base config until they are removed the same way.
 

@@ -207,6 +207,8 @@ const MAPPINGS = {
     SessionStatsOverview: 'SessionsOverviewResponseDto',
     StatusMediaInput: 'StatusMediaInput',
     StatusRecord: 'StatusDto',
+    SubscribeChannelRequest: 'SubscribeChannelDto',
+    AddLabelRequest: 'AddLabelDto',
     TemplateRecord: 'TemplateResponseDto',
     WebhookTestResult: 'WebhookTestResponseDto',
   },
@@ -244,11 +246,11 @@ const MAPPINGS = {
  * not: a floor left below its mapping let that many pairs be dropped with nothing failing.
  */
 const MINIMUM_MAPPED = {
-  'sdk/javascript/src/types.ts': 126,
+  'sdk/javascript/src/types.ts': 128,
   'dashboard/src/services/api.ts': 22,
-  'sdk/python/openwa/types.py': 137,
-  'sdk/go': 138,
-  'sdk/java': 143,
+  'sdk/python/openwa/types.py': 139,
+  'sdk/go': 140,
+  'sdk/java': 145,
 };
 
 /** Known drift, deliberately not gated yet — each line is a to-adjudicate follow-up. */
@@ -315,10 +317,7 @@ const NAMES_ONLY = {
  * integer type would break callers that pass a float. Only the listed field accepts the float kind: the rest of its pair
  * stays fully compared, which listing the whole pair in EXCLUDED did not leave. Keyed by client, then hand type name.
  */
-const FLOAT_FOR_INTEGER = {
-  'sdk/go': { CreateCallLinkRequest: ['startTime'] },
-  'sdk/java': { CreateCallLinkRequest: ['startTime'] },
-};
+const FLOAT_FOR_INTEGER = {};
 
 /**
  * Fields a client types as a plain string, or a list of them, where the contract lists a vocabulary of strings, each
@@ -378,11 +377,7 @@ const UNMAPPED_SCHEMAS = {
  * fails the run, and so does an entry whose operation names its schema now. Naming the DTO in the
  * controller gates it.
  */
-const INLINE_BODIES = {
-  'POST /api/sessions/{sessionId}/labels/chat/{chatId}': 'the body {labelId} is declared inline in label.controller.ts',
-  'POST /api/sessions/{sessionId}/channels/subscribe':
-    'the body {inviteCode} is declared inline in channel.controller.ts',
-};
+const INLINE_BODIES = {};
 
 // UpdateWebhookRequest is mapped on the three clients that declare it as a named type. The
 // JavaScript SDK spells it `Partial<CreateWebhookRequest> & { active?: boolean }`, a type ALIAS
@@ -526,6 +521,8 @@ const PYTHON_MAPPING = {
   StatusContact: 'StatusContactDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',
@@ -669,6 +666,8 @@ const GO_MAPPING = {
   StatusListResponse: 'StatusListResponseDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',
@@ -817,6 +816,8 @@ const JAVA_MAPPING = {
   StatusListResult: 'StatusListResponseDto',
   StatusMediaInput: 'StatusMediaInput',
   StatusRecord: 'StatusDto',
+  SubscribeChannelRequest: 'SubscribeChannelDto',
+  AddLabelRequest: 'AddLabelDto',
   TemplateRecord: 'TemplateResponseDto',
   UpdateTemplateRequest: 'UpdateTemplateDto',
   WebhookTestResult: 'WebhookTestResponseDto',

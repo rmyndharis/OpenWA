@@ -32,6 +32,7 @@ export { default } from './client.js';
 export type { OpenWAClientOptions } from './client.js';
 export * from './errors.js';
 export type * from './types.js';
+export type * as OpenApiSchemas from './generated/openapi-schemas.js';
 export type { BinaryResponse, ClientConfig, FetchLike, HttpMethod, RequestOptions } from './http.js';
 export { buildUrl, encodeSegment, warnIfInsecureHttpUrl } from './http.js';
 export type { ListChatsQuery } from './resources/chats.js';

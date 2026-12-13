@@ -19,7 +19,7 @@ const (
 // the gateway answers 400 for a fraction.
 type CreateCallLinkRequest struct {
 	Type      CallLinkType `json:"type"`
-	StartTime float64      `json:"startTime"`
+	StartTime int64        `json:"startTime"`
 }
 
 // CallLinkResponse carries the shareable WhatsApp call link.

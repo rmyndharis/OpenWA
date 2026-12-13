@@ -191,15 +191,7 @@ export class LabelController {
   @ApiOperation({ summary: 'Add a label to a chat' })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
   @ApiParam({ name: 'chatId', description: 'Chat ID' })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        labelId: { type: 'string', description: 'Label ID to add' },
-      },
-      required: ['labelId'],
-    },
-  })
+  @ApiBody({ type: AddLabelDto })
   @ApiResponse({ status: 200, description: 'Label added to chat', type: LabelAckResponseDto })
   @ApiResponse({ status: 400, description: 'Session not started, or validation failed' })
   @ApiResponse({

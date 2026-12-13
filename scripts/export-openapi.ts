@@ -30,6 +30,7 @@ process.env.QUEUE_ENABLED = 'false';
 process.env.MCP_ENABLED = 'false';
 process.env.AUTO_START_SESSIONS = 'false';
 process.env.DATABASE_TYPE = 'sqlite';
+process.env.MAIN_DATABASE_TYPE = 'sqlite';
 // Keep the throttler storage in-memory: with REDIS_ENABLED=true in the caller's env the export
 // would open a Redis connection for no benefit (the document doesn't change either way).
 process.env.REDIS_ENABLED = 'false';

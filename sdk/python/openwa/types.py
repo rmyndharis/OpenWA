@@ -25,17 +25,58 @@ else:
     from typing_extensions import NotRequired
 
 Jid = str
+# BEGIN GENERATED: ApiKeyCapability
 ApiKeyCapability = Literal[
-    "apikeys:manage", "audit:read", "automation:read", "automation:write", "calls:manage",
-    "catalog:read", "catalog:send", "channels:read", "channels:write", "chats:manage", "chats:read",
-    "contacts:read", "contacts:write", "events:read", "groups:invite", "groups:manage", "groups:read",
-    "infra:read", "infra:write", "integrations:manage", "labels:read", "labels:write", "media:convert",
-    "messages:delete", "messages:edit", "messages:moderate", "messages:read", "messages:send",
-    "plugins:read", "plugins:write", "profile:write", "search:read", "sessions:config", "sessions:create",
-    "sessions:lifecycle", "sessions:pair", "sessions:proxy", "sessions:read", "settings:read", "stats:read",
-    "status:delete", "status:read", "status:send", "templates:read", "templates:write", "webhooks:read",
+    "apikeys:manage",
+    "audit:read",
+    "automation:read",
+    "automation:write",
+    "calls:manage",
+    "catalog:read",
+    "catalog:send",
+    "channels:read",
+    "channels:write",
+    "chats:manage",
+    "chats:read",
+    "contacts:read",
+    "contacts:write",
+    "events:read",
+    "groups:invite",
+    "groups:manage",
+    "groups:read",
+    "infra:read",
+    "infra:write",
+    "integrations:manage",
+    "labels:read",
+    "labels:write",
+    "media:convert",
+    "messages:delete",
+    "messages:edit",
+    "messages:moderate",
+    "messages:read",
+    "messages:send",
+    "plugins:read",
+    "plugins:write",
+    "profile:write",
+    "search:read",
+    "sessions:config",
+    "sessions:create",
+    "sessions:lifecycle",
+    "sessions:pair",
+    "sessions:proxy",
+    "sessions:read",
+    "settings:read",
+    "stats:read",
+    "status:delete",
+    "status:read",
+    "status:send",
+    "templates:read",
+    "templates:write",
+    "webhooks:read",
     "webhooks:write",
 ]
+# END GENERATED: ApiKeyCapability
+# BEGIN GENERATED: SessionStatus
 SessionStatus = Literal[
     "created",
     "initializing",
@@ -46,18 +87,26 @@ SessionStatus = Literal[
     "action_required",
     "failed",
 ]
+# END GENERATED: SessionStatus
 ChatState = Literal["typing", "recording", "paused"]
 MessageDirection = Literal["incoming", "outgoing"]
 DeliveryStatus = Literal["pending", "sent", "delivered", "read", "failed"]
 # The three windows WhatsApp accepts for a pinned message: 24 hours, 7 days, 30 days.
+# BEGIN GENERATED: PinDurationSeconds
 PinDurationSeconds = Literal[86400, 604800, 2592000]
+# END GENERATED: PinDurationSeconds
 # WhatsApp status font family: 0 (default), 1, 2, 6 (bold), 7, 8, 9, 10. whatsapp-web.js honors only
 # 0 to 7 and posts 8, 9 and 10 in the default font.
+# BEGIN GENERATED: StatusFont
 StatusFont = Literal[0, 1, 2, 6, 7, 8, 9, 10]
+# END GENERATED: StatusFont
 BulkMessageType = Literal["text", "image", "video", "audio", "document"]
 BatchMessageStatus = Literal["pending", "sent", "failed", "cancelled"]
 BatchLifecycleStatus = Literal["pending", "processing", "completed", "failed", "cancelled"]
+# BEGIN GENERATED: ChatKind
 ChatKind = Literal["individual", "group", "channel", "status", "broadcast", "unknown"]
+# END GENERATED: ChatKind
+# BEGIN GENERATED: MessageType
 MessageType = Literal[
     "text",
     "image",
@@ -76,24 +125,71 @@ MessageType = Literal[
     "masked",
     "unknown",
 ]
+# END GENERATED: MessageType
+# BEGIN GENERATED: WebhookEvent
 WebhookEvent = Literal[
-    "message.received", "message.sent", "message.ack", "message.receipt", "message.failed", "message.revoked",
-    "message.reaction", "message.edited", "session.status", "session.qr", "session.authenticated",
-    "session.disconnected", "session.reconnect_loop", "session.restriction", "presence.update",
-    "event.response", "poll.vote", "chat.update", "group.join", "group.leave", "group.update", "group.join_request",
-    "call.received", "status.received",
-    "call.accepted", "call.rejected", "call.missed",
+    "message.received",
+    "message.sent",
+    "message.ack",
+    "message.receipt",
+    "message.failed",
+    "message.revoked",
+    "message.reaction",
+    "message.edited",
+    "status.received",
+    "session.status",
+    "session.qr",
+    "session.authenticated",
+    "session.disconnected",
+    "session.reconnect_loop",
+    "session.restriction",
+    "presence.update",
+    "event.response",
+    "poll.vote",
+    "chat.update",
+    "group.join",
+    "group.leave",
+    "group.update",
+    "group.join_request",
+    "call.received",
+    "call.accepted",
+    "call.rejected",
+    "call.missed",
     "*",
 ]
+# END GENERATED: WebhookEvent
 # The events a delivery can carry: WebhookEvent without the "*" subscription wildcard.
+# BEGIN GENERATED: WebhookDeliveryEvent
 WebhookDeliveryEvent = Literal[
-    "message.received", "message.sent", "message.ack", "message.receipt", "message.failed", "message.revoked",
-    "message.reaction", "message.edited", "session.status", "session.qr", "session.authenticated",
-    "session.disconnected", "session.reconnect_loop", "session.restriction", "presence.update",
-    "event.response", "poll.vote", "chat.update", "group.join", "group.leave", "group.update", "group.join_request",
-    "call.received", "status.received",
-    "call.accepted", "call.rejected", "call.missed",
+    "message.received",
+    "message.sent",
+    "message.ack",
+    "message.receipt",
+    "message.failed",
+    "message.revoked",
+    "message.reaction",
+    "message.edited",
+    "status.received",
+    "session.status",
+    "session.qr",
+    "session.authenticated",
+    "session.disconnected",
+    "session.reconnect_loop",
+    "session.restriction",
+    "presence.update",
+    "event.response",
+    "poll.vote",
+    "chat.update",
+    "group.join",
+    "group.leave",
+    "group.update",
+    "group.join_request",
+    "call.received",
+    "call.accepted",
+    "call.rejected",
+    "call.missed",
 ]
+# END GENERATED: WebhookDeliveryEvent
 
 
 class SetOwnPresenceRequest(TypedDict):
