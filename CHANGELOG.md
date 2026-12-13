@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Messages: on Baileys, the message a contact sends by tapping a Meta Click-to-WhatsApp ad carries `adReferral` (the ad's id, link, headline, click id and conversion source) in `message.received` and `metadata.adReferral`, so a client can tell which ad brought each contact ([#2301](https://github.com/rmyndharis/OpenWA/issues/2301)). Thanks @csura-jflores.
+
 ## [0.37.0] - 2026-12-11
 
 ### Upgrade notes (behavior changes)

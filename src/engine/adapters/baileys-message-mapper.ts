@@ -1,6 +1,7 @@
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { Chat, proto, WAMessage } from '@whiskeysockets/baileys';
 import {
+  AdReferral,
   DeliveryStatus,
   EventResponseKind,
   IncomingMessage,
@@ -1133,14 +1134,44 @@ export function extractBaileysLocation(
  * record type.
  */
 interface BaileysContextCarrier {
-  contextInfo?: {
-    stanzaId?: string | null;
-    quotedMessage?: unknown;
-    expiration?: number | null;
-    mentionedJid?: string[] | null;
-    isForwarded?: boolean | null;
-    forwardingScore?: number | null;
+  contextInfo?:
+    | ({
+        stanzaId?: string | null;
+        quotedMessage?: unknown;
+        expiration?: number | null;
+        mentionedJid?: string[] | null;
+        isForwarded?: boolean | null;
+        forwardingScore?: number | null;
+      } & BaileysAdContext)
+    | null;
+}
+
+/**
+ * The Click-to-WhatsApp ad fields of a `contextInfo` that {@link extractBaileysAdReferral} reads: the string and
+ * boolean members of `externalAdReply` and the conversion fields beside it. The binary members (`thumbnail`,
+ * `ctwaPayload`, `conversionData`) are deliberately not declared, so nothing here can carry bytes onward.
+ */
+interface BaileysAdContext {
+  externalAdReply?: {
+    sourceType?: string | null;
+    sourceId?: string | null;
+    sourceUrl?: string | null;
+    sourceApp?: string | null;
+    title?: string | null;
+    body?: string | null;
+    /** proto `ExternalAdReplyInfo.MediaType`: 0 NONE, 1 IMAGE, 2 VIDEO. */
+    mediaType?: number | null;
+    thumbnailUrl?: string | null;
+    ctwaClid?: string | null;
+    greetingMessageBody?: string | null;
+    automatedGreetingMessageShown?: boolean | null;
+    showAdAttribution?: boolean | null;
   } | null;
+  conversionSource?: string | null;
+  entryPointConversionSource?: string | null;
+  entryPointConversionApp?: string | null;
+  entryPointConversionExternalSource?: string | null;
+  entryPointConversionExternalMedium?: string | null;
 }
 
 /**
@@ -1185,10 +1216,65 @@ export interface BaileysMessageContext {
   /** `contextInfo.isForwarded` / `forwardingScore`: set when the sender forwarded the message. */
   isForwarded?: boolean;
   forwardingScore?: number;
+  /** Click-to-WhatsApp ad attribution from `contextInfo`; see {@link extractBaileysAdReferral}. */
+  adReferral?: AdReferral;
   /** Styling of an extended-text (status) message: proto `backgroundArgb` (fixed32 ARGB). */
   backgroundArgb?: number;
   /** Styling of an extended-text (status) message: proto `font` (WhatsApp font index). */
   font?: number;
+}
+
+/** proto `ExternalAdReplyInfo.MediaType` to the neutral name; NONE and unknown values map to nothing. */
+const AD_MEDIA_TYPES: Readonly<Record<number, AdReferral['mediaType']>> = { 1: 'image', 2: 'video' };
+
+/** A non-empty string, else undefined: proto strings arrive as `''` or `null` when unset. */
+const textOf = (value: string | null | undefined): string | undefined =>
+  typeof value === 'string' && value.length > 0 ? value : undefined;
+
+/** A boolean WhatsApp set, else undefined. */
+const flagOf = (value: boolean | null | undefined): boolean | undefined =>
+  typeof value === 'boolean' ? value : undefined;
+
+/**
+ * The Click-to-WhatsApp ad attribution of a `contextInfo`, or undefined when it carries none. WhatsApp attaches it to
+ * the message a contact sends by tapping a Meta ad, usually only the first one of the conversation. A promoted
+ * Facebook post's Send-message button attaches the same fields with `sourceType` `post` (and `conversionSource`
+ * `FB_Post`), and yields a referral too.
+ *
+ * It is read only on a clear signal: `externalAdReply.sourceType === 'ad'`, an `externalAdReply.sourceId` or
+ * `ctwaClid`, or a `conversionSource`. `externalAdReply` also carries ordinary rich link previews, which have none of
+ * these, so a preview never yields a referral. A message that carries only the `entryPointConversion*` fields, as the
+ * later messages of an ad conversation can, yields none either. Only strings and booleans are copied: the thumbnail
+ * bytes and the opaque `ctwaPayload` / `conversionData` blobs are never read.
+ */
+export function extractBaileysAdReferral(contextInfo: BaileysAdContext | null | undefined): AdReferral | undefined {
+  if (!contextInfo) return undefined;
+  const ad = contextInfo.externalAdReply ?? undefined;
+  const conversionSource = textOf(contextInfo.conversionSource);
+  const isAd = ad?.sourceType === 'ad' || !!textOf(ad?.sourceId) || !!textOf(ad?.ctwaClid) || !!conversionSource;
+  if (!isAd) return undefined;
+
+  const referral: AdReferral = {
+    sourceType: textOf(ad?.sourceType),
+    sourceId: textOf(ad?.sourceId),
+    sourceUrl: textOf(ad?.sourceUrl),
+    sourceApp: textOf(ad?.sourceApp),
+    title: textOf(ad?.title),
+    body: textOf(ad?.body),
+    mediaType: typeof ad?.mediaType === 'number' ? AD_MEDIA_TYPES[ad.mediaType] : undefined,
+    thumbnailUrl: textOf(ad?.thumbnailUrl),
+    ctwaClid: textOf(ad?.ctwaClid),
+    greetingMessageBody: textOf(ad?.greetingMessageBody),
+    automatedGreetingMessageShown: flagOf(ad?.automatedGreetingMessageShown),
+    showAdAttribution: flagOf(ad?.showAdAttribution),
+    conversionSource,
+    entryPointConversionSource: textOf(contextInfo.entryPointConversionSource),
+    entryPointConversionApp: textOf(contextInfo.entryPointConversionApp),
+    entryPointConversionExternalSource: textOf(contextInfo.entryPointConversionExternalSource),
+    entryPointConversionExternalMedium: textOf(contextInfo.entryPointConversionExternalMedium),
+  };
+  // Drop the members WhatsApp did not send, so the payload carries only keys with a value.
+  return Object.fromEntries(Object.entries(referral).filter(([, value]) => value !== undefined));
 }
 
 /**
@@ -1231,6 +1317,7 @@ export function extractBaileysContext(content: BaileysContextContent): BaileysMe
     mentionedJids: contextInfo?.mentionedJid ?? undefined,
     isForwarded: contextInfo?.isForwarded === true ? true : undefined,
     forwardingScore: typeof contextInfo?.forwardingScore === 'number' ? contextInfo.forwardingScore : undefined,
+    adReferral: extractBaileysAdReferral(contextInfo),
     backgroundArgb: typeof extText?.backgroundArgb === 'number' ? extText.backgroundArgb : undefined,
     font: typeof extText?.font === 'number' ? extText.font : undefined,
   };
@@ -1341,6 +1428,8 @@ export interface BaileysIncomingFields {
   /** Forwarded flag and count from `contextInfo`; surfaced as `isForwarded` / `forwardingScore`. */
   isForwarded?: boolean;
   forwardingScore?: number;
+  /** Click-to-WhatsApp ad attribution; see {@link extractBaileysAdReferral}. */
+  adReferral?: AdReferral;
   /** Styling of an extended-text (status) message: proto `backgroundArgb` (fixed32 ARGB). */
   backgroundArgb?: number;
   /** Styling of an extended-text (status) message: proto `font` (WhatsApp font index). */
@@ -1525,6 +1614,8 @@ export function buildIncomingMessageFromBaileys(
   if (fields.album) incoming.album = fields.album;
 
   if (fields.hdCopyOf) incoming.hdCopyOf = fields.hdCopyOf;
+
+  if (fields.adReferral) incoming.adReferral = fields.adReferral;
 
   if (fields.location) {
     incoming.location = fields.location;

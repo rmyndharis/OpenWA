@@ -3697,6 +3697,7 @@ export class BaileysEvents {
         mentionedJids: context.mentionedJids,
         isForwarded: context.isForwarded,
         forwardingScore: context.forwardingScore,
+        adReferral: context.adReferral,
         backgroundArgb: context.backgroundArgb,
         font: context.font,
         album: extractBaileysAlbum(content),

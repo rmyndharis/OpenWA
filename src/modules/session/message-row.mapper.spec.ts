@@ -24,6 +24,11 @@ describe('buildMessageMetadata', () => {
     expect(buildMessageMetadata(msg({ type: 'image', hdCopyOf: 'STANDARD' }))).toEqual({ hdCopyOf: 'STANDARD' });
   });
 
+  it('stores the ad that brought the contact', () => {
+    const adReferral = { sourceType: 'ad', sourceId: '120000000000000001', conversionSource: 'FB_Ads' };
+    expect(buildMessageMetadata(msg({ adReferral }))).toEqual({ adReferral });
+  });
+
   it('stores the album a photo belongs to', () => {
     const album = { id: 'HEADER', index: 2 };
 

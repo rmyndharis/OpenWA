@@ -20,6 +20,7 @@ import {
   BUTTON_TEXT_MAX_LENGTH,
   extractBaileysCommerce,
   extractBaileysContext,
+  extractBaileysAdReferral,
   type ContentTypeLib,
   contentTypeOf,
   droppedMessageTime,
@@ -40,6 +41,7 @@ import {
   mayHoldOnlyNonContent,
 } from './baileys-message-mapper';
 import type { Chat, proto } from '@whiskeysockets/baileys';
+import type { AdReferral } from '../interfaces/whatsapp-engine.interface';
 
 describe('mapBaileysMessageType (baileys content-type -> neutral MessageType)', () => {
   it.each([
@@ -331,6 +333,181 @@ describe('extractBaileysContext (quoted body shares the live body extractor)', (
         },
       }).quotedMessage,
     ).toEqual({ id: 'wamid.prompt', body: 'Pick one' });
+  });
+});
+
+describe('Click-to-WhatsApp ad attribution (adReferral)', () => {
+  // The first message a contact sends from a Meta ad, shaped as Baileys delivers it. Values are invented; the field
+  // names and the binary members are those of proto ContextInfo / ExternalAdReplyInfo.
+  const bytes = new Uint8Array([1, 2, 3]);
+  const adContextInfo: proto.IContextInfo = {
+    ctwaSignals: 'all,all',
+    conversionData: bytes,
+    ctwaPayload: bytes,
+    externalAdReply: {
+      title: 'Example Ad · Summer Sale',
+      body: 'Ad text shown to the user',
+      sourceType: 'ad',
+      sourceId: '120000000000000001',
+      sourceUrl: 'https://fb.me/EXAMPLE',
+      sourceApp: 'facebook',
+      mediaType: 1,
+      ctwaClid: 'ExampleClickId',
+      thumbnailUrl: 'https://example.com/thumb.jpg',
+      originalImageUrl: 'https://example.com/original.jpg',
+      ctaPayload: '{"example":true}',
+      greetingMessageBody: 'Hi! Want to know more about the sale?',
+      showAdAttribution: true,
+      automatedGreetingMessageShown: true,
+      wtwaAdFormat: false,
+      containsAutoReply: false,
+      renderLargerThumbnail: true,
+      thumbnail: bytes,
+    },
+    conversionSource: 'FB_Ads',
+    entryPointConversionSource: 'ctwa_ad',
+    entryPointConversionApp: 'facebook',
+    entryPointConversionExternalSource: 'FB_Ads',
+  };
+  const adMessage = (contextInfo: proto.IContextInfo): proto.IMessage => ({
+    extendedTextMessage: { text: "Hi, I'd like more information", contextInfo },
+  });
+
+  const expected: AdReferral = {
+    sourceType: 'ad',
+    sourceId: '120000000000000001',
+    sourceUrl: 'https://fb.me/EXAMPLE',
+    sourceApp: 'facebook',
+    title: 'Example Ad · Summer Sale',
+    body: 'Ad text shown to the user',
+    mediaType: 'image',
+    thumbnailUrl: 'https://example.com/thumb.jpg',
+    ctwaClid: 'ExampleClickId',
+    greetingMessageBody: 'Hi! Want to know more about the sale?',
+    automatedGreetingMessageShown: true,
+    showAdAttribution: true,
+    conversionSource: 'FB_Ads',
+    entryPointConversionSource: 'ctwa_ad',
+    entryPointConversionApp: 'facebook',
+    entryPointConversionExternalSource: 'FB_Ads',
+  };
+
+  it('reads the attribution of the first message of an ad conversation', () => {
+    expect(extractBaileysContext(adMessage(adContextInfo)).adReferral).toEqual(expected);
+  });
+
+  it('copies no bytes and none of the opaque or rendering members', () => {
+    const referral = extractBaileysAdReferral(adContextInfo)!;
+    expect(Object.values(referral).some(value => value instanceof Uint8Array)).toBe(false);
+    for (const key of ['thumbnail', 'ctwaPayload', 'conversionData', 'ctwaSignals', 'ctaPayload', 'originalImageUrl']) {
+      expect(referral).not.toHaveProperty(key);
+    }
+    // A webhook body is JSON: the referral must survive a round trip unchanged.
+    expect(JSON.parse(JSON.stringify(referral))).toEqual(referral);
+  });
+
+  it('reads it off a media message as well as off text', () => {
+    const content: proto.IMessage = { imageMessage: { caption: 'this one', contextInfo: adContextInfo } };
+    expect(extractBaileysContext(content).adReferral).toEqual(expected);
+  });
+
+  it.each([
+    ['sourceType ad', { externalAdReply: { sourceType: 'ad' } }, { sourceType: 'ad' }],
+    ['a sourceId', { externalAdReply: { sourceId: '120000000000000001' } }, { sourceId: '120000000000000001' }],
+    ['a ctwaClid', { externalAdReply: { ctwaClid: 'ExampleClickId' } }, { ctwaClid: 'ExampleClickId' }],
+    ['a conversionSource', { conversionSource: 'FB_Ads' }, { conversionSource: 'FB_Ads' }],
+  ])('treats %s alone as an ad signal, and keeps only the members WhatsApp sent', (_, contextInfo, referral) => {
+    expect(extractBaileysAdReferral(contextInfo as proto.IContextInfo)).toEqual(referral);
+  });
+
+  it('reads no attribution off a rich link preview, which uses externalAdReply too', () => {
+    const preview: proto.IContextInfo = {
+      externalAdReply: {
+        title: 'Example page',
+        body: 'A page someone linked',
+        sourceUrl: 'https://example.com/page',
+        thumbnailUrl: 'https://example.com/thumb.jpg',
+        mediaType: 1,
+        showAdAttribution: true,
+        thumbnail: bytes,
+      },
+    };
+    expect(extractBaileysContext(adMessage(preview)).adReferral).toBeUndefined();
+    expect(extractBaileysAdReferral(preview)).toBeUndefined();
+  });
+
+  it('reads no attribution off a later message that carries only the entry-point fields', () => {
+    const later: proto.IContextInfo = {
+      entryPointConversionSource: 'ctwa_ad',
+      entryPointConversionApp: 'facebook',
+      entryPointConversionExternalSource: 'FB_Ads',
+    };
+    expect(extractBaileysAdReferral(later)).toBeUndefined();
+  });
+
+  it('reads none off a message with no contextInfo, and treats empty proto strings as unset', () => {
+    expect(extractBaileysContext({ conversation: 'hi' } as BaileysContextContent).adReferral).toBeUndefined();
+    expect(extractBaileysAdReferral({ externalAdReply: { sourceId: '', ctwaClid: '' }, conversionSource: '' })).toBe(
+      undefined,
+    );
+  });
+
+  it('reads the attribution of a promoted Facebook post, told apart by its source type', () => {
+    expect(
+      extractBaileysAdReferral({
+        externalAdReply: {
+          sourceType: 'post',
+          sourceId: '100000000000000002',
+          sourceUrl: 'https://www.facebook.com/example/posts/2',
+          title: 'Example Post',
+          mediaType: 1,
+        },
+        conversionSource: 'FB_Post',
+        entryPointConversionSource: 'post_cta',
+      }),
+    ).toEqual({
+      sourceType: 'post',
+      sourceId: '100000000000000002',
+      sourceUrl: 'https://www.facebook.com/example/posts/2',
+      title: 'Example Post',
+      mediaType: 'image',
+      conversionSource: 'FB_Post',
+      entryPointConversionSource: 'post_cta',
+    });
+  });
+
+  it('names a video creative and leaves out a creative of none', () => {
+    const withMedia = (mediaType: number) =>
+      extractBaileysAdReferral({ externalAdReply: { sourceType: 'ad', mediaType } })?.mediaType;
+    expect(withMedia(2)).toBe('video');
+    expect(withMedia(0)).toBeUndefined();
+  });
+
+  it('surfaces the attribution on the message, and nothing when there is none', () => {
+    const fields: BaileysIncomingFields = {
+      id: 'MSG1',
+      remoteJid: '628111@s.whatsapp.net',
+      fromMe: false,
+      body: "Hi, I'd like more information",
+      contentType: 'extendedTextMessage',
+      timestamp: 1750000000,
+    };
+    expect(buildIncomingMessageFromBaileys({ ...fields, adReferral: expected }).adReferral).toEqual(expected);
+    expect(buildIncomingMessageFromBaileys(fields)).not.toHaveProperty('adReferral');
+  });
+
+  it('keeps the attribution on a message the account itself sent from an ad', () => {
+    const own = buildIncomingMessageFromBaileys({
+      id: 'MSG2',
+      remoteJid: '628111@s.whatsapp.net',
+      fromMe: true,
+      body: "Hi, I'd like more information",
+      contentType: 'extendedTextMessage',
+      timestamp: 1750000000,
+      adReferral: expected,
+    });
+    expect(own.fromMe).toBe(true);
+    expect(own.adReferral).toEqual(expected);
   });
 });
 

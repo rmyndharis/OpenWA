@@ -3597,6 +3597,40 @@ describe('BaileysAdapter inbound fan-out', () => {
     });
   });
 
+  it('carries the Click-to-WhatsApp ad attribution of a received message, live and from history', async () => {
+    const onMessage = jest.fn();
+    const onHistoryMessages = jest.fn();
+    const adapter = newAdapter();
+    await adapter.initialize({ onMessage, onHistoryMessages });
+    baileys.getContentType.mockReturnValue('extendedTextMessage');
+    const fromAd = (id: string) => ({
+      key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id },
+      message: {
+        extendedTextMessage: {
+          text: "Hi, I'd like more information",
+          contextInfo: {
+            externalAdReply: { sourceType: 'ad', sourceId: '120000000000000001', thumbnail: new Uint8Array([1]) },
+            conversionSource: 'FB_Ads',
+            ctwaPayload: new Uint8Array([2]),
+          },
+        },
+      },
+      messageTimestamp: 1700000000,
+    });
+    const referral = { sourceType: 'ad', sourceId: '120000000000000001', conversionSource: 'FB_Ads' };
+
+    fakeSock.fire('messages.upsert', { type: 'notify', messages: [fromAd('ADLIVE1')] });
+    await waitUntil(() => onMessage.mock.calls.length > 0, 2000);
+    fakeSock.fire('messaging-history.set', { contacts: [], chats: [], messages: [fromAd('ADHIST1')] });
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const live = (onMessage.mock.calls[0] as [{ adReferral?: unknown }])[0];
+    const [stored] = (onHistoryMessages.mock.calls[0] as [Array<{ adReferral?: unknown }>])[0];
+    expect(live.adReferral).toEqual(referral);
+    expect(stored.adReferral).toEqual(referral);
+  });
+
   describe('commerce messages map the same way on the live and history paths', () => {
     // An order in a disappearing chat, a shared product card, and a share of the whole catalog (the
     // `catalog` arm of productMessage, with no product id).

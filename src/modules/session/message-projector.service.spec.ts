@@ -772,6 +772,58 @@ describe('MessageProjector (inbound projection)', () => {
       expect(emitted).not.toHaveProperty('forwardingScore');
     });
 
+    it('carries the ad attribution of a received message to the webhook, the websocket and the stored row', async () => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      const adReferral = { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' };
+
+      projector.handleInboundMessage(SESSION_ID, engine, makeIncoming({ adReferral }));
+      await new Promise(resolve => setImmediate(resolve));
+
+      const marker = expect.objectContaining({ adReferral }) as unknown;
+      expect(webhookService.dispatch).toHaveBeenCalledWith(SESSION_ID, 'message.received', marker);
+      expect(eventsGateway.emitMessage).toHaveBeenCalledWith(SESSION_ID, marker);
+      expect(messageRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: expect.objectContaining({ adReferral }) as unknown }),
+      );
+    });
+
+    // docs/06 says a message the account itself wrote from an ad carries it too, so a consumer reads fromMe.
+    it('carries the ad attribution of an own message to message.sent, its websocket event and the row', async () => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      const adReferral = { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' };
+
+      projector.handleOwnSendEcho(SESSION_ID, engine, makeIncoming({ fromMe: true, adReferral }));
+      await new Promise(resolve => setImmediate(resolve));
+
+      const marker = expect.objectContaining({ adReferral }) as unknown;
+      expect(webhookService.dispatch).toHaveBeenCalledWith(SESSION_ID, 'message.sent', marker);
+      expect(eventsGateway.emitMessageSent).toHaveBeenCalledWith(SESSION_ID, marker);
+      expect(messageRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          direction: MessageDirection.OUTGOING,
+          metadata: expect.objectContaining({ adReferral }) as unknown,
+        }),
+      );
+    });
+
+    it('announces a message delivered already deleted without its ad attribution', async () => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+
+      projector.handleInboundMessage(
+        SESSION_ID,
+        engine,
+        makeIncoming({ type: 'revoked', body: '', adReferral: { sourceType: 'ad', sourceId: '120000000000000001' } }),
+      );
+      await new Promise(resolve => setImmediate(resolve));
+
+      expect(dispatchPayload(webhookService.dispatch)).not.toHaveProperty('adReferral');
+      const [, emitted] = eventsGateway.emitMessage.mock.calls[0] as [string, Record<string, unknown>];
+      expect(emitted).not.toHaveProperty('adReferral');
+    });
+
     // HookManager threads any defined `data`, so a handler returning `data: null` ("I consumed it")
     // or an object that is not a message reaches the projector. It must still record and dispatch
     // the engine's message, not throw and erase it.
