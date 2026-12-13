@@ -811,10 +811,13 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     for (const [index, entry] of EXPORT_TABLES.entries()) {
       unsent += `${index === 0 ? '' : ','}${JSON.stringify(entry.key)}:[`;
       const plan = plans.get(entry);
+      const orderClause = entry.orderBy?.length
+        ? ` ORDER BY ${entry.orderBy.map(column => `"${column}"`).join(', ')}`
+        : '';
       const batches = !entry.inlineMedia
         ? await open(
             entry,
-            `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}`,
+            `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}${orderClause}`,
             EXPORT_READ_BATCH_ROWS,
           )
         : plan &&
@@ -1530,6 +1533,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             );
           await deleteRows('webhooks');
           await clearTable('messages');
+          await clearTable('message_batch_results');
           await clearTable('message_batches');
           await clearTable('templates');
           await clearTable('baileys_stored_messages');

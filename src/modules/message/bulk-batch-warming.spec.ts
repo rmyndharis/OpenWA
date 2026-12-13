@@ -35,9 +35,18 @@ describe('a message batch row is read on a reader thread before the main thread 
   });
 
   const whole = /"MessageBatch"\."messages"/;
+  const statusRead = /"MessageBatch"\."progress"/;
+
+  it('warms on a reader thread before reading its status without selecting messages', async () => {
+    const { timeline } = await mainThreadStatements(ds, () => bulk.getBatchStatus('s1', 'b1'));
+
+    const at = timeline.findIndex(event => !event.op && statusRead.test(event.sql));
+    expect(at).toBeGreaterThan(0);
+    expect(timeline[at - 1]).toMatchObject({ op: 'drain' });
+    expect(timeline[at].sql).not.toMatch(whole);
+  });
 
   it.each([
-    ['its status', () => bulk.getBatchStatus('s1', 'b1')],
     ['its cancel', () => bulk.cancelBatch('s1', 'b1')],
     ['the check of unfinished batches at a start', () => bulk.onApplicationBootstrap()],
     ['the reap of the unfinished batches of a session', () => bulk.reapProcessingBatches('s1', 'a takeover')],

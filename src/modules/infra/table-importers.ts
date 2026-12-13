@@ -10,6 +10,7 @@ import type {
   WebhookRow,
   MessageRow,
   MessageBatchRow,
+  MessageBatchResultRow,
   TemplateRow,
   BaileysStoredMessageRow,
   LidMappingRow,
@@ -321,6 +322,24 @@ export const TABLE_IMPORTERS: AnyTableImporter[] = [
       batch.updated_at,
       batch.started_at,
       batch.completed_at,
+    ],
+  }),
+
+  // Import message batch item results (optional; FK -> message_batches, restored above)
+  defineTableImporter({
+    key: 'messageBatchResults',
+    label: 'message batch result',
+    sql: `INSERT INTO message_batch_results ("batchDbId", "itemIndex", "chatId", status, "messageId", error, "sentAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    id: (row: MessageBatchResultRow) => `${row.batchDbId}/${row.itemIndex}`,
+    map: (row: MessageBatchResultRow) => [
+      row.batchDbId,
+      row.itemIndex,
+      row.chatId,
+      row.status,
+      row.messageId ?? null,
+      nulFree(row.error ?? null),
+      row.sentAt ?? null,
     ],
   }),
 
@@ -636,6 +655,7 @@ const EXPECTED_TABLE_KEYS: ReadonlyArray<keyof MigrationTables> = [
   'webhooks',
   'messages',
   'messageBatches',
+  'messageBatchResults',
   'templates',
   'baileysStoredMessages',
   'lidMappings',

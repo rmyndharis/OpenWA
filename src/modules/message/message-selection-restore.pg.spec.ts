@@ -10,6 +10,7 @@ import { Webhook } from '../webhook/entities/webhook.entity';
 import { Message, MessageDirection } from './entities/message.entity';
 import { MessageService, GetMessagesOptions } from './message.service';
 import { MessageBatch } from './entities/message-batch.entity';
+import { MessageBatchResult } from './entities/message-batch-result.entity';
 import { Template } from '../template/entities/template.entity';
 import { BaileysStoredMessage } from '../../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../../engine/identity/lid-mapping.entity';
@@ -81,6 +82,7 @@ const deferred = () => {
         Webhook,
         Message,
         MessageBatch,
+        MessageBatchResult,
         Template,
         BaileysStoredMessage,
         LidMapping,

@@ -49,6 +49,13 @@ const dataEntities = [
   join(repoRoot, 'src/modules/automation/**/*.entity{.ts,.js}'),
 ];
 
+/** The `main` connection's entity set, mirroring main-connection.ts and data-source-main.ts. */
+const mainEntities = [
+  join(repoRoot, 'src/modules/auth/**/*.entity{.ts,.js}'),
+  join(repoRoot, 'src/modules/audit/**/*.entity{.ts,.js}'),
+  join(repoRoot, 'src/core/plugins/**/*.entity{.ts,.js}'),
+];
+
 const connection = (database: string): DataSourceOptions => ({
   type: 'postgres',
   host: process.env.DATABASE_HOST || 'localhost',
@@ -58,9 +65,10 @@ const connection = (database: string): DataSourceOptions => ({
   database,
 });
 
-(POSTGRES_ENABLED ? describe : describe.skip)('data entities synchronize onto PostgreSQL', () => {
+(POSTGRES_ENABLED ? describe : describe.skip)('data and main entities synchronize onto PostgreSQL', () => {
   let admin: DataSource;
   let scratch: DataSource | undefined;
+  let mainScratch: DataSource | undefined;
 
   beforeAll(async () => {
     admin = new DataSource(connection(process.env.DATABASE_NAME || 'openwa'));
@@ -72,12 +80,13 @@ const connection = (database: string): DataSourceOptions => ({
   }, 60_000);
 
   afterAll(async () => {
+    await mainScratch?.destroy().catch(() => undefined);
     await scratch?.destroy().catch(() => undefined);
     await admin?.query(`DROP DATABASE IF EXISTS "${SCRATCH_DB}"`).catch(() => undefined);
     await admin?.destroy().catch(() => undefined);
   });
 
-  it('builds the whole schema, quoting the mediaPath partial index predicate', async () => {
+  it('builds the whole data schema, quoting the mediaPath partial index predicate', async () => {
     scratch = new DataSource({ ...connection(SCRATCH_DB), entities: dataEntities, synchronize: true });
 
     // The assertion IS initialize(): an unquoted identifier in any entity's raw SQL rejects here
@@ -92,5 +101,27 @@ const connection = (database: string): DataSourceOptions => ({
     // it is the form the migration that owns the same index name produces.
     expect(indexes).toHaveLength(1);
     expect(indexes[0].indexdef).toContain('WHERE ("mediaPath" IS NOT NULL)');
+  }, 120_000);
+
+  it('builds the whole main schema (auth, audit, plugin_registry, plugin_kv) on PostgreSQL', async () => {
+    const prevMainType = process.env.MAIN_DATABASE_TYPE;
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    try {
+      mainScratch = new DataSource({ ...connection(SCRATCH_DB), entities: mainEntities, synchronize: true });
+      await mainScratch.initialize();
+      const tables = await mainScratch.query<Array<{ table_name: string }>>(
+        `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('api_keys', 'audit_logs', 'browser_sessions', 'plugin_registry', 'plugin_kv') ORDER BY table_name`,
+      );
+      expect(tables.map(r => r.table_name)).toEqual([
+        'api_keys',
+        'audit_logs',
+        'browser_sessions',
+        'plugin_kv',
+        'plugin_registry',
+      ]);
+    } finally {
+      if (prevMainType === undefined) delete process.env.MAIN_DATABASE_TYPE;
+      else process.env.MAIN_DATABASE_TYPE = prevMainType;
+    }
   }, 120_000);
 });

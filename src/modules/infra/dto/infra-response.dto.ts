@@ -480,6 +480,7 @@ export class MigrationTablesDto {
   @ApiProperty({ type: [Object] }) webhooks!: object[];
   @ApiProperty({ type: [Object] }) messages!: object[];
   @ApiProperty({ type: [Object] }) messageBatches!: object[];
+  @ApiProperty({ type: [Object] }) messageBatchResults!: object[];
   @ApiProperty({ type: [Object] }) templates!: object[];
   @ApiProperty({ type: [Object] }) baileysStoredMessages!: object[];
   @ApiProperty({ type: [Object] }) lidMappings!: object[];
@@ -501,6 +502,7 @@ export class TableCountsDto {
   @ApiProperty({ example: 1 }) webhooks!: number;
   @ApiProperty({ example: 1024 }) messages!: number;
   @ApiProperty({ example: 0 }) messageBatches!: number;
+  @ApiProperty({ example: 0 }) messageBatchResults!: number;
   @ApiProperty({ example: 3 }) templates!: number;
   @ApiProperty({ example: 512 }) baileysStoredMessages!: number;
   @ApiProperty({ example: 64 }) lidMappings!: number;

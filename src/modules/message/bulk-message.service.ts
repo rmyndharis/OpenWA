@@ -27,6 +27,7 @@ import {
   BatchProgress,
   BatchMessageResult,
 } from './entities/message-batch.entity';
+import { MessageBatchResult } from './entities/message-batch-result.entity';
 import { SendBulkMessageDto } from './dto/bulk-message.dto';
 import { MENTIONS_MAX, MENTION_WID_MAX_LENGTH } from './dto/send-message.dto';
 import { isMentionWid } from './dto/is-mention-wid.validator';
@@ -141,6 +142,7 @@ export const BULK_SHUTDOWN_DRAIN_MS = 5_000;
 /** Per-run state threaded through the executeBatch pipeline stages (was local/closure state). */
 interface BatchExecutionState {
   results: BatchMessageResult[];
+  unpersistedResults: Array<{ index: number; result: BatchMessageResult }>;
   stoppedOnError: boolean;
   abortedByShutdown: boolean;
   cancelledByDb: boolean;
@@ -156,6 +158,16 @@ interface BatchExecutionState {
 
 /** A terminal status only another writer can have put on a row this run still holds as PROCESSING. */
 const ENDED_ELSEWHERE = new Set<BatchStatus>([BatchStatus.FAILED, BatchStatus.COMPLETED]);
+
+/** Cross-dialect check for an FK constraint failure (parent message_batches row deleted with its session). */
+function isForeignKeyViolation(error: unknown): boolean {
+  if (error == null || typeof error !== 'object') return false;
+  const e = error as { code?: string; message?: string; driverError?: { code?: string; message?: string } };
+  const code = e.driverError?.code ?? e.code;
+  if (code === '23503' || code === 'SQLITE_CONSTRAINT_FOREIGNKEY') return true;
+  const message = `${e.driverError?.message ?? ''} ${e.message ?? ''}`;
+  return /FOREIGN KEY constraint failed/i.test(message);
+}
 
 const TAKEOVER_REASON = 'session taken from a lapsed node';
 
@@ -229,6 +241,10 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     // Optional for the same reason: its queue keeps the reap of a takeover the database refused.
     @Optional()
     private readonly messageProjector?: MessageProjector,
+    // Trailing @Optional so direct-construction unit tests without a child repository keep their legacy fallback.
+    @Optional()
+    @InjectRepository(MessageBatchResult, 'data')
+    private readonly batchResultRepository?: Repository<MessageBatchResult>,
   ) {}
 
   /**
@@ -382,10 +398,109 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
    * currentIndex of what it sent, newer than the row. A reap must not write them back, since what it
    * read can be older than a progress write the batch's still-running node made since.
    */
+  private toResultRow(
+    batchDbId: string,
+    itemIndex: number,
+    result: BatchMessageResult,
+  ): QueryDeepPartialEntity<MessageBatchResult> {
+    return {
+      batchDbId,
+      itemIndex,
+      chatId: result.chatId,
+      status: result.status,
+      messageId: result.messageId ?? null,
+      error: result.error ? JSON.stringify(result.error) : null,
+      sentAt: result.sentAt
+        ? result.sentAt instanceof Date
+          ? result.sentAt.toISOString()
+          : String(result.sentAt)
+        : null,
+    };
+  }
+
+  private fromResultRow(row: MessageBatchResult): BatchMessageResult {
+    const item: BatchMessageResult = {
+      chatId: row.chatId,
+      status: row.status,
+    };
+    if (row.messageId != null) item.messageId = row.messageId;
+    if (row.error != null) {
+      try {
+        const parsed: unknown = JSON.parse(row.error);
+        if (
+          typeof parsed === 'object' &&
+          parsed !== null &&
+          typeof (parsed as { code?: unknown }).code === 'string' &&
+          typeof (parsed as { message?: unknown }).message === 'string'
+        ) {
+          item.error = {
+            code: (parsed as { code: string }).code,
+            message: (parsed as { message: string }).message,
+          };
+        } else {
+          item.error = { code: 'SEND_FAILED', message: row.error };
+        }
+      } catch {
+        item.error = { code: 'SEND_FAILED', message: row.error };
+      }
+    }
+    if (row.sentAt != null) item.sentAt = new Date(row.sentAt);
+    return item;
+  }
+
+  private async loadBatchResults(batch: Pick<MessageBatch, 'id' | 'results'>): Promise<BatchMessageResult[]> {
+    if (this.batchResultRepository) {
+      const rows = await this.batchResultRepository.find({
+        where: { batchDbId: batch.id },
+        order: { itemIndex: 'ASC' },
+      });
+      if (rows.length > 0) {
+        return rows.map(row => this.fromResultRow(row));
+      }
+    }
+    return batch.results ?? [];
+  }
+
+  private async loadMergedBatchResults(batch: Pick<MessageBatch, 'id' | 'results'>): Promise<BatchMessageResult[]> {
+    const persisted = await this.loadBatchResults(batch);
+    const liveResults = this.activeResults.get(batch.id);
+    if (liveResults && liveResults.length > persisted.length) {
+      return [...liveResults];
+    }
+    return persisted;
+  }
+
+  private async persistBatchResult(batchDbId: string, itemIndex: number, result: BatchMessageResult): Promise<void> {
+    if (!this.batchResultRepository) return;
+    await this.batchResultRepository.upsert(this.toResultRow(batchDbId, itemIndex, result), ['batchDbId', 'itemIndex']);
+  }
+
+  private async flushUnpersistedResults(
+    batchDbId: string,
+    unpersisted: Array<{ index: number; result: BatchMessageResult }>,
+    ignoreParentGone = false,
+  ): Promise<void> {
+    if (!this.batchResultRepository || unpersisted.length === 0) return;
+    while (unpersisted.length > 0) {
+      const next = unpersisted[0];
+      try {
+        await this.persistBatchResult(batchDbId, next.index, next.result);
+      } catch (error) {
+        if (ignoreParentGone && isForeignKeyViolation(error)) {
+          unpersisted.length = 0;
+          return;
+        }
+        throw error;
+      }
+      unpersisted.shift();
+    }
+  }
+
   private async failOrphanedBatch(
     batch: Pick<MessageBatch, 'id'> & Partial<MessageBatch>,
     withRunState = false,
     repository = this.batchRepository,
+    unpersistedResults?: Array<{ index: number; result: BatchMessageResult }>,
   ): Promise<boolean> {
     const set: QueryDeepPartialEntity<MessageBatch> = { status: BatchStatus.FAILED, completedAt: new Date() };
     if (batch.messages) {
@@ -394,13 +509,23 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     }
     if (withRunState) {
       if (batch.progress) set.progress = batch.progress;
-      if (batch.results) set.results = batch.results;
+      if (batch.results && !this.batchResultRepository) set.results = batch.results;
       if (batch.currentIndex !== undefined) set.currentIndex = batch.currentIndex;
     }
     const failed = await repository.update(
       { id: batch.id, status: In([BatchStatus.PENDING, BatchStatus.PROCESSING]) },
       set,
     );
+    if (unpersistedResults?.length) {
+      if (failed.affected) {
+        await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+      } else {
+        const exists = await repository.findOne({ where: { id: batch.id }, select: { id: true } });
+        if (exists) {
+          await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+        }
+      }
+    }
     return Boolean(failed.affected);
   }
 
@@ -613,16 +738,27 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     await warmFind(this.batchRepository, { where: { batchId, sessionId } });
     const batch = await this.batchRepository.findOne({
       where: { batchId, sessionId },
+      select: {
+        id: true,
+        batchId: true,
+        sessionId: true,
+        status: true,
+        options: true,
+        progress: true,
+        results: true,
+        currentIndex: true,
+        createdAt: true,
+        updatedAt: true,
+        startedAt: true,
+        completedAt: true,
+      },
     });
 
     if (!batch) {
       throw new NotFoundException(`Batch '${batchId}' not found`);
     }
 
-    const liveResults = this.activeResults.get(batch.id);
-    if (liveResults && liveResults.length > (batch.results?.length ?? 0)) {
-      batch.results = [...liveResults];
-    }
+    batch.results = await this.loadMergedBatchResults(batch);
 
     return batch;
   }
@@ -676,6 +812,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       throw new BadRequestException(`Batch '${batchId}' is already ${fresh?.status ?? 'gone'}`);
     }
     this.batchAborts.get(batch.id)?.abort();
+    batch.results = await this.loadMergedBatchResults(batch);
     this.logger.log(`Cancelled batch ${batchId}`);
 
     return batch;
@@ -714,13 +851,14 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     initiatedDuringMessageSent: boolean,
   ): Promise<void> {
     let batch: MessageBatch | null = null;
+    const unpersistedResults: Array<{ index: number; result: BatchMessageResult }> = [];
     // Always release the in-flight marker on every exit path (engine-not-found early return, a thrown
-    // save/send, or normal completion) — otherwise the map leaks an entry per such batch.
+    // save/send, or normal completion), otherwise the map leaks an entry per such batch.
     try {
       batch = await this.batchRepository.findOne({ where: { id: batchDbId } });
       if (!batch) return;
       lifetime.assertCurrent();
-      // A cancel that landed before this run picked the batch up must not be revived — neither the
+      // A cancel that landed before this run picked the batch up must not be revived: neither the
       // in-memory flag nor a persisted CANCELLED may be flipped back. The guarded status UPDATE in
       // executeBatch closes the remaining race (a cancel committing after this read).
       if (this.processingBatches.get(batch.id) === false || batch.status === BatchStatus.CANCELLED) {
@@ -735,7 +873,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         return;
       }
       this.processingBatches.set(batch.id, true);
-      await this.executeBatch(batch, lifetime, controller.signal, initiatedDuringMessageSent);
+      await this.executeBatch(batch, lifetime, controller.signal, initiatedDuringMessageSent, unpersistedResults);
     } catch (error) {
       lifetime.assertCurrent();
       // A throw here (a DB error on the pickup read, the start transition or a progress write) would
@@ -744,7 +882,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       // just failed may fail again. The row gets what this run sent, so delivered items are not
       // reported as pending.
       await lifetime
-        .write(() => this.failOrphanedBatch(batch ?? { id: batchDbId }, true))
+        .write(() => this.failOrphanedBatch(batch ?? { id: batchDbId }, true, this.batchRepository, unpersistedResults))
         .catch((failError: unknown) => {
           this.logger.error(`Could not mark batch ${batchDbId} FAILED after its run threw: ${String(failError)}`);
         });
@@ -762,6 +900,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     lifetime: SessionWriteScope,
     abortSignal: AbortSignal,
     initiatedDuringMessageSent = false,
+    unpersistedResults: Array<{ index: number; result: BatchMessageResult }> = [],
   ): Promise<void> {
     if (!(await lifetime.write(() => this.markBatchProcessing(batch)))) return;
     lifetime.assertCurrent();
@@ -773,12 +912,29 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
 
     const linkPreview =
       linkPreviewDefault((await this.sessionService?.findOne(batch.sessionId).catch(() => null))?.config) ?? undefined;
-    const results: BatchMessageResult[] = batch.results || [];
+    let results: BatchMessageResult[];
+    if (this.batchResultRepository && batch.currentIndex > 0) {
+      const childRows = await this.batchResultRepository.find({
+        where: { batchDbId: batch.id },
+        order: { itemIndex: 'ASC' },
+      });
+      if (childRows.length > 0) {
+        results = childRows.map(row => this.fromResultRow(row));
+      } else {
+        results = batch.results || [];
+        for (let idx = 0; idx < results.length; idx++) {
+          unpersistedResults.push({ index: idx, result: results[idx] });
+        }
+      }
+    } else {
+      results = batch.currentIndex > 0 ? await this.loadBatchResults(batch) : batch.results || [];
+    }
     if (results.length > 0) {
       this.activeResults.set(batch.id, [...results]);
     }
     const state: BatchExecutionState = {
       results,
+      unpersistedResults,
       stoppedOnError: false,
       abortedByShutdown: false,
       cancelledByDb: false,
@@ -1055,6 +1211,9 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         batch.status = BatchStatus.FAILED;
         state.stoppedOnError = true;
         results.push(result);
+        if (this.batchResultRepository) {
+          state.unpersistedResults.push({ index: i, result });
+        }
         return false;
       }
     }
@@ -1064,27 +1223,32 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     batch.currentIndex = i + 1;
     batch.results = results;
 
-    // Save progress and results together after every item: the row is what batch status, a cancel
-    // served by another process, and the reapers read. Honor a cancellation issued by ANY process
-    // (the in-memory Map only sees same-process cancels), and a reap that failed the batch after
-    // another node took the session over. The guard lives IN the UPDATE (not a read-then-write), so
-    // neither can be written over: zero affected rows stops the loop, and the row says which of the
-    // two it was. Writing results alongside progress keeps the persisted row self-consistent across
-    // hard crashes and takeover reaps (BULK_MESSAGES_MAX bounds batch size).
+    // Persist progress after every item (and the single normalized child row when batchResultRepository
+    // is injected, avoiding O(N^2) JSON rewrites of message_batches.results). Honor a cancellation issued
+    // by any process or a reap that failed the batch after another node took the session over.
     const resultsSnapshot = [...results];
+    if (this.batchResultRepository) {
+      state.unpersistedResults.push({ index: i, result });
+    }
     const progressSaved = await lifetime.write(() =>
       this.batchRepository.update(
         { id: batch.id, status: BatchStatus.PROCESSING },
-        { progress: batch.progress, results: resultsSnapshot, currentIndex: batch.currentIndex },
+        this.batchResultRepository
+          ? { progress: batch.progress, currentIndex: batch.currentIndex }
+          : { progress: batch.progress, results: resultsSnapshot, currentIndex: batch.currentIndex },
       ),
     );
     if (!progressSaved.affected) {
       await this.noteRowLeftProcessing(batch, state, `at index ${i}`);
       return false;
     }
-    // Expose live results only after the DB progress update commits so getBatchStatus never reads
-    // results ahead of the persisted progress counters.
+    // Expose live results immediately after the DB progress update commits so a concurrent
+    // getBatchStatus never reads updated progress counters ahead of results while the child-row
+    // upsert is in flight.
     this.activeResults.set(batch.id, resultsSnapshot);
+    if (this.batchResultRepository) {
+      await lifetime.write(() => this.flushUnpersistedResults(batch.id, state.unpersistedResults));
+    }
 
     // Delay before next message (except for last)
     if (i < batch.messages.length - 1 && this.processingBatches.get(batch.id)) {
@@ -1131,16 +1295,24 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     results: BatchMessageResult[],
     status: BatchStatus = BatchStatus.FAILED,
     progress: BatchProgress = batch.progress,
+    unpersistedResults: Array<{ index: number; result: BatchMessageResult }> = [],
   ): Promise<void> {
+    if (this.batchResultRepository && unpersistedResults.length > 0) {
+      await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+    }
     await this.batchRepository.update(
       { id: batch.id, status },
-      { progress, results, currentIndex: batch.currentIndex },
+      this.batchResultRepository
+        ? { progress, currentIndex: batch.currentIndex }
+        : { progress, results, currentIndex: batch.currentIndex },
     );
   }
 
   private async finalizeBatch(batch: MessageBatch, state: BatchExecutionState): Promise<void> {
-    const { results } = state;
-    if (state.endedElsewhere) return this.keepResultsOnEndedRow(batch, results);
+    const { results, unpersistedResults } = state;
+    if (state.endedElsewhere) {
+      return this.keepResultsOnEndedRow(batch, results, BatchStatus.FAILED, batch.progress, unpersistedResults);
+    }
     // Final update. `batch` still holds the in-memory PROCESSING status from the start, so the
     // terminal status is re-derived from the cancellation signals (DB + in-memory flag) rather than
     // saved blindly. The re-read below narrows the race window so the reconciled counters stay
@@ -1151,7 +1323,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         state.cancelledByDb = true;
       } else if (fresh && ENDED_ELSEWHERE.has(fresh.status)) {
         this.logger.warn(`Batch ${batch.batchId} was ended elsewhere (${fresh.status}); keeping that status`);
-        return this.keepResultsOnEndedRow(batch, results);
+        return this.keepResultsOnEndedRow(batch, results, BatchStatus.FAILED, batch.progress, unpersistedResults);
       }
     }
     const cancelled = state.cancelledByDb || !this.processingBatches.get(batch.id);
@@ -1161,13 +1333,19 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     const cancelledProgress: BatchProgress = { ...batch.progress, cancelled: batch.progress.pending, pending: 0 };
     batch.completedAt = new Date();
     batch.results = results;
-    // The batch is terminal now (never resumed), so drop the base64 media payloads before persisting —
+    // The batch is terminal now (never resumed), so drop the base64 media payloads before persisting,
     // otherwise the message_batches row retains multi-MB media forever.
     stripBatchMediaPayloads(batch.messages);
+    // Flush any remaining item results before marking the parent row terminal so a transient child
+    // write failure leaves the parent PROCESSING for failOrphanedBatch to retry rather than
+    // committing a terminal status with missing item results.
+    if (this.batchResultRepository && unpersistedResults.length > 0) {
+      await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+    }
     const terminal = {
       status: batch.status,
       progress: cancelled ? cancelledProgress : batch.progress,
-      results,
+      ...(this.batchResultRepository ? {} : { results }),
       currentIndex: batch.currentIndex,
       completedAt: batch.completedAt,
       messages: batch.messages,
@@ -1180,9 +1358,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         { id: batch.id, status: In([BatchStatus.PROCESSING, BatchStatus.CANCELLED]) },
         terminal,
       );
-      // A reap that failed the batch after the re-read above keeps its status; the items this run sent
-      // still go on the row (a no-op for a row deleted with its session).
-      if (!reconciled.affected) await this.keepResultsOnEndedRow(batch, results);
+      if (!reconciled.affected) {
+        // A reap that failed the batch after the re-read above keeps its status; the items this run sent
+        // still go on the row (a no-op for a row deleted with its session).
+        await this.keepResultsOnEndedRow(batch, results, BatchStatus.FAILED, batch.progress, unpersistedResults);
+      }
     } else {
       // A cancel or a reap may have committed after the re-read above; the guard IN the UPDATE makes
       // this terminal write unable to replace either. Zero affected rows means one of them won the
@@ -1193,9 +1373,15 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
         const stored = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
         batch.status = stored?.status ?? BatchStatus.CANCELLED;
         if (batch.status === BatchStatus.FAILED) {
-          await this.keepResultsOnEndedRow(batch, results);
+          await this.keepResultsOnEndedRow(batch, results, BatchStatus.FAILED, batch.progress, unpersistedResults);
         } else if (batch.status === BatchStatus.CANCELLED && stored) {
-          await this.keepResultsOnEndedRow(batch, results, BatchStatus.CANCELLED, cancelledProgress);
+          await this.keepResultsOnEndedRow(
+            batch,
+            results,
+            BatchStatus.CANCELLED,
+            cancelledProgress,
+            unpersistedResults,
+          );
         }
         this.logger.log(`Batch ${batch.batchId} left PROCESSING just before completion; keeping ${batch.status}`);
       }
