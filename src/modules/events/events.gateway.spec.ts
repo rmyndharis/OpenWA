@@ -154,6 +154,14 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
 
     expect(sock.disconnect).toHaveBeenCalled();
     expect(sessionRoomJoins(sock)).toEqual([]);
+    expect(auditService.logWarn).toHaveBeenCalledWith(
+      AuditAction.API_KEY_AUTH_FAILED,
+      expect.objectContaining({
+        apiKey: expect.objectContaining({ id: 'k1' }) as unknown,
+        metadata: { surface: 'websocket' },
+        errorMessage: 'API key is blocked from the event stream',
+      }),
+    );
   });
 
   it('accepts a chat-restricted key without granting global event rooms at the handshake', async () => {
@@ -245,6 +253,15 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
 
     expect(res.code).toBe('FORBIDDEN_EVENTS');
     expect(sessionRoomJoins(sock)).toEqual([]);
+    expect(sock.disconnect).toHaveBeenCalledWith(true);
+    expect(auditService.logWarn).toHaveBeenCalledWith(
+      AuditAction.API_KEY_AUTH_FAILED,
+      expect.objectContaining({
+        apiKey: expect.objectContaining({ id: 'k1' }) as unknown,
+        metadata: { surface: 'websocket' },
+        errorMessage: 'API key is blocked from the event stream',
+      }),
+    );
   });
 
   it('removes message events from a wildcard when messages:read is blocked', async () => {

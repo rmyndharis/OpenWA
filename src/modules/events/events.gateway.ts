@@ -743,8 +743,10 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       // handshake rather than admitted to a socket every subscribe would then reject. A key with
       // nothing blocked is unaffected.
       if (isCapabilityDenied(validKey, ApiKeyCapability.EVENTS_READ)) {
+        const message = 'API key is blocked from the event stream';
         this.logger.warn(`Client ${client.id} rejected: key ${validKey.id} is blocked from events`);
-        client.emit('message', this.createError('UNAUTHORIZED', 'API key is blocked from the event stream'));
+        this.auditAuthorizationRefusal(validKey, clientIp, message);
+        client.emit('message', this.createError('UNAUTHORIZED', message));
         client.disconnect(true);
         return;
       }
@@ -992,9 +994,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     // Same rule as the handshake, re-checked against the FRESH key: one whose blocked capabilities
-    // gained `events:read` since connect must not open another subscription.
+    // gained `events:read` since connect must not keep receiving events on earlier rooms either.
     if (isCapabilityDenied(subscriberKey, ApiKeyCapability.EVENTS_READ)) {
-      return this.createError('FORBIDDEN_EVENTS', 'API key is blocked from the event stream', requestId);
+      const refusal = this.createError('FORBIDDEN_EVENTS', 'API key is blocked from the event stream', requestId);
+      this.auditAuthorizationRefusal(subscriberKey, clientIp, refusal.message);
+      client.emit('message', refusal);
+      client.disconnect(true);
+      return refusal;
     }
 
     // The socket can have been evicted while this re-validation was in flight (a revoke landing on

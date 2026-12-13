@@ -1,4 +1,6 @@
 import {
+  compileIpMatcher,
+  matchAnyIp,
   normalizeIp,
   ipMatches,
   limiterKeyForIp,
@@ -475,6 +477,21 @@ describe('ipEntriesWithin', () => {
       reads = 0;
       expect(ipEntriesWithin([...entries, '192.0.2.1'], targets)).toBe(false);
       expect(reads).toBeLessThanOrEqual(2 * (entries.length + 1 + targets.length));
+    });
+  });
+
+  describe('compileIpMatcher / matchAnyIp', () => {
+    it('matches IPv4 and IPv6 addresses and CIDRs without cross-family bleed', () => {
+      const match = compileIpMatcher(['10.0.0.1', '172.18.0.0/16', 'fd00::/8', 'not-an-ip']);
+      expect(match('10.0.0.1')).toBe(true);
+      expect(match('::ffff:10.0.0.1')).toBe(true);
+      expect(match('172.18.9.4')).toBe(true);
+      expect(match('fd12::1')).toBe(true);
+      expect(match('192.0.2.1')).toBe(false);
+      // Expanded IPv4-mapped IPv6 stays IPv6 and must not match an IPv4 rule (preserves ipMatches contract).
+      expect(match('0:0:0:0:0:ffff:10.0.0.1')).toBe(false);
+      expect(matchAnyIp('172.18.1.2', ['172.18.0.0/16'])).toBe(true);
+      expect(matchAnyIp('0:0:0:0:0:ffff:10.0.0.1', ['10.0.0.1'])).toBe(false);
     });
   });
 });

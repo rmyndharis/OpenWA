@@ -14,7 +14,7 @@ import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository, UpdateQueryBuilder, DeleteQueryBuilder, type QueryDeepPartialEntity } from 'typeorm';
 import { randomBytes } from 'crypto';
-import { ipMatches } from '../../common/utils/ip';
+import { matchAnyIp } from '../../common/utils/ip';
 import { hashApiKey } from './api-key-hash';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { ALLOWED_CHATS_MAX, ALLOWED_IPS_MAX, ALLOWED_SESSIONS_MAX, CreateApiKeyDto, UpdateApiKeyDto } from './dto';
@@ -724,10 +724,9 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
   }
 
   private isIpAllowed(clientIp: string, allowedIps: string[]): boolean {
-    // Delegate to the shared, hardened matcher (also used by the throttler and the API-key guard's IP
-    // resolution): it handles both an exact IP entry and CIDR notation, and — unlike the previous local
-    // parser — rejects a malformed octet instead of coercing it into range.
-    return allowedIps.some(entry => ipMatches(clientIp, entry));
+    // Delegate to the shared, compiled matcher (also used by the throttler and the API-key guard's IP
+    // resolution): it handles both an exact IP entry and CIDR notation, and rejects malformed octets.
+    return matchAnyIp(clientIp, allowedIps);
   }
 
   hasPermission(apiKey: ApiKey, requiredRole: ApiKeyRole): boolean {

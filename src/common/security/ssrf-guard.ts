@@ -274,6 +274,11 @@ export function isBlockedAddress(ip: string): boolean {
 
   if (isIPv6(ip)) {
     const lower = ip.toLowerCase();
+    // Scoped/zone-ID IPv6 addresses (fe80::1%eth0, 2002:7f00:1::%eth0) are host-interface-local
+    // and never valid public destinations; fail closed before expansion or BlockList stripping.
+    if (lower.includes('%')) {
+      return true;
+    }
 
     // IPv4-mapped (::ffff:a.b.c.d or ::ffff:hhhh:hhhh) — classify by the embedded IPv4, handling
     // BOTH the dotted-decimal and the hex-hextet form (the hex form bypassed a dotted-only regex).
@@ -296,6 +301,9 @@ export function isBlockedAddress(ip: string): boolean {
     // embedded hextet (e.g. 2002:7f00:: → 127.0.0.0) is not skipped. A 6to4/NAT64/compat of a genuinely
     // public IPv4 still returns false, so legitimate IPv6 delivery is unaffected.
     const hextets = expandIPv6(lower);
+    if (!hextets) {
+      return true;
+    }
     if (hextets) {
       if (hextets[0] === 0x2002) {
         return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
