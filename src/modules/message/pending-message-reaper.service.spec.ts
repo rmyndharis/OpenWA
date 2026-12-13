@@ -246,6 +246,27 @@ describe('PendingMessageReaperService.sweep', () => {
     expect(find).not.toHaveBeenCalled();
     expect((await stored(id)).status).toBe(MessageStatus.PENDING);
   });
+
+  it('skips pending rows for sessions leased by a live peer node while reaping claimable sessions', async () => {
+    const ownedId = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
+    const peerId = await insertMessage({ sessionId: 'sess-peer', createdAt: hoursAgo(4) });
+    const ownership = {
+      claimable: jest.fn(async (ids: string[]) => ids.filter(id => id !== 'sess-peer')),
+    };
+    const ownedReaper = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      undefined,
+      ownership as never,
+    );
+
+    const stats = await ownedReaper.sweep(OPTS);
+
+    expect(stats).toEqual({ scanned: 1, reaped: 1, failed: 0 });
+    expect(ownership.claimable).toHaveBeenCalledWith(expect.arrayContaining(['sess-owned', 'sess-peer']));
+    expect((await stored(ownedId)).status).toBe(MessageStatus.FAILED);
+    expect((await stored(peerId)).status).toBe(MessageStatus.PENDING);
+  });
 });
 
 describe('resolvePendingMessageReaperOptions', () => {

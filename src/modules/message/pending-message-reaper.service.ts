@@ -7,6 +7,7 @@ import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { MessageSendService } from './message-send.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 /**
  * How old the row of an API send kept beside the echo row that took its id must be before a sweep finishes its merge:
@@ -70,6 +71,8 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     private readonly hookManager: HookManager,
     // Optional so standalone constructions keep working; absent, a sent row kept beside its echo row stays as it is.
     @Optional() private readonly sender?: MessageSendService,
+    // Optional so standalone unit tests keep working; when present, skip sessions leased by a live peer node.
+    @Optional() private readonly ownership?: SessionOwnershipService,
   ) {}
 
   onModuleInit(): void {
@@ -123,8 +126,16 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
       await warmFind(this.messages, stuck);
       if (this.stopping) return stats;
       const rows = await this.messages.find(stuck);
+      let claimableSessions: Set<string> | undefined;
+      if (this.ownership && rows.length > 0) {
+        const sessionIds = [...new Set(rows.map(r => r.sessionId))];
+        claimableSessions = new Set(await this.ownership.claimable(sessionIds));
+      }
       for (const row of rows) {
         if (this.stopping) break;
+        // Skip sessions currently leased by another live peer node so we never reap a row whose
+        // owner holds an in-memory pending SENT write.
+        if (claimableSessions && !claimableSessions.has(row.sessionId)) continue;
         // Its SENT write is kept to run once the database answers: the send went out, and the row holds its media.
         if (this.sender?.hasPendingSentWrite(row.id)) continue;
         stats.scanned++;

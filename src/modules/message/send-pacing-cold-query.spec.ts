@@ -946,4 +946,46 @@ describe('concurrent sends against a real database', () => {
 
     expect(await send(service, 'known@c.us', 9)).toBe(true);
   });
+
+  it('skips redundant cold-history queries for repeat admissions of an already-held cold chat while keeping the cold hold', async () => {
+    const service = build([100], [1]);
+    const repo = ds.getRepository(Message);
+    const existsSpy = jest.spyOn(repo, 'exists');
+    const qbSpy = jest.spyOn(repo, 'createQueryBuilder');
+
+    const settleFirst = await service.assertSendAllowed('s1', 'album-target@c.us', { whilePreparing: true });
+    const existsAfterFirst = existsSpy.mock.calls.length;
+    const qbAfterFirst = qbSpy.mock.calls.length;
+    expect(existsAfterFirst).toBeGreaterThan(0);
+    expect(qbAfterFirst).toBeGreaterThan(0);
+
+    // Repeat admissions for the same held cold chat (e.g. remaining album items) skip cold probes.
+    const settleSecond = await service.assertSendAllowed('s1', 'album-target@c.us', { whilePreparing: true });
+    const settleThird = await service.assertSendAllowed('s1', 'album-target@s.whatsapp.net', { whilePreparing: true });
+    expect(existsSpy.mock.calls.length).toBe(existsAfterFirst);
+    expect(qbSpy.mock.calls.length).toBe(qbAfterFirst);
+
+    // Handing back the first admission still leaves the second holding the cold slot against other strangers.
+    settleFirst?.(false);
+    await expect(service.assertSendAllowed('s1', 'other-stranger@c.us')).rejects.toMatchObject({ status: 429 });
+
+    settleSecond?.(false);
+    settleThird?.(false);
+    await expect(service.assertSendAllowed('s1', 'other-stranger@c.us')).resolves.toBeDefined();
+    existsSpy.mockRestore();
+    qbSpy.mockRestore();
+  });
+
+  it('chunks large participant lists in assertReachoutAllowed to stay under SQLite bind-parameter limits', async () => {
+    const service = build([100], [1000]);
+    const repo = ds.getRepository(Message);
+    const qbSpy = jest.spyOn(repo, 'createQueryBuilder');
+    const contacts = Array.from({ length: 600 }, (_, i) => `628000${String(i).padStart(6, '0')}@c.us`);
+
+    const reservation = await service.assertReachoutAllowed('s1', contacts);
+    expect(reservation.coldCount).toBe(600);
+    // 600 contacts x 2 dialect variants = 1200 forms -> at least 3 chunks of <= 500.
+    expect(qbSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    qbSpy.mockRestore();
+  });
 });

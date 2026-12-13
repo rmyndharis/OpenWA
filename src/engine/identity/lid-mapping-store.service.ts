@@ -677,6 +677,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       writing.check = owed; // outside the cap of owed checks while the lid's writes are unsettled
       this.secondLidOwed.delete(lid);
     }
+    let learnedChanged = !seen;
     try {
       await this.inTurn(lid, async () => {
         if (seen && phone !== null) {
@@ -688,14 +689,15 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
             .insert()
             .values({ lid, phone, sessionId: sessionId ?? null, isReported: true, updatedAt: new Date() })
             .getQueryAndParameters();
-          await this.repo.query(
+          const returned: unknown = await this.repo.query(
             insert +
               ` ON CONFLICT ("lid") DO UPDATE SET "phone" = EXCLUDED."phone", "isReported" = true, ` +
               `"sessionId" = CASE WHEN ${changed} THEN EXCLUDED."sessionId" ELSE "lid_mappings"."sessionId" END, ` +
               `"updatedAt" = CASE WHEN ${changed} THEN EXCLUDED."updatedAt" ELSE "lid_mappings"."updatedAt" END ` +
-              `WHERE ${changed} OR "lid_mappings"."isReported" = false`,
+              `WHERE ${changed} OR "lid_mappings"."isReported" = false RETURNING 1`,
             parameters,
           );
+          if (Array.isArray(returned) && returned.length > 0) learnedChanged = true;
         } else if (phone === null) await this.clear(lid, sessionId ?? null, seen, report);
         else {
           await this.repo.upsert(
@@ -747,7 +749,7 @@ export class LidMappingStoreService implements LidMappingStore, OnModuleInit, On
       const again = writing.latestReport === report ? this.secondLidOwed.get(lid) : undefined;
       if (owed && owed.phone === phone) this.queueSecondLid(lid, owed);
       if (again?.phone === phone) this.queueSecondLid(lid, again);
-      if (phone !== null) this.notifyMappingLearned(lid, phone);
+      if (phone !== null && learnedChanged) this.notifyMappingLearned(lid, phone);
       return true;
     } catch (err) {
       writing.failed = true;
