@@ -444,17 +444,20 @@ test('Go renderer emits pointer slices/maps for optional containers and OpenAPIN
   };
 
   const rendered = renderGoSchemas(openapi, ['FilterDto', 'PatchDto']);
-  assert.match(rendered, /type OpenAPINullable\[T any\] struct/);
-  assert.match(rendered, /func OpenAPINull\[T any\]\(\) \*OpenAPINullable\[T\]/);
-  assert.match(rendered, /func OpenAPIValue\[T any\]\(v T\) \*OpenAPINullable\[T\]/);
+  assert.match(rendered, /type OpenAPINullable\[T any\] \[\]openAPINullableValue\[T\]/);
+  assert.match(rendered, /func OpenAPINull\[T any\]\(\) OpenAPINullable\[T\]/);
+  assert.match(rendered, /func OpenAPIValue\[T any\]\(v T\) OpenAPINullable\[T\]/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) IsSet\(\) bool/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) IsNull\(\) bool/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) Get\(\) \(T, bool\)/);
   assert.match(rendered, /\tConditions \[\]string `json:"conditions"`/);
   assert.match(rendered, /\tRequiredNullable\s+\*string\s+`json:"requiredNullable"`/);
   assert.match(rendered, /\tOptionalSlice\s+\*\[\]string\s+`json:"optionalSlice,omitempty"`/);
   assert.match(rendered, /\tOptionalMap\s+\*map\[string\]any\s+`json:"optionalMap,omitempty"`/);
-  assert.match(rendered, /\tOptionalNullableScalar\s+\*OpenAPINullable\[int64\]\s+`json:"optionalNullableScalar,omitempty"`/);
+  assert.match(rendered, /\tOptionalNullableScalar\s+OpenAPINullable\[int64\]\s+`json:"optionalNullableScalar,omitempty"`/);
   assert.match(
     rendered,
-    /\tOptionalNullableRef\s+\*OpenAPINullable\[OpenAPIFilterDto\]\s+`json:"optionalNullableRef,omitempty"`/,
+    /\tOptionalNullableRef\s+OpenAPINullable\[OpenAPIFilterDto\]\s+`json:"optionalNullableRef,omitempty"`/,
   );
 });
 

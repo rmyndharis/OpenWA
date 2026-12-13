@@ -16,7 +16,9 @@
 > lock (`pg_advisory_xact_lock`) so concurrent first boots seed a single admin key without races.
 > With `REDIS_ENABLED=true`, API key and browser session mutations broadcast immediate invalidations
 > over Redis pub/sub (`openwa:auth-index:changed`) so `ActiveKeyIndex` evicts stale entries across
-> peers immediately (with a 10 s fallback refresh and full resync on Redis reconnect). Plugin
+> peers immediately (with a 10 s fallback refresh and full resync on Redis reconnect), and
+> `EventsGateway` broadcasts immediate cross-replica WebSocket evictions over `openwa:ws:evict`
+> (with a reconnect sweep and the 1-minute `sweepApiKeyAuthorization` sweep as fallback). Plugin
 > registry mutations (`plugin_registry`) broadcast over `openwa:plugin-registry:changed` and
 > per-plugin `ctx.storage` KV lives in `plugin_kv` with transactional quota enforcement. When
 > `MAIN_DATABASE_TYPE=postgres`, dashboard cookie requests (`openwa_session`) are forwarded across
@@ -292,15 +294,19 @@
 > written before their own 10 s deadline; a longer silence while a ping waits replaces it, and what the others
 > had published into that silence is then lost for that replica.
 >
-> **Mid-connection key eviction.** The node that processes a revoke, delete, or narrowing tears down
-> that key's sockets synchronously in the same request. Every node also re-validates the keys behind
-> its own live sockets against its `main` database once a minute (`EventsGateway.sweepApiKeyAuthorization`,
-> one batched read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
-> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats`, or expiry no longer matches
-> the snapshot the socket authenticated with. With `MAIN_DATABASE_TYPE=postgres`, that sweep reads the
-> shared `api_keys` and `browser_sessions` tables across every replica so mid-connection socket
-> revocations converge across peers within one minute while REST calls reject immediately via Redis
-> pub/sub invalidation. With SQLite `main`, each node checks only its own `main.sqlite`.
+> **Mid-connection key eviction.** The node that processes a revoke, delete, narrowing, or browser
+> session logout/revocation tears down matching local sockets synchronously in the same request.
+> With `MAIN_DATABASE_TYPE=postgres` and `REDIS_ENABLED=true`, it also broadcasts an immediate
+> cross-replica WebSocket eviction over Redis pub/sub (`openwa:ws:evict`) so peer replicas disconnect
+> matching live API-key and browser-session sockets right away; on Redis reconnect, each replica
+> triggers an immediate `EventsGateway.sweepApiKeyAuthorization` sweep to catch any evictions missed
+> while disconnected. As a fallback (and when Redis is disabled or a row is changed directly in the
+> database), every node also re-validates the keys and browser sessions behind its live sockets
+> against its `main` database once a minute (`EventsGateway.sweepApiKeyAuthorization`, one batched
+> read of the key ids currently holding sockets) and evicts on a row that is gone, inactive,
+> expired, or whose role, `allowedIps`, `allowedSessions`, `allowedChats`, or expiry no longer
+> matches the snapshot the socket authenticated with. With SQLite `main`, each node checks only its
+> own `main.sqlite`.
 >
 > **Remaining pod-local limits in multi-replica HA mode.**
 >

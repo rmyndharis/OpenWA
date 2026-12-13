@@ -126,30 +126,109 @@ func TestOpenAPIOptionalNullableMarshaling(t *testing.T) {
 }
 
 func TestOpenAPINullableUnmarshal(t *testing.T) {
-	var dto OpenAPIUpdateSessionProxyDto
-	if err := json.Unmarshal([]byte(`{"proxyUrl":"http://p"}`), &dto); err != nil {
-		t.Fatalf("unmarshal value: %v", err)
-	}
-	if dto.ProxyURL == nil || dto.ProxyURL.Null || dto.ProxyURL.Value != "http://p" {
-		t.Fatalf("unexpected ProxyURL after value unmarshal: %+v", dto.ProxyURL)
-	}
+	t.Run("absent field round-trip", func(t *testing.T) {
+		var dto OpenAPIUpdateSessionProxyDto
+		if err := json.Unmarshal([]byte(`{}`), &dto); err != nil {
+			t.Fatalf("unmarshal absent: %v", err)
+		}
+		if dto.ProxyURL.IsSet() || dto.ProxyURL.IsNull() {
+			t.Fatalf("expected absent ProxyURL, got %+v", dto.ProxyURL)
+		}
+		if v, ok := dto.ProxyURL.Get(); ok || v != "" {
+			t.Fatalf("expected empty Get() on absent ProxyURL, got (%q, %v)", v, ok)
+		}
+		got, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatalf("marshal absent: %v", err)
+		}
+		if string(got) != `{}` {
+			t.Fatalf("round-trip absent: got %s, want {}", got)
+		}
+	})
 
-	var direct OpenAPINullable[string]
-	if err := json.Unmarshal([]byte(`"hello"`), &direct); err != nil {
-		t.Fatalf("unmarshal direct value: %v", err)
-	}
-	if direct.Null || direct.Value != "hello" {
-		t.Fatalf("unexpected direct value: %+v", direct)
-	}
+	t.Run("explicit null round-trip", func(t *testing.T) {
+		var dto OpenAPIUpdateSessionProxyDto
+		if err := json.Unmarshal([]byte(`{"proxyUrl":null}`), &dto); err != nil {
+			t.Fatalf("unmarshal explicit null: %v", err)
+		}
+		if !dto.ProxyURL.IsSet() || !dto.ProxyURL.IsNull() {
+			t.Fatalf("expected explicit null ProxyURL, got %+v", dto.ProxyURL)
+		}
+		if v, ok := dto.ProxyURL.Get(); ok || v != "" {
+			t.Fatalf("expected empty Get() on explicit null ProxyURL, got (%q, %v)", v, ok)
+		}
+		got, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatalf("marshal explicit null: %v", err)
+		}
+		if string(got) != `{"proxyUrl":null}` {
+			t.Fatalf("round-trip explicit null: got %s, want {\"proxyUrl\":null}", got)
+		}
+	})
 
-	if err := json.Unmarshal([]byte(` null `), &direct); err != nil {
-		t.Fatalf("unmarshal direct null: %v", err)
-	}
-	if !direct.Null || direct.Value != "" {
-		t.Fatalf("unexpected direct null: %+v", direct)
-	}
+	t.Run("concrete value round-trip", func(t *testing.T) {
+		var dto OpenAPIUpdateSessionProxyDto
+		if err := json.Unmarshal([]byte(`{"proxyUrl":"http://p"}`), &dto); err != nil {
+			t.Fatalf("unmarshal value: %v", err)
+		}
+		if !dto.ProxyURL.IsSet() || dto.ProxyURL.IsNull() {
+			t.Fatalf("expected set non-null ProxyURL, got %+v", dto.ProxyURL)
+		}
+		v, ok := dto.ProxyURL.Get()
+		if !ok || v != "http://p" {
+			t.Fatalf("unexpected Get() after value unmarshal: (%q, %v)", v, ok)
+		}
+		got, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatalf("marshal value: %v", err)
+		}
+		if string(got) != `{"proxyUrl":"http://p"}` {
+			t.Fatalf("round-trip value: got %s, want {\"proxyUrl\":\"http://p\"}", got)
+		}
+	})
 
-	if err := json.Unmarshal([]byte(`123`), &direct); err == nil {
-		t.Fatal("expected error unmarshaling wrong JSON type into OpenAPINullable[string]")
-	}
+	t.Run("overwrite set value with explicit null", func(t *testing.T) {
+		dto := OpenAPIUpdateSessionProxyDto{ProxyURL: OpenAPIValue("http://old")}
+		if err := json.Unmarshal([]byte(`{"proxyUrl":null}`), &dto); err != nil {
+			t.Fatalf("unmarshal overwrite null: %v", err)
+		}
+		if !dto.ProxyURL.IsSet() || !dto.ProxyURL.IsNull() {
+			t.Fatalf("expected explicit null after overwrite, got %+v", dto.ProxyURL)
+		}
+		if v, ok := dto.ProxyURL.Get(); ok || v != "" {
+			t.Fatalf("expected empty Get() after overwrite, got (%q, %v)", v, ok)
+		}
+		got, err := json.Marshal(dto)
+		if err != nil {
+			t.Fatalf("marshal overwritten null: %v", err)
+		}
+		if string(got) != `{"proxyUrl":null}` {
+			t.Fatalf("round-trip overwritten null: got %s, want {\"proxyUrl\":null}", got)
+		}
+	})
+
+	t.Run("direct unmarshal and type mismatch", func(t *testing.T) {
+		var direct OpenAPINullable[string]
+		if err := json.Unmarshal([]byte(`"hello"`), &direct); err != nil {
+			t.Fatalf("unmarshal direct value: %v", err)
+		}
+		v, ok := direct.Get()
+		if !direct.IsSet() || direct.IsNull() || !ok || v != "hello" {
+			t.Fatalf("unexpected direct value: %+v", direct)
+		}
+
+		if err := json.Unmarshal([]byte(` null `), &direct); err != nil {
+			t.Fatalf("unmarshal direct null: %v", err)
+		}
+		if !direct.IsSet() || !direct.IsNull() {
+			t.Fatalf("unexpected direct null: %+v", direct)
+		}
+		if v, ok := direct.Get(); ok || v != "" {
+			t.Fatalf("expected empty Get() on direct null, got (%q, %v)", v, ok)
+		}
+
+		if err := json.Unmarshal([]byte(`123`), &direct); err == nil {
+			t.Fatal("expected error unmarshaling wrong JSON type into OpenAPINullable[string]")
+		}
+	})
 }

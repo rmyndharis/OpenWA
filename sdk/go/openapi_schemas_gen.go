@@ -8,53 +8,68 @@ import (
 	"encoding/json"
 )
 
-// OpenAPINullable represents an optional nullable JSON field.
-// A nil *OpenAPINullable[T] omits the key with omitempty; OpenAPINull[T]()
-// marshals an explicit JSON null; OpenAPIValue(v) marshals v.
-type OpenAPINullable[T any] struct {
+type openAPINullableValue[T any] struct {
 	Null  bool
 	Value T
 }
 
+// OpenAPINullable represents an optional nullable OpenAPI field with three states:
+// absent (zero value, omitted by encoding/json omitempty), explicit null (OpenAPINull),
+// or a value (OpenAPIValue). Backed by a 0-or-1 element slice so encoding/json honors
+// omitempty when unset and invokes UnmarshalJSON for explicit null on struct fields.
+type OpenAPINullable[T any] []openAPINullableValue[T]
+
 // OpenAPINull returns an explicit JSON null value for an optional nullable field.
-func OpenAPINull[T any]() *OpenAPINullable[T] {
-	return &OpenAPINullable[T]{Null: true}
+func OpenAPINull[T any]() OpenAPINullable[T] {
+	return OpenAPINullable[T]{{Null: true}}
 }
 
 // OpenAPIValue returns a concrete value for an optional nullable field.
-func OpenAPIValue[T any](v T) *OpenAPINullable[T] {
-	return &OpenAPINullable[T]{Value: v}
+func OpenAPIValue[T any](v T) OpenAPINullable[T] {
+	return OpenAPINullable[T]{{Value: v}}
+}
+
+// IsSet reports whether the field was populated with either null or a concrete value.
+func (n OpenAPINullable[T]) IsSet() bool { return len(n) > 0 }
+
+// IsNull reports whether the field was explicitly set to JSON null.
+func (n OpenAPINullable[T]) IsNull() bool { return len(n) > 0 && n[0].Null }
+
+// Get returns the wrapped value and true when set to a non-null value.
+func (n OpenAPINullable[T]) Get() (T, bool) {
+	if len(n) == 0 || n[0].Null {
+		var zero T
+		return zero, false
+	}
+	return n[0].Value, true
 }
 
 // MarshalJSON encodes either JSON null or the wrapped value.
 func (n OpenAPINullable[T]) MarshalJSON() ([]byte, error) {
-	if n.Null {
+	if len(n) == 0 || n[0].Null {
 		return []byte("null"), nil
 	}
-	return json.Marshal(n.Value)
+	return json.Marshal(n[0].Value)
 }
 
 // UnmarshalJSON decodes either JSON null or the wrapped value.
 func (n *OpenAPINullable[T]) UnmarshalJSON(data []byte) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
-		var zero T
-		n.Null = true
-		n.Value = zero
+		*n = OpenAPINull[T]()
 		return nil
 	}
 	var v T
 	if err := json.Unmarshal(data, &v); err != nil {
 		return err
 	}
-	n.Null = false
-	n.Value = v
+	*n = OpenAPIValue(v)
 	return nil
 }
 
 type OpenAPIAccountRestrictionDto struct {
-	Kind      string                   `json:"kind"`
-	Code      string                   `json:"code"`
-	ExpiresAt *OpenAPINullable[string] `json:"expiresAt,omitempty"`
+	Kind      string                  `json:"kind"`
+	Code      string                  `json:"code"`
+	ExpiresAt OpenAPINullable[string] `json:"expiresAt,omitempty"`
 }
 
 type OpenAPIAddLabelDto struct {
@@ -111,8 +126,8 @@ type OpenAPIBatchStatusResponseDto struct {
 	Status      string                         `json:"status"`
 	Progress    OpenAPIBatchProgressDto        `json:"progress"`
 	Results     []OpenAPIBatchMessageResultDto `json:"results"`
-	StartedAt   *OpenAPINullable[string]       `json:"startedAt,omitempty"`
-	CompletedAt *OpenAPINullable[string]       `json:"completedAt,omitempty"`
+	StartedAt   OpenAPINullable[string]        `json:"startedAt,omitempty"`
+	CompletedAt OpenAPINullable[string]        `json:"completedAt,omitempty"`
 }
 
 type OpenAPIBulkMediaDto struct {
@@ -250,7 +265,7 @@ type OpenAPIChatHistoryMessageDto struct {
 	ForwardingScore   *float64                            `json:"forwardingScore,omitempty"`
 	Call              *OpenAPIChatHistoryCallDto          `json:"call,omitempty"`
 	IsLIDSender       *bool                               `json:"isLidSender,omitempty"`
-	SenderPhone       *OpenAPINullable[string]            `json:"senderPhone,omitempty"`
+	SenderPhone       OpenAPINullable[string]             `json:"senderPhone,omitempty"`
 	Contact           *OpenAPIChatHistoryContactDto       `json:"contact,omitempty"`
 	BackgroundColor   *string                             `json:"backgroundColor,omitempty"`
 	Font              *float64                            `json:"font,omitempty"`
@@ -380,12 +395,12 @@ type OpenAPICreateTemplateDto struct {
 }
 
 type OpenAPICreateWebhookDto struct {
-	URL        string                                     `json:"url"`
-	Events     *[]string                                  `json:"events,omitempty"`
-	Secret     *string                                    `json:"secret,omitempty"`
-	Headers    *map[string]any                            `json:"headers,omitempty"`
-	Filters    *OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
-	RetryCount *int64                                     `json:"retryCount,omitempty"`
+	URL        string                                    `json:"url"`
+	Events     *[]string                                 `json:"events,omitempty"`
+	Secret     *string                                   `json:"secret,omitempty"`
+	Headers    *map[string]any                           `json:"headers,omitempty"`
+	Filters    OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
+	RetryCount *int64                                    `json:"retryCount,omitempty"`
 }
 
 type OpenAPICustomLinkPreviewDto struct {
@@ -435,7 +450,7 @@ type OpenAPIGroupDescriptionDto struct {
 type OpenAPIGroupInfoDto struct {
 	ID               string                       `json:"id"`
 	Name             string                       `json:"name"`
-	LinkedParentJID  *OpenAPINullable[string]     `json:"linkedParentJID,omitempty"`
+	LinkedParentJID  OpenAPINullable[string]      `json:"linkedParentJID,omitempty"`
 	Description      *string                      `json:"description,omitempty"`
 	Owner            *string                      `json:"owner,omitempty"`
 	CreatedAt        *float64                     `json:"createdAt,omitempty"`
@@ -515,11 +530,11 @@ type OpenAPIGroupSubjectDto struct {
 }
 
 type OpenAPIGroupSummaryDto struct {
-	ID                string                   `json:"id"`
-	Name              string                   `json:"name"`
-	ParticipantsCount *float64                 `json:"participantsCount,omitempty"`
-	IsAdmin           *bool                    `json:"isAdmin,omitempty"`
-	LinkedParentJID   *OpenAPINullable[string] `json:"linkedParentJID,omitempty"`
+	ID                string                  `json:"id"`
+	Name              string                  `json:"name"`
+	ParticipantsCount *float64                `json:"participantsCount,omitempty"`
+	IsAdmin           *bool                   `json:"isAdmin,omitempty"`
+	LinkedParentJID   OpenAPINullable[string] `json:"linkedParentJID,omitempty"`
 }
 
 type OpenAPIHealthCheckResponseDto struct {
@@ -564,23 +579,23 @@ type OpenAPIMessageActionResponseDto struct {
 }
 
 type OpenAPIMessageListItemDto struct {
-	ID            string                           `json:"id"`
-	SessionID     string                           `json:"sessionId"`
-	WAMessageID   *OpenAPINullable[string]         `json:"waMessageId,omitempty"`
-	ChatID        string                           `json:"chatId"`
-	ChatName      *OpenAPINullable[string]         `json:"chatName,omitempty"`
-	Author        *OpenAPINullable[string]         `json:"author,omitempty"`
-	From          string                           `json:"from"`
-	To            string                           `json:"to"`
-	Body          *OpenAPINullable[string]         `json:"body,omitempty"`
-	Type          string                           `json:"type"`
-	Direction     string                           `json:"direction"`
-	Timestamp     *OpenAPINullable[float64]        `json:"timestamp,omitempty"`
-	Metadata      *OpenAPINullable[map[string]any] `json:"metadata,omitempty"`
-	MediaPath     *OpenAPINullable[string]         `json:"mediaPath,omitempty"`
-	MediaMimetype *OpenAPINullable[string]         `json:"mediaMimetype,omitempty"`
-	Status        string                           `json:"status"`
-	CreatedAt     string                           `json:"createdAt"`
+	ID            string                          `json:"id"`
+	SessionID     string                          `json:"sessionId"`
+	WAMessageID   OpenAPINullable[string]         `json:"waMessageId,omitempty"`
+	ChatID        string                          `json:"chatId"`
+	ChatName      OpenAPINullable[string]         `json:"chatName,omitempty"`
+	Author        OpenAPINullable[string]         `json:"author,omitempty"`
+	From          string                          `json:"from"`
+	To            string                          `json:"to"`
+	Body          OpenAPINullable[string]         `json:"body,omitempty"`
+	Type          string                          `json:"type"`
+	Direction     string                          `json:"direction"`
+	Timestamp     OpenAPINullable[float64]        `json:"timestamp,omitempty"`
+	Metadata      OpenAPINullable[map[string]any] `json:"metadata,omitempty"`
+	MediaPath     OpenAPINullable[string]         `json:"mediaPath,omitempty"`
+	MediaMimetype OpenAPINullable[string]         `json:"mediaMimetype,omitempty"`
+	Status        string                          `json:"status"`
+	CreatedAt     string                          `json:"createdAt"`
 }
 
 type OpenAPIMessageListResponseDto struct {
@@ -900,9 +915,9 @@ type OpenAPISessionConfigResponseDto struct {
 }
 
 type OpenAPISessionGroupSummaryDto struct {
-	ID              string                   `json:"id"`
-	Name            string                   `json:"name"`
-	LinkedParentJID *OpenAPINullable[string] `json:"linkedParentJID,omitempty"`
+	ID              string                  `json:"id"`
+	Name            string                  `json:"name"`
+	LinkedParentJID OpenAPINullable[string] `json:"linkedParentJID,omitempty"`
 }
 
 type OpenAPISessionMemoryUsageDto struct {
@@ -919,18 +934,18 @@ type OpenAPISessionProxyResponseDto struct {
 }
 
 type OpenAPISessionResponseDto struct {
-	ID           string                                         `json:"id"`
-	Name         string                                         `json:"name"`
-	Status       string                                         `json:"status"`
-	Phone        *OpenAPINullable[string]                       `json:"phone,omitempty"`
-	PushName     *OpenAPINullable[string]                       `json:"pushName,omitempty"`
-	ConnectedAt  *OpenAPINullable[string]                       `json:"connectedAt,omitempty"`
-	LastActive   *OpenAPINullable[string]                       `json:"lastActive,omitempty"`
-	CreatedAt    string                                         `json:"createdAt"`
-	UpdatedAt    string                                         `json:"updatedAt"`
-	LastError    *OpenAPINullable[string]                       `json:"lastError,omitempty"`
-	Restriction  *OpenAPINullable[OpenAPIAccountRestrictionDto] `json:"restriction,omitempty"`
-	EngineLoaded bool                                           `json:"engineLoaded"`
+	ID           string                                        `json:"id"`
+	Name         string                                        `json:"name"`
+	Status       string                                        `json:"status"`
+	Phone        OpenAPINullable[string]                       `json:"phone,omitempty"`
+	PushName     OpenAPINullable[string]                       `json:"pushName,omitempty"`
+	ConnectedAt  OpenAPINullable[string]                       `json:"connectedAt,omitempty"`
+	LastActive   OpenAPINullable[string]                       `json:"lastActive,omitempty"`
+	CreatedAt    string                                        `json:"createdAt"`
+	UpdatedAt    string                                        `json:"updatedAt"`
+	LastError    OpenAPINullable[string]                       `json:"lastError,omitempty"`
+	Restriction  OpenAPINullable[OpenAPIAccountRestrictionDto] `json:"restriction,omitempty"`
+	EngineLoaded bool                                          `json:"engineLoaded"`
 }
 
 type OpenAPISessionsOverviewResponseDto struct {
@@ -1019,14 +1034,14 @@ type OpenAPISubscribePresenceDto struct {
 }
 
 type OpenAPITemplateResponseDto struct {
-	ID        string                   `json:"id"`
-	SessionID string                   `json:"sessionId"`
-	Name      string                   `json:"name"`
-	Body      string                   `json:"body"`
-	Header    *OpenAPINullable[string] `json:"header,omitempty"`
-	Footer    *OpenAPINullable[string] `json:"footer,omitempty"`
-	CreatedAt string                   `json:"createdAt"`
-	UpdatedAt string                   `json:"updatedAt"`
+	ID        string                  `json:"id"`
+	SessionID string                  `json:"sessionId"`
+	Name      string                  `json:"name"`
+	Body      string                  `json:"body"`
+	Header    OpenAPINullable[string] `json:"header,omitempty"`
+	Footer    OpenAPINullable[string] `json:"footer,omitempty"`
+	CreatedAt string                  `json:"createdAt"`
+	UpdatedAt string                  `json:"updatedAt"`
 }
 
 type OpenAPITransferChannelOwnershipDto struct {
@@ -1039,14 +1054,14 @@ type OpenAPIUnpinMessageDto struct {
 }
 
 type OpenAPIUpdateSessionConfigDto struct {
-	AutoRejectCalls      *OpenAPINullable[bool]  `json:"autoRejectCalls,omitempty"`
-	MaxReconnectAttempts *OpenAPINullable[int64] `json:"maxReconnectAttempts,omitempty"`
-	ReconnectBaseDelay   *OpenAPINullable[int64] `json:"reconnectBaseDelay,omitempty"`
-	LinkPreview          *OpenAPINullable[bool]  `json:"linkPreview,omitempty"`
+	AutoRejectCalls      OpenAPINullable[bool]  `json:"autoRejectCalls,omitempty"`
+	MaxReconnectAttempts OpenAPINullable[int64] `json:"maxReconnectAttempts,omitempty"`
+	ReconnectBaseDelay   OpenAPINullable[int64] `json:"reconnectBaseDelay,omitempty"`
+	LinkPreview          OpenAPINullable[bool]  `json:"linkPreview,omitempty"`
 }
 
 type OpenAPIUpdateSessionProxyDto struct {
-	ProxyURL *OpenAPINullable[string] `json:"proxyUrl,omitempty"`
+	ProxyURL OpenAPINullable[string] `json:"proxyUrl,omitempty"`
 }
 
 type OpenAPIUpdateTemplateDto struct {
@@ -1057,13 +1072,13 @@ type OpenAPIUpdateTemplateDto struct {
 }
 
 type OpenAPIUpdateWebhookDto struct {
-	URL        *string                                    `json:"url,omitempty"`
-	Events     *[]string                                  `json:"events,omitempty"`
-	Secret     *OpenAPINullable[string]                   `json:"secret,omitempty"`
-	Headers    *map[string]any                            `json:"headers,omitempty"`
-	Filters    *OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
-	Active     *bool                                      `json:"active,omitempty"`
-	RetryCount *int64                                     `json:"retryCount,omitempty"`
+	URL        *string                                   `json:"url,omitempty"`
+	Events     *[]string                                 `json:"events,omitempty"`
+	Secret     OpenAPINullable[string]                   `json:"secret,omitempty"`
+	Headers    *map[string]any                           `json:"headers,omitempty"`
+	Filters    OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
+	Active     *bool                                     `json:"active,omitempty"`
+	RetryCount *int64                                    `json:"retryCount,omitempty"`
 }
 
 type OpenAPIUpsertContactDto struct {
@@ -1091,18 +1106,18 @@ type OpenAPIVotePollDto struct {
 }
 
 type OpenAPIWebhookDeliveryFailureDto struct {
-	ID             string                    `json:"id"`
-	WebhookID      string                    `json:"webhookId"`
-	SessionID      string                    `json:"sessionId"`
-	Event          string                    `json:"event"`
-	URL            string                    `json:"url"`
-	IdempotencyKey *OpenAPINullable[string]  `json:"idempotencyKey,omitempty"`
-	DeliveryID     *OpenAPINullable[string]  `json:"deliveryId,omitempty"`
-	Attempts       float64                   `json:"attempts"`
-	LastStatusCode *OpenAPINullable[float64] `json:"lastStatusCode,omitempty"`
-	LastError      string                    `json:"lastError"`
-	CreatedAt      string                    `json:"createdAt"`
-	Replayable     bool                      `json:"replayable"`
+	ID             string                   `json:"id"`
+	WebhookID      string                   `json:"webhookId"`
+	SessionID      string                   `json:"sessionId"`
+	Event          string                   `json:"event"`
+	URL            string                   `json:"url"`
+	IdempotencyKey OpenAPINullable[string]  `json:"idempotencyKey,omitempty"`
+	DeliveryID     OpenAPINullable[string]  `json:"deliveryId,omitempty"`
+	Attempts       float64                  `json:"attempts"`
+	LastStatusCode OpenAPINullable[float64] `json:"lastStatusCode,omitempty"`
+	LastError      string                   `json:"lastError"`
+	CreatedAt      string                   `json:"createdAt"`
+	Replayable     bool                     `json:"replayable"`
 }
 
 type OpenAPIWebhookFilterConditionDto struct {
@@ -1126,16 +1141,16 @@ type OpenAPIWebhookRedriveResultDto struct {
 }
 
 type OpenAPIWebhookResponseDto struct {
-	ID              string                                     `json:"id"`
-	SessionID       string                                     `json:"sessionId"`
-	URL             string                                     `json:"url"`
-	Events          []string                                   `json:"events"`
-	Filters         *OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
-	Active          bool                                       `json:"active"`
-	RetryCount      float64                                    `json:"retryCount"`
-	LastTriggeredAt *OpenAPINullable[string]                   `json:"lastTriggeredAt,omitempty"`
-	CreatedAt       string                                     `json:"createdAt"`
-	UpdatedAt       string                                     `json:"updatedAt"`
+	ID              string                                    `json:"id"`
+	SessionID       string                                    `json:"sessionId"`
+	URL             string                                    `json:"url"`
+	Events          []string                                  `json:"events"`
+	Filters         OpenAPINullable[OpenAPIWebhookFiltersDto] `json:"filters,omitempty"`
+	Active          bool                                      `json:"active"`
+	RetryCount      float64                                   `json:"retryCount"`
+	LastTriggeredAt OpenAPINullable[string]                   `json:"lastTriggeredAt,omitempty"`
+	CreatedAt       string                                    `json:"createdAt"`
+	UpdatedAt       string                                    `json:"updatedAt"`
 }
 
 type OpenAPIWebhookTestResponseDto struct {
