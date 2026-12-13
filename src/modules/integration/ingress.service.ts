@@ -13,6 +13,7 @@ import { resolveBodyLimit } from '../../config/bootstrap-security';
 import { createLogger } from '../../common/services/logger.service';
 import { incrementIngressDedupBodyMismatches } from '../../common/metrics/ingress-metrics';
 import type { IngressEventKey } from './ingress-event.service';
+import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
 
 export interface IngressRequest {
   pluginId: string;
@@ -93,8 +94,35 @@ export interface IngressDeps {
  */
 export class IngressService {
   private readonly logger = createLogger('IngressService');
+  private readonly inFlightSyncEnqueues = new Set<Promise<void>>();
 
   constructor(private readonly deps: IngressDeps) {}
+
+  async onModuleDestroy(): Promise<void> {
+    const deadline = Date.now() + INGRESS_SHUTDOWN_WAIT_MS;
+    while (this.inFlightSyncEnqueues.size > 0) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) break;
+      const batch = [...this.inFlightSyncEnqueues];
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timedOut = false;
+      try {
+        await Promise.race([
+          Promise.allSettled(batch),
+          new Promise<void>(resolve => {
+            timer = setTimeout(() => {
+              timedOut = true;
+              resolve();
+            }, remainingMs);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      if (timedOut) break;
+    }
+  }
 
   /**
    * The cap to apply when a manifest route declares none. Warned once per route so an incomplete
@@ -325,14 +353,28 @@ export class IngressService {
       // .catch() is a defensive guard: enqueue() never rejects without a signal (it swallows inline failures
       // and the factory wrapper writes a DLQ row on 'failed'), but a future regression must not become an unhandled
       // rejection that crashes the process on the ingress hot path.
-      void this.deps.enqueue(jobData, storedDeliveryId).catch(err => {
-        this.deps.log?.('ingress_enqueue_unhandled', {
-          pluginId: req.pluginId,
-          instanceId: req.instanceId,
-          deliveryId,
-          error: err instanceof Error ? err.message : String(err),
+      const pending = this.deps
+        .enqueue(jobData, storedDeliveryId)
+        .then(() => undefined)
+        .catch(err => {
+          try {
+            this.deps.log?.('ingress_enqueue_unhandled', {
+              pluginId: req.pluginId,
+              instanceId: req.instanceId,
+              deliveryId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          } catch (logErr) {
+            this.logger.error(
+              'Failed to log unhandled ingress enqueue error',
+              logErr instanceof Error ? logErr.message : String(logErr),
+            );
+          }
+        })
+        .finally(() => {
+          this.inFlightSyncEnqueues.delete(pending);
         });
-      });
+      this.inFlightSyncEnqueues.add(pending);
     } else {
       await this.deps.enqueue(jobData, storedDeliveryId);
     }

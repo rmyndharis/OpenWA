@@ -6,7 +6,7 @@ import { Repository } from 'typeorm';
 import { createLogger } from '../../common/services/logger.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { chatKind } from '../../engine/identity/wa-id';
+import { chatKind, parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
 import { evaluateFilters, prepareFilterLidResolver } from '../webhook/filters/filter-evaluator';
 import { PLUGIN_MESSAGE_PORT, type PluginMessagePort } from '../../core/plugins/plugin-host-ports';
 import { AutomationRule } from './entities/automation-rule.entity';
@@ -261,6 +261,7 @@ export class AutomationRulesService {
    */
   async evaluateInbound(sessionId: string, message: Record<string, unknown>): Promise<void> {
     if (message.fromMe === true) return;
+    if (message.type === 'revoked') return;
     const chatId = typeof message.chatId === 'string' ? message.chatId : null;
     if (!chatId) return;
     // Freshness gate (see MAX_MESSAGE_AGE_SECONDS). A missing timestamp counts as fresh — losing
@@ -344,10 +345,12 @@ export class AutomationRulesService {
         }
       });
       if (!rule) return;
-      if (this.inCooldown(sessionId, rule, chatId)) return;
+      const cooldownChatId = rule.cooldownSeconds ? await this.canonicalCooldownChatId(chatId, resolveLid) : chatId;
+      if (token.invalidated) return;
+      if (this.inCooldown(sessionId, rule, cooldownChatId)) return;
       // Enter the cooldown BEFORE the send: a burst of matching messages must collapse to one reply
       // even while the first send is still in flight.
-      this.enterCooldown(sessionId, rule, chatId);
+      this.enterCooldown(sessionId, rule, cooldownChatId);
     } finally {
       active.delete(token);
       if (active.size === 0 && this.inFlightEvaluations.get(sessionId) === active) {
@@ -426,6 +429,21 @@ export class AutomationRulesService {
       }
     });
     return rules;
+  }
+
+  private async canonicalCooldownChatId(chatId: string, resolveLid?: (jid: string) => string | null): Promise<string> {
+    const parsed = parseWaId(chatId);
+    if (parsed.kind === 'lid') {
+      const cached = resolveLid?.(chatId) ?? this.lidMappingStore?.resolveLid(chatId) ?? null;
+      if (cached) return `${cached}@c.us`;
+      try {
+        const persisted = (await this.lidMappingStore?.findPhoneForLid?.(chatId)) ?? null;
+        if (persisted) return `${persisted}@c.us`;
+      } catch {
+        // Fall back to neutral LID when mapping store lookup is unavailable.
+      }
+    }
+    return toNeutralJid(chatId);
   }
 
   private inCooldown(sessionId: string, rule: AutomationRule, chatId: string): boolean {

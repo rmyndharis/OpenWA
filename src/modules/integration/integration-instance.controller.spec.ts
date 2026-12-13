@@ -315,7 +315,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       await controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-1' });
 
       expect(updatePluginConfig).toHaveBeenCalledTimes(1);
-      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null });
+      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null, baseUrl: null });
       expect(setPluginSessionConfig).toHaveBeenCalledWith('chatwoot-adapter', 'sess-1', held);
     });
 
@@ -325,7 +325,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       await controller.patch('chatwoot-adapter', 'acct1', { enabled: false });
 
       expect(updatePluginConfig).toHaveBeenCalledTimes(1);
-      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null });
+      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null, baseUrl: null });
     });
 
     it('is retracted when the instance is deleted', async () => {
@@ -334,24 +334,27 @@ describe('IntegrationInstanceController provisioning bridge', () => {
       await controller.remove('chatwoot-adapter', 'acct1');
 
       expect(updatePluginConfig).toHaveBeenCalledTimes(1);
-      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null });
+      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null, baseUrl: null });
     });
 
-    it('is left alone when the plugin config no longer holds the value the instance put there', async () => {
-      const { controller, updatePluginConfig } = deleteWith(row(null, held), [], { ...held, apiToken: 'OPERATOR' });
+    it('is left alone when the plugin config no longer holds the values the instance put there', async () => {
+      const { controller, updatePluginConfig } = deleteWith(row(null, held), [], {
+        baseUrl: 'https://operator',
+        apiToken: 'OPERATOR',
+      });
 
       await controller.remove('chatwoot-adapter', 'acct1');
 
       expect(updatePluginConfig).not.toHaveBeenCalled();
     });
 
-    it('is handed back as the value another enabled wildcard instance still defines', async () => {
+    it('is handed back as the value another enabled wildcard instance still defines, clearing unshared keys', async () => {
       const sibling = { ...row(null, { apiToken: 'B-TOKEN' }), instanceId: 'acct2' };
       const { controller, updatePluginConfig } = deleteWith(row(null, held), [sibling]);
 
       await controller.remove('chatwoot-adapter', 'acct1');
 
-      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: 'B-TOKEN' });
+      expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: 'B-TOKEN', baseUrl: null });
     });
 
     it('stays while the instance only moves between the spellings of the wildcard scope', async () => {
@@ -373,7 +376,7 @@ describe('IntegrationInstanceController provisioning bridge', () => {
         await controller.patch('chatwoot-adapter', 'acct1', { enabled: false, sessionScope: to });
 
         expect(updatePluginConfig).toHaveBeenCalledTimes(1);
-        expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null });
+        expect(updatePluginConfig).toHaveBeenCalledWith('chatwoot-adapter', { apiToken: null, baseUrl: null });
       }
     });
 

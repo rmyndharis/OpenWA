@@ -743,8 +743,10 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       // handshake rather than admitted to a socket every subscribe would then reject. A key with
       // nothing blocked is unaffected.
       if (isCapabilityDenied(validKey, ApiKeyCapability.EVENTS_READ)) {
+        const message = 'API key is blocked from the event stream';
         this.logger.warn(`Client ${client.id} rejected: key ${validKey.id} is blocked from events`);
-        client.emit('message', this.createError('UNAUTHORIZED', 'API key is blocked from the event stream'));
+        this.auditAuthorizationRefusal(validKey, clientIp, message);
+        client.emit('message', this.createError('UNAUTHORIZED', message));
         client.disconnect(true);
         return;
       }
@@ -834,7 +836,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   }
 
   /**
-   * Record a stored key refused after its authorization changed while the socket was connected.
+   * Record a stored key refused on authorization grounds during the handshake or after connect.
    */
   private auditAuthorizationRefusal(apiKey: ApiKey, clientIp: string, message: string): void {
     void this.auditService.logWarn(AuditAction.API_KEY_AUTH_FAILED, {
@@ -962,13 +964,15 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       if (isKeyRefusal(error)) {
         // A key refused here was valid at connect (revoked, expired, deleted or IP-refused since), so it
         // is audited like the handshake refusal, naming the key the socket connected with; the socket is
-        // disconnected below, bounding the volume.
-        void this.auditService.logWarn(AuditAction.API_KEY_AUTH_FAILED, {
-          apiKey: (client.data as { apiKey?: ApiKey }).apiKey,
-          ipAddress: clientIp,
-          metadata: { surface: 'websocket' },
-          errorMessage: error instanceof Error ? error.message : String(error),
-        });
+        // disconnected below, bounding the volume. Skip auditing if the socket was already evicted in flight.
+        if (!client.disconnected) {
+          void this.auditService.logWarn(AuditAction.API_KEY_AUTH_FAILED, {
+            apiKey: (client.data as { apiKey?: ApiKey }).apiKey,
+            ipAddress: clientIp,
+            metadata: { surface: 'websocket' },
+            errorMessage: error instanceof Error ? error.message : String(error),
+          });
+        }
       } else {
         unreadable = true;
         this.logger.error(
@@ -985,6 +989,12 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     if (unreadable) {
       return this.createError('INTERNAL_ERROR', KEY_UNREADABLE_MESSAGE, requestId);
     }
+    // The socket can have been evicted while this re-validation was in flight (a revoke or
+    // authorization change landing on the same tick as a subscribe). Short-circuit before
+    // auditing, emitting, disconnecting again, or joining rooms on a disconnected socket.
+    if (client.disconnected) {
+      return this.createError('UNAUTHORIZED', 'Connection is closed', requestId);
+    }
     if (!subscriberKey) {
       client.emit('message', this.createError('UNAUTHORIZED', 'API key is no longer valid', requestId));
       client.disconnect(true);
@@ -992,16 +1002,13 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     }
 
     // Same rule as the handshake, re-checked against the FRESH key: one whose blocked capabilities
-    // gained `events:read` since connect must not open another subscription.
+    // gained `events:read` since connect must not keep receiving events on earlier rooms either.
     if (isCapabilityDenied(subscriberKey, ApiKeyCapability.EVENTS_READ)) {
-      return this.createError('FORBIDDEN_EVENTS', 'API key is blocked from the event stream', requestId);
-    }
-
-    // The socket can have been evicted while this re-validation was in flight (a revoke landing on
-    // the same tick as a subscribe). Joining rooms now would register a disconnected socket in the
-    // adapter, where nothing prunes it again.
-    if (client.disconnected) {
-      return this.createError('UNAUTHORIZED', 'Connection is closed', requestId);
+      const refusal = this.createError('FORBIDDEN_EVENTS', 'API key is blocked from the event stream', requestId);
+      this.auditAuthorizationRefusal(subscriberKey, clientIp, refusal.message);
+      client.emit('message', refusal);
+      client.disconnect(true);
+      return refusal;
     }
 
     const snapshot = (client.data as { apiKey?: ApiKey }).apiKey;

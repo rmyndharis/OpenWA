@@ -854,8 +854,10 @@ export class WwebjsLifecycle {
     // teardown flags above.
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
+      const destroying = failed.destroy();
+      void destroying.catch(() => undefined);
       await Promise.race([
-        failed.destroy(),
+        destroying,
         new Promise<never>((_, reject) => {
           timeout = setTimeout(() => reject(new Error('init-retry destroy timed out')), 5_000);
           timeout.unref?.();
@@ -1610,6 +1612,7 @@ export class WwebjsLifecycle {
     };
 
     const running = probe();
+    void running.catch(() => undefined);
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       const injected = await Promise.race([
@@ -1713,8 +1716,10 @@ export class WwebjsLifecycle {
     for (let attempt = 1; attempt <= PAIRING_CODE_MAX_ATTEMPTS; attempt++) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
+        const requesting = this.client.requestPairingCode(phoneNumber);
+        void requesting.catch(() => undefined);
         return await Promise.race([
-          this.client.requestPairingCode(phoneNumber),
+          requesting,
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => reject(new PairingCodeAttemptTimeoutError()), PAIRING_CODE_ATTEMPT_TIMEOUT_MS);
             timer.unref?.();

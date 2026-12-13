@@ -146,7 +146,7 @@ function applySyncActionsPatch(dir = DEFAULT_BAILEYS) {
   writeFilesAtomic(
     items.map(item => [
       item.file,
-      item.edits.reduce((text, [find, replace]) => text.replace(find, replace), item.source),
+      item.edits.reduce((text, [find, replace]) => text.replace(find, () => replace), item.source),
     ]),
   );
   return { skipped: false, note: 'sync actions are reported with their dates' };

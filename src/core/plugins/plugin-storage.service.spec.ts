@@ -548,6 +548,12 @@ describe('PluginStorageService unreadable registry', () => {
     expect(aside).toHaveLength(1);
     expect(fs.readFileSync(path.join(dataDir, 'plugins', aside[0]), 'utf-8')).toBe(content);
   });
+
+  it('rejects undefined values cleanly instead of throwing a TypeError in Buffer.byteLength', async () => {
+    const svc = new PluginStorageService(configService);
+    const kv = svc.createPluginStorage('p-undef');
+    await expect(kv.set('bad', undefined)).rejects.toThrow('Plugin storage value is not JSON-serializable');
+  });
 });
 
 describe('PluginStorageService async concurrency, serialization, and flush', () => {

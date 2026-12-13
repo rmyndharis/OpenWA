@@ -465,6 +465,47 @@ describe('BuiltInFtsProvider (sqlite)', () => {
     expect(newTerm.hits.map(h => h.body)).toContain('goodbye updated');
   });
 
+  it('rebuilds a corrupted messages_fts index inside ensureSqliteIndex when triggers already match', async () => {
+    // Establish matching triggers first so triggersMatch is true on the next ensureSqliteIndex run.
+    await provider.onModuleInit();
+    await expect(provider.search({ q: 'hello' })).resolves.toMatchObject({ total: 2 });
+
+    const target = await ds.query<Array<{ rowid: number; body: string }>>(
+      `SELECT rowid, body FROM messages WHERE body = 'hello world'`,
+    );
+    const { rowid, body } = target[0];
+
+    const origQuery = ds.query.bind(ds);
+    let injectedCorruption = false;
+    const querySpy = jest
+      .spyOn(ds, 'query')
+      .mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        const result: unknown = await origQuery(sql, params);
+        // Inject corruption right after the trigger-definition query (so repairSqliteMessageFts already passed
+        // and ensureSqliteIndex's own triggersMatch && integrity-check sees triggersMatch=true, indexHealthy=false).
+        if (!injectedCorruption && /SELECT name, sql FROM sqlite_master WHERE type = 'trigger'/.test(sql)) {
+          injectedCorruption = true;
+          await origQuery(`INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', ?, ?)`, [rowid, body]);
+          await origQuery(`INSERT INTO messages_fts(rowid, body) VALUES (?, ?)`, [rowid, 'corrupted stale token']);
+        }
+        return result;
+      });
+
+    try {
+      const repaired = new BuiltInFtsProvider(ds);
+      await repaired.onModuleInit();
+
+      expect(injectedCorruption).toBe(true);
+      expect((await repaired.search({ q: 'hello' })).total).toBe(2);
+      expect((await repaired.search({ q: 'corrupted' })).total).toBe(0);
+      await expect(
+        origQuery(`INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)`),
+      ).resolves.toBeDefined();
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
   describe('cooperative shutdown during trigram index build', () => {
     const containsOn = new ConfigService({ search: { containsEnabled: true } });
 

@@ -1,12 +1,13 @@
 import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { FindManyOptions, LessThan, QueryDeepPartialEntity, Repository } from 'typeorm';
+import { FindManyOptions, In, LessThan, Not, QueryDeepPartialEntity, Repository } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { Message, MessageDirection, MessageStatus } from './entities/message.entity';
 import { HookManager } from '../../core/hooks';
 import { createLogger } from '../../common/services/logger.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { MessageSendService } from './message-send.service';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 
 /**
  * How old the row of an API send kept beside the echo row that took its id must be before a sweep finishes its merge:
@@ -70,6 +71,8 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     private readonly hookManager: HookManager,
     // Optional so standalone constructions keep working; absent, a sent row kept beside its echo row stays as it is.
     @Optional() private readonly sender?: MessageSendService,
+    // Optional so standalone unit tests keep working; when present, skip sessions leased by a live peer node.
+    @Optional() private readonly ownership?: SessionOwnershipService,
   ) {}
 
   onModuleInit(): void {
@@ -109,12 +112,19 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     let settle!: () => void;
     this.inFlight = new Promise(resolve => (settle = resolve));
     try {
+      // Exclude sessions leased by a live peer and locally parked SENT writes in SQL so neither can
+      // fill the batchSize slice and starve reapable rows behind them.
+      const heldElsewhere = this.ownership ? [...new Set(await this.ownership.heldByOtherNodes())] : [];
+      if (this.stopping) return stats;
+      const keptRowIds = this.sender?.pendingSentWriteIds?.() ?? [];
       const cutoff = new Date(now.getTime() - opts.graceMs);
       const stuck: FindManyOptions<Message> = {
         where: {
           direction: MessageDirection.OUTGOING,
           status: MessageStatus.PENDING,
           createdAt: LessThan(cutoff),
+          ...(heldElsewhere.length > 0 ? { sessionId: Not(In(heldElsewhere)) } : {}),
+          ...(keptRowIds.length > 0 ? { id: Not(In(keptRowIds)) } : {}),
         },
         order: { createdAt: 'ASC' },
         take: opts.batchSize,
@@ -164,10 +174,15 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
   private async reconcileEchoTwins(now: Date, batchSize: number): Promise<void> {
     if (!this.sender || this.stopping) return;
     try {
+      // Refresh peer leases right before the echo-twin pass so a session claimed by a peer while
+      // the PENDING reap batch ran is not reconciled concurrently here.
+      const heldElsewhere = this.ownership ? [...new Set(await this.ownership.heldByOtherNodes())] : [];
+      if (this.stopping) return;
       const settled = await this.sender.reconcileEchoTwins(
         new Date(now.getTime() - ECHO_TWIN_GRACE_MS),
         batchSize,
         () => this.stopping,
+        heldElsewhere,
       );
       if (settled > 0) {
         this.logger.log(`Merged ${settled} sent message row(s) onto the row their own-send echo stored`, {

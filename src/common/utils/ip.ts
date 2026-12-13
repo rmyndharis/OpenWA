@@ -32,7 +32,7 @@ export function resolveClientIp(req: RequestLike, trustedProxies: string[]): str
     return socketIp;
   }
 
-  const isTrusted = (ip: string): boolean => trustedProxies.some(proxy => ipMatches(ip, proxy));
+  const isTrusted = compileIpMatcherCached(trustedProxies);
 
   // Only trust the forwarded chain if the immediate peer is a trusted proxy.
   if (!isTrusted(socketIp)) {
@@ -126,6 +126,90 @@ export function parseTrustedProxies(raw: string | undefined): string[] {
     .split(',')
     .map(entry => entry.trim())
     .filter(Boolean);
+}
+
+/**
+ * Pre-compile a list of exact IPv4/IPv6 addresses and CIDRs into a pair of family-isolated
+ * BlockLists so hot-path allowlist / trusted-proxy checks avoid building a new native BlockList
+ * per entry per request. Using separate IPv4 and IPv6 lists preserves the no-cross-family contract
+ * (Node's BlockList otherwise matches an IPv4 rule against expanded IPv4-mapped IPv6 literals).
+ */
+export function compileIpMatcher(entries: readonly string[]): (ip: string) => boolean {
+  if (!entries || entries.length === 0) return () => false;
+  let v4List: BlockList | undefined;
+  let v6List: BlockList | undefined;
+  let hasV4 = false;
+  let hasV6 = false;
+  for (const entry of entries) {
+    const parsed = parseIpTarget(entry);
+    if (!parsed) continue;
+    try {
+      if (parsed.type === 'ipv4') {
+        const list = (v4List ??= new BlockList());
+        if (parsed.bits === undefined) list.addAddress(parsed.address, 'ipv4');
+        else list.addSubnet(parsed.address, parsed.bits, 'ipv4');
+        hasV4 = true;
+      } else {
+        const list = (v6List ??= new BlockList());
+        if (parsed.bits === undefined) list.addAddress(parsed.address, 'ipv6');
+        else list.addSubnet(parsed.address, parsed.bits, 'ipv6');
+        hasV6 = true;
+      }
+    } catch {
+      // Ignore malformed entries rather than throwing, matching ipMatches().
+    }
+  }
+  if (!hasV4 && !hasV6) return () => false;
+  const activeV4 = hasV4 ? v4List : undefined;
+  const activeV6 = hasV6 ? v6List : undefined;
+  return (ip: string): boolean => {
+    const candidate = normalizeIp((ip || '').trim());
+    const family = isIP(candidate);
+    if (family === 4) {
+      if (!activeV4) return false;
+      try {
+        return activeV4.check(candidate, 'ipv4');
+      } catch {
+        return false;
+      }
+    }
+    if (family === 6) {
+      if (!activeV6) return false;
+      try {
+        return activeV6.check(candidate, 'ipv6');
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  };
+}
+
+const COMPILED_MATCHER_CACHE_MAX = 256;
+const compiledMatcherCache = new Map<string, (ip: string) => boolean>();
+
+function compileIpMatcherCached(entries: readonly string[]): (ip: string) => boolean {
+  if (!entries || entries.length === 0) return () => false;
+  // JSON.stringify is injective over string[] so an entry containing NUL cannot collide with two entries.
+  const key = JSON.stringify(entries);
+  const existing = compiledMatcherCache.get(key);
+  if (existing) {
+    compiledMatcherCache.delete(key);
+    compiledMatcherCache.set(key, existing);
+    return existing;
+  }
+  const matcher = compileIpMatcher(entries);
+  if (compiledMatcherCache.size >= COMPILED_MATCHER_CACHE_MAX) {
+    const oldest = compiledMatcherCache.keys().next().value;
+    if (oldest !== undefined) compiledMatcherCache.delete(oldest);
+  }
+  compiledMatcherCache.set(key, matcher);
+  return matcher;
+}
+
+/** True if `ip` matches any IP or CIDR in `entries`, backed by a bounded compiled BlockList cache. */
+export function matchAnyIp(ip: string, entries: readonly string[]): boolean {
+  return compileIpMatcherCached(entries)(ip);
 }
 
 /**

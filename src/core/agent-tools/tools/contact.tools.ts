@@ -1,11 +1,13 @@
 import { z } from 'zod';
 import { ApiKeyRole } from '../../../modules/auth/entities/api-key.entity';
 import type { ContactService } from '../../../modules/contact/contact.service';
+import { CHAT_ID_MAX_LENGTH } from '../../../modules/message/dto/send-message.dto';
 import { listLimitSchema } from '../list-limit-schema';
 import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 import { paginate } from '../../../common/utils/paginate';
 
 const sessionId = sessionIdSchema;
+const contactIdSchema = z.string().min(1).max(CHAT_ID_MAX_LENGTH);
 
 export function contactTools(contact: ContactService): AnyToolDescriptor[] {
   return [
@@ -42,7 +44,7 @@ export function contactTools(contact: ContactService): AnyToolDescriptor[] {
       returnsUntrustedContent: true,
       inputSchema: z.object({
         sessionId,
-        contactId: z.string().min(1).describe('Contact JID (e.g. 628123456789@c.us)'),
+        contactId: contactIdSchema.describe('Contact JID (e.g. 628123456789@c.us)'),
       }),
       handler: input => contact.getContactById(input.sessionId, input.contactId),
     }),
@@ -71,7 +73,7 @@ export function contactTools(contact: ContactService): AnyToolDescriptor[] {
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        contactId: z.string().min(1).describe('Contact JID to resolve (e.g. an @lid)'),
+        contactId: contactIdSchema.describe('Contact JID to resolve (e.g. an @lid)'),
       }),
       handler: async input => {
         const phone = await contact.resolveContactPhone(input.sessionId, input.contactId);
@@ -86,7 +88,7 @@ export function contactTools(contact: ContactService): AnyToolDescriptor[] {
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        contactId: z.string().min(1).describe('Contact JID (e.g. 628123456789@c.us)'),
+        contactId: contactIdSchema.describe('Contact JID (e.g. 628123456789@c.us)'),
       }),
       handler: async input => {
         const url = await contact.getProfilePicture(input.sessionId, input.contactId);
@@ -102,7 +104,7 @@ export function contactTools(contact: ContactService): AnyToolDescriptor[] {
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        contactId: z.string().min(1).describe('Contact JID (e.g. 628123456789@c.us)'),
+        contactId: contactIdSchema.describe('Contact JID (e.g. 628123456789@c.us)'),
       }),
       handler: async input => {
         await contact.blockContact(input.sessionId, input.contactId);
@@ -118,7 +120,7 @@ export function contactTools(contact: ContactService): AnyToolDescriptor[] {
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        contactId: z.string().min(1).describe('Contact JID (e.g. 628123456789@c.us)'),
+        contactId: contactIdSchema.describe('Contact JID (e.g. 628123456789@c.us)'),
       }),
       handler: async input => {
         await contact.unblockContact(input.sessionId, input.contactId);

@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { PassThrough, Readable } from 'stream';
@@ -11,7 +12,9 @@ import {
   DEFAULT_IMPORT_MAX_ENTRIES,
   DEFAULT_IMPORT_MAX_TOTAL_BYTES,
   ExportFileSource,
+  IMPORT_TMP_DIR_PREFIX,
   importFromStream,
+  sweepStaleImportTempDirs,
 } from './storage-transfer';
 import { waitUntil } from '../../../test/helpers/wait-until';
 
@@ -762,5 +765,137 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     releaseUpload();
     await waitUntil(() => !fs.existsSync(createdTmpDir));
     expect(Buffer.concat(readChunks).toString()).toBe('first-payload');
+  });
+
+  it('rejects unsafe tar entry keys before spilling temp files while still enforcing size caps', async () => {
+    const logger = makeLogger();
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const writeStreamSpy = jest.spyOn(realFs, 'createWriteStream');
+    const pack = tar.pack();
+    pack.entry({ name: '../evil.bin' }, Buffer.from('should-not-spill'));
+    pack.entry({ name: 'a/./dot.bin' }, Buffer.from('dot-segment'));
+    pack.entry({ name: '.fallback-sync-pending' }, Buffer.from('marker'));
+    pack.entry({ name: '.fallback-sync-pending/' }, Buffer.from('marker-slash'));
+    pack.entry({ name: '.fallback-sync-pending///' }, Buffer.from('marker-slashes'));
+    pack.entry({ name: './.fallback-sync-pending/' }, Buffer.from('marker-dot-slash'));
+    pack.entry({ name: '.FALLBACK-SYNC-PENDING' }, Buffer.from('marker-upper'));
+    pack.entry({ name: 'safe/ok.bin' }, Buffer.from('ok'));
+    pack.finalize();
+
+    const imported = new Map<string, Buffer>();
+    try {
+      const result = await importFromStream(
+        pack.pipe(createGzip()),
+        (name, data) => {
+          imported.set(name, data);
+          return Promise.resolve();
+        },
+        logger as never,
+      );
+      expect(result).toEqual({ imported: 1, failed: 7 });
+      expect([...imported.keys()]).toEqual(['safe/ok.bin']);
+      // Only the single safe entry created a temp spill file.
+      expect(writeStreamSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      writeStreamSpy.mockRestore();
+    }
+
+    const prev = process.env.STORAGE_IMPORT_MAX_BYTES;
+    process.env.STORAGE_IMPORT_MAX_BYTES = '8';
+    try {
+      const bombPack = tar.pack();
+      bombPack.entry({ name: '../bomb.bin' }, Buffer.alloc(64, 0x61));
+      bombPack.finalize();
+      await expect(
+        importFromStream(bombPack.pipe(createGzip()), () => Promise.resolve(), logger as never),
+      ).rejects.toThrow(/8-byte per-entry cap/);
+    } finally {
+      if (prev === undefined) delete process.env.STORAGE_IMPORT_MAX_BYTES;
+      else process.env.STORAGE_IMPORT_MAX_BYTES = prev;
+    }
+  });
+
+  it('sweeps stale import temp directories while leaving recent and unrelated directories intact', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-root-'));
+    try {
+      const stale = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}stale`);
+      const recent = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}recent`);
+      const other = path.join(tmpRoot, 'unrelated-dir');
+      fs.mkdirSync(stale);
+      fs.mkdirSync(recent);
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(stale, 'entry-1'), 'old');
+      const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+      fs.utimesSync(stale, oldTime, oldTime);
+      fs.utimesSync(other, oldTime, oldTime);
+
+      const removed = await sweepStaleImportTempDirs(tmpRoot, 24 * 60 * 60 * 1000);
+
+      expect(removed).toBe(1);
+      expect(fs.existsSync(stale)).toBe(false);
+      expect(fs.existsSync(recent)).toBe(true);
+      expect(fs.existsSync(other)).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('skips symlink entries (including TOCTOU directory-to-symlink swaps) and ignores concurrent ENOENT without warning', async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-sweep-edge-'));
+    const tmpRoot = path.join(base, 'tmp');
+    const outsideTarget = path.join(base, 'outside-target');
+    const swappedTarget = path.join(base, 'swapped-target');
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    fs.mkdirSync(outsideTarget, { recursive: true });
+    fs.mkdirSync(swappedTarget, { recursive: true });
+    fs.writeFileSync(path.join(outsideTarget, 'keep.txt'), 'keep');
+    fs.writeFileSync(path.join(swappedTarget, 'keep.txt'), 'keep');
+
+    const oldTime = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    fs.utimesSync(outsideTarget, oldTime, oldTime);
+    fs.utimesSync(swappedTarget, oldTime, oldTime);
+
+    const directLink = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}symlink`);
+    fs.symlinkSync(outsideTarget, directLink);
+
+    const swappedDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}swapped`);
+    const vanishedDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}vanished`);
+    const staleDir = path.join(tmpRoot, `${IMPORT_TMP_DIR_PREFIX}real-stale`);
+    fs.mkdirSync(swappedDir);
+    fs.mkdirSync(vanishedDir);
+    fs.mkdirSync(staleDir);
+    fs.utimesSync(swappedDir, oldTime, oldTime);
+    fs.utimesSync(vanishedDir, oldTime, oldTime);
+    fs.utimesSync(staleDir, oldTime, oldTime);
+
+    const logger = makeLogger();
+    const realLstat = fs.promises.lstat.bind(fs.promises);
+    const lstatSpy = jest.spyOn(fs.promises, 'lstat').mockImplementation(async target => {
+      const targetStr = String(target);
+      if (targetStr === swappedDir) {
+        // Simulate a TOCTOU swap: directory replaced with a symlink to an old outside directory after readdir.
+        fs.rmSync(swappedDir, { recursive: true, force: true });
+        fs.symlinkSync(swappedTarget, swappedDir);
+      } else if (targetStr === vanishedDir) {
+        // Simulate concurrent cleanup removing the directory after readdir.
+        fs.rmSync(vanishedDir, { recursive: true, force: true });
+      }
+      return realLstat(target);
+    });
+
+    try {
+      const removed = await sweepStaleImportTempDirs(tmpRoot, 24 * 60 * 60 * 1000, logger as never);
+
+      expect(removed).toBe(1);
+      expect(fs.existsSync(staleDir)).toBe(false);
+      expect(fs.lstatSync(directLink).isSymbolicLink()).toBe(true);
+      expect(fs.lstatSync(swappedDir).isSymbolicLink()).toBe(true);
+      expect(fs.existsSync(path.join(outsideTarget, 'keep.txt'))).toBe(true);
+      expect(fs.existsSync(path.join(swappedTarget, 'keep.txt'))).toBe(true);
+      expect(logger.warn).not.toHaveBeenCalled();
+    } finally {
+      lstatSpy.mockRestore();
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });

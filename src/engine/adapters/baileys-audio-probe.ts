@@ -32,10 +32,12 @@ const PCM_RATE = 8000;
 const THUMBNAIL_TIMEOUT_MS = 10_000;
 /** A 32-pixel-wide JPEG is a few hundred bytes. */
 const THUMBNAIL_MAX_BYTES = 64 * 1024;
+/** Maximum queued probes per limiter so outbound media bursts shed to fallbacks instead of retaining buffers. */
+export const MEDIA_PROBE_MAX_QUEUED = 16;
 /** Reads running at once. Each is a whole child process. */
-const reads = new ConcurrencyLimiter(2);
+const reads = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
 /** Thumbnails running at once, apart from the reads: a voice note read that hangs must not hold a video send. */
-const thumbnails = new ConcurrencyLimiter(2);
+const thumbnails = new ConcurrencyLimiter(2, MEDIA_PROBE_MAX_QUEUED);
 /** The directory holding node_modules, whether this file runs from src/ or from dist/. */
 const APP_ROOT = join(__dirname, '..', '..', '..');
 

@@ -24,7 +24,7 @@ export function sessionTools(session: SessionService): AnyToolDescriptor[] {
       inputSchema: z.object({
         limit: listLimitSchema,
         offset: z.number().int().min(0).optional(),
-        name: z.string().min(1).describe('Exact session name (case-sensitive)').optional(),
+        name: z.string().min(1).max(100).describe('Exact session name (case-sensitive)').optional(),
       }),
       handler: async (input, apiKey) => {
         const ss = await session.findAll(apiKey.allowedSessions, {

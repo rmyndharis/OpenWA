@@ -388,7 +388,7 @@ export class SessionEngineEventWiring {
           action: 'message_reaction_received',
         });
 
-        host.messages.applyReactionQueued(id, event);
+        host.messages.applyReactionQueued(id, event, () => host.isLiveEngine(id, engine) && owns());
       },
       onMessageEdited: (message): void => {
         if (!host.isLiveEngine(id, engine) || !owns()) return;
@@ -405,7 +405,7 @@ export class SessionEngineEventWiring {
           action: 'message_edited',
         });
 
-        host.messages.applyMessageEditQueued(id, message);
+        host.messages.applyMessageEditQueued(id, message, () => host.isLiveEngine(id, engine) && owns());
       },
       onInboundUnreadable: (kept): void => {
         if (!keeps()) return;

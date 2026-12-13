@@ -274,6 +274,11 @@ export function isBlockedAddress(ip: string): boolean {
 
   if (isIPv6(ip)) {
     const lower = ip.toLowerCase();
+    // Scoped/zone-ID IPv6 addresses (fe80::1%eth0, 2002:7f00:1::%eth0) are host-interface-local
+    // and never valid public destinations; fail closed before expansion or BlockList stripping.
+    if (lower.includes('%')) {
+      return true;
+    }
 
     // IPv4-mapped (::ffff:a.b.c.d or ::ffff:hhhh:hhhh) — classify by the embedded IPv4, handling
     // BOTH the dotted-decimal and the hex-hextet form (the hex form bypassed a dotted-only regex).
@@ -296,61 +301,62 @@ export function isBlockedAddress(ip: string): boolean {
     // embedded hextet (e.g. 2002:7f00:: → 127.0.0.0) is not skipped. A 6to4/NAT64/compat of a genuinely
     // public IPv4 still returns false, so legitimate IPv6 delivery is unaffected.
     const hextets = expandIPv6(lower);
-    if (hextets) {
-      if (hextets[0] === 0x2002) {
-        return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
-      }
-      // Teredo (2001:0000::/32, RFC 4380): hextets 2..3 hold the Teredo server IPv4 and hextets
-      // 6..7 hold the XOR-inverted client IPv4. Both must be globally routable (RFC 4380 s4/s5.1.1).
-      if (hextets[0] === 0x2001 && hextets[1] === 0) {
-        return (
-          isBlockedAddress(hextetsToV4(hextets[2], hextets[3])) ||
-          isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff))
-        );
-      }
-      // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
-      // 64:ff9b layout (a /48 local-use prefix embeds the IPv4 in the middle hextets) falls through to
-      // the reserved-range check below and is blocked.
-      if (
-        hextets[0] === 0x64 &&
-        hextets[1] === 0xff9b &&
-        hextets[2] <= 1 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0 &&
-        hextets[5] === 0
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
-      }
-      if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
-      }
-      // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
-      // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
-      // reach an internal IPv4 through it. Classify by the embedded address (public stays allowed).
-      if (
-        hextets[0] === 0 &&
-        hextets[1] === 0 &&
-        hextets[2] === 0 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0xffff &&
-        hextets[5] === 0
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
-      }
-      // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
-      // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
-      // Distinct from IPv4-compat (idx5 has no 0xffff) and RFC6052 (0xffff at idx4, not idx5).
-      // Classify by the embedded IPv4 (public stays allowed).
-      if (
-        hextets[0] === 0 &&
-        hextets[1] === 0 &&
-        hextets[2] === 0 &&
-        hextets[3] === 0 &&
-        hextets[4] === 0 &&
-        hextets[5] === 0xffff
-      ) {
-        return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
-      }
+    if (!hextets) {
+      return true;
+    }
+    if (hextets[0] === 0x2002) {
+      return isBlockedAddress(hextetsToV4(hextets[1], hextets[2])); // 6to4
+    }
+    // Teredo (2001:0000::/32, RFC 4380): hextets 2..3 hold the Teredo server IPv4 and hextets
+    // 6..7 hold the XOR-inverted client IPv4. Both must be globally routable (RFC 4380 s4/s5.1.1).
+    if (hextets[0] === 0x2001 && hextets[1] === 0) {
+      return (
+        isBlockedAddress(hextetsToV4(hextets[2], hextets[3])) ||
+        isBlockedAddress(hextetsToV4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff))
+      );
+    }
+    // NAT64 /96: the well-known 64:ff9b::/96 and the local-use 64:ff9b:1::/96 (RFC 8215). Any other
+    // 64:ff9b layout (a /48 local-use prefix embeds the IPv4 in the middle hextets) falls through to
+    // the reserved-range check below and is blocked.
+    if (
+      hextets[0] === 0x64 &&
+      hextets[1] === 0xff9b &&
+      hextets[2] <= 1 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // NAT64
+    }
+    if (hextets.slice(0, 6).every(h => h === 0) && (hextets[6] | hextets[7]) !== 0) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7])); // IPv4-compatible ::/96
+    }
+    // RFC6052 IPv4-translatable (::ffff:0:a.b.c.d → 0:0:0:0:ffff:0:X:X): embeds an IPv4 in the
+    // low 32 bits just like the mapped/NAT64 forms, so a NAT64/SIIT translator could otherwise
+    // reach an internal IPv4 through it. Classify by the embedded address (public stays allowed).
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0xffff &&
+      hextets[5] === 0
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
+    }
+    // Fully-expanded IPv4-mapped (::ffff:0:0/96 → 0:0:0:0:0:ffff:X:X): the compressed "::ffff:"
+    // form is caught by the prefix check above, but the fully-expanded literal bypasses it.
+    // Distinct from IPv4-compat (idx5 has no 0xffff) and RFC6052 (0xffff at idx4, not idx5).
+    // Classify by the embedded IPv4 (public stays allowed).
+    if (
+      hextets[0] === 0 &&
+      hextets[1] === 0 &&
+      hextets[2] === 0 &&
+      hextets[3] === 0 &&
+      hextets[4] === 0 &&
+      hextets[5] === 0xffff
+    ) {
+      return isBlockedAddress(hextetsToV4(hextets[6], hextets[7]));
     }
 
     // Reserved-range membership (unspecified, loopback, ULA, link-local, deprecated site-local,

@@ -158,7 +158,7 @@ function applyBackport(wwjsDir = DEFAULT_WWJS) {
     );
   }
 
-  writeFileAtomic(clientFile, source.replace(ANCHOR, FIX));
+  writeFileAtomic(clientFile, source.replace(ANCHOR, () => FIX));
   return { skipped: false, note: 'page-side send errors now carry what the page threw' };
 }
 

@@ -313,6 +313,68 @@ describe('agent-tool identifiers reject an empty string', () => {
   it.each(idFields)('%s rejects an empty string', (_label, schema) => {
     expect(schema.safeParse('').success).toBe(false);
   });
+
+  // Identifiers outside the lookup fields pinned for 1 MB refusal-truncation testing in mcp-production-stack.e2e-spec.ts
+  // (GroupFindOne.groupId, GroupGetInviteCode.groupId, number, webhookId, ruleId, templateId on template CRUD) are
+  // capped at <= CHAT_ID_MAX_LENGTH.
+  const cappedIdFields = allAgentTools({} as never).flatMap(t =>
+    Object.entries((t.inputSchema as unknown as z.ZodObject<Record<string, z.ZodType>>).shape)
+      .filter(
+        ([key]) =>
+          /^(chatId|fromChatId|toChatId|contactId|labelId|messageId|quotedMessageId)$/.test(key) ||
+          (key === 'groupId' && t.name !== 'GroupFindOne' && t.name !== 'GroupGetInviteCode'),
+      )
+      .map(([key, schema]) => [`${t.name}.${key}`, schema] as const),
+  );
+
+  it('caps groupId on group write tools at CHAT_ID_MAX_LENGTH', () => {
+    const groupWriteFields = ['GroupAddParticipants.groupId', 'GroupSetSubject.groupId', 'GroupSetDescription.groupId'];
+    expect(cappedIdFields.map(([label]) => label)).toEqual(expect.arrayContaining(groupWriteFields));
+    for (const label of groupWriteFields) {
+      const [, schema] = cappedIdFields.find(([name]) => name === label)!;
+      expect(schema.safeParse('x'.repeat(CHAT_ID_MAX_LENGTH)).success).toBe(true);
+      expect(schema.safeParse('x'.repeat(CHAT_ID_MAX_LENGTH + 1)).success).toBe(false);
+    }
+  });
+
+  it.each(cappedIdFields)('%s rejects an identifier longer than CHAT_ID_MAX_LENGTH', (_label, schema) => {
+    expect(schema.safeParse('x'.repeat(CHAT_ID_MAX_LENGTH + 1)).success).toBe(false);
+  });
+
+  it('caps participant JID entries, SessionFindAll.name, and MessageSendTemplate templateId/templateName', () => {
+    const tools = allAgentTools({} as never);
+    const byName = (name: string) => tools.find(t => t.name === name)!;
+
+    expect(
+      byName('GroupCreate').inputSchema.safeParse({
+        sessionId: 's1',
+        name: 'team',
+        participants: [`${'x'.repeat(CHAT_ID_MAX_LENGTH)}@c.us`],
+      }).success,
+    ).toBe(false);
+    expect(
+      byName('GroupAddParticipants').inputSchema.safeParse({
+        sessionId: 's1',
+        groupId: '120363@g.us',
+        participants: [''],
+      }).success,
+    ).toBe(false);
+    expect(byName('SessionFindAll').inputSchema.safeParse({ name: 'a'.repeat(101) }).success).toBe(false);
+    expect(
+      byName('MessageSendTemplate').inputSchema.safeParse({
+        sessionId: 's1',
+        chatId: '628123@c.us',
+        templateId: 'a'.repeat(CHAT_ID_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+    expect(
+      byName('MessageSendTemplate').inputSchema.safeParse({
+        sessionId: 's1',
+        chatId: '628123@c.us',
+        templateName: 'a'.repeat(NAME_MAX_LENGTH + 1),
+      }).success,
+    ).toBe(false);
+  });
 });
 
 /**

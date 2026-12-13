@@ -5,6 +5,7 @@ import { Readable } from 'stream';
 import {
   deleteLocalFile,
   getLocalFile,
+  isReservedFallbackMarkerKey,
   iterateLocalFiles,
   openLocalFile,
   putLocalFile,
@@ -65,6 +66,27 @@ describe('iterateLocalFiles', () => {
 
     expect(await walk()).toEqual(['a.bin', 'x/y/b.bin']);
     expect(await walk('x/')).toEqual(['x/y/b.bin']);
+  });
+
+  it('filters keys by non-slash-terminated prefixes and skips the internal fallback sync marker', async () => {
+    write('alpha.bin');
+    write('chat-media/s1/a.jpg');
+    write('chat-media/s1/b.jpg');
+    write('chat-other/c.jpg');
+    write('other/d.jpg');
+    write('.fallback-sync-pending');
+
+    expect(await walk()).toEqual([
+      'alpha.bin',
+      'chat-media/s1/a.jpg',
+      'chat-media/s1/b.jpg',
+      'chat-other/c.jpg',
+      'other/d.jpg',
+    ]);
+    expect(await walk('chat-')).toEqual(['chat-media/s1/a.jpg', 'chat-media/s1/b.jpg', 'chat-other/c.jpg']);
+    expect(await walk('chat-media/s1/a')).toEqual(['chat-media/s1/a.jpg']);
+    expect(await walk('/abs')).toEqual([]);
+    expect(await walk('../escape')).toEqual([]);
   });
 
   describe('by default', () => {
@@ -242,6 +264,13 @@ describe('iterateLocalFiles', () => {
 
     it('returns empty for a missing prefix without throwing', async () => {
       expect(await walk('does-not-exist/')).toEqual([]);
+    });
+
+    it('returns empty when a prefix traverses beneath an existing regular file (ENOTDIR)', async () => {
+      write('not-a-dir');
+
+      expect(await walk('not-a-dir/child')).toEqual([]);
+      expect(await walk('not-a-dir/child/deep')).toEqual([]);
     });
 
     it('returns empty for a lexical traversal prefix and rethrows non-ENOENT prefix realpath errors', async () => {
@@ -577,4 +606,25 @@ describe('local storage file operations symlink containment', () => {
       await expect(deleteLocalFile(root, 'race.bin')).rejects.toBe(eio);
     });
   });
+});
+
+describe('isReservedFallbackMarkerKey', () => {
+  it.each([
+    '.fallback-sync-pending',
+    '.fallback-sync-pending/',
+    '.fallback-sync-pending///',
+    './.fallback-sync-pending/',
+    '.FALLBACK-SYNC-PENDING',
+    '.Fallback-Sync-Pending\\',
+    '.fallback-sync-pending/child.bin',
+  ])('matches reserved fallback marker alias %j', key => {
+    expect(isReservedFallbackMarkerKey(key)).toBe(true);
+  });
+
+  it.each(['media/ok.bin', 'sub/.fallback-sync-pending', '.fallback-sync-pending-extra', '', './'])(
+    'does not match non-marker key %j',
+    key => {
+      expect(isReservedFallbackMarkerKey(key)).toBe(false);
+    },
+  );
 });

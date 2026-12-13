@@ -901,6 +901,38 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(engine2.getQRCode()).toBeNull();
     expect(onQRCode).not.toHaveBeenCalled();
   });
+
+  it('clears connecting before publishing this.sock so a microtask close during socket setup schedules reconnect', async () => {
+    const sock = makeFakeSock();
+    const onReconnecting = jest.fn();
+    const mocks = makeConnectedHost({ getOnReconnecting: () => onReconnecting });
+    const engine = new BaileysLifecycle(mocks.host);
+
+    jest.mocked(BaileysLib.default).mockImplementation(() => {
+      // Queued before connectInner() returns, so this microtask runs before connect()'s finally block.
+      queueMicrotask(() => {
+        sock.ev.emit('connection.update', {
+          connection: 'close',
+          lastDisconnect: { error: { output: { statusCode: 515 } } },
+        });
+      });
+      return sock as unknown as ReturnType<typeof BaileysLib.default>;
+    });
+    jest.mocked(useAtomicMultiFileAuthState).mockResolvedValue({
+      state: { creds: { me: { id: '628999:1@s.whatsapp.net', name: 'Tester' }, account: {} }, keys: {} },
+      saveCreds: jest.fn().mockResolvedValue(undefined),
+    } as unknown as Awaited<ReturnType<typeof useAtomicMultiFileAuthState>>);
+    const resolver = (engine as unknown as { versionResolver: BaileysVersionResolver }).versionResolver;
+    jest.spyOn(resolver, 'resolve').mockResolvedValue([2, 3000, 1]);
+
+    try {
+      await engine.initialize();
+      expect(onReconnecting).toHaveBeenCalledTimes(1);
+      expect((engine as unknown as { reconnectTimer?: unknown }).reconnectTimer).toBeDefined();
+    } finally {
+      await engine.disconnect();
+    }
+  });
 });
 
 describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
@@ -975,7 +1007,12 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
       const failingSock = makeSock();
       jest.mocked(failingSock!.query).mockRejectedValueOnce(new Error('iq timeout'));
       failedEngine.sock = failingSock;
+      const closeSpy = jest.spyOn(limiterFailedLogout, 'close');
       await expect(failedEngine.logout()).rejects.toThrow('iq timeout');
+      expect(failedHost.fenceStoredWrites).toHaveBeenCalledTimes(1);
+      expect(failedHost.fenceStoredWrites.mock.invocationCallOrder[0]).toBeLessThan(
+        closeSpy.mock.invocationCallOrder[0],
+      );
       await expect(limiterFailedLogout.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
 
       const limiterRemote = new ConcurrencyLimiter(1);
@@ -990,6 +1027,45 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
     }
   });
 
+  it('ignores a duplicate close emitted while a reconnect is already connecting and clears any pending timer on open', () => {
+    const limiter = new ConcurrencyLimiter(1);
+    const { host } = makeHost(limiter);
+    Object.assign(host, {
+      extractPhone: () => '628999',
+      getOnReady: () => undefined,
+      getOnReconnecting: () => undefined,
+      hydrateNames: jest.fn().mockResolvedValue(undefined),
+      addLidMappings: jest.fn(),
+    });
+    const lifecycle = new BaileysLifecycle(host);
+    const sock = {
+      user: { id: '628999:1@s.whatsapp.net' },
+      authState: { creds: { me: { name: 'Bot' } } },
+      fetchAccountReachoutTimelock: jest.fn().mockResolvedValue(undefined),
+      end: jest.fn(),
+      ev: { removeAllListeners: jest.fn() },
+    } as unknown as BaileysLifecycle['sock'];
+    lifecycle.sock = sock;
+    const priv = lifecycle as unknown as {
+      connecting: boolean;
+      reconnectTimer?: ReturnType<typeof setTimeout>;
+      handleConnectionUpdate(update: { connection?: string; lastDisconnect?: { error?: unknown } }, s?: unknown): void;
+    };
+
+    // Duplicate close arriving while connectInner() is awaiting auth/version must not arm a timer.
+    priv.connecting = true;
+    priv.handleConnectionUpdate({ connection: 'close', lastDisconnect: { error: new Error('drop') } }, sock);
+    expect(priv.reconnectTimer).toBeUndefined();
+
+    // Even if a reconnect timer somehow existed before open, connection 'open' clears it.
+    priv.connecting = false;
+    const staleTimer = setTimeout(() => undefined, 60_000);
+    staleTimer.unref();
+    priv.reconnectTimer = staleTimer;
+    priv.handleConnectionUpdate({ connection: 'open' }, sock);
+    expect(priv.reconnectTimer).toBeUndefined();
+  });
+
   it('closes any pre-socket fetchDispatcher before throwing in pre-socket logout', async () => {
     const limiter = new ConcurrencyLimiter(1);
     const { host, dispatcher } = makeHost(limiter);
@@ -999,5 +1075,69 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
     await expect(lifecycle.logout()).rejects.toThrow(/No live WhatsApp socket/);
     expect(dispatcher.close).toHaveBeenCalledTimes(1);
     expect((lifecycle as unknown as { dispatcher: unknown }).dispatcher).toBeUndefined();
+  });
+
+  it('runs localSocketShutdown on logout when sock is null before throwing, keeping auth state untouched', async () => {
+    const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
+    const limiter = new ConcurrencyLimiter(1);
+    const { host, fenceStoredWrites, dispatcher } = makeHost(limiter);
+    const onStateChanged = jest.fn();
+    const clearNumberIdCache = jest.fn();
+    Object.assign(host, {
+      getOnStateChanged: () => onStateChanged,
+      clearNumberIdCache,
+    });
+    host.liveCalls.set('call-1', { callFrom: '628111@s.whatsapp.net', expiresAt: Date.now() + 60_000 });
+
+    const lifecycle = new BaileysLifecycle(host);
+    const proxyAgent = { destroy: jest.fn() };
+    const priv = lifecycle as unknown as {
+      status: EngineStatus;
+      dispatcher: unknown;
+      proxyAgent: unknown;
+      reconnectTimer?: ReturnType<typeof setTimeout>;
+      connectingTimer?: ReturnType<typeof setTimeout>;
+      addressbookTimer?: ReturnType<typeof setTimeout>;
+      pairingTimers: ReturnType<typeof setTimeout>[];
+    };
+    priv.status = EngineStatus.INITIALIZING;
+    priv.dispatcher = dispatcher;
+    priv.proxyAgent = proxyAgent;
+    let timerFired = false;
+    const arm = () => {
+      const t = setTimeout(() => {
+        timerFired = true;
+      }, 60_000);
+      t.unref();
+      return t;
+    };
+    priv.reconnectTimer = arm();
+    priv.connectingTimer = arm();
+    priv.addressbookTimer = arm();
+    priv.pairingTimers = [arm()];
+
+    try {
+      expect(lifecycle.sock).toBeNull();
+      await expect(lifecycle.logout()).rejects.toThrow(/No live WhatsApp socket/);
+
+      expect(fenceStoredWrites).toHaveBeenCalledTimes(1);
+      await expect(limiter.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
+      expect(priv.reconnectTimer).toBeUndefined();
+      expect(priv.connectingTimer).toBeUndefined();
+      expect(priv.addressbookTimer).toBeUndefined();
+      expect(priv.pairingTimers).toEqual([]);
+      expect(timerFired).toBe(false);
+      expect(proxyAgent.destroy).toHaveBeenCalledTimes(1);
+      expect(priv.proxyAgent).toBeUndefined();
+      expect(dispatcher.close).toHaveBeenCalledTimes(1);
+      expect(priv.dispatcher).toBeUndefined();
+      expect(host.liveCalls.size).toBe(0);
+      expect(clearNumberIdCache).toHaveBeenCalledTimes(1);
+      expect(lifecycle.getStatus()).toBe(EngineStatus.DISCONNECTED);
+      expect(onStateChanged).toHaveBeenCalledWith(EngineStatus.DISCONNECTED);
+      expect(rmSpy).not.toHaveBeenCalled();
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 });

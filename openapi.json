@@ -8836,6 +8836,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "A restart request is in progress or the server is already restarting (`code: RESTART_ALREADY_RUNNING`); nothing was written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         },
         "summary": "Save infrastructure configuration to .env file",
@@ -9199,7 +9209,7 @@
             }
           },
           "409": {
-            "description": "The local storage directory cannot be enumerated completely, so the answer would silently leave files out: it holds a symbolic link, a directory the app cannot read, or one nested too deep. `message` names the path relative to the storage root and the cause. Replace a link with a bind mount or fix the permissions, then retry; nothing was written.",
+            "description": "The local storage directory cannot be enumerated completely, so the answer would silently leave files out: it holds a symbolic link, a directory the app cannot read, or one nested too deep. `message` names the path relative to the storage root and the cause. Replace a link with a bind mount or fix the permissions, then retry; nothing was written. Also returned when another storage export is already in progress.",
             "content": {
               "application/json": {
                 "schema": {

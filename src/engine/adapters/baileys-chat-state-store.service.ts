@@ -383,7 +383,8 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
 
   /** Records a change to the chat `key`, or to a whole session when it is the session's prefix. */
   private touch(key: string): void {
-    if (this.maxEntries && this.touched.size >= this.maxEntries) {
+    const cap = this.maxEntries || CHAT_STATE_CACHE_DEFAULT;
+    if (this.touched.size >= cap) {
       this.touched.clear();
       this.touchedFloor = this.touchSeq;
     }
@@ -849,9 +850,17 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
       .finally(() => this.pendingLookups.delete(k));
   }
 
+  /**
+   * Record that the table holds no row for this chat, bounded oldest-recorded first.
+   *
+   * Skipped when the cache cap is disabled (0): that mode leaves real state rows unbounded, while
+   * absence marks grow on arbitrary chat ids queried against incomplete sessions and would otherwise
+   * accumulate without bound.
+   */
   private markAbsent(k: string): void {
+    if (!this.maxEntries) return;
     this.absent.add(k);
-    if (this.maxEntries && this.absent.size > this.maxEntries) {
+    if (this.absent.size > this.maxEntries) {
       this.absent.delete(this.absent.values().next().value!);
     }
   }

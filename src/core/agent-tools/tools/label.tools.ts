@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { ApiKeyRole } from '../../../modules/auth/entities/api-key.entity';
 import type { LabelService } from '../../../modules/label/label.service';
+import { CHAT_ID_MAX_LENGTH } from '../../../modules/message/dto/send-message.dto';
 import { chatIdSchema } from '../chat-id-schema';
 import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 
 const sessionId = sessionIdSchema;
-const labelId = z.string().min(1).describe('Label id');
+const labelId = z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Label id');
 const chatId = chatIdSchema.describe('Chat JID, e.g. 628123456789@c.us or <id>@g.us');
 
 /**

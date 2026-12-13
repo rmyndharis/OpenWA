@@ -5454,19 +5454,31 @@ describe('LidMappingStoreService onMappingLearned notifications', () => {
       await expect(store.remember('123456', '628111000111', 's1')).resolves.toBe(true);
       expect(learned).toEqual([{ lid: '123456', phone: '628111000111' }]);
 
+      // Repeated remember() of the same reported mapping from the same session does not re-fire notifications.
+      await expect(store.remember('123456', '628111000111', 's1')).resolves.toBe(true);
+      expect(learned).toHaveLength(1);
+
+      // If a peer mutated the DB row behind this node's cache, reconciling it back DOES fire a notification.
+      await repo.update({ lid: '123456' }, { phone: '628999999999' });
+      await expect(store.remember('123456', '628111000111', 's1')).resolves.toBe(true);
+      expect(learned).toEqual([
+        { lid: '123456', phone: '628111000111' },
+        { lid: '123456', phone: '628111000111' },
+      ]);
+
       // Persisting null does not fire mapping-learned notifications.
       await expect(store.remember('123456', null, 's1')).resolves.toBe(true);
-      expect(learned).toHaveLength(1);
+      expect(learned).toHaveLength(2);
 
       // Failed DB persistence does not fire mapping-learned notifications.
       jest.spyOn(repo, 'upsert').mockRejectedValueOnce(new Error('write failed'));
       await expect(store.remember('789012', '628222000222', 's1')).resolves.toBe(false);
-      expect(learned).toHaveLength(1);
+      expect(learned).toHaveLength(2);
 
       // Unsubscribed listener receives no further notifications.
       unsubscribe();
       await expect(store.remember('789012', '628222000222', 's1')).resolves.toBe(true);
-      expect(learned).toHaveLength(1);
+      expect(learned).toHaveLength(2);
     } finally {
       store.onModuleDestroy();
       await ds.destroy();

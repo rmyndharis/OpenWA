@@ -76,7 +76,7 @@ export class BaileysEvents {
     this.guard = new BaileysChangeGuard(this.host);
     this.media = new BaileysInboundMedia(this.host);
     this.calls = new BaileysCallEvents(this.host);
-    this.groupPresence = new BaileysGroupPresenceEvents(this.host);
+    this.groupPresence = new BaileysGroupPresenceEvents(this.host, this.guard);
     this.changes = new BaileysMessageChanges(this.host, this.guard);
     this.pollEvents = new BaileysPollEventResponses(this.host, this.guard);
   }
@@ -136,6 +136,7 @@ export class BaileysEvents {
   /** Drop the store writes of every message that arrived before now; call before wiping the store. */
   fenceStoredWrites(): void {
     this.guard.fenceStoredWrites();
+    this.groupPresence.clearGroupAcks();
   }
 
   /** Whether a delete for everyone of this message was accepted. */
@@ -266,7 +267,11 @@ export class BaileysEvents {
       void processed.finally(() => ticket?.drop());
       // A message the phone typed is created by that processing, and an ack that reached the projector
       // first would find nothing to advance, so it waits until the message was handed on.
-      if (mergedAck) void processed.then(() => this.handleMessagesUpdate([mergedAck]));
+      if (mergedAck) {
+        void processed.then(() => {
+          if (generation === this.guard.getStoredWriteGeneration()) this.handleMessagesUpdate([mergedAck]);
+        });
+      }
       const id = msg.key.id;
       if (id) {
         // A repeat delivery can arrive while the first is still downloading and finish before it, so

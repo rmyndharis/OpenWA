@@ -48,7 +48,7 @@ function applyBackport(wwjsDir = DEFAULT_WWJS) {
     );
   }
 
-  writeFileAtomic(clientFile, source.replace(ANCHOR, FIX));
+  writeFileAtomic(clientFile, source.replace(ANCHOR, () => FIX));
   return { skipped: false, note: 'chat_removed reports the removed chat without creating it again' };
 }
 

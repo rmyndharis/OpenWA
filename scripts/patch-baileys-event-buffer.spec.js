@@ -13,14 +13,24 @@ const {
   SITES,
   CHAT_SITES,
   DATED_SITES,
+  FLUSH_ORDER_SITES,
+  RELEASE_DRAIN_SITES,
   GROUPS_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
   RSVP_FIND,
   CHAT_UPDATE_FIND,
+  LEGACY_FLUSH_TAIL,
+  FIXED_FLUSH_TAIL,
+  LEGACY_EMIT_RELEASE,
+  FIXED_EMIT_RELEASE,
+  LEGACY_HANDOVER_RELEASE,
+  FIXED_HANDOVER_RELEASE,
   MARKER,
   CHAT_MARKER,
   DATED_MARKER,
+  FLUSH_ORDER_MARKER,
+  RELEASE_DRAIN_MARKER,
 } = require('./patch-baileys-event-buffer');
 
 /**
@@ -59,6 +69,12 @@ test('patched: every site rewritten once and marked once', t => {
   assert.equal(count(patched, MARKER), 1);
   assert.equal(count(patched, CHAT_MARKER), 1);
   assert.equal(count(patched, DATED_MARKER), 1);
+  assert.equal(count(patched, FLUSH_ORDER_MARKER), 1);
+  assert.equal(count(patched, RELEASE_DRAIN_MARKER), 1);
+  assert.equal(count(patched, LEGACY_EMIT_RELEASE), 0);
+  assert.equal(count(patched, LEGACY_HANDOVER_RELEASE), 0);
+  assert.equal(count(patched, FIXED_EMIT_RELEASE), 1);
+  assert.equal(count(patched, FIXED_HANDOVER_RELEASE), 1);
   for (const [label, , replace] of ALL_SITES) {
     assert.equal(count(patched, replace), 1, label);
   }
@@ -188,9 +204,17 @@ test('a chat site that appears twice refuses the whole patch, writing nothing', 
   assert.equal(fs.readFileSync(file, 'utf8'), source);
 });
 
-/** The installed buffer as the library ships it: postinstall may already have patched either part. */
+/** The installed buffer as the library ships it: postinstall may already have patched any part. */
 function pristineInstalled() {
   let source = fs.readFileSync(INSTALLED, 'utf8');
+  if (source.includes(CHAT_MARKER) && source.includes(LEGACY_FLUSH_TAIL)) {
+    source = source.replace(LEGACY_FLUSH_TAIL, () => FIXED_FLUSH_TAIL);
+  }
+  if (source.includes(CHAT_MARKER) && !source.includes(RELEASE_DRAIN_MARKER)) {
+    for (const [, find, replace] of RELEASE_DRAIN_SITES) {
+      source = source.replace(find, () => replace);
+    }
+  }
   for (const [marker, sites] of [
     [MARKER, SITES],
     [CHAT_MARKER, CHAT_SITES],
@@ -552,3 +576,169 @@ for (const scenario of CHAT_SCENARIOS) {
     assert.deepEqual(chatRun(after, scenario.steps()), scenario.patched);
   });
 }
+
+test('upgrades a buffer patched with the legacy pre-swap flush emit order in place', t => {
+  let source = shape();
+  for (const [, find, replace] of ALL_SITES) source = source.replace(find, () => replace);
+  source = source.replace(FIXED_FLUSH_TAIL, () => LEGACY_FLUSH_TAIL);
+  const { dir, file } = fakeBaileys(t, source);
+  assert.equal(isApplied(dir), false);
+  assert.deepEqual(applyEventBufferPatch(dir), {
+    note: 'released first-sync chat updates emit after swapping the event buffer',
+  });
+  const upgraded = fs.readFileSync(file, 'utf8');
+  assert.equal(count(upgraded, FLUSH_ORDER_MARKER), 1);
+  assert.equal(count(upgraded, LEGACY_FLUSH_TAIL), 0);
+  assert.equal(isApplied(dir), true);
+  assert.deepEqual(applyEventBufferPatch(dir), { skipped: true, reason: 'already patched' });
+});
+
+test(
+  'a listener re-entering buffer() + emit() during released first-sync chats.update flush does not lose its event',
+  { skip: !fs.existsSync(INSTALLED) },
+  async t => {
+    const source = pristineInstalled();
+    const { dir, file } = fakeBaileys(t, source);
+    applyEventBufferPatch(dir);
+    const makeBuffer = await loadBuffer(t, fs.readFileSync(file, 'utf8'));
+    const ev = makeBuffer();
+    const reentrantUpdates = [];
+    let reentered = false;
+    ev.on('chats.update', updates => {
+      if (!reentered && updates.some(u => u.id === CHAT && u.conditional)) {
+        reentered = true;
+        ev.buffer();
+        ev.emit('groups.update', [{ id: '120363000@g.us', subject: 'reentrant-after-swap' }]);
+      }
+    });
+    ev.on('groups.update', updates => reentrantUpdates.push(...updates));
+
+    ev.buffer();
+    ev.emit('chats.update', [{ id: CHAT, muteEndTime: -1, conditional: exists(CHAT) }]);
+    ev.emit('messaging-history.status', { syncType: 3, status: 'complete' });
+    ev.flush();
+    // Flush the re-entrant buffer opened inside the released chats.update listener.
+    ev.flush();
+    ev.destroy();
+
+    assert.equal(reentered, true);
+    assert.deepEqual(reentrantUpdates, [{ id: '120363000@g.us', subject: 'reentrant-after-swap' }]);
+  },
+);
+
+test('upgrades a buffer patched with the legacy post-emit releasedChatUpdates drain in place', t => {
+  let source = shape();
+  for (const [, find, replace] of ALL_SITES) source = source.replace(find, () => replace);
+  source = source.replace(FIXED_EMIT_RELEASE, () => LEGACY_EMIT_RELEASE);
+  source = source.replace(FIXED_HANDOVER_RELEASE, () => LEGACY_HANDOVER_RELEASE);
+  const { dir, file } = fakeBaileys(t, source);
+  assert.equal(isApplied(dir), false);
+  assert.deepEqual(applyEventBufferPatch(dir), {
+    note: 'released first-sync chat updates drain before emitting on settle and handover',
+  });
+  const upgraded = fs.readFileSync(file, 'utf8');
+  assert.equal(count(upgraded, RELEASE_DRAIN_MARKER), 1);
+  assert.equal(count(upgraded, LEGACY_EMIT_RELEASE), 0);
+  assert.equal(count(upgraded, LEGACY_HANDOVER_RELEASE), 0);
+  assert.equal(count(upgraded, FIXED_EMIT_RELEASE), 1);
+  assert.equal(count(upgraded, FIXED_HANDOVER_RELEASE), 1);
+  assert.equal(isApplied(dir), true);
+  assert.deepEqual(applyEventBufferPatch(dir), { skipped: true, reason: 'already patched' });
+});
+
+test('upgrades a buffer carrying both legacy pre-swap flush and legacy post-emit drain in one pass', t => {
+  let source = shape();
+  for (const [, find, replace] of ALL_SITES) source = source.replace(find, () => replace);
+  source = source.replace(FIXED_FLUSH_TAIL, () => LEGACY_FLUSH_TAIL);
+  source = source.replace(FIXED_EMIT_RELEASE, () => LEGACY_EMIT_RELEASE);
+  source = source.replace(FIXED_HANDOVER_RELEASE, () => LEGACY_HANDOVER_RELEASE);
+  const { dir, file } = fakeBaileys(t, source);
+  assert.equal(isApplied(dir), false);
+  assert.deepEqual(applyEventBufferPatch(dir), {
+    note:
+      'released first-sync chat updates emit after swapping the event buffer; ' +
+      'released first-sync chat updates drain before emitting on settle and handover',
+  });
+  const upgraded = fs.readFileSync(file, 'utf8');
+  assert.equal(count(upgraded, FLUSH_ORDER_MARKER), 1);
+  assert.equal(count(upgraded, RELEASE_DRAIN_MARKER), 1);
+  assert.equal(isApplied(dir), true);
+  assert.deepEqual(applyEventBufferPatch(dir), { skipped: true, reason: 'already patched' });
+});
+
+test(
+  'a listener re-entering unbuffered chats.update during released first-sync emit neither duplicates nor drops updates',
+  { skip: !fs.existsSync(INSTALLED) },
+  async t => {
+    const source = pristineInstalled();
+    const { dir, file } = fakeBaileys(t, source);
+    applyEventBufferPatch(dir);
+    const makeBuffer = await loadBuffer(t, fs.readFileSync(file, 'utf8'));
+    const ev = makeBuffer();
+    const delivered = [];
+    let reentered = false;
+    ev.on('chats.update', updates => {
+      delivered.push(
+        updates.map(({ conditional, ...fields }) =>
+          typeof conditional === 'function' ? { ...fields, firstSync: true } : fields,
+        ),
+      );
+      if (!reentered && updates.some(u => u.id === CHAT && typeof u.conditional === 'function')) {
+        reentered = true;
+        // Re-entrantly trigger release of PEER's waiting first-sync update while CHAT's release is still emitting.
+        ev.emit('chats.update', [{ id: PEER, pinned: 7 }]);
+      }
+    });
+
+    ev.buffer();
+    ev.emit('chats.update', [{ id: CHAT, archived: true, conditional: exists(CHAT) }]);
+    ev.emit('chats.update', [{ id: PEER, muteEndTime: -1, conditional: exists(PEER) }]);
+    ev.flush();
+
+    ev.emit('chats.update', [{ id: CHAT, muteEndTime: -1 }]);
+    ev.destroy();
+
+    assert.equal(reentered, true);
+    assert.deepEqual(delivered, [
+      [{ id: CHAT, archived: true, firstSync: true }],
+      [{ id: PEER, muteEndTime: -1, firstSync: true }],
+      [{ id: PEER, pinned: 7 }],
+      [{ id: CHAT, muteEndTime: -1 }],
+    ]);
+  },
+);
+
+test(
+  'a listener re-entering releaseFirstSyncChatUpdates during handover does not recurse or duplicate released updates',
+  { skip: !fs.existsSync(INSTALLED) },
+  async t => {
+    const source = pristineInstalled();
+    const { dir, file } = fakeBaileys(t, source);
+    applyEventBufferPatch(dir);
+    const makeBuffer = await loadBuffer(t, fs.readFileSync(file, 'utf8'));
+    const ev = makeBuffer();
+    const delivered = [];
+    let calls = 0;
+    ev.on('chats.update', updates => {
+      delivered.push(
+        updates.map(({ conditional, ...fields }) =>
+          typeof conditional === 'function' ? { ...fields, firstSync: true } : fields,
+        ),
+      );
+      if (calls === 0) {
+        calls += 1;
+        ev.releaseFirstSyncChatUpdates();
+      }
+    });
+
+    ev.buffer();
+    ev.emit('chats.update', [{ id: CHAT, muteEndTime: -1, conditional: exists(CHAT) }]);
+    ev.flush();
+    ev.buffer();
+    ev.releaseFirstSyncChatUpdates();
+    ev.destroy();
+
+    assert.equal(calls, 1);
+    assert.deepEqual(delivered, [[{ id: CHAT, muteEndTime: -1, firstSync: true }]]);
+  },
+);

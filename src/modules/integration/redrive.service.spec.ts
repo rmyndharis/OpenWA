@@ -645,5 +645,130 @@ describe('RedriveService', () => {
     it('has nothing to wait for when no redrive is running', async () => {
       await expect(makeSvc().onModuleDestroy()).resolves.toBeUndefined();
     });
+
+    it.each([
+      ['ingress is null', { route: 'chatwoot', ingress: null }],
+      ['ingress is an array', { route: 'chatwoot', ingress: [] }],
+      ['rawBody is not a string', { route: 'chatwoot', ingress: { headers: {}, query: {}, rawBody: 123 } }],
+      ['headers is missing', { route: 'chatwoot', ingress: { query: {}, rawBody: '{}' } }],
+      ['headers is an array', { route: 'chatwoot', ingress: { headers: [], query: {}, rawBody: '{}' } }],
+      ['query is null', { route: 'chatwoot', ingress: { headers: {}, query: null, rawBody: '{}' } }],
+      ['row payload is not a plain object', 'not-an-object'],
+    ] as const)(
+      'permanently retires dead letters whose stored ingress payload is malformed (%s) without claiming or enqueueing',
+      async (_label, payload) => {
+        const malformed = {
+          id: 'f-bad',
+          direction: 'inbound',
+          pluginId: 'p',
+          instanceId: 'i',
+          deliveryId: 'd-bad',
+          payload,
+          redriven: false,
+          claimedAt: null,
+          attempts: 0,
+        };
+        const localRepo = {
+          find: jest.fn().mockResolvedValueOnce([{ id: 'f-bad' }]),
+          findOneBy: jest.fn().mockResolvedValue(malformed),
+          update: jest.fn().mockResolvedValue({ affected: 1 }),
+          increment: jest.fn().mockResolvedValue({ affected: 1 }),
+          count: jest.fn().mockResolvedValue(0),
+        };
+        const localEvents = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+        const localEnqueue = { enqueue: jest.fn() };
+        const svc = new RedriveService(localRepo as never, localEvents as never, localEnqueue as never);
+        const logged = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+
+        try {
+          const res = await svc.redriveInstance('p', 'i', null);
+
+          expect(res).toEqual({ redriven: 0, remaining: 0, batchSize: 100 });
+          expect(localEnqueue.enqueue).not.toHaveBeenCalled();
+          expect(localRepo.increment).not.toHaveBeenCalled();
+          expect(localRepo.update).toHaveBeenCalledWith(
+            { id: 'f-bad', redriven: false },
+            { redriven: true, claimedAt: null, lastError: 'malformed stored ingress payload' },
+          );
+        } finally {
+          logged.mockRestore();
+        }
+      },
+    );
+
+    it('lets while (remaining > 0) drain callers terminate when malformed rows exist beside healthy rows', async () => {
+      const store = [
+        {
+          id: 'f-bad',
+          direction: 'inbound',
+          pluginId: 'p',
+          instanceId: 'i',
+          deliveryId: 'd-bad',
+          payload: { route: 'chatwoot', ingress: { headers: {}, query: {} } },
+          redriven: false,
+          claimedAt: null as Date | null,
+          attempts: 0,
+          lastError: 'prior error',
+        },
+        {
+          id: 'f-ok',
+          direction: 'inbound',
+          pluginId: 'p',
+          instanceId: 'i',
+          deliveryId: 'd-ok',
+          payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, rawBody: '{"ok":true}' } },
+          redriven: false,
+          claimedAt: null as Date | null,
+          attempts: 0,
+          lastError: 'prior error',
+        },
+      ];
+      const statefulRepo = {
+        find: jest.fn(() => Promise.resolve(store.filter(r => !r.redriven).map(({ id }) => ({ id })))),
+        findOneBy: jest.fn((criteria: { id: string } | Array<{ id: string }>) => {
+          const targetId = Array.isArray(criteria) ? criteria[0].id : criteria.id;
+          return Promise.resolve(store.find(r => r.id === targetId && !r.redriven) ?? null);
+        }),
+        update: jest.fn((criteria: { id: string; redriven?: boolean }, patch: Record<string, unknown>) => {
+          const target = store.find(
+            r => r.id === criteria.id && (criteria.redriven === undefined || r.redriven === criteria.redriven),
+          );
+          if (!target) return Promise.resolve({ affected: 0 });
+          Object.assign(target, patch);
+          return Promise.resolve({ affected: 1 });
+        }),
+        increment: jest.fn(),
+        count: jest.fn(() => Promise.resolve(store.filter(r => !r.redriven).length)),
+      };
+      const localEvents = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+      const localEnqueue = { enqueue: jest.fn().mockResolvedValue({ outcome: 'queued' }) };
+      const svc = new RedriveService(statefulRepo as never, localEvents as never, localEnqueue as never);
+      const logged = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+
+      try {
+        let iterations = 0;
+        let remaining = 1;
+        let totalRedriven = 0;
+        while (remaining > 0 && iterations < 5) {
+          iterations++;
+          const res = await svc.redriveInstance('p', 'i', null);
+          totalRedriven += res.redriven;
+          remaining = res.remaining;
+        }
+
+        expect(iterations).toBe(1);
+        expect(remaining).toBe(0);
+        expect(totalRedriven).toBe(1);
+        expect(localEnqueue.enqueue).toHaveBeenCalledTimes(1);
+        expect(store[0]).toMatchObject({
+          redriven: true,
+          claimedAt: null,
+          lastError: 'malformed stored ingress payload',
+        });
+        expect(store[1]).toMatchObject({ redriven: true, claimedAt: null });
+      } finally {
+        logged.mockRestore();
+      }
+    });
   });
 });

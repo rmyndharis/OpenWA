@@ -26,6 +26,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Image and Compose: remove global `npm` from the production stage and drop all 22 `node-tar` `.trivyignore` entries, pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml`, and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
 - CI and build: verify `js-sdk-release.yml` npm/undici tarballs by SHA-512, build and smoke-test release images natively on `ubuntu-24.04-arm` without QEMU, split `audit` from `lint` in `release.yml`, add `--paginate` to staging package cleanup, add `OPENWA_SKIP_DASHBOARD_POSTINSTALL` and shell-free dashboard installs in `scripts/postinstall.js`, and consolidate the 40-file `test:docs` configuration into `jest.config.cjs` / `jest.docs.config.cjs`.
 - Maintainability: modularize `dashboard/src/pages/Chats.tsx`, `src/modules/session/message-projector.service.ts`, and `src/engine/adapters/baileys-events.ts` into focused domain hooks, UI components, and acyclic collaborator modules without changing public interfaces.
+- Infra: `PUT /api/infra/config` and `GET /api/infra/storage/export` return `409 Conflict` when concurrent config writes or storage exports overlap, instead of racing on disk.
+- Baileys: image, product, and image status sends validate decoded image dimensions up front (50M pixel limit, SVG refused) and fail with `400` before writing to the socket.
+
+### Fixed
+
+- Baileys: close a reconnect-drop race when a socket closes during startup, run full local socket cleanup on pre-socket `logout()`, fence group ack aggregation on store generation, and drain `releasedChatUpdates` before emitting in the event-buffer patch.
+- whatsapp-web.js: cancel in-flight onboarding probe timers and skip post-teardown dialog diagnostics on disconnect or destroy.
+- Webhooks: delay retries instead of writing payload-less failure rows on transient Redis/DB errors, close `replayCopy` hold/unwritten bypasses, close a `writeJobMarks` microtask race, clamp hold-wait delays to `[1000, 2147483647]` ms, and handle `BigInt`, invalid dates, and empty `statusId` in idempotency keys.
+- Plugins & Integrations: guard worker capability error replies against closed ports, normalize send-dedup keys independently of property order, CAS-gate ingress dead-letter retirement, retire malformed redrive rows, withhold shared wildcard `plugin.config` from concrete instances, and retract both secret and non-secret keys when a wildcard instance is disabled, removed, or narrowed.
+- Runtime & Storage: fix `SendPacingService` cold-cap double counting on repeat sends, reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, clear `MessageProjector` ack-reconcile timers on shutdown, and bound `openSqliteReader` busy timeouts to signed 32-bit integers.
+- Dashboard & Auth: establish the replacement browser-session cookie before revoking the prior session and defer socket eviction until response completion, fix cross-tab re-login races and stale-socket listener leaks in `useWebSocket`, and handle `403` chat-restricted session probes.
+
+### Security
+
+- WebSocket & MCP: short-circuit in-flight `subscribe` re-validation on evicted sockets before emitting, disconnecting again, or joining rooms, and enforce `groupId` length caps on group write tools.
+- Docker & Storage: canonicalize `SESSION_DATA_PATH` with `cd -P` before clearing Chromium `Singleton*` locks in `docker-entrypoint.sh`, and use `lstat` when sweeping stale import temp directories.
 
 ## [0.37.0] - 2026-12-11
 

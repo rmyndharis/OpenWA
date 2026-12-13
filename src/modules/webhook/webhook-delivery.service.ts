@@ -508,7 +508,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       change?: Record<string, unknown> | null;
       lost?: 'kept' | 'taken';
       changeOwed: boolean;
+      changeVersion: number;
       releaseOwed: boolean;
+      releaseVersion: number;
     }
   >();
   private jobMarkRenewal?: ReturnType<typeof setInterval>;
@@ -527,9 +529,19 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       message?: string;
     },
   ): void {
-    const entry = this.jobMarks.get(deliveryId) ?? { held: false, edit: false, changeOwed: false, releaseOwed: false };
+    const entry = this.jobMarks.get(deliveryId) ?? {
+      held: false,
+      edit: false,
+      changeOwed: false,
+      changeVersion: 0,
+      releaseOwed: false,
+      releaseVersion: 0,
+    };
     if (mark.held !== undefined) {
-      if (entry.held && !mark.held) entry.releaseOwed = true;
+      if (entry.held && !mark.held) {
+        entry.releaseOwed = true;
+        entry.releaseVersion++;
+      }
       entry.held = mark.held;
     }
     if (mark.edit !== undefined) entry.edit = mark.edit;
@@ -537,10 +549,12 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     if ('change' in mark) {
       entry.change = mark.change;
       entry.changeOwed = true;
+      entry.changeVersion++;
     }
     if (mark.lost) {
       entry.lost = mark.lost;
       entry.changeOwed = true;
+      entry.changeVersion++;
     }
     this.jobMarks.set(deliveryId, entry);
     if (!this.jobMarkRenewal) {
@@ -561,53 +575,63 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       this.markJobsAgain = true;
       return this.markingJobs;
     }
-    this.markingJobs = (async () => {
-      do {
-        this.markJobsAgain = false;
-        for (const [deliveryId, entry] of [...this.jobMarks]) {
-          if (!entry.held && !entry.changeOwed && !entry.releaseOwed) {
-            this.jobMarks.delete(deliveryId);
-            continue;
-          }
-          try {
-            const queue = this.webhookQueue!;
-            await producerReady(queue);
-            const redis = await queue.getBackend().client;
-            const lease = jobHoldKey(queue, deliveryId);
-            const job = await queue.getJob(deliveryId);
-            const state = job ? await job.getState() : undefined;
-            if (!job || state === 'completed' || state === 'failed') {
-              if (entry.held || entry.releaseOwed) await redis.del(lease);
+    let finished = false;
+    const run = (async () => {
+      try {
+        do {
+          this.markJobsAgain = false;
+          for (const [deliveryId, entry] of [...this.jobMarks]) {
+            if (!entry.held && !entry.changeOwed && !entry.releaseOwed) {
               this.jobMarks.delete(deliveryId);
               continue;
             }
-            if (entry.changeOwed) {
-              await job.updateData({
-                ...job.data,
-                ...('change' in entry ? { unwrittenChange: entry.change } : {}),
-                ...(entry.lost ? { unwrittenLost: entry.lost } : {}),
-              });
-              entry.changeOwed = false;
+            try {
+              const queue = this.webhookQueue!;
+              await producerReady(queue);
+              const redis = await queue.getBackend().client;
+              const lease = jobHoldKey(queue, deliveryId);
+              const job = await queue.getJob(deliveryId);
+              const state = job ? await job.getState() : undefined;
+              if (!job || state === 'completed' || state === 'failed') {
+                if (entry.held || entry.releaseOwed) await redis.del(lease);
+                this.jobMarks.delete(deliveryId);
+                continue;
+              }
+              if (entry.changeOwed) {
+                const changeVersion = entry.changeVersion;
+                const patch = {
+                  ...('change' in entry ? { unwrittenChange: entry.change } : {}),
+                  ...(entry.lost ? { unwrittenLost: entry.lost } : {}),
+                };
+                await job.updateData({
+                  ...job.data,
+                  ...patch,
+                });
+                if (entry.changeVersion === changeVersion) entry.changeOwed = false;
+              }
+              if (entry.held) await redis.set(lease, '1', { PX: JOB_HOLD_LEASE_MS });
+              else if (entry.releaseOwed) {
+                const releaseVersion = entry.releaseVersion;
+                await redis.del(lease);
+                if (entry.releaseVersion === releaseVersion) entry.releaseOwed = false;
+              }
+              if (!entry.held && !entry.changeOwed && !entry.releaseOwed) this.jobMarks.delete(deliveryId);
+            } catch (error) {
+              this.warnJobMark(deliveryId, error);
             }
-            if (entry.held) await redis.set(lease, '1', { PX: JOB_HOLD_LEASE_MS });
-            else if (entry.releaseOwed) {
-              await redis.del(lease);
-              entry.releaseOwed = false;
-            }
-            if (!entry.held && !entry.changeOwed && !entry.releaseOwed) this.jobMarks.delete(deliveryId);
-          } catch (error) {
-            this.warnJobMark(deliveryId, error);
           }
+        } while (this.markJobsAgain);
+      } finally {
+        finished = true;
+        this.markingJobs = undefined;
+        if (this.jobMarks.size === 0) {
+          clearInterval(this.jobMarkRenewal);
+          this.jobMarkRenewal = undefined;
         }
-      } while (this.markJobsAgain);
-    })().finally(() => {
-      this.markingJobs = undefined;
-      if (this.jobMarks.size === 0) {
-        clearInterval(this.jobMarkRenewal);
-        this.jobMarkRenewal = undefined;
       }
-    });
-    return this.markingJobs;
+    })();
+    if (!finished) this.markingJobs = run;
+    return run;
   }
 
   private warnJobMark(deliveryId: string, error: unknown): void {
@@ -1965,8 +1989,8 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
                   changed !== null &&
                   this.isMessageHeld(idempotencyKey, webhook.id, { ...ctx, data: ctx.baseData })
                 ) {
-                  const delay = this.configService.get<number>('webhook.retryDelay', 5000);
-                  await yieldSlot(() => setTimeout(delay, undefined, { signal: this.shutdownAbort.signal }));
+                  const holdDelay = this.holdWaitDelayMs(this.configService.get<number>('webhook.retryDelay', 5000));
+                  await yieldSlot(() => setTimeout(holdDelay, undefined, { signal: this.shutdownAbort.signal }));
                   changed = await this.messageChange(webhook.id, idempotencyKey, ctx);
                 }
                 if (changed === null) {
@@ -2205,6 +2229,11 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  /** Floor, 32-bit timer ceiling, and finiteness guard for hold-wait loops so invalid or huge values never tight-spin. */
+  private holdWaitDelayMs(rawDelay: number): number {
+    return Number.isFinite(rawDelay) && rawDelay > 0 ? Math.min(2_147_483_647, Math.max(1000, rawDelay)) : 1000;
+  }
+
   private logSkippedRetracted(webhookId: string, event: string, deliveryId: string, idempotencyKey: string): void {
     this.logger.warn('Skipping webhook delivery: its outbox row was closed (message taken back or delivered)', {
       webhookId,
@@ -2262,7 +2291,9 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
         ) {
           // A change of the message kept on this node may still withdraw or rewrite this copy. Not an attempt: the
           // backoff that came before this one again, then the same check.
-          await yieldSlot(() => setTimeout(delay * 2 ** (attempt - 2), undefined, { signal: backoffSignal }));
+          const holdBase = this.holdWaitDelayMs(delay);
+          const holdDelay = Math.min(2_147_483_647, holdBase * 2 ** Math.min(attempt - 2, 6));
+          await yieldSlot(() => setTimeout(holdDelay, undefined, { signal: backoffSignal }));
           attempt--;
           continue;
         }

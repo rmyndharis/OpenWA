@@ -6,6 +6,7 @@ import type {
   PresenceState,
 } from '../interfaces/whatsapp-engine.interface';
 import { toUnixSeconds } from './baileys-history';
+import type { BaileysChangeGuard } from './baileys-change-guard';
 import { GroupAckAggregator } from './baileys-group-ack';
 import { chatKind, parseWaId, userPart, type ChatKind } from '../identity/wa-id';
 import { selfMatcherFor, type BaileysEventsHost, type RawPresence } from './baileys-event-types';
@@ -44,7 +45,14 @@ export class BaileysGroupPresenceEvents {
     warn: (message, context) => this.host.logger.warn(message, context),
   });
 
-  constructor(private readonly host: BaileysEventsHost) {}
+  constructor(
+    private readonly host: BaileysEventsHost,
+    private readonly guard: BaileysChangeGuard,
+  ) {}
+
+  clearGroupAcks(): void {
+    this.groupAcks.clear();
+  }
 
   /** Diagnostic: log a contacts event's size + whether records carry names/lids (and a small sample). */
   logContactEvent(
@@ -121,12 +129,16 @@ export class BaileysGroupPresenceEvents {
           timestamp: toUnixSeconds(ts),
         };
         onReceipt?.(event);
-        void this.groupAcks.record(event).catch(error =>
-          this.host.logger.warn('Following the acks of a group message failed', {
-            messageId: event.messageId,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
+        const generation = this.guard.getStoredWriteGeneration();
+        void this.groupAcks
+          .record(event, () => this.guard.getStoredWriteGeneration() === generation)
+          .catch(error => {
+            if (this.guard.getStoredWriteGeneration() !== generation) return;
+            this.host.logger.warn('Following the acks of a group message failed', {
+              messageId: event.messageId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          });
       }
     }
   }
@@ -355,8 +367,9 @@ export class BaileysGroupPresenceEvents {
    * one leave a lid-only row with nothing else to be recognised by).
    */
   private async readMemberRoster(groupId: string): Promise<string[][] | null> {
+    const generation = this.guard.getStoredWriteGeneration();
     const roster = await this.host.readGroupRoster?.(groupId);
-    if (!roster) return null;
+    if (!roster || this.guard.getStoredWriteGeneration() !== generation) return null;
     const isSelf = selfMatcherFor(this.host);
     const ownPhone = userPart(this.host.normalizedSelfJid());
     const isOwnLid = (jid: string): boolean =>

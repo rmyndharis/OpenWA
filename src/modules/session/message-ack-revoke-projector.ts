@@ -37,6 +37,7 @@ import type { AckSlot, RevokeSlot } from './message-change-park';
 import { InboundTurnCoordinator } from './inbound-turn-coordinator';
 import { MessageRecoveryPark } from './message-recovery-park';
 import { StatusInboundProjector } from './status-inbound-projector';
+import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
 import { ACK_RECONCILE_DELAY_MS, outboxPredicateFor, type InFlightEntry } from './message-projector-types';
 
 /**
@@ -44,6 +45,11 @@ import { ACK_RECONCILE_DELAY_MS, outboxPredicateFor, type InFlightEntry } from '
  * message rows, pending webhook outbox copies, and live event channels.
  */
 export class MessageAckRevokeProjector {
+  private readonly ackReconcileTimers = new Map<
+    string,
+    Set<{ timer: ReturnType<typeof setTimeout>; engine: IWhatsAppEngine }>
+  >();
+
   constructor(
     private readonly messageRepository: Repository<Message>,
     private readonly engines: EngineRegistry,
@@ -57,7 +63,25 @@ export class MessageAckRevokeProjector {
     private readonly statusProjector: StatusInboundProjector,
     private readonly markedEdited: Map<string, Set<string>>,
     private readonly lidMappingStore?: LidMappingStoreService,
+    private readonly ownership?: SessionOwnershipService,
   ) {}
+
+  clearAllAckReconcileTimers(): void {
+    for (const sessionId of [...this.ackReconcileTimers.keys()]) {
+      this.clearAckReconcileTimers(sessionId);
+    }
+  }
+
+  clearAckReconcileTimers(sessionId: string, engine?: IWhatsAppEngine): void {
+    const set = this.ackReconcileTimers.get(sessionId);
+    if (!set) return;
+    for (const entry of [...set]) {
+      if (engine && entry.engine !== engine) continue;
+      clearTimeout(entry.timer);
+      set.delete(entry);
+    }
+    if (set.size === 0) this.ackReconcileTimers.delete(sessionId);
+  }
 
   /** Engine callback body for delivery/read acks, lifted out of initializeEngine. */
   handleMessageAck(
@@ -135,14 +159,25 @@ export class MessageAckRevokeProjector {
           // affected:0 means the send's 2nd save (which writes waMessageId) most likely hasn't committed
           // yet, so the row isn't matchable. Each ack is one-shot (WhatsApp won't necessarily resend),
           // so retry ONCE after a short delay to close that race rather than leave it stuck at SENT.
-          const timer = setTimeout(() => {
-            void retry()
-              .then(retried => {
-                if (retried === 0) return keepForSend() ?? logNoop();
-              })
-              .catch(onAckError);
-          }, ACK_RECONCILE_DELAY_MS);
-          timer.unref?.();
+          if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+          let set = this.ackReconcileTimers.get(id);
+          if (!set) this.ackReconcileTimers.set(id, (set = new Set()));
+          const entry = {
+            engine,
+            timer: setTimeout(() => {
+              const activeSet = this.ackReconcileTimers.get(id);
+              activeSet?.delete(entry);
+              if (activeSet?.size === 0) this.ackReconcileTimers.delete(id);
+              if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+              void retry()
+                .then(retried => {
+                  if (retried === 0) return keepForSend() ?? logNoop();
+                })
+                .catch(onAckError);
+            }, ACK_RECONCILE_DELAY_MS),
+          };
+          entry.timer.unref?.();
+          set.add(entry);
         })
         .catch(onAckError);
 

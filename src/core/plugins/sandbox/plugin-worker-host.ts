@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { deserialize, serialize } from 'v8';
 import {
   HostToWorkerMessage,
@@ -43,6 +43,42 @@ const NON_STRING_WORKER_VALUE = '[non-string worker value]';
 function workerText(value: unknown): string {
   if (typeof value !== 'string') return NON_STRING_WORKER_VALUE;
   return value.length > MAX_WORKER_TEXT_CHARS ? `${value.slice(0, MAX_WORKER_TEXT_CHARS)}…[truncated]` : value;
+}
+
+/** Recursively normalize plain object keys in sorted order with cycle protection for deterministic send digests. */
+function normalizeForDigest(value: unknown, seen = new WeakSet<object>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  if (value instanceof Date || value instanceof RegExp || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return value;
+  }
+  if (seen.has(value)) return '[Circular]';
+  if (Array.isArray(value)) {
+    seen.add(value);
+    try {
+      return value.map(item => normalizeForDigest(item, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  const proto = Object.getPrototypeOf(value) as object | null;
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  seen.add(value);
+  try {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value).sort()) {
+      Object.defineProperty(sorted, key, {
+        value: normalizeForDigest((value as Record<string, unknown>)[key], seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return sorted;
+  } finally {
+    seen.delete(value);
+  }
 }
 
 /**
@@ -171,7 +207,7 @@ interface InFlightDispatchEntry {
   // Webhook: ends the dispatch as timed out (504) and answers its in-flight calls with the dispatch timeout.
   timeOut?: () => void;
   deliveryKey?: string;
-  sendSeq: number;
+  sendSeqByHash: Map<string, number>;
   activeCaps: Set<ActiveCapEntry>;
 }
 
@@ -552,7 +588,7 @@ export class PluginWorkerHost {
       hookEvent: event,
       inFlight,
       kind: 'hook',
-      sendSeq: 0,
+      sendSeqByHash: new Map(),
       activeCaps: new Set(),
     });
     let fail!: (error: unknown) => void;
@@ -659,7 +695,7 @@ export class PluginWorkerHost {
       kind: 'webhook',
       deadlineAt: Date.now() + options.timeoutMs,
       deliveryKey,
-      sendSeq: 0,
+      sendSeqByHash: new Map(),
       activeCaps: new Set(),
     };
     this.inFlightDispatches.set(dispatchId, dispatchEntry);
@@ -753,7 +789,13 @@ export class PluginWorkerHost {
         resolve({ ok: false, error: 'search timed out' });
       }, options.timeoutMs);
       this.searchPending.set(id, { resolve, timer });
-      this.channel.postMessage({ kind: 'search', id, query: options.query });
+      try {
+        this.channel.postMessage({ kind: 'search', id, query: options.query });
+      } catch (error) {
+        clearTimeout(timer);
+        this.searchPending.delete(id);
+        resolve({ ok: false, error: error instanceof Error ? error.message : String(error) });
+      }
     });
   }
 
@@ -778,7 +820,14 @@ export class PluginWorkerHost {
         }, timeoutMs);
       }
       this.readyWaiters.push(waiter);
-      this.channel.postMessage(context ? { kind: 'load', mainPath, context } : { kind: 'load', mainPath });
+      try {
+        this.channel.postMessage(context ? { kind: 'load', mainPath, context } : { kind: 'load', mainPath });
+      } catch (error) {
+        if (waiter.timer) clearTimeout(waiter.timer);
+        const index = this.readyWaiters.indexOf(waiter);
+        if (index !== -1) this.readyWaiters.splice(index, 1);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
@@ -802,14 +851,26 @@ export class PluginWorkerHost {
         }, timeoutMs);
       }
       this.pending.set(id, entry);
-      this.channel.postMessage({ kind: 'lifecycle', id, method });
+      try {
+        this.channel.postMessage({ kind: 'lifecycle', id, method });
+      } catch (error) {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
     });
   }
 
   /** Push a config update to the worker so it refreshes ctx.config and runs onConfigChange. Fire-and-forget. */
   sendConfigChange(config: Record<string, unknown>): void {
     if (this.dead) return;
-    this.channel.postMessage({ kind: 'config-change', config });
+    try {
+      this.channel.postMessage({ kind: 'config-change', config });
+    } catch (error) {
+      logger.warn('Failed to post config-change to plugin worker', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   /**
@@ -826,7 +887,13 @@ export class PluginWorkerHost {
         resolve({ healthy: false, message: 'health check timed out' });
       }, timeoutMs);
       this.healthPending.set(id, { resolve, timer });
-      this.channel.postMessage({ kind: 'health-check', id });
+      try {
+        this.channel.postMessage({ kind: 'health-check', id });
+      } catch (error) {
+        clearTimeout(timer);
+        this.healthPending.delete(id);
+        resolve({ healthy: false, message: error instanceof Error ? error.message : String(error) });
+      }
     });
   }
 
@@ -841,7 +908,18 @@ export class PluginWorkerHost {
     if (this.dead || this.terminated || this.probe || this.unresponsiveReported) return;
     const id = this.nextId++;
     this.armProbe(id);
-    this.channel.postMessage({ kind: 'ping', id });
+    try {
+      this.channel.postMessage({ kind: 'ping', id });
+    } catch {
+      this.disarmProbe(id);
+    }
+  }
+
+  private disarmProbe(id: number): void {
+    if (this.probe?.id === id) {
+      clearTimeout(this.probe.timer);
+      this.probe = undefined;
+    }
   }
 
   // (Re)start the probe window. The port is FIFO, so a worker working through a burst of dispatches
@@ -1047,10 +1125,14 @@ export class PluginWorkerHost {
     }
   }
 
+  private postCapError(id: number, error: string): void {
+    this.safePostCapResult({ kind: 'cap-result', id, ok: false, error });
+  }
+
   private handleCapRequest(message: Extract<WorkerToHostMessage, { kind: 'cap' }>): void {
     if (this.dead || this.terminated) return;
     if (typeof message.verb !== 'string') {
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: NON_STRING_WORKER_VALUE });
+      this.postCapError(message.id, NON_STRING_WORKER_VALUE);
       return;
     }
     const isStorageVerb = STORAGE_CAP_VERBS.has(message.verb);
@@ -1060,12 +1142,10 @@ export class PluginWorkerHost {
         !isStorageVerb ||
         this.inFlightCaps + this.unsettledTimedOutCaps + this.queuedStorageCaps.length >= storageCeiling
       ) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
-        });
+        this.postCapError(
+          message.id,
+          `capability call rejected: too many concurrent capability calls (limit ${this.maxInFlightCaps})`,
+        );
         return;
       }
     }
@@ -1073,40 +1153,28 @@ export class PluginWorkerHost {
       this.maxInFlightCaps !== undefined &&
       this.inFlightCaps + this.unsettledTimedOutCaps >= this.maxInFlightCaps * 2
     ) {
-      this.channel.postMessage({
-        kind: 'cap-result',
-        id: message.id,
-        ok: false,
-        error: `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
-      });
+      this.postCapError(
+        message.id,
+        `capability call rejected: too many unsettled timed-out capability calls (limit ${this.maxInFlightCaps * 2})`,
+      );
       return;
     }
     if (!this.capDispatcher) {
-      this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: false, error: 'no capability dispatcher' });
+      this.postCapError(message.id, 'no capability dispatcher');
       return;
     }
     let dispatchEntry: InFlightDispatchEntry | undefined;
     let dispatchContext: SandboxDispatchContext | undefined;
     if (message.dispatchId !== undefined) {
       if (typeof message.dispatchId !== 'string' || !this.inFlightDispatches.has(message.dispatchId)) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: 'capability call rejected: unknown or expired dispatch context',
-        });
+        this.postCapError(message.id, 'capability call rejected: unknown or expired dispatch context');
         return;
       }
       dispatchEntry = this.inFlightDispatches.get(message.dispatchId);
       dispatchContext = dispatchEntry?.context;
     } else if (message.verb === 'net.fetch' && message.netScopeId !== undefined) {
       if (typeof message.netScopeId !== 'string' || !this.netScopeIdToSession.has(message.netScopeId)) {
-        this.channel.postMessage({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: 'capability call rejected: unknown or expired net scope context',
-        });
+        this.postCapError(message.id, 'capability call rejected: unknown or expired net scope context');
         return;
       }
       dispatchContext = { sessionId: this.netScopeIdToSession.get(message.netScopeId)! };
@@ -1214,16 +1282,15 @@ export class PluginWorkerHost {
         dispatchEntry?.kind === 'webhook' ? dispatchEntry : undefined,
       );
       if (!cancelledByTeardown && !this.dead && !this.terminated) {
-        this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
+        try {
+          this.channel.postMessage({ kind: 'cap-result', id: message.id, ok: true, result });
+        } catch (postError) {
+          this.postCapError(message.id, postError instanceof Error ? postError.message : String(postError));
+        }
       }
     } catch (error) {
       if (!cancelledByTeardown) {
-        this.safePostCapResult({
-          kind: 'cap-result',
-          id: message.id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        this.postCapError(message.id, error instanceof Error ? error.message : String(error));
       }
     } finally {
       this.activeCaps.delete(capEntry);
@@ -1245,11 +1312,24 @@ export class PluginWorkerHost {
       typeof firstArg?.idempotencyKey === 'string' && firstArg.idempotencyKey.length > 0
         ? firstArg.idempotencyKey
         : undefined;
+    let autoKey: string | undefined;
+    if (!explicitKey && dispatchEntry.deliveryKey) {
+      let argsDigest: string;
+      try {
+        argsDigest = createHash('sha256')
+          .update(serialize(normalizeForDigest(args)))
+          .digest('hex')
+          .slice(0, 16);
+      } catch {
+        argsDigest = 'unserializable';
+      }
+      const seq = dispatchEntry.sendSeqByHash.get(argsDigest) ?? 0;
+      dispatchEntry.sendSeqByHash.set(argsDigest, seq + 1);
+      autoKey = `auto:${dispatchEntry.deliveryKey}:${verb}:${argsDigest}:${seq}`;
+    }
     const dedupKey = explicitKey
       ? `explicit:${dispatchEntry.deliveryKey ?? dispatchId}:${verb}:${explicitKey}`
-      : dispatchEntry.deliveryKey
-        ? `auto:${dispatchEntry.deliveryKey}:${verb}:${dispatchEntry.sendSeq++}`
-        : undefined;
+      : autoKey;
     if (!dedupKey) return execute();
 
     const now = Date.now();

@@ -77,6 +77,17 @@ describe('a message row is read on a reader thread before the main thread reads 
           batchSize: 10,
         }),
     ],
+    [
+      'the sweep of stuck sends excluding peer-leased sessions',
+      () =>
+        new PendingMessageReaperService(messages, new HookManager(), undefined, {
+          heldByOtherNodes: () => Promise.resolve(['peer-session']),
+        } as never).sweep({
+          intervalMs: 600_000,
+          graceMs: 0,
+          batchSize: 10,
+        }),
+    ],
     ['the sweep of sent rows left beside their echo', () => sender.reconcileEchoTwins(new Date(), 10)],
     [
       'a webhook job that reads the stored message',

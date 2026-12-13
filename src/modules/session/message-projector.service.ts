@@ -1,5 +1,5 @@
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -76,7 +76,7 @@ export {
  * initializeEngine.
  */
 @Injectable()
-export class MessageProjector {
+export class MessageProjector implements OnModuleDestroy {
   private readonly logger = createLogger('MessageProjector');
 
   // Serializes stored-message mutations per `${sessionId}:${waMessageId}`. Reactions perform a
@@ -233,6 +233,7 @@ export class MessageProjector {
       this.statusProjector,
       this.markedEdited,
       this.lidMappingStore,
+      this.ownership,
     );
 
     this.persistOutbox = new MessagePersistOutbox(
@@ -262,8 +263,13 @@ export class MessageProjector {
 
     this.engines.onRetire((id, engine) => {
       this.turns.onEngineRetire(id, engine);
+      this.ackRevoke.clearAckReconcileTimers(id, engine);
       if (!this.engines.has(id)) this.markedEdited.delete(id);
     });
+  }
+
+  onModuleDestroy(): void {
+    this.ackRevoke.clearAllAckReconcileTimers();
   }
 
   /**
@@ -338,6 +344,7 @@ export class MessageProjector {
   forgetSession(sessionId: string): void {
     const drops: Array<() => void> = [
       () => this.automationRules?.forgetSession(sessionId),
+      () => this.ackRevoke.clearAckReconcileTimers(sessionId),
       () => this.recoveryPark.recovery.forget(sessionId),
       // An engine's retirement drops these, but a session deleted with no engine, or while an edit was being written,
       // has none to retire after the mark is made.
@@ -546,28 +553,34 @@ export class MessageProjector {
   }
 
   /** Reaction apply, queued on the per-message mutation chain (see MessageMutationProjector). */
-  applyReactionQueued(id: string, event: ReactionEvent): void {
+  applyReactionQueued(id: string, event: ReactionEvent, stillLive?: () => boolean): void {
+    const isLive = (): boolean => (stillLive ? stillLive() : true) && nodeOwnsSession(this.ownership, id);
+    if (!isLive()) return;
     void this.turns.changeInFlight(
       id,
       event.messageId,
       { kind: 'reaction', chatId: event.chatId },
       (needsRow, entry) => {
+        if (!isLive()) return;
         if (entry && !needsRow) (entry.reactions ??= {})[event.senderId] = event.reaction ?? '';
-        this.mutationProjector.applyReactionQueued(id, event, needsRow);
+        this.mutationProjector.applyReactionQueued(id, event, needsRow, isLive);
       },
     );
   }
 
   /** Edit apply, queued on the per-message mutation chain. */
-  applyMessageEditQueued(id: string, message: EditedMessage): void {
+  applyMessageEditQueued(id: string, message: EditedMessage, stillLive?: () => boolean): void {
+    const isLive = (): boolean => (stillLive ? stillLive() : true) && nodeOwnsSession(this.ownership, id);
+    if (!isLive()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
     void this.turns.changeInFlight(id, message.messageId, source, (needsRow, entry) => {
+      if (!isLive()) return;
       // Deleted before its row was written, for everyone or through a REST delete for this account only: the row will
       // be stored cleared, so the edit is neither held nor announced. Once the row exists, applyMessageEdit refuses a
       // revoked one itself.
       if (entry && !needsRow && entry.revoked) return;
       if (entry && !needsRow) holdEdit(entry, message.body);
-      this.mutationProjector.applyMessageEditQueued(id, message, needsRow);
+      this.mutationProjector.applyMessageEditQueued(id, message, needsRow, isLive);
     });
   }
 

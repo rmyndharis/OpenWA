@@ -29,6 +29,7 @@ import { isPathWithin } from '../../common/utils/path-safety';
 import { ensurePrivateDir } from '../../common/utils/private-dir.util';
 import { StorageService } from '../../common/storage/storage.service';
 import { StorageWalkRefusedError } from '../../common/storage/storage-local-files';
+import { sweepStaleImportTempDirs } from '../../common/storage/storage-transfer';
 import { createLogger } from '../../common/services/logger.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/entities/audit-log.entity';
@@ -52,6 +53,7 @@ const WALK_REFUSED_DESCRIPTION =
 // export/import use the stronger unrestricted-key fence because they move all stored media.
 export class InfraStorageController implements OnApplicationBootstrap {
   private readonly logger = createLogger('InfraStorageController');
+  private exportInFlight = false;
 
   constructor(
     private readonly storageService: StorageService,
@@ -80,6 +82,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
    */
   async onApplicationBootstrap(): Promise<void> {
     await this.sweepStaleExportArchives();
+    await sweepStaleImportTempDirs(undefined, undefined, this.logger);
   }
 
   /**
@@ -191,9 +194,26 @@ export class InfraStorageController implements OnApplicationBootstrap {
       'POST /api/infra/storage/import.',
     type: StorageExportResponseDto,
   })
-  @ApiResponse({ status: 409, description: WALK_REFUSED_DESCRIPTION })
+  @ApiResponse({
+    status: 409,
+    description: `${WALK_REFUSED_DESCRIPTION} Also returned when another storage export is already in progress.`,
+  })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async exportStorage(): Promise<{ message: string; download: string }> {
+    if (this.exportInFlight) {
+      throw new ConflictException(
+        'A storage export is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    this.exportInFlight = true;
+    try {
+      return await this.runExportStorage();
+    } finally {
+      this.exportInFlight = false;
+    }
+  }
+
+  private async runExportStorage(): Promise<{ message: string; download: string }> {
     await this.assertStorageBackendReady();
     // Note: In production, this would return a StreamableFile
     // For simplicity, we'll save to a temp file and return the path

@@ -20,7 +20,13 @@ import {
 import { useWebSocket, type ChatUpdateEvent } from './useWebSocket';
 import { useMessageAlerts } from './useMessageAlerts';
 import { alertContent, shouldAlert, waitAtMost } from '../utils/messageAlerts';
-import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } from '../utils/sessionFeedSubscription';
+import {
+  createSessionFeedState,
+  noteSessionFeedError,
+  noteSessionFeedSubscribed,
+  resetSessionFeedSubscriptions,
+  subscribeSessionFeed,
+} from '../utils/sessionFeedSubscription';
 import { useToastActions } from './useToast';
 import {
   useChatMessagesActions,
@@ -599,11 +605,16 @@ export function useChatsRealtimeSync({
     ],
   );
 
+  const handleSubscribed = useCallback((event: { sessionId: string }) => {
+    noteSessionFeedSubscribed(sessionFeedRef.current, event.sessionId);
+  }, []);
+
   // The events object must be referentially stable: useWebSocket re-registers its socket handler
   // on every identity change, so an inline literal would tear down and re-attach per render.
   const wsEvents = useMemo(
     () => ({
       onSessionStatus: handleSessionStatus,
+      onSubscribed: handleSubscribed,
       onServerError: handleServerError,
       onMessage: handleIncomingMessage,
       onMessageAck: handleIncomingMessageAck,
@@ -615,6 +626,7 @@ export function useChatsRealtimeSync({
     }),
     [
       handleSessionStatus,
+      handleSubscribed,
       handleServerError,
       handleIncomingMessage,
       handleIncomingMessageAck,
@@ -643,7 +655,7 @@ export function useChatsRealtimeSync({
   // listed sessions subscribable again.
   useEffect(() => {
     if (!isConnected) {
-      sessionFeedRef.current.subscribedIds.clear();
+      resetSessionFeedSubscriptions(sessionFeedRef.current);
       tooManyNotedRef.current = false;
       chatUpdatedAtRef.current.clear();
       return;

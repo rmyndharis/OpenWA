@@ -218,7 +218,7 @@ function applyPatch(wwjsDir = DEFAULT_WWJS) {
     );
   }
   for (const [before, after] of REPLACEMENTS) {
-    source = source.replace(before, after);
+    source = source.replace(before, () => after);
   }
   writeFileAtomic(clientFile, source);
   return { skipped: false, note: 'added /login/ route handling to Client.js' };

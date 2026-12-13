@@ -646,22 +646,29 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (!result) return 'interrupted';
     const { outcome, error } = result;
     if (outcome !== 'failed') {
+      let retireDeadLetters = true;
       if (outcome === 'queued') {
         // The new job is how the delivery reaches the plugin again: the row keeps its payload until the worker
         // settles it, and the replay counts against the budget, so a job that keeps vanishing ends in a dead
         // letter. Only while 'pending': the worker may already have finished it.
-        await this.events.update(
-          { id: row.id, dispatchState: 'pending' },
+        const updated = await this.events.update(
+          { id: row.id, dispatchState: 'pending', dispatchAttempts: row.dispatchAttempts ?? 0 },
           { lastDispatchAt: now, dispatchAttempts: (row.dispatchAttempts ?? 0) + 1 },
         );
+        // When the CAS misses (affected === 0), the worker already settled this event while enqueue() was in
+        // flight and may have written a fresh DLQ row on terminal failure; do not retire that row.
+        retireDeadLetters = (updated.affected ?? 0) > 0;
       } else {
         // The inline dispatch ran and succeeded: the plugin has the delivery, so the row retires its payload and
         // slims to its marker.
-        await this.events.update({ id: row.id }, { dispatchState: 'dispatched', lastDispatchAt: now, payload: null });
+        await this.events.update(
+          { id: row.id, dispatchState: 'pending' },
+          { dispatchState: 'dispatched', lastDispatchAt: now, payload: null },
+        );
       }
       // Retire any dead-letter row the live path already wrote for this delivery (the inline-failure
       // case): the replay delivers it, so a later manual redrive must not deliver it again.
-      await this.retireOpenDeadLetters(row);
+      if (retireDeadLetters) await this.retireOpenDeadLetters(row);
       this.logger.log('Replayed stranded ingress event', {
         pluginId: row.pluginId,
         instanceId: row.instanceId,
@@ -679,8 +686,12 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     const attempts = (row.dispatchAttempts ?? 0) + 1;
     const terminal = attempts >= maxAttempts;
     if (terminal) return this.deadLetterExhausted(row, jobData, attempts, error, now);
-    // Non-terminal: keep the payload — the next sweep replays from it.
-    await this.events.update({ id: row.id }, { dispatchAttempts: attempts, lastDispatchAt: now });
+    // Non-terminal: keep the payload so the next sweep replays from it. Guard both dispatchState and
+    // dispatchAttempts so a concurrent settlement or peer attempt is never overwritten.
+    await this.events.update(
+      { id: row.id, dispatchState: 'pending', dispatchAttempts: row.dispatchAttempts ?? 0 },
+      { dispatchAttempts: attempts, lastDispatchAt: now },
+    );
     return 'failed';
   }
 

@@ -32,6 +32,7 @@ import {
 } from '../../../modules/message/dto/message-actions.dto';
 import { MessageDirection } from '../../../modules/message/entities/message.entity';
 import { MESSAGE_REFERENCE_MAX_LENGTH, MESSAGE_TYPE_MAX_LENGTH } from '../../../modules/message/message-window';
+import { NAME_MAX_LENGTH } from '../../../modules/template/dto/template.dto';
 import { chatIdSchema, chatJidSchema } from '../chat-id-schema';
 import { defineTool, refuseUnknownArguments, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 
@@ -44,6 +45,7 @@ const sessionId = sessionIdSchema;
 const quotedMessageIdSchema = z
   .string()
   .min(1)
+  .max(CHAT_ID_MAX_LENGTH)
   .optional()
   .describe(
     'Quote an earlier message, making this send a reply. Engine-specific: whatsapp-web.js takes ' +
@@ -303,7 +305,7 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
       inputSchema: z.object({
         sessionId,
         chatId: chatIdSchema.describe('Chat JID containing the message'),
-        messageId: z.string().min(1).describe('Message ID to get reactions for'),
+        messageId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Message ID to get reactions for'),
       }),
       handler: input => message.getMessageReactions(input.sessionId, input.chatId, input.messageId),
     }),
@@ -587,8 +589,8 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
       inputSchema: z.object({
         sessionId,
         chatId: chatJidSchema.describe('Chat JID'),
-        templateId: z.string().optional().describe('Template UUID'),
-        templateName: z.string().optional().describe('Template name slug'),
+        templateId: z.string().max(CHAT_ID_MAX_LENGTH).optional().describe('Template UUID'),
+        templateName: z.string().max(NAME_MAX_LENGTH).optional().describe('Template name slug'),
         vars: z
           .record(z.string(), z.string())
           .optional()
@@ -618,7 +620,7 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
       inputSchema: z.object({
         sessionId,
         chatId: chatJidSchema.describe('Chat JID'),
-        quotedMessageId: z.string().min(1).describe('ID of the message to quote/reply to'),
+        quotedMessageId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('ID of the message to quote/reply to'),
         text: z.string().min(1).max(MESSAGE_TEXT_MAX_LENGTH).describe('Reply text content'),
         mentions: mentionsSchema,
         idempotencyKey: idempotencyKeySchema,
@@ -642,7 +644,7 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
         sessionId,
         fromChatId: chatJidSchema.describe('Source chat JID'),
         toChatId: chatJidSchema.describe('Destination chat JID'),
-        messageId: z.string().min(1).describe('ID of the message to forward'),
+        messageId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('ID of the message to forward'),
         idempotencyKey: idempotencyKeySchema,
       }),
       handler: input =>
@@ -663,7 +665,7 @@ export function messageTools(message: MessageService, idempotency?: SendIdempote
       inputSchema: z.object({
         sessionId,
         chatId: chatJidSchema.describe('Chat JID containing the message'),
-        messageId: z.string().min(1).describe('ID of the message to react to'),
+        messageId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('ID of the message to react to'),
         emoji: z
           .string()
           .max(REACTION_EMOJI_MAX_LENGTH)

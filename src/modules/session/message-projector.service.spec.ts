@@ -2613,5 +2613,98 @@ describe('MessageProjector (inbound projection)', () => {
       expect(eventsGateway.emitMessageAck).toHaveBeenCalledWith(SESSION_ID, bare);
       expect(webhookService.dispatch).toHaveBeenCalledWith(SESSION_ID, 'message.ack', bare);
     });
+
+    it('cancels pending ack reconcile retry timers when the session engine retires', async () => {
+      jest.useFakeTimers();
+      try {
+        const engine = makeEngine();
+        engines.set(SESSION_ID, engine);
+        messageRepository.update.mockResolvedValue({ affected: 0 });
+
+        projector.handleMessageAck(SESSION_ID, engine, 'M-retire', 'delivered');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(1);
+
+        // Retire the engine before ACK_RECONCILE_DELAY_MS fires; the delayed retry must not run.
+        engines.delete(SESSION_ID);
+        jest.advanceTimersByTime(5_000);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('clears all pending ack reconcile retry timers in onModuleDestroy even while engines remain live', async () => {
+      jest.useFakeTimers();
+      try {
+        const engine1 = makeEngine();
+        const engine2 = makeEngine();
+        engines.set(SESSION_ID, engine1);
+        engines.set('sess-other', engine2);
+        messageRepository.update.mockResolvedValue({ affected: 0 });
+
+        projector.handleMessageAck(SESSION_ID, engine1, 'M-destroy-1', 'delivered');
+        projector.handleMessageAck('sess-other', engine2, 'M-destroy-2', 'read');
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(2);
+        expect(jest.getTimerCount()).toBe(2);
+
+        projector.onModuleDestroy();
+        expect(jest.getTimerCount()).toBe(0);
+
+        jest.advanceTimersByTime(5_000);
+        for (let i = 0; i < 6; i++) await Promise.resolve();
+        expect(messageRepository.update).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('fences queued reaction and edit mutations when the live callback turns false mid-flight', async () => {
+      const emitReaction = jest.fn();
+      const emitEdited = jest.fn();
+      (eventsGateway as unknown as Record<string, jest.Mock>).emitMessageReaction = emitReaction;
+      (eventsGateway as unknown as Record<string, jest.Mock>).emitMessageEdited = emitEdited;
+      let live = true;
+      let releaseFind!: (row: unknown) => void;
+      messageRepository.findOne.mockImplementation(
+        () =>
+          new Promise(resolve => {
+            releaseFind = resolve;
+          }),
+      );
+
+      projector.applyReactionQueued(
+        SESSION_ID,
+        { messageId: 'M-fence', chatId: '1555@c.us', senderId: '1555@c.us', reaction: 'ok', timestamp: 1 } as never,
+        () => live,
+      );
+      await new Promise(resolve => setImmediate(resolve));
+      live = false;
+      releaseFind({ id: 'row-1', chatId: '1555@c.us', direction: 'incoming', author: '1555@c.us' });
+      for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+
+      expect(messageRepository.update).not.toHaveBeenCalled();
+      expect(emitReaction).not.toHaveBeenCalled();
+      expect(webhookService.dispatch).not.toHaveBeenCalled();
+
+      live = true;
+      projector.applyMessageEditQueued(
+        SESSION_ID,
+        { messageId: 'M-fence-edit', chatId: '1555@c.us', body: 'updated', fromMe: false } as never,
+        () => live,
+      );
+      await new Promise(resolve => setImmediate(resolve));
+      live = false;
+      releaseFind({ id: 'row-2', chatId: '1555@c.us', direction: 'incoming', author: '1555@c.us' });
+      for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+
+      expect(messageRepository.update).not.toHaveBeenCalled();
+      expect(emitEdited).not.toHaveBeenCalled();
+      expect(webhookService.dispatch).not.toHaveBeenCalled();
+    });
   });
 });

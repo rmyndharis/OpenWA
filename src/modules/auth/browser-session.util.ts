@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import type { IncomingHttpHeaders } from 'http';
 import { hashApiKey } from './api-key-hash';
 import { resolveCorsPolicy } from '../../config/bootstrap-security';
-import { ipMatches, normalizeIp } from '../../common/utils/ip';
+import { matchAnyIp, normalizeIp } from '../../common/utils/ip';
 
 export const BROWSER_SESSION_COOKIE_NAME = 'openwa_session';
 export const DASHBOARD_CSRF_HEADER = 'x-requested-with';
@@ -89,7 +89,7 @@ export interface CookieRequestLike {
 function isTrustedProxyPeer(req: CookieRequestLike, trustedProxies: string[]): boolean {
   if (!trustedProxies.length) return false;
   const socketIp = normalizeIp(req.socket?.remoteAddress || req.ip || '');
-  return trustedProxies.some(proxy => ipMatches(socketIp, proxy));
+  return matchAnyIp(socketIp, trustedProxies);
 }
 
 /**

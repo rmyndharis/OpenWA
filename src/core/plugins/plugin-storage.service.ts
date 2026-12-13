@@ -1030,6 +1030,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         return this.enqueuePluginMutation(pluginId, async () => {
           try {
             const payload = JSON.stringify(value, null, 2);
+            if (payload === undefined) {
+              throw new Error('Plugin storage value is not JSON-serializable');
+            }
             const bytes = Buffer.byteLength(payload, 'utf8');
             await ds.transaction(async manager => {
               await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
@@ -1259,6 +1262,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
               throw new Error(`Unsafe plugin storage key: ${key}`);
             }
             const payload = JSON.stringify(value, null, 2);
+            if (payload === undefined) {
+              throw new Error('Plugin storage value is not JSON-serializable');
+            }
             const bytes = Buffer.byteLength(payload, 'utf8');
             const usedByOtherKeys = await this.assertStorageQuota(pluginDataDir, filePath, bytes, pluginId);
             // 0o600 (owner-only): a plugin-persisted secret must not land in a group/other-readable file.

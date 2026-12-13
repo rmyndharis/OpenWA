@@ -48,7 +48,7 @@ function applyBackport(wwjsDir = DEFAULT_WWJS) {
     );
   }
 
-  writeFileAtomic(utilsFile, source.replace(LEGACY_CALL, CONTEXT_CALL));
+  writeFileAtomic(utilsFile, source.replace(LEGACY_CALL, () => CONTEXT_CALL));
   return { skipped: false, note: 'destination chat context added to link previews' };
 }
 

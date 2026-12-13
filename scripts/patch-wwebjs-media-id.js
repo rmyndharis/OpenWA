@@ -53,7 +53,7 @@ function applyBackport(wwjsDir = DEFAULT_WWJS) {
     );
   }
 
-  writeFileAtomic(utilsFile, source.replace(ANCHOR, FIX + ANCHOR));
+  writeFileAtomic(utilsFile, source.replace(ANCHOR, () => FIX + ANCHOR));
   return { skipped: false, note: 'media model id stripped from outgoing messages' };
 }
 

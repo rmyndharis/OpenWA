@@ -223,5 +223,14 @@ describe('invokeTool', () => {
         UnauthorizedException,
       );
     });
+
+    it('rejects a key with blocked capabilities and reports the auth failure', async () => {
+      const onAuthFailure = jest.fn();
+      const restrictedAuth = auth({ deniedPermissions: ['messages:send'] });
+      await expect(
+        invokeTool(readTool, { n: 1 }, 'rawkey', restrictedAuth as unknown as AuthService, undefined, onAuthFailure),
+      ).rejects.toBeInstanceOf(ForbiddenException);
+      expect(onAuthFailure).toHaveBeenCalledTimes(1);
+    });
   });
 });
