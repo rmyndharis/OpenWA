@@ -1,7 +1,15 @@
+import { crc32 } from 'zlib';
 import type { WASocket } from '@whiskeysockets/baileys';
 import { BadRequestException } from '@nestjs/common';
 import sharp from 'sharp';
-import { BaileysMessaging, MAX_STICKER_FRAMES, blockSvgDecoding, type BaileysMessagingHost } from './baileys-messaging';
+import {
+  BaileysMessaging,
+  IMAGE_MAX_INPUT_PIXELS,
+  MAX_STICKER_FRAMES,
+  assertReadableImage,
+  blockSvgDecoding,
+  type BaileysMessagingHost,
+} from './baileys-messaging';
 import { createLogger } from '../../common/services/logger.service';
 import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
 
@@ -49,6 +57,15 @@ function manyFrameGif(frames: number): Buffer {
   ]);
   const frame = Buffer.from([0x21, 0xf9, 4, 0, 1, 0, 0, 0, 0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0]);
   return Buffer.concat([head, ...Array<Buffer>(frames).fill(frame), Buffer.from([0x3b])]);
+}
+
+/** Patch the 1x1 PNG fixture's IHDR width/height + CRC to declare arbitrary dimensions without allocating pixels. */
+function pngWithDeclaredDimensions(width: number, height: number): Buffer {
+  const buf = Buffer.from(PNG);
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf.writeUInt32BE(crc32(buf.subarray(12, 29)) >>> 0, 29);
+  return buf;
 }
 
 const isWebp = (b: unknown): boolean =>
@@ -215,6 +232,33 @@ describe('BaileysMessaging.sendStickerMessage — what reaches the socket must r
     await expect(send).rejects.toThrow(/Received 'application\/pdf'/);
     // Shipping it mislabelled is the defect; refusing after the send would not fix it.
     expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses an image whose declared pixel count exceeds IMAGE_MAX_INPUT_PIXELS as a 400 before decoding', async () => {
+    const { messaging, sock } = makeMessaging();
+    const convert = jest.spyOn(sharp.prototype, 'toBuffer');
+    // 8000x7000 = 56M pixels: above IMAGE_MAX_INPUT_PIXELS (50M) and below sharp's default 268M cap.
+    const oversizedPng = pngWithDeclaredDimensions(8000, 7000);
+    expect(8000 * 7000).toBeGreaterThan(IMAGE_MAX_INPUT_PIXELS);
+
+    try {
+      const stickerSend = messaging.sendStickerMessage('628111@s.whatsapp.net', {
+        data: oversizedPng,
+        mimetype: 'image/png',
+      });
+      await expect(stickerSend).rejects.toBeInstanceOf(BadRequestException);
+      await expect(stickerSend).rejects.toThrow(/pixel limit/i);
+      expect(provesNothingSent(await stickerSend.catch((error: unknown) => error))).toBe(true);
+      expect(convert).not.toHaveBeenCalled();
+      expect(sock.sendMessage).not.toHaveBeenCalled();
+
+      const imageCheck = assertReadableImage(oversizedPng);
+      await expect(imageCheck).rejects.toBeInstanceOf(BadRequestException);
+      await expect(imageCheck).rejects.toThrow(/pixel limit/i);
+      expect(provesNothingSent(await imageCheck.catch((error: unknown) => error))).toBe(true);
+    } finally {
+      convert.mockRestore();
+    }
   });
 });
 

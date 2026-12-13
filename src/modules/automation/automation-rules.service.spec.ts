@@ -1026,5 +1026,37 @@ describe('AutomationRulesService', () => {
         ds.subscribers.pop();
       }
     });
+
+    it('never fires an autoreply rule for revoked tombstone messages', async () => {
+      await service.create('sessA', { name: 'catch-all', replyText: 'ack', cooldownSeconds: 0 });
+
+      await service.evaluateInbound('sessA', inbound({ type: 'revoked', body: '' }));
+      expect(sends).toHaveLength(0);
+
+      await service.evaluateInbound('sessA', inbound({ id: 'wamid.text', type: 'text', body: 'hi' }));
+      expect(sends).toHaveLength(1);
+    });
+
+    it('shares cooldown state across @c.us, @s.whatsapp.net, and mapped @lid forms of the same chat', async () => {
+      const lidStore = {
+        resolveLid: jest.fn((jid: string) => (jid.startsWith('999888') ? '628111' : null)),
+        findPhoneForLid: jest.fn().mockResolvedValue('628111'),
+        phonesForLidsPersisted: jest.fn().mockResolvedValue({ '999888': '628111' }),
+      };
+      const wired = new AutomationRulesService(
+        ds.getRepository(AutomationRule),
+        ds.getRepository(Session),
+        { get: () => ({ sendText: (s: string, d: { chatId: string; text: string }) => sendImpl(s, d) }) } as never,
+        lidStore as never,
+      );
+      await wired.create('sessA', { name: 'greet', replyText: 'hello', cooldownSeconds: 300 });
+
+      await wired.evaluateInbound('sessA', inbound({ id: 'm1', chatId: '628111@s.whatsapp.net' }));
+      await wired.evaluateInbound('sessA', inbound({ id: 'm2', chatId: '628111@c.us' }));
+      await wired.evaluateInbound('sessA', inbound({ id: 'm3', chatId: '999888@lid' }));
+
+      expect(sends).toHaveLength(1);
+      expect(sends[0].chatId).toBe('628111@s.whatsapp.net');
+    });
   });
 });

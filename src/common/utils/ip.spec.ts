@@ -1,4 +1,6 @@
 import {
+  compileIpMatcher,
+  matchAnyIp,
   normalizeIp,
   ipMatches,
   limiterKeyForIp,
@@ -476,5 +478,62 @@ describe('ipEntriesWithin', () => {
       expect(ipEntriesWithin([...entries, '192.0.2.1'], targets)).toBe(false);
       expect(reads).toBeLessThanOrEqual(2 * (entries.length + 1 + targets.length));
     });
+  });
+});
+
+describe('compileIpMatcher / matchAnyIp', () => {
+  it('matches IPv4 and IPv6 addresses and CIDRs without cross-family bleed', () => {
+    const match = compileIpMatcher(['10.0.0.1', '172.18.0.0/16', 'fd00::/8', 'not-an-ip']);
+    expect(match('10.0.0.1')).toBe(true);
+    expect(match('::ffff:10.0.0.1')).toBe(true);
+    expect(match('172.18.9.4')).toBe(true);
+    expect(match('fd12::1')).toBe(true);
+    expect(match('192.0.2.1')).toBe(false);
+    // Expanded IPv4-mapped IPv6 stays IPv6 and must not match an IPv4 rule (preserves ipMatches contract).
+    expect(match('0:0:0:0:0:ffff:10.0.0.1')).toBe(false);
+    expect(matchAnyIp('172.18.1.2', ['172.18.0.0/16'])).toBe(true);
+    expect(matchAnyIp('0:0:0:0:0:ffff:10.0.0.1', ['10.0.0.1'])).toBe(false);
+  });
+
+  it('does not collide cached matchers when an entry contains a NUL separator', () => {
+    expect(matchAnyIp('10.0.0.1', ['10.0.0.1\x0010.0.0.2'])).toBe(false);
+    expect(matchAnyIp('10.0.0.1', ['10.0.0.1', '10.0.0.2'])).toBe(true);
+    expect(matchAnyIp('10.0.0.2', ['10.0.0.1\x0010.0.0.2'])).toBe(false);
+  });
+
+  it('lazily allocates BlockList instances only for address families present in entries', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const net = require('net') as typeof import('net');
+    const OriginalBlockList = net.BlockList;
+    let allocated = 0;
+    class CountingBlockList extends OriginalBlockList {
+      constructor() {
+        super();
+        allocated++;
+      }
+    }
+    const spy = jest.spyOn(net, 'BlockList', 'get').mockReturnValue(CountingBlockList);
+    try {
+      compileIpMatcher(['not-an-ip']);
+      expect(allocated).toBe(0);
+
+      allocated = 0;
+      const v4Only = compileIpMatcher(['10.0.0.1', '172.18.0.0/16']);
+      expect(allocated).toBe(1);
+      expect(v4Only('10.0.0.1')).toBe(true);
+      expect(v4Only('fd00::1')).toBe(false);
+
+      allocated = 0;
+      const v6Only = compileIpMatcher(['fd00::/8']);
+      expect(allocated).toBe(1);
+      expect(v6Only('fd00::1')).toBe(true);
+      expect(v6Only('10.0.0.1')).toBe(false);
+
+      allocated = 0;
+      compileIpMatcher(['10.0.0.1', 'fd00::/8']);
+      expect(allocated).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

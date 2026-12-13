@@ -58,6 +58,8 @@ const STORED_PREVIEWS_READ_TIMEOUT_MS = 10_000;
 
 /** The read, or an error once it has taken {@link STORED_PREVIEWS_READ_TIMEOUT_MS}: a late answer is dropped. */
 async function withinStoredReadBudget<T>(read: Promise<T>): Promise<T> {
+  // Suppress late rejections if the timeout wins the race.
+  void read.catch(() => undefined);
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -579,6 +581,10 @@ export class BaileysLifecycle {
   }
 
   private async connectInner(): Promise<void> {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
     this.setStatus(EngineStatus.INITIALIZING);
     // Build the egress proxy agent BEFORE any auth-state I/O so an unusable proxy value fails the
     // session (engine_error) instead of silently connecting direct (#859).
@@ -990,6 +996,10 @@ export class BaileysLifecycle {
 
       this.proxyAgent = proxyAgent;
       agentAdopted = true;
+      // Clear the in-flight connect guard before exposing the new socket: a close queued in a
+      // microtask during socket setup runs before connect()'s finally block, and must not be
+      // dropped as a duplicate close.
+      this.connecting = false;
       this.sock = sock;
       this.connectingTimer = setTimeout(() => {
         if (this.sock === sock && sock.ws.isConnecting) {
@@ -1243,6 +1253,10 @@ export class BaileysLifecycle {
 
     if (connection === 'open') {
       this.socketProgress.opened = true;
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = undefined;
+      }
       clearTimeout(this.connectingTimer);
       this.cancelPairingWindow();
       this.qrCode = null;
@@ -1285,7 +1299,7 @@ export class BaileysLifecycle {
         return;
       }
 
-      if (verdictCode === this.lib?.DisconnectReason.loggedOut) {
+      if (verdictCode === (this.lib?.DisconnectReason.loggedOut ?? 401)) {
         // Credentials invalidated — terminal. Re-linking requires a fresh QR/pairing, so the now-dead
         // multi-file auth dir MUST be wiped: otherwise the next connect() reloads the stale creds and
         // Baileys silently retries them instead of emitting a new QR, leaving the session stuck (no QR).
@@ -1359,9 +1373,9 @@ export class BaileysLifecycle {
       // closes Baileys can emit per drop do not flap onStateChanged.
       this.setStatus(EngineStatus.INITIALIZING);
 
-      // Duplicate close while a reconnect timer is already pending — ignore it WITHOUT burning an
-      // attempt (Baileys can emit more than one close per drop; the increment must come after this).
-      if (this.reconnectTimer) {
+      // Duplicate close while a reconnect is already in flight or scheduled: ignore it without
+      // burning an attempt or arming a timer that would later disconnect the newly opened socket.
+      if (this.connecting || this.reconnectTimer) {
         return;
       }
 
@@ -1569,7 +1583,7 @@ export class BaileysLifecycle {
     // registered for the whole reconnect backoff.
     const sourceSock = this.sock;
     if (!sourceSock) {
-      this.closeFetchDispatcher();
+      this.localSocketShutdown(null);
       throw new Error('No live WhatsApp socket — the unlink was not sent');
     }
 
@@ -1620,10 +1634,10 @@ export class BaileysLifecycle {
         throw new Error('WhatsApp did not acknowledge the unlink request');
       }
 
-      // Acknowledged. End/null the captured socket, clear live call handles, and drop to
-      // DISCONNECTED before the awaited cleanup so no send/path observes a half-torn-down socket.
+      // Acknowledged. Fence pending inbound work, end/null the captured socket, clear live call
+      // handles, and drop to DISCONNECTED before the awaited cleanup so no send/path observes a
+      // half-torn-down socket.
       this.localSocketShutdown(sourceSock);
-      this.host.fenceStoredWrites();
       // A refused link's account wrote nothing to the session's stores (see above): they stay, as what the session
       // kept for its bound account does.
       if (!options.refusedLink) await this.clearStoredAccountState();
@@ -1672,27 +1686,31 @@ export class BaileysLifecycle {
    * points at the same object (a concurrent reconnect could have swapped in a fresh one). Called at
    * every logout exit so the service's 502 genuinely means "stopped locally, operation incomplete".
    */
-  private localSocketShutdown(sourceSock: WASocket): void {
+  private localSocketShutdown(sourceSock?: WASocket | null): void {
+    this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
     clearTimeout(this.connectingTimer);
+    this.connectingTimer = undefined;
     this.cancelAddressbookRestore();
     this.cancelPairingWindow();
-    this.detachSocketListeners(sourceSock);
-    try {
-      void sourceSock.end(undefined);
-    } catch {
-      // end() may already have run from Baileys' own close handler: a safe no-op.
+    if (sourceSock) {
+      this.detachSocketListeners(sourceSock);
+      try {
+        void sourceSock.end(undefined);
+      } catch {
+        // end() may already have run from Baileys' own close handler: a safe no-op.
+      }
     }
     this.destroyProxyAgent();
     this.closeFetchDispatcher();
     // Cached call handles die with the connection — drop them so a later rejectCall() reports
     // not-found (404) instead of acting on a dead socket (mirrors disconnect/destroy).
     this.dropConnectionState();
-    if (this.sock === sourceSock) {
+    if (sourceSock && this.sock === sourceSock) {
       this.sock = null;
     }
     this.setStatus(EngineStatus.DISCONNECTED);

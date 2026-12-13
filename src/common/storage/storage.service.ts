@@ -18,7 +18,7 @@ import { createLogger } from '../services/logger.service';
 import { STORAGE_FALLBACK_SHUTDOWN_WAIT_MS } from '../services/shutdown-budget';
 import { positiveIntFromEnv } from '../utils/env-int';
 import { ensurePrivateDir } from '../utils/private-dir.util';
-import { isSafeStorageKey } from '../utils/path-safety';
+import { isSafeObjectStorageKey } from '../utils/path-safety';
 import { DEFAULT_S3_KEY_PREFIX, normalizeS3KeyPrefix } from './s3-key-prefix';
 import {
   createExportStream,
@@ -28,6 +28,8 @@ import {
   isMissingObjectError,
 } from './storage-transfer';
 import {
+  FALLBACK_SYNC_MARKER,
+  isReservedFallbackMarkerKey,
   iterateLocalFiles,
   getLocalFile,
   openLocalFile,
@@ -294,6 +296,13 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       await this.ensureS3Bucket();
       this.s3Available = true;
       this.logger.log(`S3 bucket '${this.s3Bucket}' is available`);
+      if (this.hasLocalFallbackMarker()) {
+        this.mayHaveLocalFallback = true;
+        this.logger.warn(
+          `Found pending local fallback files in '${this.localPath}' from a previous S3 outage; syncing to S3.`,
+        );
+        this.scheduleLocalFallbackSync();
+      }
     } catch (error: unknown) {
       this.mayHaveLocalFallback = true;
       this.logger.error('S3 bucket check failed', String(error));
@@ -450,11 +459,15 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     yield* this.iterateLocalFiles(prefix, options.skipUnreadable);
   }
 
+  private isAllowedKey(filePath: string): boolean {
+    return isSafeObjectStorageKey(filePath) && !isReservedFallbackMarkerKey(filePath);
+  }
+
   async getFile(filePath: string): Promise<Buffer> {
     if (this.s3InitPromise) await this.s3InitPromise;
     // Mirror putFile: getLocalFile has its own isPathWithin guard, but getS3File builds
     // `${s3KeyRoot}${filePath}` with none, so contain both read backends at this boundary.
-    if (!isSafeStorageKey(filePath)) {
+    if (!this.isAllowedKey(filePath)) {
       throw new Error(`Refusing to read an unsafe storage key: ${filePath}`);
     }
     if (this.storageType === 's3' && this.s3Client && this.s3Available) {
@@ -474,7 +487,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async openStoredFile(filePath: string, client: S3Client | null): Promise<ExportFileSource> {
-    if (!isSafeStorageKey(filePath)) {
+    if (!this.isAllowedKey(filePath)) {
       throw new Error(`Refusing to read an unsafe storage key: ${filePath}`);
     }
     if (this.storageType === 's3' && this.s3Client && this.s3Available) {
@@ -487,7 +500,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     if (this.s3InitPromise) await this.s3InitPromise;
     // Centralized containment so BOTH backends inherit it: putLocalFile has its own isPathWithin
     // guard, but putS3File builds `${s3KeyRoot}${filePath}` with none, so reject a traversing key here.
-    if (!isSafeStorageKey(filePath)) {
+    if (!this.isAllowedKey(filePath)) {
       throw new Error(`Refusing to store an unsafe storage key: ${filePath}`);
     }
     if (this.storageType === 's3' && this.s3Client) {
@@ -508,7 +521,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   async putStream(filePath: string, stream: Readable, sizeBytes: number): Promise<void> {
     try {
       if (this.s3InitPromise) await this.s3InitPromise;
-      if (!isSafeStorageKey(filePath)) {
+      if (!this.isAllowedKey(filePath)) {
         throw new Error(`Refusing to store an unsafe storage key: ${filePath}`);
       }
       if (this.storageType === 's3' && this.s3Client) {
@@ -541,7 +554,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
    */
   async deleteFile(filePath: string): Promise<void> {
     if (this.s3InitPromise) await this.s3InitPromise;
-    if (!isSafeStorageKey(filePath)) {
+    if (!this.isAllowedKey(filePath)) {
       throw new Error(`Refusing to delete an unsafe storage key: ${filePath}`);
     }
     if (this.storageType === 's3' && this.s3Client) {
@@ -660,7 +673,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     // A key ending in "/" is a folder placeholder an S3 console leaves behind: it holds no file, and written to
     // the archive as one it would fail the import that restores it onto a local store.
     if (file.endsWith('/')) return false;
-    if (isSafeStorageKey(file)) return true;
+    if (this.isAllowedKey(file)) return true;
     this.logger.warn(`Leaving an unsafe storage key out of the export and the file count: ${JSON.stringify(file)}`);
     return false;
   }
@@ -728,11 +741,68 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private fallbackMarkerPath(): string {
+    return path.join(this.localPath, FALLBACK_SYNC_MARKER);
+  }
+
+  private async markLocalFallbackPending(): Promise<void> {
+    await this.runWithFallbackKeyLock(FALLBACK_SYNC_MARKER, async () => {
+      try {
+        await fs.promises.writeFile(this.fallbackMarkerPath(), '', { mode: 0o600 });
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          try {
+            await fs.promises.mkdir(this.localPath, { recursive: true, mode: 0o700 });
+            await fs.promises.writeFile(this.fallbackMarkerPath(), '', { mode: 0o600 });
+            return;
+          } catch (retryError: unknown) {
+            this.logger.warn('Failed to write local fallback sync marker', { error: String(retryError) });
+            return;
+          }
+        }
+        this.logger.warn('Failed to write local fallback sync marker', { error: String(error) });
+      }
+    });
+  }
+
+  private hasLocalFallbackMarker(): boolean {
+    try {
+      return fs.existsSync(this.fallbackMarkerPath());
+    } catch {
+      return false;
+    }
+  }
+
+  private async clearLocalFallbackMarkerIfUnchanged(startEpoch: number): Promise<boolean> {
+    return this.runWithFallbackKeyLock(FALLBACK_SYNC_MARKER, async () => {
+      if (
+        this.inFlightLocalFallbackWrites !== 0 ||
+        this.localFallbackSyncPending ||
+        this.localFallbackWriteEpoch !== startEpoch
+      ) {
+        return false;
+      }
+      try {
+        await fs.promises.unlink(this.fallbackMarkerPath());
+      } catch (error: unknown) {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+          this.logger.warn('Failed to remove local fallback sync marker', { error: String(error) });
+        }
+      }
+      return (
+        this.inFlightLocalFallbackWrites === 0 &&
+        !this.localFallbackSyncPending &&
+        this.localFallbackWriteEpoch === startEpoch
+      );
+    });
+  }
+
   private async writeLocalFallback(write: () => Promise<void>): Promise<void> {
     this.mayHaveLocalFallback = true;
     this.localFallbackWriteEpoch++;
     this.inFlightLocalFallbackWrites++;
     try {
+      await this.markLocalFallbackPending();
       await write();
     } finally {
       this.inFlightLocalFallbackWrites--;
@@ -789,7 +859,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
           stoppedEarly = true;
           break;
         }
-        if (!isSafeStorageKey(file)) continue;
+        if (!this.isAllowedKey(file)) continue;
         try {
           await this.runWithFallbackKeyLock(file, async () => {
             if (this.stopped || !this.s3Available) {
@@ -834,7 +904,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
       let anyRemaining = false;
       try {
         for await (const file of this.iterateLocalFiles('', true)) {
-          if (isSafeStorageKey(file)) {
+          if (this.isAllowedKey(file)) {
             anyRemaining = true;
             break;
           }
@@ -848,8 +918,13 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         !this.localFallbackSyncPending &&
         this.localFallbackWriteEpoch === startEpoch
       ) {
-        this.mayHaveLocalFallback = false;
-        return;
+        const cleared = await this.clearLocalFallbackMarkerIfUnchanged(startEpoch);
+        if (cleared) {
+          this.mayHaveLocalFallback = false;
+          return;
+        }
+        // A concurrent fallback write raced with marker removal; re-assert the marker and retry sync.
+        await this.markLocalFallbackPending();
       }
     }
     this.scheduleFallbackSyncRetry();

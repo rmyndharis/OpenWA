@@ -1,6 +1,7 @@
 import { BadRequestException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import { ZodError } from 'zod';
 import { containsNul } from '../../common/validation/no-nul-character';
+import { hasBlockedCapabilities } from '../../modules/auth/api-key-permissions';
 import type { AuthService } from '../../modules/auth/auth.service';
 import type { ChatScopeService } from '../../modules/auth/chat-scope.service';
 import type { AnyToolDescriptor } from './tool-descriptor';
@@ -65,6 +66,10 @@ export async function invokeTool(
 
     if (tool.requiredRole && !authService.hasPermission(apiKey, tool.requiredRole)) {
       throw new ForbiddenException('API key lacks the required role');
+    }
+
+    if (hasBlockedCapabilities(apiKey)) {
+      throw new ForbiddenException('API key with capability restrictions cannot invoke MCP tools');
     }
 
     // Restricted keys may reach only explicitly fenced, filtered or chat-independent tools.

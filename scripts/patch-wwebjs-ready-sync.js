@@ -107,7 +107,7 @@ function applyReadySyncPatch(wwjsDir = DEFAULT_WWJS) {
   // Applied from nothing: anything else is a shape this patcher was not written for.
   if (finds.every(count => count === 1) && replaces.every(count => count === 0)) {
     for (const edit of EDITS) {
-      source = source.replace(edit.find, edit.replace);
+      source = source.replace(edit.find, () => edit.replace);
     }
     writeFileAtomic(clientFile, source);
     return { skipped: false, note: 'readiness marker applied' };

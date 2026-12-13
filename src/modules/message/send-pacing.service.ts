@@ -137,7 +137,7 @@ interface Admission {
    * Set for a cold send; the key is folded the way the cold count folds dialects. Cleared by heldAdmissions
    * once no cold admission's own term is running, so from then on only its row counts against the cold cap.
    */
-  cold: { key: string; coldToday: number | null } | null;
+  cold: { key: string; coldToday: number | null; writtenAs?: string } | null;
 }
 
 /** The admissions a session holds, in the order they were admitted, for one UTC day. */
@@ -439,7 +439,22 @@ export class SendPacingService {
     }
     // The overall cap is the cheaper check and bounds everything, so it settles before the cold probe.
     this.assertUnderDailyCap(sessionId, dayStart, ageDays, allowance, sentToday);
-    const cold = await this.readColdReachouts(sessionId, chatId, dayStart, ageDays, config, opts.writtenAs);
+    // A chat already held as a cold admission for this same day (e.g. subsequent items in a multi-photo
+    // album) is the same reachout again, so skip the redundant cold-history queries while preserving its
+    // cold admission term on the new hold.
+    const key = chatId ? coldChatKey(chatId) : undefined;
+    const heldCold =
+      key && config.coldSchedule.length > 0
+        ? this.heldAdmissions(sessionId, dayStart).find(
+            a =>
+              a.cold?.key === key &&
+              a.cold.coldToday !== null &&
+              (!opts.writtenAs || a.cold.writtenAs === opts.writtenAs),
+          )?.cold
+        : undefined;
+    const cold = heldCold
+      ? null
+      : await this.readColdReachouts(sessionId, chatId, dayStart, ageDays, config, opts.writtenAs);
     if (startOfUtcDay(new Date()).getTime() !== dayStart.getTime()) {
       return this.assertSendAllowed(sessionId, chatId, opts);
     }
@@ -450,7 +465,6 @@ export class SendPacingService {
     // A status post (no chatId) never writes a row and never has, so it is not held either.
     if (!chatId) return;
     // A chat already held as a cold admission is the same reachout again, not a new one.
-    const key = coldChatKey(chatId);
     if (cold && !this.heldAdmissions(sessionId, dayStart).some(a => a.cold?.key === key)) {
       this.assertUnderColdCap(sessionId, dayStart, ageDays, cold);
     }
@@ -458,12 +472,17 @@ export class SendPacingService {
       const until = opts.whilePreparing
         ? Infinity
         : Date.now() + (opts.untilSettled ? UNSETTLED_ADMISSION_MAX_MS : ADMISSION_WINDOW_MS);
+      const coldAdmission = cold
+        ? { key: key!, coldToday: cold.coldToday, writtenAs: opts.writtenAs }
+        : heldCold
+          ? { key: key!, coldToday: heldCold.coldToday, writtenAs: opts.writtenAs }
+          : null;
       const admission: Admission = {
         until,
         unsettled: opts.untilSettled === true,
         heldUntil: until,
         sentToday,
-        cold: cold ? { key, coldToday: cold.coldToday } : null,
+        cold: coldAdmission,
       };
       const hold = this.holds.get(sessionId);
       if (hold?.dayStartMs === dayStart.getTime()) hold.admissions.push(admission);
@@ -492,14 +511,20 @@ export class SendPacingService {
   /** Cold chat reachouts today: the persisted count, or more when the held admissions account for more. */
   private chatReachoutsToday(sessionId: string, dayStart: Date, persisted: number): number {
     const held = this.heldAdmissions(sessionId, dayStart);
-    // Newest first, so `chats` is always the distinct cold chats held from this admission on.
+    const firstColdIndex = new Map<string, number>();
+    for (let i = 0; i < held.length; i++) {
+      const key = held[i].cold?.key;
+      if (key !== undefined && !firstColdIndex.has(key)) firstColdIndex.set(key, i);
+    }
+    // Newest first, adding each chat only at its earliest held admission so a repeat admission for an
+    // already-held chat cannot be added after a later chat whose coldToday already includes the first one.
     const chats = new Set<string>();
     let count = persisted;
     for (let i = held.length - 1; i >= 0; i--) {
       const cold = held[i].cold;
       if (!cold) continue;
       cold.coldToday ??= persisted;
-      chats.add(cold.key);
+      if (firstColdIndex.get(cold.key) === i) chats.add(cold.key);
       count = Math.max(count, cold.coldToday + chats.size);
     }
     return count;
@@ -578,13 +603,19 @@ export class SendPacingService {
     }
     const unique = [...named.values()];
     const { forms: formsByContact } = await this.storedForms(sessionId, unique);
-    const knownRows = await this.messageRepository
-      .createQueryBuilder('m')
-      .select('DISTINCT m.chatId', 'chatId')
-      .where('m.sessionId = :sessionId', { sessionId })
-      .andWhere('m.chatId IN (:...ids)', { ids: [...new Set([...formsByContact.values()].flat())] })
-      .getRawMany<{ chatId: string }>();
-    const knownIds = new Set(knownRows.map(row => row.chatId));
+    const allForms = [...new Set([...formsByContact.values()].flat())];
+    const knownIds = new Set<string>();
+    for (let i = 0; i < allForms.length; i += LOOKUP_CHUNK) {
+      const slice = allForms.slice(i, i + LOOKUP_CHUNK);
+      if (slice.length === 0) continue;
+      const knownRows = await this.messageRepository
+        .createQueryBuilder('m')
+        .select('DISTINCT m.chatId', 'chatId')
+        .where('m.sessionId = :sessionId', { sessionId })
+        .andWhere('m.chatId IN (:...ids)', { ids: slice })
+        .getRawMany<{ chatId: string }>();
+      for (const row of knownRows) knownIds.add(row.chatId);
+    }
     const coldCount = unique.filter(id => !formsByContact.get(id)!.some(v => knownIds.has(v))).length;
     if (coldCount === 0) return NO_RESERVATION;
 
@@ -920,33 +951,52 @@ export class SendPacingService {
    */
   private startedChatsToday(sessionId: string, dayStart: Date): Promise<string[]> {
     const dayStartParam = this.toBoundaryParam(dayStart);
-    return (
-      this.messageRepository
+    const canonicalExpr = `REPLACE(m."chatId", '@s.whatsapp.net', '@c.us')`;
+
+    // Group distinct canonical outgoing chats today in a derived table first so both NOT EXISTS probes
+    // run once per distinct chat rather than once per message row, and reuse firstOut directly instead
+    // of a third correlated MIN() subquery.
+    if (typeof this.messageRepository.manager?.createQueryBuilder === 'function') {
+      const inner = this.messageRepository
         .createQueryBuilder('m')
-        // One id per user-id dialect pair, not per stored spelling: the same person reached under both
-        // user-id dialects today is one chat, and the correlated lookups below match either spelling
-        // (see dialectVariants — a chat known as @s.whatsapp.net is not a stranger as @c.us).
-        // REPLACE is the portable normalisation both SQLite and Postgres carry; the paired IN keeps
-        // the inner side's `chatId` index usable.
-        .select(`DISTINCT REPLACE(m."chatId", '@s.whatsapp.net', '@c.us')`, 'chatId')
+        .select(canonicalExpr, 'chatId')
+        .addSelect('MIN(m."createdAt")', 'firstOut')
         .where('m.sessionId = :sessionId', { sessionId })
         .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
         .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
-        // Identifiers are quoted because the columns really are camelCase (`"chatId"`, not `chat_id`)
-        // — there is no snake_case naming strategy on this connection. Unquoted, Postgres would fold
-        // them to lowercase and the query would fail at runtime on the very first cold send.
-        .andWhere(
-          `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${DIALECT_PAIR('m')}) AND p."createdAt" < :dayStart)`,
+        .groupBy(canonicalExpr);
+      const pair = `t."chatId", REPLACE(t."chatId", '@c.us', '@s.whatsapp.net')`;
+      return this.messageRepository.manager
+        .createQueryBuilder()
+        .select('t."chatId"', 'chatId')
+        .from(`(${inner.getQuery()})`, 't')
+        .setParameters(inner.getParameters())
+        .where(
+          `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
         )
-        // They wrote first: an incoming row strictly earlier than today's first outgoing one makes
-        // the chat an answered conversation, not a cold start. A tie stays cold (conservative).
         .andWhere(
-          `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${DIALECT_PAIR('m')}) AND i."direction" = :incoming AND i."createdAt" < (SELECT MIN(o."createdAt") FROM "messages" o WHERE o."sessionId" = :sessionId AND o."chatId" IN (${DIALECT_PAIR('m')}) AND o."direction" = :direction AND o."createdAt" >= :dayStart))`,
+          `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
           { incoming: MessageDirection.INCOMING },
         )
         .getRawMany<{ chatId: string }>()
-        .then(rows => rows.map(row => row.chatId))
-    );
+        .then(rows => rows.map(row => row.chatId));
+    }
+
+    return this.messageRepository
+      .createQueryBuilder('m')
+      .select(`DISTINCT ${canonicalExpr}`, 'chatId')
+      .where('m.sessionId = :sessionId', { sessionId })
+      .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
+      .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
+      .andWhere(
+        `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${DIALECT_PAIR('m')}) AND p."createdAt" < :dayStart)`,
+      )
+      .andWhere(
+        `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${DIALECT_PAIR('m')}) AND i."direction" = :incoming AND i."createdAt" < (SELECT MIN(o."createdAt") FROM "messages" o WHERE o."sessionId" = :sessionId AND o."chatId" IN (${DIALECT_PAIR('m')}) AND o."direction" = :direction AND o."createdAt" >= :dayStart))`,
+        { incoming: MessageDirection.INCOMING },
+      )
+      .getRawMany<{ chatId: string }>()
+      .then(rows => rows.map(row => row.chatId));
   }
 
   /**

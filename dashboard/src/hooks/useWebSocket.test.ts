@@ -800,3 +800,470 @@ test('a chat.update frame reaches the page with the state it names, and one with
     },
   ]);
 });
+
+test('UNAUTHORIZED error frame probes /api/auth/session (deduped) and clears session on 401 while keeping session on 500', async () => {
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  const authErrors: Array<{ code: string; message: string }> = [];
+  const fetchCalls: string[] = [];
+  let statusToReturn = 500;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    fetchCalls.push(String(input));
+    return new Response(JSON.stringify({ message: statusToReturn === 401 ? 'Invalid API key' : 'db down' }), {
+      status: statusToReturn,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  try {
+    const { result } = rtl.renderHook(() =>
+      useWebSocket({
+        onServerError: err => authErrors.push(err),
+      }),
+    );
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    // Transient 500 from /api/auth/session must NOT clear the active session.
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(authErrors.length, 2);
+    assert.equal(fetchCalls.length, 1, 'concurrent UNAUTHORIZED frames must dedupe /api/auth/session probe');
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), 'key-ws-1');
+
+    // A confirmed 401 clears session metadata and broadcasts logout.
+    statusToReturn = 401;
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(fetchCalls.length, 2);
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), null);
+    assert.equal(result.current.isConnected, true);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});
+
+test('FORBIDDEN_EVENTS error frame refreshes deniedPermissions from /api/auth/session', async () => {
+  const { createElement } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let updatedDenied: string[] = [];
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ valid: true, role: 'admin', deniedPermissions: ['events:read'] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  const value = {
+    role: 'admin' as const,
+    setRole: () => undefined,
+    isAdmin: true,
+    isOperator: false,
+    isViewer: false,
+    canWrite: true,
+    deniedPermissions: [] as string[],
+    setDeniedPermissions: (next: readonly string[]) => {
+      updatedDenied = [...next];
+    },
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    apiKeyId: 'key-ws-1',
+    setApiKeyId: () => undefined,
+  };
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    rtl.render(createElement(RoleContext.Provider, { value }, createElement(Probe)));
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+    rtl.act(() => {
+      socket.receive('message', {
+        type: 'error',
+        code: 'FORBIDDEN_EVENTS',
+        message: 'API key is blocked from the event stream',
+      });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(updatedDenied, ['events:read']);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});
+
+test('FORBIDDEN_EVENTS 200 probe skips setDeniedPermissions when normalized list is unchanged', async () => {
+  const { createElement } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  const calls: string[][] = [];
+  let serverDenied = [' messages:write ', 'messages:write'];
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ valid: true, role: 'admin', deniedPermissions: serverDenied }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  const value = {
+    role: 'admin' as const,
+    setRole: () => undefined,
+    isAdmin: true,
+    isOperator: false,
+    isViewer: false,
+    canWrite: true,
+    deniedPermissions: ['messages:write'] as string[],
+    setDeniedPermissions: (next: readonly string[]) => {
+      calls.push([...next]);
+    },
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    apiKeyId: 'key-ws-1',
+    setApiKeyId: () => undefined,
+  };
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    rtl.render(createElement(RoleContext.Provider, { value }, createElement(Probe)));
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'FORBIDDEN_EVENTS', message: 'blocked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, [], 'unchanged deniedPermissions must not call setDeniedPermissions');
+
+    serverDenied = ['messages:write', 'events:read'];
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'FORBIDDEN_EVENTS', message: 'blocked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, [['messages:write', 'events:read']]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});
+
+test('unmounting while a 401 session probe is in flight does not clear metadata or broadcast logout', async () => {
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let resolveFetch!: (response: Response) => void;
+  globalThis.fetch = (() =>
+    new Promise<Response>(resolve => {
+      resolveFetch = resolve;
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  window.localStorage.removeItem('openwa_auth_sync');
+  try {
+    const { unmount } = rtl.renderHook(() => useWebSocket());
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    assert.ok(resolveFetch, 'expected /api/auth/session probe to start');
+
+    unmount();
+    resolveFetch(
+      new Response(JSON.stringify({ message: 'Session has been revoked' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), 'key-ws-1');
+    assert.equal(window.localStorage.getItem('openwa_auth_sync'), null);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+    window.localStorage.removeItem('openwa_auth_sync');
+  }
+});
+
+test('a sessionEpoch bump while a 401 session probe is in flight does not clear metadata or broadcast logout', async () => {
+  const { createElement, useState } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let resolveFetch!: (response: Response) => void;
+  globalThis.fetch = (() =>
+    new Promise<Response>(resolve => {
+      resolveFetch = resolve;
+    })) as typeof fetch;
+
+  let triggerBump!: () => void;
+  function Harness() {
+    const [sessionEpoch, setSessionEpoch] = useState(0);
+    triggerBump = () => setSessionEpoch(n => n + 1);
+    const value = {
+      role: 'admin' as const,
+      setRole: () => undefined,
+      isAdmin: true,
+      isOperator: false,
+      isViewer: false,
+      canWrite: true,
+      engineType: 'baileys',
+      setEngineType: () => undefined,
+      scoped: false,
+      setScoped: () => undefined,
+      apiKeyId: 'key-ws-1',
+      setApiKeyId: () => undefined,
+      sessionEpoch,
+      bumpSessionEpoch: triggerBump,
+    };
+    return createElement(RoleContext.Provider, { value }, createElement(Probe));
+  }
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  window.localStorage.removeItem('openwa_auth_sync');
+  try {
+    rtl.render(createElement(Harness));
+    const firstSocket = lastSocket();
+    assert.ok(firstSocket);
+    rtl.act(() => firstSocket.receive('connect'));
+
+    rtl.act(() => {
+      firstSocket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    assert.ok(resolveFetch, 'expected /api/auth/session probe to start');
+
+    // Sibling tab rotated the cookie and bumped sessionEpoch before the stale probe answered.
+    rtl.act(() => triggerBump());
+    resolveFetch(
+      new Response(JSON.stringify({ message: 'Session has been revoked' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), 'key-ws-1');
+    assert.equal(window.localStorage.getItem('openwa_auth_sync'), null);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+    window.localStorage.removeItem('openwa_auth_sync');
+  }
+});
+
+test('403 chat-restricted /api/auth/session probe clears metadata and broadcasts logout, while other 403s do not', async () => {
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let responseMessage = 'Insufficient permissions';
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ message: responseMessage }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  window.localStorage.removeItem('openwa_auth_sync');
+  try {
+    rtl.renderHook(() => useWebSocket());
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    // Unrelated 403 leaves the active session intact.
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'forbidden' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), 'key-ws-1');
+    assert.equal(window.localStorage.getItem('openwa_auth_sync'), null);
+
+    // Chat-restricted 403 proves the key cannot hold a dashboard browser session.
+    responseMessage = 'API key is restricted to selected chats';
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'restricted' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(window.sessionStorage.getItem('openwa_api_key_id'), null);
+    const syncRaw = window.localStorage.getItem('openwa_auth_sync');
+    assert.ok(syncRaw, 'expected logout broadcast in openwa_auth_sync');
+    assert.equal((JSON.parse(syncRaw) as { type?: string }).type, 'logout');
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+    window.localStorage.removeItem('openwa_auth_sync');
+  }
+});
+
+test('teardown detaches socket and manager reconnect_failed listeners and ignores stale socket callbacks', () => {
+  holdConnect();
+  const receivedErrors: Array<{ code: string; message: string }> = [];
+  const { result, unmount } = rtl.renderHook(() =>
+    useWebSocket({
+      onServerError: err => receivedErrors.push(err),
+    }),
+  );
+  const firstSocket = lastSocket();
+  assert.ok(firstSocket);
+
+  const socketOffCalls: Array<{ event: string; hasHandler: boolean }> = [];
+  const managerOffCalls: Array<{ event: string; hasHandler: boolean }> = [];
+  const origSocketOff = firstSocket.off.bind(firstSocket);
+  const origManagerOff = firstSocket.io.off.bind(firstSocket.io);
+  firstSocket.off = ((event: string, listener?: (...args: unknown[]) => void) => {
+    socketOffCalls.push({ event, hasHandler: typeof listener === 'function' });
+    return origSocketOff(event, listener);
+  }) as typeof firstSocket.off;
+  firstSocket.io.off = ((event: string, listener?: (...args: unknown[]) => void) => {
+    managerOffCalls.push({ event, hasHandler: typeof listener === 'function' });
+    return origManagerOff(event, listener);
+  }) as typeof firstSocket.io.off;
+
+  // Capture raw registered callbacks from the double's listener map before teardown to verify the socketRef guard too.
+  const capturedSocketListeners = (
+    firstSocket as unknown as { listeners: Map<string, Set<(...args: unknown[]) => void>> }
+  ).listeners;
+  const capturedManagerListeners = (
+    firstSocket.io as unknown as { listeners: Map<string, Set<(...args: unknown[]) => void>> }
+  ).listeners;
+  const staleConnect = [...(capturedSocketListeners.get('connect') ?? [])][0];
+  const staleMessage = [...(capturedSocketListeners.get('message') ?? [])][0];
+  const staleDisconnect = [...(capturedSocketListeners.get('disconnect') ?? [])][0];
+  const staleReconnectFailed = [...(capturedManagerListeners.get('reconnect_failed') ?? [])][0];
+  assert.equal(typeof staleConnect, 'function');
+  assert.equal(typeof staleMessage, 'function');
+  assert.equal(typeof staleDisconnect, 'function');
+  assert.equal(typeof staleReconnectFailed, 'function');
+
+  rtl.act(() => firstSocket.receive('connect'));
+  assert.equal(result.current.isConnected, true);
+
+  rtl.act(() => result.current.reconnect());
+  const secondSocket = lastSocket();
+  assert.ok(secondSocket && secondSocket !== firstSocket);
+  assert.equal(result.current.isConnected, false, 'teardown must clear isConnected until the new socket connects');
+  assert.deepEqual(managerOffCalls, [{ event: 'reconnect_failed', hasHandler: true }]);
+  assert.deepEqual(socketOffCalls.map(c => c.event).sort(), ['connect', 'connect_error', 'disconnect', 'message']);
+
+  // Connect the new socket, then fire events on the torn-down socket AND invoke its captured raw callbacks directly.
+  rtl.act(() => secondSocket.receive('connect'));
+  assert.equal(result.current.isConnected, true);
+  assert.equal(result.current.connectionFailed, false);
+
+  rtl.act(() => {
+    firstSocket.receive('disconnect', 'io server disconnect');
+    firstSocket.receive('message', { type: 'error', code: 'FORBIDDEN_SESSION', message: 'stale' });
+    firstSocket.io.receive('reconnect_failed');
+    staleDisconnect('io server disconnect');
+    staleMessage({ type: 'error', code: 'FORBIDDEN_SESSION', message: 'stale-direct' });
+    staleReconnectFailed();
+  });
+
+  assert.equal(result.current.isConnected, true);
+  assert.equal(result.current.connectionFailed, false);
+  assert.deepEqual(receivedErrors, []);
+
+  // Also verify unmount detaches reconnect_failed on the active socket and ignores late stale connect callbacks.
+  const secondManagerOffCalls: string[] = [];
+  const origSecondManagerOff = secondSocket.io.off.bind(secondSocket.io);
+  secondSocket.io.off = ((event: string, listener?: (...args: unknown[]) => void) => {
+    secondManagerOffCalls.push(event);
+    return origSecondManagerOff(event, listener);
+  }) as typeof secondSocket.io.off;
+
+  unmount();
+  assert.deepEqual(secondManagerOffCalls, ['reconnect_failed']);
+  rtl.act(() => staleConnect());
+});
+
+test('changing apiKeyId and sessionEpoch in the same commit opens only one replacement socket', async () => {
+  const { createElement, useState } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  let rotateSession!: () => void;
+
+  function Harness() {
+    const [apiKeyId, setApiKeyId] = useState<string | null>('key-ws-1');
+    const [sessionEpoch, setSessionEpoch] = useState(0);
+    rotateSession = () => {
+      setApiKeyId('key-ws-2');
+      setSessionEpoch(n => n + 1);
+    };
+    const value = {
+      role: 'admin' as const,
+      setRole: () => undefined,
+      isAdmin: true,
+      isOperator: false,
+      isViewer: false,
+      canWrite: true,
+      engineType: 'baileys',
+      setEngineType: () => undefined,
+      scoped: false,
+      setScoped: () => undefined,
+      apiKeyId,
+      setApiKeyId,
+      sessionEpoch,
+      bumpSessionEpoch: () => setSessionEpoch(n => n + 1),
+    };
+    return createElement(RoleContext.Provider, { value }, createElement(Probe));
+  }
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  rtl.render(createElement(Harness));
+  const firstSocket = lastSocket();
+  assert.ok(firstSocket);
+  const proto = Object.getPrototypeOf(firstSocket) as {
+    on: (event: string, listener: (...args: unknown[]) => void) => unknown;
+    disconnect: () => unknown;
+  };
+  const origOn = proto.on;
+  const origDisconnect = proto.disconnect;
+  let connectRegistrations = 0;
+  let disconnectCalls = 0;
+  proto.on = function (event: string, listener: (...args: unknown[]) => void) {
+    if (event === 'connect') connectRegistrations += 1;
+    return origOn.call(this, event, listener);
+  };
+  proto.disconnect = function () {
+    disconnectCalls += 1;
+    return origDisconnect.call(this);
+  };
+
+  try {
+    rtl.act(() => rotateSession());
+    assert.equal(connectRegistrations, 1, 'same-commit apiKeyId + sessionEpoch update must connect once');
+    assert.equal(disconnectCalls, 1, 'same-commit update must only tear down the prior socket once');
+  } finally {
+    proto.on = origOn;
+    proto.disconnect = origDisconnect;
+  }
+});

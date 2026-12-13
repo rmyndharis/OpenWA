@@ -45,14 +45,15 @@
  * A field of a held update that an app-state action set, dated by patch-baileys-sync-actions.js, wins
  * over its chunk's value; every other field keeps the library's merge.
  *
- * Exact and self-disabling, like the other patchers, in three parts with a marker each: the five sites
- * of the first three fixes, the six of the fourth, and the one of the fifth. A part's sites are all or
- * nothing, an unknown shape fails rather than shipping unpatched, and a part the library carries itself
- * is left alone (the first three: a groups.update case without the first-wins guard, and a buffer that
- * handles lidPnMappings and eventResponses; the fourth: a buffer with no conditional chat updates at
- * all; the fifth: a buffer that merges no held chat update into a chunk). A library that carries only
- * some of the first three fails, as an unknown shape. A buffer patched before a later part existed gets
- * the parts it lacks alone.
+ * Exact and self-disabling, like the other patchers, in five parts with a marker each: the five sites
+ * of the first three fixes, the six of the fourth, the one of the fifth, and two in-place upgrade parts
+ * for buffers patched before post-swap flush ordering and pre-emit draining of releasedChatUpdates. A
+ * part's sites are all or nothing, an unknown shape fails rather than shipping unpatched, and a part the
+ * library carries itself is left alone (the first three: a groups.update case without the first-wins
+ * guard, and a buffer that handles lidPnMappings and eventResponses; the fourth and its upgrades: a
+ * buffer with no conditional chat updates at all; the fifth: a buffer that merges no held chat update
+ * into a chunk). A library that carries only some of the first three fails, as an unknown shape. A
+ * buffer patched before a later part existed gets the parts it lacks alone.
  *
  * **RETIRE THIS** once @whiskeysockets/baileys keeps these events itself. 7.1.1 still loses all five.
  */
@@ -140,6 +141,16 @@ function releaseWaitingChatUpdates(data, chatId) {
 }
 ${RELEASE_FIND}`;
 
+const FLUSH_TAIL_PRISTINE = `        const consolidatedData = consolidateEvents(data);
+        // M6 fix: swap \`data\` to the new (empty) buffer BEFORE invoking the
+        // synchronous \`ev.emit\`. EventEmitter listeners run synchronously
+        // inside \`emit\`; if a listener re-enters \`buffer() + emit(...)\`, the
+        // re-entrant event must land in the NEW buffer instead of the
+        // about-to-be-overwritten old one. Previously this swap happened
+        // AFTER the emit, opening a silent lost-event window.
+        data = newData;
+`;
+
 const FLUSH_FIND = `        const newData = makeBufferData();
         const chatUpdates = Object.values(data.chatUpdates);
         let conditionalChatUpdatesLeft = 0;
@@ -150,7 +161,22 @@ const FLUSH_FIND = `        const newData = makeBufferData();
                 delete data.chatUpdates[update.id];
             }
         }
+${FLUSH_TAIL_PRISTINE}`;
+
+const FLUSH_ORDER_MARKER = 'OpenWA: emit released first-sync chat updates after buffer swap';
+
+const LEGACY_FLUSH_TAIL = `        if (data.releasedChatUpdates?.length) {
+            ev.emit('event', { 'chats.update': data.releasedChatUpdates });
+        }
+${FLUSH_TAIL_PRISTINE}`;
+
+const FIXED_FLUSH_TAIL = `        const releasedChatUpdates = data.releasedChatUpdates;
+${FLUSH_TAIL_PRISTINE}        // ${FLUSH_ORDER_MARKER}.
+        if (releasedChatUpdates?.length) {
+            ev.emit('event', { 'chats.update': releasedChatUpdates });
+        }
 `;
+
 const FLUSH_REPLACE = `        const newData = makeBufferData();
         // First-sync updates still waiting on their chats go on to the next window until no chunk is due (see emit).
         // The released leave ahead of this window's events, so a later change of the chat wins over them.
@@ -162,9 +188,22 @@ const FLUSH_REPLACE = `        const newData = makeBufferData();
         newData.firstSyncSettled = data.firstSyncSettled;
         newData.pendingChatUpdates = data.pendingChatUpdates;
         const conditionalChatUpdatesLeft = Object.keys(data.pendingChatUpdates || {}).length;
-        if (data.releasedChatUpdates?.length) {
-            ev.emit('event', { 'chats.update': data.releasedChatUpdates });
-        }
+${FIXED_FLUSH_TAIL}`;
+
+const RELEASE_DRAIN_MARKER = 'OpenWA: drain released first-sync chat updates before emitting';
+
+const LEGACY_EMIT_RELEASE = `                if (data.releasedChatUpdates?.length) {
+                    ev.emit('event', { 'chats.update': data.releasedChatUpdates });
+                    data.releasedChatUpdates = [];
+                }
+`;
+
+const FIXED_EMIT_RELEASE = `                // ${RELEASE_DRAIN_MARKER}.
+                if (data.releasedChatUpdates?.length) {
+                    const released = data.releasedChatUpdates;
+                    data.releasedChatUpdates = [];
+                    ev.emit('event', { 'chats.update': released });
+                }
 `;
 
 const EMIT_FIND = '            if (isBuffering && BUFFERABLE_EVENT_SET.has(event)) {\n';
@@ -186,11 +225,7 @@ const EMIT_REPLACE = `            // No chunk is due for a chat a first-sync upd
                 for (const chatId of chatIds) {
                     releaseWaitingChatUpdates(data, chatId);
                 }
-                if (data.releasedChatUpdates?.length) {
-                    ev.emit('event', { 'chats.update': data.releasedChatUpdates });
-                    data.releasedChatUpdates = [];
-                }
-            }
+${FIXED_EMIT_RELEASE}            }
 ${EMIT_FIND}`;
 
 const CHAT_UPDATE_FIND = `                    else {
@@ -258,6 +293,19 @@ const ABSORB_REPLACE = `            else if (conditionMatches === false) {
     }
 `;
 
+const LEGACY_HANDOVER_RELEASE = `            if (data.releasedChatUpdates?.length) {
+                ev.emit('event', { 'chats.update': data.releasedChatUpdates });
+                data.releasedChatUpdates = [];
+            }
+`;
+
+const FIXED_HANDOVER_RELEASE = `            if (data.releasedChatUpdates?.length) {
+                const released = data.releasedChatUpdates;
+                data.releasedChatUpdates = [];
+                ev.emit('event', { 'chats.update': released });
+            }
+`;
+
 const HANDOVER_FIND = '        on: (...args) => ev.on(...args),\n';
 const HANDOVER_REPLACE = `        // For a listener about to stop listening (a stop, a handover) before the recent history settles the
         // first-sync updates still waiting on their chats: they leave now, as they would on a close
@@ -266,11 +314,7 @@ const HANDOVER_REPLACE = `        // For a listener about to stop listening (a s
             for (const chatId of Object.keys(data.pendingChatUpdates || {})) {
                 releaseWaitingChatUpdates(data, chatId);
             }
-            if (data.releasedChatUpdates?.length) {
-                ev.emit('event', { 'chats.update': data.releasedChatUpdates });
-                data.releasedChatUpdates = [];
-            }
-        },
+${FIXED_HANDOVER_RELEASE}        },
 ${HANDOVER_FIND}`;
 
 const CHAT_SITES = [
@@ -293,6 +337,13 @@ const DATED_ABSORB_REPLACE = `                // ${DATED_MARKER}.
 `;
 
 const DATED_SITES = [['dated chat absorb', DATED_ABSORB_FIND, DATED_ABSORB_REPLACE]];
+
+const FLUSH_ORDER_SITES = [['flush emit order', LEGACY_FLUSH_TAIL, FIXED_FLUSH_TAIL]];
+
+const RELEASE_DRAIN_SITES = [
+  ['emit release drain', LEGACY_EMIT_RELEASE, FIXED_EMIT_RELEASE],
+  ['handover release drain', LEGACY_HANDOVER_RELEASE, FIXED_HANDOVER_RELEASE],
+];
 
 const GROUPS_CASE = /case 'groups\.update':((?:(?!break;)[\s\S])*)break;/;
 
@@ -338,6 +389,21 @@ const PARTS = [
     upstream: 'the library merges no held chat update into a chunk of its chat',
     note: 'a dated change of a chat wins over the history chunk the event buffer merges it into',
   },
+  {
+    marker: FLUSH_ORDER_MARKER,
+    sites: FLUSH_ORDER_SITES,
+    carriesFix: source => carriesChatFix(source) || !source.includes(LEGACY_FLUSH_TAIL),
+    upstream: 'the library has no first-sync chat updates waiting on their chats',
+    note: 'released first-sync chat updates emit after swapping the event buffer',
+  },
+  {
+    marker: RELEASE_DRAIN_MARKER,
+    sites: RELEASE_DRAIN_SITES,
+    carriesFix: source =>
+      carriesChatFix(source) || (!source.includes(LEGACY_EMIT_RELEASE) && !source.includes(LEGACY_HANDOVER_RELEASE)),
+    upstream: 'the library has no first-sync chat updates waiting on their chats',
+    note: 'released first-sync chat updates drain before emitting on settle and handover',
+  },
 ];
 
 /** Apply the transform, part by part. Returns {skipped, reason} or {note}, never a partial write. */
@@ -351,16 +417,16 @@ function applyEventBufferPatch(baileysDir = DEFAULT_BAILEYS) {
   const notes = [];
   const reasons = [];
   for (const part of PARTS) {
-    if (source.includes(part.marker)) {
+    if (patched.includes(part.marker)) {
       reasons.push('already patched');
       continue;
     }
-    if (part.carriesFix(source)) {
+    if (part.carriesFix(patched)) {
       reasons.push(part.upstream);
       continue;
     }
     for (const [label, find] of part.sites) {
-      const count = source.split(find).length - 1;
+      const count = patched.split(find).length - 1;
       if (count !== 1) {
         throw new Error(
           `expected exactly 1 ${label} site in ${BUFFER_PATH}, found ${count}; ` +
@@ -412,13 +478,23 @@ module.exports = {
   SITES,
   CHAT_SITES,
   DATED_SITES,
+  FLUSH_ORDER_SITES,
+  RELEASE_DRAIN_SITES,
   GROUPS_FIND,
   GROUP_LIST_FIND,
   HISTORY_FIND,
   HISTORY_EMIT_FIND,
   RSVP_FIND,
   CHAT_UPDATE_FIND,
+  LEGACY_FLUSH_TAIL,
+  FIXED_FLUSH_TAIL,
+  LEGACY_EMIT_RELEASE,
+  FIXED_EMIT_RELEASE,
+  LEGACY_HANDOVER_RELEASE,
+  FIXED_HANDOVER_RELEASE,
   MARKER,
   CHAT_MARKER,
   DATED_MARKER,
+  FLUSH_ORDER_MARKER,
+  RELEASE_DRAIN_MARKER,
 };

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { chatKind } from '../../engine/identity/wa-id';
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, type FindOneOptions, type FindOptionsWhere, Repository, In, Not } from 'typeorm';
@@ -511,7 +511,7 @@ class InboundTurn implements InboundTicket {
 }
 
 @Injectable()
-export class MessageProjector {
+export class MessageProjector implements OnModuleDestroy {
   private readonly logger = createLogger('MessageProjector');
 
   // Serializes stored-message mutations per `${sessionId}:${waMessageId}`. Reactions perform a
@@ -587,6 +587,11 @@ export class MessageProjector {
       ).finally(() => this.holdCopies(change.sessionId, change.waMessageId)),
     released: (change, reason) => this.releaseParked(change, reason),
   };
+
+  private readonly ackReconcileTimers = new Map<
+    string,
+    Set<{ timer: ReturnType<typeof setTimeout>; engine: IWhatsAppEngine }>
+  >();
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -690,9 +695,27 @@ export class MessageProjector {
     });
     this.engines.onRetire((id, engine) => {
       for (const t of this.tickets.get(id) ?? []) if (t.engine === engine) t.drop();
+      this.clearAckReconcileTimers(id, engine);
       this.deleteRoomIfIdle(id);
       if (!this.engines.has(id)) this.markedEdited.delete(id);
     });
+  }
+
+  onModuleDestroy(): void {
+    for (const sessionId of [...this.ackReconcileTimers.keys()]) {
+      this.clearAckReconcileTimers(sessionId);
+    }
+  }
+
+  private clearAckReconcileTimers(sessionId: string, engine?: IWhatsAppEngine): void {
+    const set = this.ackReconcileTimers.get(sessionId);
+    if (!set) return;
+    for (const entry of [...set]) {
+      if (engine && entry.engine !== engine) continue;
+      clearTimeout(entry.timer);
+      set.delete(entry);
+    }
+    if (set.size === 0) this.ackReconcileTimers.delete(sessionId);
   }
 
   /**
@@ -1022,6 +1045,7 @@ export class MessageProjector {
   forgetSession(sessionId: string): void {
     const drops: Array<() => void> = [
       () => this.automationRules?.forgetSession(sessionId),
+      () => this.clearAckReconcileTimers(sessionId),
       () => this.recovery.forget(sessionId),
       // An engine's retirement drops these, but a session deleted with no engine, or while an edit was being written,
       // has none to retire after the mark is made.
@@ -3500,14 +3524,25 @@ export class MessageProjector {
           // affected:0 — most likely the send's 2nd save (which writes waMessageId) hasn't committed
           // yet, so the row isn't matchable. Each ack is one-shot (WhatsApp won't necessarily resend),
           // so retry ONCE after a short delay to close that race rather than leave it stuck at SENT.
-          const timer = setTimeout(() => {
-            void retry()
-              .then(retried => {
-                if (retried === 0) return keepForSend() ?? logNoop();
-              })
-              .catch(onAckError);
-          }, ACK_RECONCILE_DELAY_MS);
-          timer.unref?.();
+          if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+          let set = this.ackReconcileTimers.get(id);
+          if (!set) this.ackReconcileTimers.set(id, (set = new Set()));
+          const entry = {
+            engine,
+            timer: setTimeout(() => {
+              const activeSet = this.ackReconcileTimers.get(id);
+              activeSet?.delete(entry);
+              if (activeSet?.size === 0) this.ackReconcileTimers.delete(id);
+              if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+              void retry()
+                .then(retried => {
+                  if (retried === 0) return keepForSend() ?? logNoop();
+                })
+                .catch(onAckError);
+            }, ACK_RECONCILE_DELAY_MS),
+          };
+          entry.timer.unref?.();
+          set.add(entry);
         })
         .catch(onAckError);
 
@@ -3771,23 +3806,29 @@ export class MessageProjector {
   }
 
   /** Reaction apply, queued on the per-message mutation chain — see MessageMutationProjector. */
-  applyReactionQueued(id: string, event: ReactionEvent): void {
+  applyReactionQueued(id: string, event: ReactionEvent, stillLive?: () => boolean): void {
+    const isLive = (): boolean => (stillLive ? stillLive() : true) && nodeOwnsSession(this.ownership, id);
+    if (!isLive()) return;
     void this.changeInFlight(id, event.messageId, { kind: 'reaction', chatId: event.chatId }, (needsRow, entry) => {
+      if (!isLive()) return;
       if (entry && !needsRow) (entry.reactions ??= {})[event.senderId] = event.reaction ?? '';
-      this.mutationProjector.applyReactionQueued(id, event, needsRow);
+      this.mutationProjector.applyReactionQueued(id, event, needsRow, isLive);
     });
   }
 
   /** Edit apply, queued on the per-message mutation chain. */
-  applyMessageEditQueued(id: string, message: EditedMessage): void {
+  applyMessageEditQueued(id: string, message: EditedMessage, stillLive?: () => boolean): void {
+    const isLive = (): boolean => (stillLive ? stillLive() : true) && nodeOwnsSession(this.ownership, id);
+    if (!isLive()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
     void this.changeInFlight(id, message.messageId, source, (needsRow, entry) => {
+      if (!isLive()) return;
       // Deleted before its row was written, for everyone or through a REST delete for this account only: the row will
       // be stored cleared, so the edit is neither held nor announced. Once the row exists, applyMessageEdit refuses a
       // revoked one itself.
       if (entry && !needsRow && entry.revoked) return;
       if (entry && !needsRow) this.holdEdit(entry, message.body);
-      this.mutationProjector.applyMessageEditQueued(id, message, needsRow);
+      this.mutationProjector.applyMessageEditQueued(id, message, needsRow, isLive);
     });
   }
 

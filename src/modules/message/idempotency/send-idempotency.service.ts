@@ -104,6 +104,28 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     await this.pruneInFlight?.catch(() => undefined);
   }
 
+  /**
+   * Read the database server clock on PostgreSQL so multi-node deployments with host clock skew
+   * agree on idempotency expiry and stale-claim takeover windows; fall back to local time otherwise.
+   */
+  private async currentTime(): Promise<Date> {
+    const dbType = String(this.keys.manager?.connection?.options?.type ?? '');
+    if (dbType === 'postgres' && typeof this.keys.manager?.query === 'function') {
+      try {
+        const rows = await this.keys.manager.query<Array<{ now?: Date | string }>>('SELECT clock_timestamp() AS now');
+        const raw = rows?.[0]?.now;
+        if (raw instanceof Date && !Number.isNaN(raw.getTime())) return raw;
+        if (typeof raw === 'string') {
+          const parsed = new Date(raw);
+          if (!Number.isNaN(parsed.getTime())) return parsed;
+        }
+      } catch {
+        // Fall back to local wall clock when the clock probe fails.
+      }
+    }
+    return new Date();
+  }
+
   async claim(input: {
     sessionId: string;
     key: string;
@@ -113,7 +135,7 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
     // Two rounds at most: the second only runs after this call removed an expired row or a stale claim that never
     // reached the engine, and a request that wins the freed key in between is then simply the holder.
     for (let round = 0; round < 2; round++) {
-      const now = new Date();
+      const now = await this.currentTime();
       try {
         // A bare INSERT, not save(): save() would wrap it in a transaction and, on Postgres, a failed
         // statement inside one poisons it; the unique violation is the expected answer here.
@@ -233,10 +255,10 @@ export class SendIdempotencyService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Delete keys past their window, a batch at a time. Runs hourly; a claim also clears an expired row it collides with. */
-  async pruneExpired(now = new Date()): Promise<number> {
+  async pruneExpired(now?: Date): Promise<number> {
     if (this.stopped) return 0;
     if (this.pruneInFlight) return this.pruneInFlight;
-    const run = this.runPruneExpired(now);
+    const run = (async () => this.runPruneExpired(now ?? (await this.currentTime())))();
     this.pruneInFlight = run;
     try {
       return await run;

@@ -42,7 +42,11 @@ parentPort.on('message', ({ id, op, ...args }) => {
   }
 });
 try {
-  db = new Database(workerData.file, { readonly: true, fileMustExist: true });
+  db = new Database(workerData.file, {
+    readonly: true,
+    fileMustExist: true,
+    timeout: workerData.busyTimeoutMs,
+  });
   // BEGIN alone takes no snapshot, the first read does.
   if (workerData.transaction) {
     db.exec('BEGIN');
@@ -77,6 +81,9 @@ export interface SqliteReader {
   readonly ended: Promise<void>;
 }
 
+/** Matches SQLITE_BUSY_TIMEOUT_MS on the main and data connections instead of better-sqlite3's 5 s default. */
+const DEFAULT_READER_BUSY_TIMEOUT_MS = 30_000;
+
 export interface SqliteReaderOptions {
   /** Hold one read transaction from the start, so every read sees the database as it was then. */
   transaction: boolean;
@@ -84,14 +91,23 @@ export interface SqliteReaderOptions {
   closedMessage?: string;
   /** A reader kept for later reads, which must not keep the process running on its own. */
   background?: boolean;
+  /** How long SQLite waits on a lock before raising SQLITE_BUSY (defaults to 30000 ms). */
+  busyTimeoutMs?: number;
 }
 
 /** Opens a read-only connection on `file` on a thread of its own. */
 export async function openSqliteReader(file: string, options: SqliteReaderOptions): Promise<SqliteReader> {
   const closedMessage = options.closedMessage ?? 'The database reader was closed while it was being read';
+  const busyTimeoutMs =
+    typeof options.busyTimeoutMs === 'number' &&
+    Number.isInteger(options.busyTimeoutMs) &&
+    options.busyTimeoutMs >= 0 &&
+    options.busyTimeoutMs <= 0x7fffffff
+      ? options.busyTimeoutMs
+      : DEFAULT_READER_BUSY_TIMEOUT_MS;
   const worker = new Worker(READER_WORKER, {
     eval: true,
-    workerData: { driver: require.resolve('better-sqlite3'), file, transaction: options.transaction },
+    workerData: { driver: require.resolve('better-sqlite3'), file, transaction: options.transaction, busyTimeoutMs },
   });
   const waiting = new Map<number, { resolve: (reply: ReaderReply) => void; reject: (error: unknown) => void }>();
   const answer = (id: number) => new Promise<ReaderReply>((resolve, reject) => waiting.set(id, { resolve, reject }));

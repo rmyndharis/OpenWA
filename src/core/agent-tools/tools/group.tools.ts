@@ -7,11 +7,13 @@ import {
   GROUP_NAME_MAX_LENGTH,
   GROUP_PARTICIPANTS_MAX,
 } from '../../../modules/group/dto/group.dto';
+import { CHAT_ID_MAX_LENGTH } from '../../../modules/message/dto/send-message.dto';
 import { listLimitSchema } from '../list-limit-schema';
 import { defineTool, sessionIdSchema, type AnyToolDescriptor } from '../tool-descriptor';
 import { paginate } from '../../../common/utils/paginate';
 
 const sessionId = sessionIdSchema;
+const participantSchema = z.string().min(1).max(CHAT_ID_MAX_LENGTH);
 
 export function groupTools(group: GroupService, session: Pick<SessionService, 'findOne'>): AnyToolDescriptor[] {
   return [
@@ -83,7 +85,7 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
         sessionId,
         name: z.string().min(1).max(GROUP_NAME_MAX_LENGTH).describe('Group subject/name'),
         participants: z
-          .array(z.string())
+          .array(participantSchema)
           .min(1)
           .max(GROUP_PARTICIPANTS_MAX)
           .describe('Participant WhatsApp JIDs (e.g. 628123456789@c.us)'),
@@ -99,9 +101,9 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        groupId: z.string().min(1).describe('Group JID (e.g. 120363xxx@g.us)'),
+        groupId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Group JID (e.g. 120363xxx@g.us)'),
         participants: z
-          .array(z.string())
+          .array(participantSchema)
           .min(1)
           .max(GROUP_PARTICIPANTS_MAX)
           .describe('Participant WhatsApp JIDs to add'),
@@ -132,7 +134,7 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        groupId: z.string().min(1).describe('Group JID (e.g. 120363xxx@g.us)'),
+        groupId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Group JID (e.g. 120363xxx@g.us)'),
         subject: z.string().min(1).max(GROUP_NAME_MAX_LENGTH).describe('New group subject/name'),
       }),
       handler: async input => {
@@ -150,7 +152,7 @@ export function groupTools(group: GroupService, session: Pick<SessionService, 'f
       sessionScoped: true,
       inputSchema: z.object({
         sessionId,
-        groupId: z.string().min(1).describe('Group JID (e.g. 120363xxx@g.us)'),
+        groupId: z.string().min(1).max(CHAT_ID_MAX_LENGTH).describe('Group JID (e.g. 120363xxx@g.us)'),
         description: z
           .string()
           .max(GROUP_DESCRIPTION_MAX_LENGTH)

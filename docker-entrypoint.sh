@@ -25,6 +25,13 @@ mkdir -p /app/data/sessions /app/data/media /app/data/plugins
 # in use by another Chromium process", exit Code 21). No Chromium is running yet at entrypoint time,
 # so clearing them lets sessions re-launch after a crash/restart. (#259)
 rm -f /app/data/sessions/*/Singleton* 2>/dev/null || true
+if [ -n "${SESSION_DATA_PATH:-}" ] && [ -d "${SESSION_DATA_PATH}" ]; then
+  _custom_sessions_dir=$(CDPATH='' cd -P -- "${SESSION_DATA_PATH}" >/dev/null 2>&1 && pwd || true)
+  case "${_custom_sessions_dir}" in
+    ""|"/"|"/app/data/sessions") ;;
+    *) rm -f -- "${_custom_sessions_dir}"/*/Singleton* 2>/dev/null || true ;;
+  esac
+fi
 
 # Chromium resolves its home from the passwd entry (no /home/openwa exists), so it hard-crashes at
 # launch unless its config/cache dirs exist and are writable. XDG_CONFIG_HOME/XDG_CACHE_HOME (set in

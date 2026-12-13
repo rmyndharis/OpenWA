@@ -54,9 +54,15 @@ export class BrowserSessionController {
     };
   }
 
-  private async revokeAndAudit(req: Request, token: string): Promise<void> {
-    const ended = await this.browserSessionService.revokeByToken(token);
-    if (!ended) return;
+  private async revokeAndAudit(
+    req: Request,
+    token: string,
+    options?: { deferSocketEviction?: boolean },
+  ): Promise<string | null> {
+    const ended = options?.deferSocketEviction
+      ? await this.browserSessionService.revokeByToken(token, { evictSockets: false })
+      : await this.browserSessionService.revokeByToken(token);
+    if (!ended) return null;
     // Filed under the key the session belonged to, which on a replacing login is not the caller's key. The revoke
     // has landed: a lookup that fails costs the row its key name, never the logout or the sign-in.
     const owner = await this.authService.findAuthorizationStates([ended.apiKeyId]).then(
@@ -67,6 +73,7 @@ export class BrowserSessionController {
       ...this.auditContext(req, owner ?? ({ id: ended.apiKeyId } as ApiKey)),
       metadata: { browserSessionId: ended.id },
     });
+    return ended.id;
   }
 
   @Post('session')
@@ -91,9 +98,6 @@ export class BrowserSessionController {
       throw new UnauthorizedException('API key header is required');
     }
     const priorToken = extractBrowserSessionCookie(req.headers?.cookie);
-    if (priorToken) {
-      await this.revokeAndAudit(req, priorToken);
-    }
     const { token, session, ttlMs } = await this.browserSessionService.createSession(apiKey);
     await this.auditService.logInfo(AuditAction.BROWSER_SESSION_CREATED, {
       ...this.auditContext(req, apiKey),
@@ -122,6 +126,39 @@ export class BrowserSessionController {
     }
     res.setHeader('Set-Cookie', formatSessionSetCookie(token, Math.floor(ttlMs / 1000), secure));
     res.setHeader('Cache-Control', 'no-store');
+    // Revoke the prior session only after the replacement session and Set-Cookie header are established,
+    // and defer WebSocket eviction until the response finishes flushing so sibling tabs probe with the new cookie.
+    if (priorToken) {
+      const canDeferEviction =
+        typeof res.once === 'function' && typeof this.browserSessionService.evictSessionSockets === 'function';
+      try {
+        const endedSessionId = await this.revokeAndAudit(req, priorToken, {
+          deferSocketEviction: canDeferEviction,
+        });
+        if (canDeferEviction && endedSessionId) {
+          let evicted = false;
+          const evict = () => {
+            if (evicted) return;
+            evicted = true;
+            if (typeof res.off === 'function') {
+              res.off('finish', evict);
+              res.off('close', evict);
+            }
+            this.browserSessionService.evictSessionSockets(endedSessionId, 'logged_out');
+          };
+          if (res.writableFinished || res.destroyed || (res as { closed?: boolean }).closed) {
+            evict();
+          } else {
+            res.once('finish', evict);
+            res.once('close', evict);
+          }
+        }
+      } catch (error) {
+        this.logger.warn('Failed to revoke superseded browser session after issuing replacement cookie', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return {
       valid: true,
       role: apiKey.role,

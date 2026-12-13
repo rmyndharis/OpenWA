@@ -315,6 +315,63 @@ describe('BuiltInFtsProvider trigram index build (sqlite)', () => {
     expect((await provider.search({ q: 'warehouse', match: 'contains' })).hits.map(h => h.chatId)).toEqual(['c5']);
   });
 
+  it('skips batched backfill on restart when triggers match and integrity-check passes', async () => {
+    await insertBulk(1200, i => `Bulk steady ${i}`);
+    const first = new BuiltInFtsProvider(ds, containsOn);
+    await first.buildContainsIndex();
+
+    const querySpy = jest.spyOn(ds, 'query');
+    const second = new BuiltInFtsProvider(ds, containsOn);
+    await second.buildContainsIndex();
+
+    const backfillQueries = querySpy.mock.calls.filter(([sql]) => /m\."rowid" > \?/.test(String(sql)));
+    expect(backfillQueries).toHaveLength(0);
+    expect((await second.search({ q: 'steady 1199', match: 'contains' })).total).toBe(1);
+    querySpy.mockRestore();
+  });
+
+  it('clears and rebuilds a corrupted trigram index even when triggers and row counts still match', async () => {
+    const initial = new BuiltInFtsProvider(ds, containsOn);
+    await initial.buildContainsIndex();
+
+    // Corrupt a single entry in place so triggers remain intact and docsize count still equals messages count.
+    const target = await ds.query<Array<{ rowid: number; body: string }>>(
+      `SELECT rowid, body FROM messages WHERE chatId = 'c2'`,
+    );
+    const { rowid, body } = target[0];
+    await ds.query(`INSERT INTO messages_trgm(messages_trgm, rowid, body) VALUES ('delete', ?, ?)`, [rowid, body]);
+    await ds.query(`INSERT INTO messages_trgm(rowid, body) VALUES (?, ?)`, [rowid, 'corrupted stale token']);
+    await expect(integrityCheck()).rejects.toThrow();
+
+    const repaired = new BuiltInFtsProvider(ds, containsOn);
+    await repaired.buildContainsIndex();
+
+    await expect(integrityCheck()).resolves.toBeDefined();
+    expect((await repaired.search({ q: 'corrupted', match: 'contains' })).total).toBe(0);
+    expect((await repaired.search({ q: 'invoice', match: 'contains' })).total).toBe(2);
+  });
+
+  it('backfills high and sparse rowids via keyset batches without scanning deleted rowid ranges', async () => {
+    // Replace rows with two far-apart high rowids to simulate long-term retention pruning.
+    await ds.query(`DELETE FROM messages`);
+    await ds.query(
+      `INSERT INTO messages(rowid, id, sessionId, chatId, "from", "to", body, type, direction, timestamp, status, createdAt)
+       VALUES
+         (5000001, 'hi-1', 's1', 'c1', 'c1@c.us', 'me@c.us', 'Alpha sparse needle', 'text', 'incoming', 100, 'received', datetime('now')),
+         (9000002, 'hi-2', 's1', 'c2', 'c2@c.us', 'me@c.us', 'Beta sparse needle', 'text', 'incoming', 200, 'received', datetime('now'))`,
+    );
+
+    const querySpy = jest.spyOn(ds, 'query');
+    const provider = new BuiltInFtsProvider(ds, containsOn);
+    await provider.buildContainsIndex();
+
+    const backfillQueries = querySpy.mock.calls.filter(([sql]) => /m\."rowid" > \?/.test(String(sql)));
+    expect(backfillQueries).toHaveLength(1);
+    await expect(integrityCheck()).resolves.toBeDefined();
+    expect((await provider.search({ q: 'sparse', match: 'contains' })).total).toBe(2);
+    querySpy.mockRestore();
+  });
+
   describe('while another transaction holds the shared connection', () => {
     let provider: BuiltInFtsProvider;
 

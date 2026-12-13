@@ -1,6 +1,6 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { describeAudio, describeVideo, WAVEFORM_BARS } from './baileys-audio-probe';
+import { describeAudio, describeVideo, MEDIA_PROBE_MAX_QUEUED, WAVEFORM_BARS } from './baileys-audio-probe';
 import { runFfmpeg } from '../../modules/media/ffmpeg';
 
 // ffmpeg is the one dependency of the waveform; the duration read runs the real child process.
@@ -159,6 +159,35 @@ describe('describeVideo', () => {
     const described = await describeVideo(Buffer.from('v=0\nc=IN IP4 169.254.169.254\n'));
 
     expect(described).toHaveProperty('jpegThumbnail', null);
+  });
+
+  it('sheds burst video probes past the bounded queue cap to a null thumbnail without throwing', async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+    const releases: Array<() => void> = [];
+    ffmpeg.mockImplementation(
+      () =>
+        new Promise<Buffer>(resolve => {
+          releases.push(() => resolve(jpeg));
+        }),
+    );
+
+    const capacity = 2 + MEDIA_PROBE_MAX_QUEUED;
+    const admitted = Array.from({ length: capacity }, () => describeVideo(Buffer.from('video')));
+    // Wait a microtask so the two active slots enter ffmpeg and the rest fill the queue.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(releases).toHaveLength(2);
+
+    // The next call exceeds the queue cap and sheds immediately to the null thumbnail fallback.
+    const shed = await describeVideo(Buffer.from('overflow'));
+    expect(shed).toEqual({ jpegThumbnail: null });
+
+    // Drain all admitted probes cleanly.
+    while (releases.length > 0) {
+      releases.shift()!();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const results = await Promise.all(admitted);
+    expect(results.every(r => r.jpegThumbnail === jpeg.toString('base64'))).toBe(true);
   });
 });
 

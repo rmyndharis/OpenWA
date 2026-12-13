@@ -2166,22 +2166,34 @@ describe('BaileysSessionStore', () => {
       // Deleted while its lid was not yet mapped, so the mark sits under the lid.
       s.removeChats([LID]);
       expect([...fake.rows.keys()]).toEqual([K(LID)]);
-      // A mapping only this session holds is not read for every message, so this message leaves the mark.
+      const deletedAt = fake.get(SID, LID)?.deletedAt;
       s.addLidMappings([{ lid: LID, pn: PHONE }]);
+      // A newer message under the phone reads the lid twin via lidsOfPhone in O(1) and folds the mark immediately.
       const later = Math.ceil(Date.now() / 1000) + 60;
       s.recordMessage({ key: { remoteJid: PHONE, fromMe: false, id: 'NEW' }, messageTimestamp: later });
-      expect([...fake.rows.keys()]).toEqual([K(LID)]);
+      expect([...fake.rows.keys()]).toEqual([K(PHONE)]);
+      expect(fake.get(SID, PHONE)).toMatchObject({ deletionFloor: deletedAt });
+      expect(fake.get(SID, PHONE)?.deletedAt ?? null).toBeNull();
       // The newer message still dates the chat after the deletion.
       expect(s.listChats()).toEqual([expect.objectContaining({ id: '628111@c.us', timestamp: later })]);
-      const deletedAt = fake.get(SID, LID)?.deletedAt;
       expect(s.chatDeletedAt('628111@c.us')).toBe(deletedAt);
-      // One under the lid, now filed under the phone, still reads the mark the lid row holds: it moves to the row of the
-      // chat's state key, as the floor of the chat's messages.
+      // A follow-up under the lid keeps the folded phone row and deletion floor intact.
       s.recordMessage({ key: { remoteJid: LID, fromMe: false, id: 'NEXT' }, messageTimestamp: later + 1 });
       expect([...fake.rows.keys()]).toEqual([K(PHONE)]);
       expect(fake.get(SID, PHONE)).toMatchObject({ deletionFloor: deletedAt });
       expect(fake.get(SID, PHONE)?.deletedAt ?? null).toBeNull();
       expect(s.chatDeletedAt('628111@c.us')).toBe(deletedAt);
+    });
+
+    it('keeps a chat deleted under its lid suppressed when an older phone-addressed message arrives', () => {
+      const s = newStore();
+      s.removeChats([LID]);
+      expect([...fake.rows.keys()]).toEqual([K(LID)]);
+      s.addLidMappings([{ lid: LID, pn: PHONE }]);
+      const earlier = Math.floor(Date.now() / 1000) - 120;
+      s.recordMessage({ key: { remoteJid: PHONE, fromMe: false, id: 'OLD' }, messageTimestamp: earlier });
+      expect(s.listChats()).toEqual([]);
+      expect(fake.get(SID, LID)?.deletedAt).toEqual(expect.any(Number));
     });
 
     it('lists a chat with a persisted state after a restart, before its next message', () => {

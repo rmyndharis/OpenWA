@@ -118,7 +118,7 @@ function classify(dir) {
       throw error;
     }
     const replaced = source.split(replace).length - 1;
-    const pristine = source.replace(replace, '').split(find).length - 1;
+    const pristine = source.replace(replace, () => '').split(find).length - 1;
     const refreshHandlers = source.split("ws.on('CB:notification,type:companion_reg_refresh'").length - 1;
     const conflictingRefresh = relative === 'lib/Socket/socket.js' && refreshHandlers !== replaced;
     items.push({
@@ -165,7 +165,7 @@ function applyPairingPatch(dir = DEFAULT_BAILEYS) {
   }
   // Both files are staged before the first is replaced, so a failed write leaves the tree as it was. Only
   // a rename that fails after the first one went through leaves half a patch, and is marked partial.
-  writeFilesAtomic(items.map(item => [item.file, item.source.replace(item.find, item.replace)]));
+  writeFilesAtomic(items.map(item => [item.file, item.source.replace(item.find, () => item.replace)]));
   return { skipped: false };
 }
 function run(dir = DEFAULT_BAILEYS, bestEffort = process.argv.includes('--best-effort')) {

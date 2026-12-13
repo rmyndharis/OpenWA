@@ -12,7 +12,7 @@ import {
   isCookieAuthDisallowedPath,
 } from './browser-session.util';
 import { presentedApiKey } from '../../common/security/bearer-token';
-import { ipMatches } from '../../common/utils/ip';
+import { compileIpMatcher } from '../../common/utils/ip';
 import { createLogger } from '../../common/services/logger.service';
 
 const REFRESH_INTERVAL_MS = 30_000;
@@ -21,7 +21,7 @@ const FORCED_REFRESH_INTERVAL_MS = 1_000;
 
 interface IndexedKey {
   keyHash: string;
-  allowedIps: string[] | null;
+  allowedIpsMatcher: ((ip: string) => boolean) | null;
   expiresAt: Date | null;
   /** Admin with no session or chat restriction and no blocked capability: the only key the restore route accepts. */
   unrestrictedAdmin: boolean;
@@ -146,7 +146,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     // that expires between two refreshes must stop counting at once. An expiry that reads back as an
     // invalid date counts as expired, as it does in validateApiKey.
     if (key.expiresAt && !(key.expiresAt >= new Date())) return false;
-    if (key.allowedIps?.length && !key.allowedIps.some(entry => ipMatches(clientIp, entry))) return false;
+    if (key.allowedIpsMatcher && !key.allowedIpsMatcher(clientIp)) return false;
     return true;
   }
 
@@ -170,7 +170,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
       for (const row of rows) {
         const entry: IndexedKey = {
           keyHash: row.keyHash,
-          allowedIps: row.allowedIps,
+          allowedIpsMatcher: row.allowedIps?.length ? compileIpMatcher(row.allowedIps) : null,
           expiresAt: row.expiresAt,
           // As @RequireUnrestrictedKey() judges it.
           unrestrictedAdmin:

@@ -185,16 +185,16 @@ export class MessageMutationProjector {
    * the message still arriving under the same id judged foreign: it is applied only to a stored row that
    * accepts it, and announced only then, so a change nothing stored vouches for goes no further.
    */
-  applyReactionQueued(id: string, event: ReactionEvent, needsRow = false): void {
-    this.enqueueMessageMutation(id, event.messageId, () => this.applyReaction(id, event, needsRow));
+  applyReactionQueued(id: string, event: ReactionEvent, needsRow = false, isLive?: () => boolean): void {
+    this.enqueueMessageMutation(id, event.messageId, () => this.applyReaction(id, event, needsRow, isLive));
   }
 
   /**
    * Queue an edit apply. Shares the reaction chain so rapid edit-vs-reaction on the same message
    * stays ordered rather than racing.
    */
-  applyMessageEditQueued(id: string, message: EditedMessage, needsRow = false): void {
-    this.enqueueMessageMutation(id, message.messageId, () => this.applyMessageEdit(id, message, needsRow));
+  applyMessageEditQueued(id: string, message: EditedMessage, needsRow = false, isLive?: () => boolean): void {
+    this.enqueueMessageMutation(id, message.messageId, () => this.applyMessageEdit(id, message, needsRow, isLive));
   }
 
   /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
@@ -278,14 +278,21 @@ export class MessageMutationProjector {
     );
   }
 
-  private async applyReaction(id: string, event: ReactionEvent, needsRow: boolean): Promise<void> {
+  private async applyReaction(
+    id: string,
+    event: ReactionEvent,
+    needsRow: boolean,
+    isLive?: () => boolean,
+  ): Promise<void> {
     try {
+      if (isLive && !isLive()) return;
       // Guard the lookup key before it reaches TypeORM: `findOne` DROPS an undefined condition from
       // the where-clause rather than matching nothing, so an engine that couldn't resolve the reacted
       // message's id would silently match an arbitrary row and clobber/emit its reactions. `!msg` is
       // no protection against that — the row it finds is real, just the wrong one.
       if (!event.messageId) return;
       const verdict = await this.storedRowVerdict(id, event.messageId, { kind: 'reaction', chatId: event.chatId });
+      if (isLive && !isLive()) return;
       if (needsRow && !verdict.exists) return;
       if (verdict.reason) {
         this.logger.warn('Dropping a reaction aimed at a message of another chat', {
@@ -325,6 +332,7 @@ export class MessageMutationProjector {
       // their copy with it, so this one reaction must not stand in for the whole set — that would read
       // as the other senders having withdrawn theirs. Omitted means "no stored copy to snapshot",
       // which is the truth; present keeps today's contract byte for byte.
+      if (isLive && !isLive()) return;
       const payload = reactions ? { ...event, reactions } : { ...event };
       this.eventsGateway.emitMessageReaction(id, payload);
       // Webhook parity with the WebSocket broadcast: same payload, so a webhook-only consumer observes
@@ -336,9 +344,16 @@ export class MessageMutationProjector {
   }
 
   /** Persist an edit before notifying consumers, while still surfacing the occurrence if storage fails. */
-  private async applyMessageEdit(id: string, message: EditedMessage, needsRow: boolean): Promise<void> {
+  private async applyMessageEdit(
+    id: string,
+    message: EditedMessage,
+    needsRow: boolean,
+    isLive?: () => boolean,
+  ): Promise<void> {
+    if (isLive && !isLive()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
     const verdict = await this.storedRowVerdict(id, message.messageId, source);
+    if (isLive && !isLive()) return;
     if (needsRow && !verdict.exists) return;
     if (verdict.reason) {
       this.logger.warn('Dropping an edit aimed at a message of another chat or sender', {
@@ -366,7 +381,7 @@ export class MessageMutationProjector {
     } catch (err) {
       await this.park(id, message.messageId, { edit: slot }, err);
     }
-    if (revoked) return;
+    if (revoked || (isLive && !isLive())) return;
 
     const editedPayload = message as unknown as Record<string, unknown>;
     this.eventsGateway.emitMessageEdited(id, editedPayload);

@@ -127,7 +127,7 @@ describe('WebhookOutboxService', () => {
     await expect(service.countAttempt('row-1', 2)).resolves.toBe(true);
 
     expect(repo.update).toHaveBeenCalledWith(
-      { id: 'row-1', state: In(['pending', 'queued']) },
+      { id: 'row-1', state: In(['pending', 'queued']), attempts: 2 },
       expect.objectContaining({ attempts: 3 }),
     );
   });

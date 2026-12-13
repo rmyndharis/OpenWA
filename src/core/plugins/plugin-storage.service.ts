@@ -557,6 +557,9 @@ export class PluginStorageService {
         }
         try {
           const payload = JSON.stringify(value, null, 2);
+          if (payload === undefined) {
+            return Promise.reject(new Error('Plugin storage value is not JSON-serializable'));
+          }
           const bytes = Buffer.byteLength(payload, 'utf8');
           const usedByOtherKeys = this.assertStorageQuota(pluginDataDir, filePath, bytes, pluginId);
           // 0o600 (owner-only): a plugin-persisted secret must not land in a group/other-readable file.

@@ -10,16 +10,10 @@ import { PluginInstanceSanitizationError, updatePluginConfigDurable } from '../.
 import { Session } from '../session/entities/session.entity';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
-import type { PluginConfigField } from '../../core/plugins/plugin.interfaces';
 import { createLogger } from '../../common/services/logger.service';
 import { isDatabaseError } from '../../common/utils/db-errors';
 import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { KeyedAsyncLock } from './ordering-lock';
-
-/** Whether a config field is a secret, or holds one at any depth. */
-const holdsSecret = (field: PluginConfigField | undefined): boolean =>
-  !!field &&
-  (field.secret === true || Object.values(field.properties ?? {}).some(holdsSecret) || holdsSecret(field.items));
 
 const isDefined = (value: unknown): boolean => value != null && value !== '';
 
@@ -319,8 +313,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
    * path only ever ADDS the row's scope; it removes nothing.
    *
    * `previousConfig` is what an enabled wildcard instance contributed to the base config before the change
-   * being applied. The base config merges, so a secret that the instance no longer defines (activation) or
-   * no longer contributes at all (teardown) would otherwise stay in it; see retractedSecrets.
+   * being applied. The base config merges, so keys that the instance no longer defines (activation) or
+   * no longer contributes at all (teardown) would otherwise stay in it; see retractedBaseKeys.
    *
    * A session the change takes the plugin off has its takeovers handed back unless an instance still binds it:
    * see PluginInstanceService.releaseLeftTakeovers.
@@ -401,14 +395,14 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         // instance would leave the plugin firing on every session with stale config.
         if (activate) {
           await this.updateBaseConfig(pluginId, {
-            ...(await this.retractedSecrets(pluginId, config, opts.previousConfig)),
+            ...(await this.retractedBaseKeys(pluginId, config, opts.previousConfig)),
             ...config,
           });
           return globalPlugin ? undefined : this.activate(pluginId, ['*']);
         }
         // One read of the instances serves the retraction and the activation, before either changes anything.
         const rows = globalPlugin ? [] : await this.instances.list(pluginId);
-        const retracted = await this.retractedSecrets(
+        const retracted = await this.retractedBaseKeys(
           pluginId,
           {},
           opts.previousConfig,
@@ -514,16 +508,17 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   }
 
   /**
-   * What to write over the base config to take back the secrets `previous` held and `config` no longer
-   * defines (none, for a teardown). The wildcard projection only merges, so on its own it cannot delete a
-   * key: a secret the operator revoked, or one of an instance that was disabled, deleted or moved off the
-   * wildcard scope, would stay in the base config, in registry.json and in the config of every hook and
-   * ingress delivery. A key is taken back only while the base config still holds the value the instance
-   * put there. It is written as the value another enabled wildcard instance still defines (the last by id,
-   * as boot reconciliation replays them), else as null, which is how a removed top-level secret is stored
-   * there. Siblings are read only when a secret was actually removed.
+   * What to write over the base config to take back keys `previous` held and `config` no longer defines
+   * (none, for a teardown). The wildcard projection only merges, so on its own it cannot delete a key:
+   * both secret and non-secret keys (such as an endpoint URL) from an instance that was disabled,
+   * deleted, edited to drop the key, or moved off the wildcard scope would otherwise stay stranded in
+   * the base config and reach remaining wildcard or concrete instances. A key is taken back only while
+   * the base config still holds the value the instance put there, leaving manual operator base keys and
+   * overrides untouched. Each removed key is rebuilt from the remaining enabled wildcard instances (the
+   * last by id, matching boot reconciliation), else cleared with null. Siblings are read only when a
+   * projected key was actually removed.
    */
-  private async retractedSecrets(
+  private async retractedBaseKeys(
     pluginId: string,
     config: Record<string, unknown>,
     previous: Record<string, unknown> | null | undefined,
@@ -532,10 +527,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   ): Promise<Record<string, unknown>> {
     const before = previous ?? {};
     const plugin = this.loader.getPlugin(pluginId);
-    const properties = plugin?.manifest.configSchema?.properties ?? {};
     const removed = Object.keys(before).filter(
       key =>
-        holdsSecret(properties[key]) &&
         isDefined(before[key]) &&
         !isDefined(config[key]) &&
         // Only what this instance put there: a value set on the plugin since, or one a sibling projected
@@ -546,9 +539,14 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     const siblings = (instances ?? (await this.instances.list(pluginId)))
       .filter(row => row.enabled && (!row.sessionScope || row.sessionScope === '*'))
       .sort((a, b) => String(a.instanceId).localeCompare(String(b.instanceId)));
-    return Object.fromEntries(
-      removed.map(key => [key, siblings.findLast(row => isDefined(row.config?.[key]))?.config?.[key] ?? null]),
-    );
+    const patch: Record<string, unknown> = {};
+    for (const key of removed) {
+      const replacement = siblings.findLast(row => isDefined(row.config?.[key]))?.config?.[key] ?? null;
+      if (!isDeepStrictEqual(replacement, plugin?.config?.[key])) {
+        patch[key] = replacement;
+      }
+    }
+    return patch;
   }
 }
 

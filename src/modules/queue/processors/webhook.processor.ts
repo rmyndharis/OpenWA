@@ -469,6 +469,12 @@ export class WebhookProcessor extends WorkerHost {
     token: string | undefined,
   ): Promise<WebhookJobResult> {
     const { job, webhookId, event, payload, sessionId } = ctx;
+    let replay: WebhookJobData['replayData'];
+    try {
+      replay = this.lostCopyTaken(job) ? undefined : await this.replayCopy(job, { throwOnTransient: true });
+    } catch {
+      return await this.delayWithoutAttempt(job, token);
+    }
     const recorded = await recordWebhookDeliveryFailure(this.failureRepository, this.logger, {
       webhookId,
       sessionId,
@@ -479,7 +485,7 @@ export class WebhookProcessor extends WorkerHost {
       attempts: job.attemptsMade + 1,
       lastStatusCode: null,
       lastError: LOST_COPY_ERROR,
-      ...(this.lostCopyTaken(job) ? {} : this.failurePayload(job.data.replayData)),
+      ...this.failurePayload(replay),
     });
     if (recorded === null) return await this.delayWithoutAttempt(job, token);
     if (recorded) incrementWebhookDeliveryFailures();
@@ -576,13 +582,103 @@ export class WebhookProcessor extends WorkerHost {
    * The pre-hook event data a terminal row keeps for a redrive: a message delivery's as a change rewrote its outbox row,
    * none once the message was taken back, and the job's own copy otherwise (or when the row cannot be read).
    */
-  private async replayCopy(job: Job<WebhookJobData>): Promise<WebhookJobData['replayData']> {
+  private async replayCopy(
+    job: Job<WebhookJobData>,
+    options: { throwOnTransient?: boolean } = {},
+  ): Promise<WebhookJobData['replayData']> {
     const { replayData, webhookId, event, payload, baseHash } = job.data;
     if (!replayData) return undefined;
-    const held = await this.outbox
-      .currentMessagePayload(webhookId, payload.idempotencyKey, event)
-      .catch(() => undefined);
-    if (held === 'lost') return this.lostCopyTaken(job) ? undefined : replayData;
+    const throwOnTransient = options.throwOnTransient === true;
+    const isTransient = (error: unknown): boolean => !(error instanceof Error && error.name === 'SyntaxError');
+    let held: Record<string, unknown> | null | undefined | 'lost';
+    try {
+      held = await this.outbox.currentMessagePayload(webhookId, payload.idempotencyKey, event);
+    } catch (error) {
+      if (throwOnTransient && isTransient(error)) throw error;
+      held = undefined;
+    }
+    if (held === null) return undefined;
+    const named =
+      job.data.messageId !== undefined
+        ? { messageId: job.data.messageId }
+        : ((held === 'lost' ? job.data.unwritten : held) ?? job.data.unwritten ?? replayData);
+    if (
+      this.outbox.isMessageHeld(payload.idempotencyKey, webhookId, {
+        sessionId: payload.sessionId,
+        event,
+        data: named,
+      })
+    ) {
+      return undefined;
+    }
+    if (held === undefined && job.data.unwritten) {
+      // Re-read the job from Redis when available so marks written while the attempt ran or stalled are seen.
+      // Fail closed if Redis cannot be queried: stale job.data could miss a revoke or edit mark.
+      let freshJob: Job<WebhookJobData> = job;
+      if (this.webhookQueue && job.id) {
+        try {
+          freshJob = (await this.webhookQueue.getJob(String(job.id))) ?? job;
+        } catch (error) {
+          if (throwOnTransient && isTransient(error)) throw error;
+          return undefined;
+        }
+      }
+      const data = freshJob.data;
+      if (data.unwrittenChange === null) {
+        return undefined;
+      }
+      // Check queuing-node hold BEFORE unwrittenLost/unwrittenChange (matching deliver()): a revoke still
+      // held on the queuing node must withhold the replay copy even if an earlier shed set unwrittenLost='kept'.
+      try {
+        if (await this.heldByQueuingNode(payload.deliveryId)) return undefined;
+      } catch (error) {
+        if (throwOnTransient && isTransient(error)) throw error;
+        // Cannot check whether the queuing node still holds a revoke/edit; withhold the replay copy.
+        return undefined;
+      }
+      if (data.unwrittenLost && this.lostCopyTaken(freshJob)) return undefined;
+      // Always consult storedChange() before falling back to data.unwrittenChange so a later DB revoke
+      // withholds the copy and a later DB edit wins over a stale unwrittenChange mark.
+      let stored: Record<string, unknown> | null | undefined;
+      try {
+        stored = await this.storedChange(payload.sessionId, event, data.unwritten ?? job.data.unwritten);
+      } catch (error) {
+        if (throwOnTransient && isTransient(error)) throw error;
+        // Cannot verify whether an unwritten message was revoked or edited; withhold the replay copy.
+        return undefined;
+      }
+      if (stored === null) return undefined;
+      if (stored !== undefined) return stored;
+      return data.unwrittenChange ?? replayData;
+    }
+    if (held === 'lost') {
+      if (this.lostCopyTaken(job)) return undefined;
+      let freshJob: Job<WebhookJobData> = job;
+      if (this.webhookQueue && job.id) {
+        try {
+          freshJob = (await this.webhookQueue.getJob(String(job.id))) ?? job;
+        } catch (error) {
+          if (throwOnTransient && isTransient(error)) throw error;
+          return undefined;
+        }
+      }
+      const freshData = freshJob.data;
+      if (freshData.unwrittenLost === 'taken' || freshData.unwrittenChange === null) return undefined;
+      const unwritten = freshData.unwritten ?? job.data.unwritten;
+      if (unwritten) {
+        let stored: Record<string, unknown> | null | undefined;
+        try {
+          stored = await this.storedChange(payload.sessionId, event, unwritten);
+        } catch (error) {
+          if (throwOnTransient && isTransient(error)) throw error;
+          return undefined;
+        }
+        if (stored === null) return undefined;
+        if (stored !== undefined) return stored;
+      }
+      if (freshData.unwrittenChange !== undefined) return freshData.unwrittenChange;
+      return replayData;
+    }
     const changed = changedData(held, baseHash);
     return changed === undefined ? replayData : (changed ?? undefined);
   }

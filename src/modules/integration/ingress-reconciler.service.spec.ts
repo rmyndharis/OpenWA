@@ -980,6 +980,24 @@ describe('IngressReconcilerService.sweep', () => {
       expect(await stored(id)).toMatchObject({ dispatchState: 'dispatched', dispatchAttempts: 0, payload: null });
     });
 
+    it('does not retire a fresh DLQ row when the worker already settled the event as failed before the CAS update', async () => {
+      const id = await insertEvent();
+      queue.getJobState.mockResolvedValue('unknown');
+      let freshDlqId = '';
+      queue.add.mockImplementation(async () => {
+        // Worker runs the newly added job immediately, exhausts attempts, marks event 'failed',
+        // and inserts a fresh open DLQ row before enqueue() returns to the reconciler.
+        await events.update({ id }, { dispatchState: 'failed', payload: null });
+        const fresh = await processorDeadLetter();
+        freshDlqId = fresh.id;
+      });
+
+      await service.sweep(OPTS);
+
+      expect(await stored(id)).toMatchObject({ dispatchState: 'failed', dispatchAttempts: 0, payload: null });
+      expect((await failures.findOneByOrFail({ id: freshDlqId })).redriven).toBe(false);
+    });
+
     it('spends one attempt of the budget per replay of a job that keeps vanishing, then dead-letters it', async () => {
       const id = await insertEvent();
       queue.getJobState.mockResolvedValue('unknown');
@@ -1401,6 +1419,24 @@ describe('IngressReconcilerService.sweep', () => {
     expect(await stored(id)).toMatchObject({ dispatchState: 'pending', dispatchAttempts: 4 });
     expect((await stored(id)).payload).not.toBeNull();
     expect(await failures.count()).toBe(0);
+  });
+
+  it('does not clobber a concurrently settled row when a non-terminal inline replay fails', async () => {
+    const id = await insertEvent({ dispatchAttempts: 1 });
+    enqueue.mockImplementationOnce(async () => {
+      // Simulate another replica or redrive settling the row while this inline replay was in flight.
+      await events.update({ id }, { dispatchState: 'dispatched', payload: null, dispatchAttempts: 2 });
+      return { outcome: 'failed', error: 'handler failed' };
+    });
+
+    const stats = await service.sweep(OPTS);
+
+    expect(stats).toMatchObject({ scanned: 1, failed: 1 });
+    expect(await stored(id)).toMatchObject({
+      dispatchState: 'dispatched',
+      dispatchAttempts: 2,
+      payload: null,
+    });
   });
 });
 

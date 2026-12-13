@@ -43,7 +43,12 @@ import {
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
-import { BadRequestException, InternalServerErrorException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { inboundMediaMaxBytes } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -193,6 +198,13 @@ export async function blockSvgDecoding(): Promise<void> {
  * that cannot load is left to the library, which reports that itself. The 400 is raised before anything
  * reaches WhatsApp, so it carries markNothingSent.
  */
+/**
+ * Conservative input pixel cap (~50 MP) passed to sharp to block decompression bombs (tiny encoded
+ * files that expand to multi-hundred-MB raw pixel buffers) while allowing high-resolution photos
+ * and normal animated stickers.
+ */
+export const IMAGE_MAX_INPUT_PIXELS = 50_000_000;
+
 export async function assertReadableImage(data: Buffer): Promise<void> {
   const sharp = await import('sharp').then(
     module => module.default,
@@ -200,7 +212,7 @@ export async function assertReadableImage(data: Buffer): Promise<void> {
   );
   if (!sharp) return;
   try {
-    await sharp(data).metadata();
+    await sharp(data, { limitInputPixels: IMAGE_MAX_INPUT_PIXELS }).metadata();
   } catch (error) {
     throw markNothingSent(
       new BadRequestException(
@@ -222,7 +234,9 @@ export const MAX_STICKER_FRAMES = 500;
  * (a sticker's frame scan, then the pipeline) holds a libuv threadpool worker (4 by default) for its
  * whole run, and that pool also serves fs, dns.lookup, crypto and zlib.
  */
-const imageConversions = new ConcurrencyLimiter(2);
+const IMAGE_CONVERSION_MAX_QUEUED = 16;
+
+const imageConversions = new ConcurrencyLimiter(2, IMAGE_CONVERSION_MAX_QUEUED);
 
 /**
  * Re-encode a link preview image as the JPEG Baileys labels it (it stamps image/jpeg on any input),
@@ -237,7 +251,7 @@ async function toPreviewJpeg(data: Buffer): Promise<Buffer> {
   if (!sharp) return data;
   try {
     return await imageConversions.run(() =>
-      sharp(data)
+      sharp(data, { limitInputPixels: IMAGE_MAX_INPUT_PIXELS })
         .rotate()
         .flatten({ background: '#ffffff' })
         .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
@@ -245,6 +259,9 @@ async function toPreviewJpeg(data: Buffer): Promise<Buffer> {
         .toBuffer(),
     );
   } catch (error) {
+    if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+      throw markNothingSent(new ServiceUnavailableException('Image conversion queue is full; retry shortly'));
+    }
     throw markNothingSent(
       new BadRequestException(
         `The picture could not be read as an image (SVG is not accepted): ${error instanceof Error ? error.message : String(error)}`,
@@ -275,7 +292,7 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
   // deferral the adapters already use for the engine libraries themselves.
   const sharp = await loadSharp();
   try {
-    const image = sharp(data, { animated: true });
+    const image = sharp(data, { animated: true, limitInputPixels: IMAGE_MAX_INPUT_PIXELS });
     return await imageConversions.run(async () => {
       // Counting frames only scans the file, so an oversized animation is refused before any decode.
       // The scan still runs on the threadpool and grows faster than the frame count, so it holds the
@@ -295,8 +312,11 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
     });
   } catch (error) {
     if (error instanceof BadRequestException) throw error;
+    if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+      throw markNothingSent(new ServiceUnavailableException('Image conversion queue is full; retry shortly'));
+    }
     // Bytes that do not decode as the image they claim to be. Refuse before the socket rather than
-    // ship them mislabelled — that is the whole point.
+    // ship them mislabelled: that is the whole point.
     throw markNothingSent(
       new BadRequestException(
         `The sticker image could not be converted to WebP: ${error instanceof Error ? error.message : String(error)}`,
@@ -866,6 +886,7 @@ export class BaileysMessaging {
     // Pre-fetch via loadRemoteMediaBuffer so session proxy, SSRF guard, timeout, and size cap apply
     // consistently (including on @newsletter recipients) instead of passing a raw URL to Baileys.
     const { data: productImage } = await loadRemoteMediaBuffer(product.imageUrl, this.host.sessionProxyUrl());
+    await assertReadableImage(productImage);
     const content: AnyMessageContent = {
       product: {
         productId: product.id,
@@ -886,6 +907,7 @@ export class BaileysMessaging {
   async sendImageMessage(chatId: string, media: MediaInput): Promise<MessageResult> {
     const socket = this.ensureReadyToSend();
     const { data, mimetype } = await resolveMediaBuffer(media, this.host.sessionProxyUrl(), 'image/jpeg');
+    await assertReadableImage(data);
     return this.sendContent(
       chatId,
       {

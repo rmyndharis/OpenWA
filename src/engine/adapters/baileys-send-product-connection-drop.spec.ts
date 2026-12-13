@@ -114,8 +114,11 @@ describe('BaileysAdapter.sendProduct when the connection drops or the socket is 
     );
     const { adapter, sendMessage } = readyAdapter(getCatalog);
     const spy = jest.spyOn(loadRemoteMedia, 'loadRemoteMediaBuffer').mockResolvedValueOnce({
-      data: Buffer.from([1, 2, 3]),
-      mimetype: 'image/jpeg',
+      data: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64',
+      ),
+      mimetype: 'image/png',
     });
     try {
       const res = await adapter.sendProduct('628123456789@c.us', 'P1', 'Check this out');

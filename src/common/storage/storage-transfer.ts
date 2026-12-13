@@ -9,6 +9,11 @@ import { ServiceUnavailableException, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { createLogger, LoggerService } from '../services/logger.service';
 import { positiveIntFromEnv } from '../utils/env-int';
+import { isSafeObjectStorageKey } from '../utils/path-safety';
+import { isReservedFallbackMarkerKey } from './storage-local-files';
+
+/** Prefix for temporary tar-import staging directories under os.tmpdir(). */
+export const IMPORT_TMP_DIR_PREFIX = 'owa-tar-imp-';
 
 /** Per-entry buffer cap for an import (200 MiB — 4× the inbound media cap). Bounds a decompression bomb. */
 export const DEFAULT_IMPORT_MAX_BYTES = 200 * 1024 * 1024;
@@ -322,7 +327,7 @@ export async function importFromStream(
   let activeUpload: Promise<unknown> | null = null;
   let tmpDir: string;
   try {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-tar-imp-'));
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), IMPORT_TMP_DIR_PREFIX));
   } catch (error) {
     // Nothing reads the archive yet, so close it here, as `fail` does once the import runs. A file still opening reports
     // a failed open after the close, and an 'error' event nothing listens for would end the process.
@@ -404,6 +409,42 @@ export async function importFromStream(
       // An archive packed with `tar -C dir .` names every entry `./…`; the export's keys have no such
       // segment, and on S3 it would become part of the object key.
       const key = header.name.replace(/^(?:\.\/)+/, '');
+      // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
+      // while still draining and accounting their bytes against per-entry and total import caps.
+      if (!isSafeObjectStorageKey(key) || isReservedFallbackMarkerKey(key)) {
+        let skippedBytes = 0;
+        let skipAborted = false;
+        stream.on('data', (chunk: Buffer) => {
+          if (skipAborted || settled) return;
+          skippedBytes += chunk.length;
+          totalBytes += chunk.length;
+          if (skippedBytes > maxEntryBytes) {
+            skipAborted = true;
+            stream.resume();
+            fail(
+              new Error(
+                `Import aborted: entry "${key}" exceeds the ${maxEntryBytes}-byte per-entry cap (STORAGE_IMPORT_MAX_BYTES)`,
+              ),
+            );
+          } else if (totalBytes > maxTotalBytes) {
+            skipAborted = true;
+            stream.resume();
+            fail(
+              new Error(
+                `Import aborted: archive exceeds the ${maxTotalBytes}-byte total cap (STORAGE_IMPORT_MAX_TOTAL_BYTES)`,
+              ),
+            );
+          }
+        });
+        stream.on('end', () => {
+          if (skipAborted || settled) return;
+          failedCount++;
+          logger.error(`Failed to import file: ${key}`, `Error: Refusing to store an unsafe storage key: ${key}`);
+          next();
+        });
+        stream.resume();
+        return;
+      }
 
       const tmpEntryPath = path.join(tmpDir, `entry-${++tmpEntrySeq}`);
       const ws = fs.createWriteStream(tmpEntryPath);
@@ -512,4 +553,40 @@ export async function importFromStream(
 
     inputStream.pipe(gunzip).pipe(extract);
   });
+}
+
+/**
+ * Remove orphaned `owa-tar-imp-*` staging directories left under `tmpRoot` after an abrupt process kill.
+ * Leaves recent directories intact so an active import is never disturbed.
+ */
+export async function sweepStaleImportTempDirs(
+  tmpRoot = os.tmpdir(),
+  maxAgeMs = 24 * 60 * 60 * 1000,
+  logger?: LoggerService,
+): Promise<number> {
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(tmpRoot, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const cutoff = Date.now() - maxAgeMs;
+  let removed = 0;
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !entry.name.startsWith(IMPORT_TMP_DIR_PREFIX)) continue;
+    const target = path.join(tmpRoot, entry.name);
+    try {
+      const stat = await fs.promises.lstat(target);
+      if (!stat.isDirectory() || stat.mtimeMs > cutoff) continue;
+      await fs.promises.rm(target, { recursive: true, force: true });
+      removed++;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT') continue;
+      logger?.warn('Failed to sweep stale storage import temp directory', {
+        dir: entry.name,
+        error: String(error),
+      });
+    }
+  }
+  return removed;
 }

@@ -22,7 +22,7 @@ jest.mock('fs', () => {
   };
 });
 
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { InfraStorageController } from './infra-storage.controller';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 
@@ -612,5 +612,43 @@ describe('InfraStorageController export setup failure', () => {
     } finally {
       source.destroy();
     }
+  });
+
+  it('rejects a concurrent exportStorage call with ConflictException and allows another once finished', async () => {
+    let releaseFirst!: () => void;
+    const firstStream = new Promise<Readable>(resolve => {
+      releaseFirst = () => resolve(Readable.from(['archive']));
+    });
+    const sink1 = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    const sink2 = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.createWriteStream as jest.Mock).mockReturnValueOnce(sink1).mockReturnValueOnce(sink2);
+    const createExportStream = jest
+      .fn()
+      .mockReturnValueOnce(firstStream)
+      .mockResolvedValueOnce(Readable.from(['archive-2']));
+    const controller = new InfraStorageController({
+      getCurrentStorageType: () => 'local',
+      createExportStream,
+    } as never);
+
+    const inFlight = controller.exportStorage();
+    await expect(controller.exportStorage()).rejects.toBeInstanceOf(ConflictException);
+    expect(createExportStream).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    const first = await inFlight;
+    expect(first.download).toMatch(/^data\/exports\/storage-export-/);
+    const second = await controller.exportStorage();
+    expect(second.download).toMatch(/^data\/exports\/storage-export-/);
+    expect(createExportStream).toHaveBeenCalledTimes(2);
   });
 });

@@ -28,6 +28,14 @@ interface StoredDlqPayload {
   ingress?: IngressJobData['payload'];
 }
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function isValidStoredIngress(value: unknown): value is IngressJobData['payload'] {
+  if (!isPlainObject(value)) return false;
+  return typeof value.rawBody === 'string' && isPlainObject(value.headers) && isPlainObject(value.query);
+}
+
 @Injectable()
 export class RedriveService implements OnModuleDestroy {
   private readonly logger = createLogger('IntegrationRedrive');
@@ -137,7 +145,21 @@ export class RedriveService implements OnModuleDestroy {
       }
       if (!row) continue;
       if (this.stop.signal.aborted) break;
-      const stored = (row.payload ?? {}) as StoredDlqPayload;
+      const stored = isPlainObject(row.payload) ? (row.payload as StoredDlqPayload) : undefined;
+      if (!stored || !isValidStoredIngress(stored.ingress)) {
+        this.logger.error('Retiring a dead letter with missing or malformed ingress payload', undefined, {
+          id: row.id,
+          deliveryId: row.deliveryId,
+          action: 'ingress_redrive_malformed_payload',
+        });
+        await this.repo
+          .update(
+            { id: row.id, redriven: false },
+            { redriven: true, claimedAt: null, lastError: 'malformed stored ingress payload' },
+          )
+          .catch(() => undefined);
+        continue;
+      }
       // The delivery is taken before it goes out. The row first, taken only while no other redrive holds it, so a
       // redrive running on another node leaves it alone. A take never settled (the node stopped, or the database refused
       // the write that retires or puts back the row) is taken again once it is five minutes old: the handler may then
@@ -184,7 +206,7 @@ export class RedriveService implements OnModuleDestroy {
             deliveryId: row.deliveryId ?? row.id,
             sessionId: row.sessionId ?? undefined,
             providerConversationId: stored.providerConversationId,
-            payload: stored.ingress as IngressJobData['payload'],
+            payload: stored.ingress,
           },
           jobId,
           this.stop.signal,

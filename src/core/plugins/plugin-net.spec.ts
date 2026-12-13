@@ -215,4 +215,9 @@ describe('effectiveNetAllow', () => {
     expect(effectiveNetAllow([], ['baseUrl'], { baseUrl: 'https://*:443/x' })).toEqual([]);
     expect(effectiveNetAllow([], ['baseUrl'], { baseUrl: 'https://host.com:8443' })).toEqual(['https://host.com:8443']);
   });
+
+  it('matches uppercase entries in net.allow case-insensitively', () => {
+    expect(isNetHostAllowed(['API.Example.COM'], 'https://api.example.com/v1')).toBe(true);
+    expect(isNetHostAllowed(['HTTPS://API.Example.COM:443'], 'https://api.example.com/v1')).toBe(true);
+  });
 });

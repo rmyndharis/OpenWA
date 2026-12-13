@@ -6,6 +6,8 @@ import {
   resolvePendingMessageReaperOptions,
 } from './pending-message-reaper.service';
 import { HookManager } from '../../core/hooks';
+import { Session } from '../session/entities/session.entity';
+import { SessionOwnershipService } from '../session/session-ownership.service';
 import * as offThreadReads from '../../database/off-thread-reads';
 
 const OPTS: PendingMessageReaperOptions = { intervalMs: 600_000, graceMs: 3_600_000, batchSize: 50 };
@@ -245,6 +247,183 @@ describe('PendingMessageReaperService.sweep', () => {
 
     expect(find).not.toHaveBeenCalled();
     expect((await stored(id)).status).toBe(MessageStatus.PENDING);
+  });
+
+  it('skips pending rows for sessions leased by a live peer node without starving claimable sessions behind them', async () => {
+    const peerIds: string[] = [];
+    for (const age of [6, 5.5, 5, 4.5]) {
+      peerIds.push(await insertMessage({ sessionId: 'sess-peer', createdAt: hoursAgo(age) }));
+    }
+    const owned1 = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(3) });
+    const owned2 = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(2) });
+    const ownership = {
+      heldByOtherNodes: jest.fn().mockResolvedValue(['sess-peer']),
+    };
+    const reconcileEchoTwins = jest.fn().mockResolvedValue(0);
+    const ownedReaper = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      { hasPendingSentWrite: () => false, reconcileEchoTwins } as never,
+      ownership as never,
+    );
+
+    const stats = await ownedReaper.sweep({ ...OPTS, batchSize: 2 });
+
+    expect(stats).toEqual({ scanned: 2, reaped: 2, failed: 0 });
+    expect(ownership.heldByOtherNodes).toHaveBeenCalledWith();
+    expect(reconcileEchoTwins).toHaveBeenCalledWith(expect.any(Date), 2, expect.any(Function), ['sess-peer']);
+    expect((await stored(owned1)).status).toBe(MessageStatus.FAILED);
+    expect((await stored(owned2)).status).toBe(MessageStatus.FAILED);
+    for (const peerId of peerIds) {
+      expect((await stored(peerId)).status).toBe(MessageStatus.PENDING);
+    }
+  });
+
+  it('refreshes peer leases before reconciling echo twins so a mid-sweep peer claim is excluded', async () => {
+    await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
+    const ownership = {
+      heldByOtherNodes: jest
+        .fn()
+        .mockResolvedValueOnce(['sess-peer-a'])
+        .mockResolvedValueOnce(['sess-peer-a', 'sess-claimed-mid-sweep']),
+    };
+    const reconcileEchoTwins = jest.fn().mockResolvedValue(0);
+    const ownedReaper = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      { hasPendingSentWrite: () => false, pendingSentWriteIds: () => [], reconcileEchoTwins } as never,
+      ownership as never,
+    );
+
+    const stats = await ownedReaper.sweep(OPTS);
+
+    expect(stats).toEqual({ scanned: 1, reaped: 1, failed: 0 });
+    expect(ownership.heldByOtherNodes).toHaveBeenCalledTimes(2);
+    expect(reconcileEchoTwins).toHaveBeenCalledWith(expect.any(Date), OPTS.batchSize, expect.any(Function), [
+      'sess-peer-a',
+      'sess-claimed-mid-sweep',
+    ]);
+  });
+
+  it('excludes locally parked SENT writes in SQL so they do not starve reapable rows behind them', async () => {
+    const parked1 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(6) });
+    const parked2 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(5) });
+    const stuck1 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(4) });
+    const stuck2 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(3) });
+    const parkedSet = new Set([parked1, parked2]);
+    const reaperWithSender = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      {
+        hasPendingSentWrite: (id: string) => parkedSet.has(id),
+        pendingSentWriteIds: () => [...parkedSet],
+        reconcileEchoTwins: jest.fn().mockResolvedValue(0),
+      } as never,
+    );
+
+    const stats = await reaperWithSender.sweep({ ...OPTS, batchSize: 2 });
+
+    expect(stats).toEqual({ scanned: 2, reaped: 2, failed: 0 });
+    expect((await stored(parked1)).status).toBe(MessageStatus.PENDING);
+    expect((await stored(parked2)).status).toBe(MessageStatus.PENDING);
+    expect((await stored(stuck1)).status).toBe(MessageStatus.FAILED);
+    expect((await stored(stuck2)).status).toBe(MessageStatus.FAILED);
+  });
+
+  it('stops before warming or querying messages when destroyed while checking peer leases', async () => {
+    const id = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
+    let destroyed: Promise<void> | undefined;
+    const ownedReaper = new PendingMessageReaperService(messages, { execute } as unknown as HookManager, undefined, {
+      heldByOtherNodes: jest.fn(async () => {
+        destroyed = ownedReaper.onModuleDestroy();
+        await new Promise(resolve => setImmediate(resolve));
+        return [];
+      }),
+    } as never);
+    const warmSpy = jest.spyOn(offThreadReads, 'warmFind');
+    warmSpy.mockClear();
+    const findSpy = jest.spyOn(messages, 'find');
+    try {
+      expect(await ownedReaper.sweep(OPTS)).toEqual({ scanned: 0, reaped: 0, failed: 0 });
+      await destroyed;
+
+      expect(warmSpy).not.toHaveBeenCalled();
+      expect(findSpy).not.toHaveBeenCalled();
+      expect((await stored(id)).status).toBe(MessageStatus.PENDING);
+    } finally {
+      warmSpy.mockRestore();
+      findSpy.mockRestore();
+    }
+  });
+
+  it('reaps own, unowned, lapsed-peer, and orphaned sessions while excluding live peer leases via SessionOwnershipService', async () => {
+    const clusterDs = new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Session, Message],
+      synchronize: true,
+    });
+    await clusterDs.initialize();
+    try {
+      const sessions = clusterDs.getRepository(Session);
+      const clusterMessages = clusterDs.getRepository(Message);
+      const now = Date.now();
+      await sessions.insert([
+        { id: 'sess-live-peer', name: 'peer', nodeId: 'node-b', leaseExpiresAt: new Date(now + 60_000) },
+        { id: 'sess-lapsed-peer', name: 'lapsed', nodeId: 'node-b', leaseExpiresAt: new Date(now - 60_000) },
+        { id: 'sess-own', name: 'own', nodeId: 'node-a', leaseExpiresAt: new Date(now + 60_000) },
+        { id: 'sess-unowned', name: 'unowned', nodeId: null, leaseExpiresAt: null },
+      ]);
+      const insertClusterRow = async (id: string, sessionId: string, ageHours: number) => {
+        await clusterMessages
+          .createQueryBuilder()
+          .insert()
+          .values({
+            id,
+            sessionId,
+            chatId: '628123@c.us',
+            from: 'me',
+            to: '628123@c.us',
+            body: id,
+            type: 'text',
+            direction: MessageDirection.OUTGOING,
+            status: MessageStatus.PENDING,
+            createdAt: hoursAgo(ageHours),
+          })
+          .execute();
+      };
+      // Live peer holds three older rows (exceeding batchSize=2) ahead of the claimable rows.
+      await insertClusterRow('peer-1', 'sess-live-peer', 8);
+      await insertClusterRow('peer-2', 'sess-live-peer', 7);
+      await insertClusterRow('peer-3', 'sess-live-peer', 6);
+      await insertClusterRow('lapsed-1', 'sess-lapsed-peer', 5);
+      await insertClusterRow('own-1', 'sess-own', 4);
+      await insertClusterRow('unowned-1', 'sess-unowned', 3);
+      await insertClusterRow('orphan-1', 'sess-deleted', 2);
+
+      const ownership = new SessionOwnershipService(sessions, {
+        get: (key: string) => (key === 'session.nodeId' ? 'node-a' : undefined),
+      } as never);
+      const clusterReaper = new PendingMessageReaperService(
+        clusterMessages,
+        { execute } as unknown as HookManager,
+        undefined,
+        ownership,
+      );
+
+      expect(await clusterReaper.sweep({ ...OPTS, batchSize: 2 })).toEqual({ scanned: 2, reaped: 2, failed: 0 });
+      expect(await clusterReaper.sweep({ ...OPTS, batchSize: 2 })).toEqual({ scanned: 2, reaped: 2, failed: 0 });
+      await clusterReaper.onModuleDestroy();
+
+      for (const peerId of ['peer-1', 'peer-2', 'peer-3']) {
+        expect((await clusterMessages.findOneByOrFail({ id: peerId })).status).toBe(MessageStatus.PENDING);
+      }
+      for (const claimableId of ['lapsed-1', 'own-1', 'unowned-1', 'orphan-1']) {
+        expect((await clusterMessages.findOneByOrFail({ id: claimableId })).status).toBe(MessageStatus.FAILED);
+      }
+    } finally {
+      await clusterDs.destroy();
+    }
   });
 });
 

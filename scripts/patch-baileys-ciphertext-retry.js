@@ -58,7 +58,7 @@ function applyBackport(baileysDir = DEFAULT_BAILEYS) {
     );
   }
 
-  writeFileAtomic(file, source.replace(ANCHOR, FIX));
+  writeFileAtomic(file, source.replace(ANCHOR, () => FIX));
   return { skipped: false, note: 'a message that decrypts after a CIPHERTEXT stub is processed, not skipped' };
 }
 

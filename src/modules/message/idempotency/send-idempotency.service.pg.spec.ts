@@ -89,9 +89,15 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     // Without a non-UTC process every timestamp assertion below would hold for the wrong reason.
     expect(new Date().getTimezoneOffset()).not.toBe(0);
 
-    const before = Date.now();
+    // Bracket against PostgreSQL's own clock because claim() stamps expiresAt from clock_timestamp(),
+    // avoiding false failures when the DB host/VM clock differs from the Node process clock by a few ms.
+    const dbClock = async (): Promise<number> => {
+      const [{ now }] = await nodeA.query<Array<{ now: Date }>>('SELECT clock_timestamp() AS now');
+      return now.getTime();
+    };
+    const before = await dbClock();
     const claim = await serviceA.claim(input);
-    const after = Date.now();
+    const after = await dbClock();
 
     if (claim.kind !== 'claimed') throw new Error('expected a claim');
     expect(claim.id).toMatch(UUID);
@@ -104,8 +110,8 @@ const utcInstant = (wallText: string): number => new Date(`${wallText.replace(' 
     expect(utcInstant(raw.expires)).toBeLessThanOrEqual(after + SEND_IDEMPOTENCY_TTL_MS);
     // Parsed as UTC through the driver: the column the service wrote and the one DEFAULT now() filled.
     const stored = await keys.findOneByOrFail({ id: claim.id });
-    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(before + DAY);
-    expect(stored.expiresAt.getTime()).toBeLessThanOrEqual(after + DAY);
+    expect(stored.expiresAt.getTime()).toBe(utcInstant(raw.expires));
+    expect(Math.abs(stored.expiresAt.getTime() - (Date.now() + DAY))).toBeLessThan(60_000);
     expect(Math.abs(stored.createdAt.getTime() - Date.now())).toBeLessThan(60_000);
     // A claim made moments ago is still running, not abandoned: that needs the parsed expiry to be right.
     expect(await serviceB.claim(input)).toEqual({ kind: 'in_progress' });

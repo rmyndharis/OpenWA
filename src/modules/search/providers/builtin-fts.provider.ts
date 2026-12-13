@@ -444,9 +444,11 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
          WHERE NOT EXISTS (SELECT 1 FROM "messages" m WHERE m."rowid" = d."rowid")) AS orphan`,
     );
     if (this.destroyed) return false;
+    let cleared = false;
     if (Number((orphanRow as Array<{ orphan: number }>)[0]?.orphan)) {
       this.logger.warn(`${table} holds rows the messages table no longer has; re-indexing every message`);
       await this.dataSource.query(`INSERT INTO "${table}"("${table}") VALUES ('delete-all')`);
+      cleared = true;
       if (this.destroyed) return false;
     }
     // A batched index is filled after its triggers exist instead (backfillSqliteIndexInBatches). It is built
@@ -464,6 +466,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       if (this.destroyed) return false;
       if (Number(counts.messages) !== Number(counts.indexed) || Number(counts.triggers) !== 3) {
         await this.dataSource.query(`INSERT INTO "${table}"("${table}") VALUES ('delete-all')`);
+        cleared = true;
         if (this.destroyed) return false;
       }
     } else {
@@ -512,7 +515,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       normalizeTriggerSql(byName.get(`${table}_au`)) === normalizeTriggerSql(auSql);
 
     let indexHealthy = false;
-    if (triggersMatch) {
+    if (triggersMatch && !(batched && cleared)) {
       try {
         await this.dataSource.query(`INSERT INTO "${table}"("${table}", "rank") VALUES ('integrity-check', 1)`);
         indexHealthy = true;
@@ -522,7 +525,8 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     }
     if (this.destroyed) return false;
 
-    if (!triggersMatch || !indexHealthy) {
+    const needsTriggerRebuild = !triggersMatch || (!(batched && cleared) && !indexHealthy);
+    if (needsTriggerRebuild) {
       if (!(await awaitNoOpenTransaction(this.dataSource))) {
         if (this.destroyed) return false;
         throw new ConnectionBusyError('Another database transaction stayed open');
@@ -535,6 +539,11 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
         await exec(adSql);
         await exec(`DROP TRIGGER IF EXISTS ${table}_au`);
         await exec(auSql);
+        if (batched) {
+          await exec(`INSERT INTO "${table}"("${table}") VALUES ('delete-all')`);
+        } else if (!indexHealthy) {
+          await exec(`INSERT INTO "${table}"("${table}") VALUES ('rebuild')`);
+        }
       };
       if (typeof this.dataSource.createQueryRunner === 'function') {
         const runner = this.dataSource.createQueryRunner();
@@ -560,9 +569,13 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       } else {
         await runTriggerDdl(sql => this.dataSource.query(sql));
       }
+      if (batched) cleared = true;
     }
     if (this.destroyed) return false;
-    if (batched) return this.backfillSqliteIndexInBatches(table);
+    if (batched) {
+      if (!cleared && triggersMatch && indexHealthy) return true;
+      return this.backfillSqliteIndexInBatches(table);
+    }
     return true;
   }
 
@@ -573,23 +586,41 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
    */
   private async backfillSqliteIndexInBatches(table: string): Promise<boolean> {
     if (this.destroyed) return false;
-    const [{ last }] = await this.dataSource.query<Array<{ last: number | null }>>(
-      `SELECT max("rowid") AS last FROM "messages"`,
+    const [bounds] = await this.dataSource.query<Array<{ first: number | null; last: number | null }>>(
+      `SELECT min("rowid") AS first, max("rowid") AS last FROM "messages"`,
     );
-    for (let from = 0; from < (last ?? 0); from += TRIGRAM_BACKFILL_BATCH) {
+    if (bounds?.first === null || bounds?.first === undefined || bounds?.last === null || bounds?.last === undefined) {
+      return !this.destroyed;
+    }
+    let cursor = Number(bounds.first) - 1;
+    const lastRowid = Number(bounds.last);
+    while (cursor < lastRowid) {
       if (this.destroyed) return false;
       if (!(await awaitNoOpenTransaction(this.dataSource))) {
         if (this.destroyed) return false;
         throw new ConnectionBusyError('Another database transaction stayed open');
       }
       if (this.destroyed) return false;
+      const [span] = await this.dataSource.query<Array<{ nextEnd: number | null }>>(
+        `SELECT max("rowid") AS nextEnd FROM (
+           SELECT "rowid" FROM "messages"
+           WHERE "rowid" > ? AND "rowid" <= ?
+           ORDER BY "rowid" ASC
+           LIMIT ?
+         )`,
+        [cursor, lastRowid, TRIGRAM_BACKFILL_BATCH],
+      );
+      if (this.destroyed) return false;
+      const nextEnd = span?.nextEnd === null || span?.nextEnd === undefined ? null : Number(span.nextEnd);
+      if (nextEnd === null) break;
       await this.dataSource.query(
         `INSERT INTO "${table}"("rowid", "body")
            SELECT m."rowid", m."body" FROM "messages" m
            WHERE m."rowid" > ? AND m."rowid" <= ?
            AND NOT EXISTS (SELECT 1 FROM "${table}_docsize" d WHERE d."rowid" = m."rowid")`,
-        [from, from + TRIGRAM_BACKFILL_BATCH],
+        [cursor, nextEnd],
       );
+      cursor = nextEnd;
       if (this.destroyed) return false;
       await setImmediate();
     }

@@ -946,4 +946,73 @@ describe('concurrent sends against a real database', () => {
 
     expect(await send(service, 'known@c.us', 9)).toBe(true);
   });
+
+  it('skips redundant cold-history queries for repeat admissions of an already-held cold chat while keeping the cold hold', async () => {
+    const service = build([100], [1]);
+    const repo = ds.getRepository(Message);
+    const existsSpy = jest.spyOn(repo, 'exists');
+    const qbSpy = jest.spyOn(repo, 'createQueryBuilder');
+
+    const settleFirst = await service.assertSendAllowed('s1', 'album-target@c.us', { whilePreparing: true });
+    const existsAfterFirst = existsSpy.mock.calls.length;
+    const qbAfterFirst = qbSpy.mock.calls.length;
+    expect(existsAfterFirst).toBeGreaterThan(0);
+    expect(qbAfterFirst).toBeGreaterThan(0);
+
+    // Repeat admissions for the same held cold chat (e.g. remaining album items) skip cold probes.
+    const settleSecond = await service.assertSendAllowed('s1', 'album-target@c.us', { whilePreparing: true });
+    const settleThird = await service.assertSendAllowed('s1', 'album-target@s.whatsapp.net', { whilePreparing: true });
+    expect(existsSpy.mock.calls.length).toBe(existsAfterFirst);
+    expect(qbSpy.mock.calls.length).toBe(qbAfterFirst);
+
+    // Handing back the first admission still leaves the second holding the cold slot against other strangers.
+    settleFirst?.(false);
+    await expect(service.assertSendAllowed('s1', 'other-stranger@c.us')).rejects.toMatchObject({ status: 429 });
+
+    settleSecond?.(false);
+    settleThird?.(false);
+    await expect(service.assertSendAllowed('s1', 'other-stranger@c.us')).resolves.toBeDefined();
+    existsSpy.mockRestore();
+    qbSpy.mockRestore();
+  });
+
+  it('does not double-count a repeat cold admission for an already-persisted chat after another cold chat landed', async () => {
+    const service = build([10_000], [3]);
+    expect(await send(service, 'a@c.us', 1)).toBe(true);
+    expect(await send(service, 'b@c.us', 2)).toBe(true);
+    // Repeat send to A within 10s hits the heldCold fast path after B already saw A persisted.
+    expect(await send(service, 'a@c.us', 3)).toBe(true);
+
+    // Only two distinct cold chats (A and B) were reached, so C must succeed under cap 3.
+    expect(await send(service, 'c@c.us', 4)).toBe(true);
+    await expect(service.assertSendAllowed('s1', 'd@c.us')).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('keeps counting a repeat cold admission when the earlier admission for the same chat fails and releases', async () => {
+    const service = build([10_000], [2]);
+    const releaseA1 = await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true });
+    expect(await send(service, 'b@c.us', 1)).toBe(true);
+    const releaseA2 = await service.assertSendAllowed('s1', 'a@c.us', { whilePreparing: true });
+
+    // A1 fails and releases while A2 is still held; A2 becomes the earliest hold for A and still counts.
+    releaseA1?.(false);
+    await expect(service.assertSendAllowed('s1', 'c@c.us')).rejects.toMatchObject({ status: 429 });
+
+    // Once A2 also releases without sending, only B counts and C fits under cap 2.
+    releaseA2?.(false);
+    expect(await send(service, 'c@c.us', 2)).toBe(true);
+  });
+
+  it('chunks large participant lists in assertReachoutAllowed to stay under SQLite bind-parameter limits', async () => {
+    const service = build([100], [1000]);
+    const repo = ds.getRepository(Message);
+    const qbSpy = jest.spyOn(repo, 'createQueryBuilder');
+    const contacts = Array.from({ length: 600 }, (_, i) => `628000${String(i).padStart(6, '0')}@c.us`);
+
+    const reservation = await service.assertReachoutAllowed('s1', contacts);
+    expect(reservation.coldCount).toBe(600);
+    // 600 contacts x 2 dialect variants = 1200 forms -> at least 3 chunks of <= 500.
+    expect(qbSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    qbSpy.mockRestore();
+  });
 });

@@ -3,7 +3,13 @@ import type { RefObject } from 'react';
 import type { Session } from '../services/api';
 import { useWebSocket } from './useWebSocket';
 import { nextReconnectState } from '../utils/reconnectState';
-import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } from '../utils/sessionFeedSubscription';
+import {
+  createSessionFeedState,
+  noteSessionFeedError,
+  noteSessionFeedSubscribed,
+  resetSessionFeedSubscriptions,
+  subscribeSessionFeed,
+} from '../utils/sessionFeedSubscription';
 
 export interface SessionFeed {
   isConnected: boolean;
@@ -64,16 +70,19 @@ export function useSessionFeed({
     setFeedErrorFrame(frame);
   }, []);
 
-  // The events object must be referentially stable: useWebSocket re-registers its socket handler
-  // on every identity change, so an inline literal would tear down and re-attach per render.
+  const handleSubscribed = useCallback((event: { sessionId: string }) => {
+    noteSessionFeedSubscribed(feedStateRef.current, event.sessionId);
+  }, []);
+
   const wsEvents = useMemo(
     () => ({
       onQRCode,
       onSessionStatus,
       onSessionRestriction,
+      onSubscribed: handleSubscribed,
       onServerError: handleServerError,
     }),
-    [onQRCode, onSessionStatus, onSessionRestriction, handleServerError],
+    [onQRCode, onSessionStatus, onSessionRestriction, handleSubscribed, handleServerError],
   );
   const { isConnected, connectionFailed, reconnect, subscribe, rejoins } = useWebSocket(wsEvents);
 
@@ -107,7 +116,7 @@ export function useSessionFeed({
   // subscriptions, so the per-session dedup set must be forgotten or the join effect
   // above would skip every already-listed id and no feed frame would arrive again.
   useEffect(() => {
-    if (!isConnected) feedStateRef.current.subscribedIds.clear();
+    if (!isConnected) resetSessionFeedSubscriptions(feedStateRef.current);
   }, [isConnected]);
 
   // Re-subscribing is not enough: the pushes that fired during the gap are gone for good, and the

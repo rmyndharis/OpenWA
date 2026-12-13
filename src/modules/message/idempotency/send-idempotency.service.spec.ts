@@ -326,6 +326,43 @@ describe('SendIdempotencyService (sqlite)', () => {
 
       expect((await service.claim(input)).kind).toBe('claimed');
     });
+
+    it('uses the PostgreSQL server clock (SELECT clock_timestamp()) on postgres connections so host clock skew cannot steal active claims', async () => {
+      const dbNow = new Date('2026-06-01T12:00:00.000Z');
+      // Claim created 1 minute ago according to DB clock (still well within 10-minute stale window).
+      const storedRow = {
+        id: 'pg-claim-1',
+        sessionId: input.sessionId,
+        idempotencyKey: input.key,
+        route: input.route,
+        requestHash: input.requestHash,
+        state: 'claimed',
+        responseBody: null,
+        expiresAt: new Date(dbNow.getTime() - 60_000 + SEND_IDEMPOTENCY_TTL_MS),
+      };
+      const query = jest.fn().mockResolvedValue([{ now: dbNow }]);
+      const del = jest.fn().mockResolvedValue({ affected: 1 });
+      const pgRepo = {
+        manager: {
+          connection: { options: { type: 'postgres' } },
+          query,
+        },
+        insert: jest.fn().mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505' })),
+        findOne: jest.fn().mockResolvedValue(storedRow),
+        delete: del,
+      };
+      // Simulate this node's local clock running 1 hour ahead of the DB clock.
+      const dateSpy = jest.spyOn(Date, 'now').mockReturnValue(dbNow.getTime() + 60 * 60_000);
+      try {
+        const pgService = new SendIdempotencyService(pgRepo as never);
+        const res = await pgService.claim(input);
+        expect(query).toHaveBeenCalledWith('SELECT clock_timestamp() AS now');
+        expect(res).toEqual({ kind: 'in_progress' });
+        expect(del).not.toHaveBeenCalled();
+      } finally {
+        dateSpy.mockRestore();
+      }
+    });
   });
 
   describe('a release the database refused', () => {
