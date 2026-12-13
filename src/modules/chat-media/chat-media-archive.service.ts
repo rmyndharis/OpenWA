@@ -17,6 +17,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 
 const ARCHIVE_CONCURRENCY = 4;
+const ARCHIVE_MAX_QUEUE = 16;
 const MAX_SQLITE_INLINE_CAS_CHARS = 65_536;
 const SQLITE_DATA_SLICE_LEN = 128;
 const ARCHIVE_CAS_MAX_ATTEMPTS = 3;
@@ -116,7 +117,7 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
   /** Active purge, orphan sweep, and archive runs, awaited (bounded) by onModuleDestroy. */
   private readonly inFlightMaintenance = new Set<Promise<unknown>>();
   /** Bounds simultaneous base64 decodes, uploads, and readback checks. */
-  private readonly archiveLimiter = new ConcurrencyLimiter(ARCHIVE_CONCURRENCY);
+  private readonly archiveLimiter = new ConcurrencyLimiter(ARCHIVE_CONCURRENCY, ARCHIVE_MAX_QUEUE);
 
   constructor(
     @InjectRepository(Message, 'data')
@@ -231,6 +232,12 @@ export class ChatMediaArchiveService implements OnModuleInit, OnModuleDestroy {
           return await this.archiveLimiter.run(() => this.archiveAdmitted(row, admittedMedia));
         } catch (error) {
           if (error instanceof Error && error.message === 'ConcurrencyLimiter closed') return null;
+          if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+            this.logger.warn(
+              `Chat media archive queue full; keeping media inline for session ${row.sessionId}, message ${row.id}`,
+            );
+            return null;
+          }
           throw error;
         }
       })(),

@@ -1047,4 +1047,70 @@ describe('StorageService S3 re-probe and recovery', () => {
       MockGet.mockReset();
     }
   });
+
+  it('persists a fallback sync marker across restarts and drains pending local files when S3 is healthy on reboot', async () => {
+    const uploaded = new Map<string, Buffer>();
+    let healthy = false;
+    const MockPut = PutObjectCommand as unknown as jest.Mock;
+    MockPut.mockImplementation(function (this: { input: unknown }, input: unknown) {
+      this.input = input;
+    });
+
+    mockSend.mockImplementation(async (cmd: { input?: { Key?: string; Body?: unknown } }) => {
+      if (cmd instanceof HeadBucketCommand) {
+        if (!healthy) throw s3Error('NetworkingError');
+        return {};
+      }
+      if (cmd instanceof PutObjectCommand) {
+        const key = String(cmd.input?.Key ?? '');
+        const body = cmd.input?.Body;
+        if (Buffer.isBuffer(body)) {
+          uploaded.set(key, body);
+        } else if (body && typeof (body as AsyncIterable<Buffer>)[Symbol.asyncIterator] === 'function') {
+          const chunks: Buffer[] = [];
+          for await (const c of body as AsyncIterable<Buffer | Uint8Array>) {
+            chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+          }
+          uploaded.set(key, Buffer.concat(chunks));
+        }
+        return {};
+      }
+      return {};
+    });
+
+    try {
+      // Boot 1: S3 is down, write lands in local fallback dir alongside the pending sync marker.
+      const svc1 = new StorageService(makeConfig());
+      await flush();
+      await svc1.putFile('sess-1/before-restart.bin', Buffer.from('outage-bytes'));
+      expect(fs.existsSync(path.join(localPath, 'sess-1/before-restart.bin'))).toBe(true);
+      expect(fs.existsSync(path.join(localPath, '.fallback-sync-pending'))).toBe(true);
+      // The internal marker is never visible to file iteration or direct reads.
+      const listed: string[] = [];
+      for await (const key of svc1.iterateFiles()) listed.push(key);
+      expect(listed).toEqual(['sess-1/before-restart.bin']);
+      await expect(svc1.getFile('.fallback-sync-pending')).rejects.toThrow(/unsafe storage key/);
+      await svc1.onModuleDestroy?.();
+
+      // Boot 2: S3 is back immediately at startup; new instance detects the marker and drains local fallback files.
+      healthy = true;
+      const svc2 = new StorageService(makeConfig());
+      await flush();
+      const internal = svc2 as unknown as { fallbackSyncInFlight: Promise<void> | null; mayHaveLocalFallback: boolean };
+      for (let i = 0; i < 10 && internal.fallbackSyncInFlight; i++) {
+        await internal.fallbackSyncInFlight;
+        await flush();
+      }
+
+      const syncedKey = [...uploaded.keys()].find(k => k.endsWith('sess-1/before-restart.bin'));
+      expect(syncedKey).toBeDefined();
+      expect(uploaded.get(syncedKey!)?.toString()).toBe('outage-bytes');
+      expect(fs.existsSync(path.join(localPath, 'sess-1/before-restart.bin'))).toBe(false);
+      expect(fs.existsSync(path.join(localPath, '.fallback-sync-pending'))).toBe(false);
+      expect(internal.mayHaveLocalFallback).toBe(false);
+      await svc2.onModuleDestroy?.();
+    } finally {
+      MockPut.mockReset();
+    }
+  });
 });

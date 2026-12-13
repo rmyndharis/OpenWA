@@ -135,4 +135,31 @@ describe('a background reader thread', () => {
       await close();
     }
   });
+
+  it('applies a 30000 ms busy_timeout by default and honors an explicit busyTimeoutMs override', async () => {
+    const { dataSource, close } = await openWalDataSource([]);
+    try {
+      const run = alone(
+        `${open}
+        (async () => {
+          const defaultReader = await openSqliteReader(process.argv[1], { transaction: false, background: true });
+          const { rows: dRows } = await defaultReader.request('query', { sql: 'PRAGMA busy_timeout', params: [] });
+          await defaultReader.close();
+          const customReader = await openSqliteReader(process.argv[1], {
+            transaction: false,
+            background: true,
+            busyTimeoutMs: 12345,
+          });
+          const { rows: cRows } = await customReader.request('query', { sql: 'PRAGMA busy_timeout', params: [] });
+          await customReader.close();
+          console.log(JSON.stringify([dRows[0].timeout, cRows[0].timeout]));
+        })();`,
+        String(dataSource.options.database),
+      );
+
+      expect({ output: run.stdout.trim(), status: run.status }).toEqual({ output: '[30000,12345]', status: 0 });
+    } finally {
+      await close();
+    }
+  });
 });

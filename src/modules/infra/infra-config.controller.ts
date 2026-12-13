@@ -224,8 +224,18 @@ export class InfraConfigController {
       'line break or one that cannot be stored, a configuration that would not boot in production or that the boot ' +
       'environment validation rejects, or a media storage path the app cannot write to.',
   })
+  @ApiResponse({
+    status: 409,
+    description:
+      'A restart request is in progress or the server is already restarting (`code: RESTART_ALREADY_RUNNING`); ' +
+      'nothing was written.',
+  })
   @ApiBody({ description: 'Configuration to save', type: SaveConfigDto })
   saveConfig(@Body() config: SaveConfigDto): { message: string; saved: boolean; envPath: string; profiles: string[] } {
+    if (this.restartInFlight) throw this.restartAlreadyRunning('A restart request is still running.');
+    if (this.shutdownService?.isShuttingDown?.()) {
+      throw this.restartAlreadyRunning('The server is already restarting.');
+    }
     // True only while the overlay is being written: a failure before that point (reading the saved overlay, the
     // engine list) must not claim the file could not be written.
     let writing = false;

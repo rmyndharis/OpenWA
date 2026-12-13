@@ -34,6 +34,9 @@ export interface LocalWalkOptions {
 /** Created by mkfs at the top of a volume; root-owned and mode 0700, so an unprivileged app cannot read it. */
 const LOST_AND_FOUND = 'lost+found';
 
+/** Marker file written at the local storage root while S3 outage fallback writes remain to be synced. */
+export const FALLBACK_SYNC_MARKER = '.fallback-sync-pending';
+
 function isEnoent(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOENT';
 }
@@ -180,9 +183,12 @@ export async function* iterateLocalFiles(
       `Skipping a storage path that cannot be enumerated: ${JSON.stringify(entry)} (${detail.message})`,
     );
   };
-  // Iterative BFS: a queue of [relativeDir, depth] avoids unbounded call-stack growth. A prefix
-  // ending in '/' names a subtree, so start the walk there instead of filtering afterwards.
-  const root = prefix.endsWith('/') ? prefix.slice(0, -1) : '';
+  // Iterative BFS: a queue of [relativeDir, depth] avoids unbounded call-stack growth. Derive the
+  // deepest directory prefix from `prefix` so subtree walks start close to matching keys, and still
+  // filter entries when `prefix` does not end in '/' (matching S3 ListObjectsV2 prefix semantics).
+  if (prefix.startsWith('/')) return;
+  const lastSlash = prefix.lastIndexOf('/');
+  const root = lastSlash >= 0 ? prefix.slice(0, lastSlash) : '';
   if (root) {
     if (!isPathWithin(localPath, root)) return;
     let realRoot: string;
@@ -232,20 +238,27 @@ export async function* iterateLocalFiles(
     }
 
     for (const entry of entries) {
+      if (dir === '' && entry.name === FALLBACK_SYNC_MARKER) continue;
       // Keys use "/" on every host: the archive carries them verbatim, and a key with a backslash would
       // restore as a different file on another host.
       const relativePath = dir ? path.posix.join(dir, entry.name) : entry.name;
       if (entry.isDirectory()) {
-        queue.push({ dir: relativePath, depth: depth + 1 });
+        if (!prefix || relativePath.startsWith(prefix) || prefix.startsWith(`${relativePath}/`)) {
+          queue.push({ dir: relativePath, depth: depth + 1 });
+        }
       } else if (entry.isFile()) {
-        yield relativePath;
+        if (!prefix || relativePath.startsWith(prefix)) {
+          yield relativePath;
+        }
       } else if (entry.isSymbolicLink()) {
-        // Not followed: a link can loop or leave the store, and what it points at would be missing from the
-        // listing. getFile and a walk that starts below the link still reach it.
-        unreadable(
-          relativePath,
-          new StorageWalkRefusedError(`Storage path is a symbolic link and is not followed: ${relativePath}`),
-        );
+        if (!prefix || relativePath.startsWith(prefix) || prefix.startsWith(`${relativePath}/`)) {
+          // Not followed: a link can loop or leave the store, and what it points at would be missing from the
+          // listing. getFile and a walk that starts below the link still reach it.
+          unreadable(
+            relativePath,
+            new StorageWalkRefusedError(`Storage path is a symbolic link and is not followed: ${relativePath}`),
+          );
+        }
       }
     }
   }

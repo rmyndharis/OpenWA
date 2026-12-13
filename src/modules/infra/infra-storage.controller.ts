@@ -52,6 +52,7 @@ const WALK_REFUSED_DESCRIPTION =
 // export/import use the stronger unrestricted-key fence because they move all stored media.
 export class InfraStorageController implements OnApplicationBootstrap {
   private readonly logger = createLogger('InfraStorageController');
+  private exportInFlight = false;
 
   constructor(
     private readonly storageService: StorageService,
@@ -194,6 +195,20 @@ export class InfraStorageController implements OnApplicationBootstrap {
   @ApiResponse({ status: 409, description: WALK_REFUSED_DESCRIPTION })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async exportStorage(): Promise<{ message: string; download: string }> {
+    if (this.exportInFlight) {
+      throw new ConflictException(
+        'A storage export is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    this.exportInFlight = true;
+    try {
+      return await this.runExportStorage();
+    } finally {
+      this.exportInFlight = false;
+    }
+  }
+
+  private async runExportStorage(): Promise<{ message: string; download: string }> {
     await this.assertStorageBackendReady();
     // Note: In production, this would return a StreamableFile
     // For simplicity, we'll save to a temp file and return the path

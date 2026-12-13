@@ -29,7 +29,7 @@ export function isSafeStorageKey(key: string): boolean {
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f]/.test(key)) return false;
   if (path.isAbsolute(key)) return false;
-  return !key.split(/[/\\]/).includes('..');
+  return !key.split(/[/\\]/).some(segment => segment === '..' || segment === '.');
 }
 
 /**

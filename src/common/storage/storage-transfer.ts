@@ -9,6 +9,7 @@ import { ServiceUnavailableException, StreamableFile } from '@nestjs/common';
 import type { Response } from 'express';
 import { createLogger, LoggerService } from '../services/logger.service';
 import { positiveIntFromEnv } from '../utils/env-int';
+import { isSafeStorageKey } from '../utils/path-safety';
 
 /** Per-entry buffer cap for an import (200 MiB — 4× the inbound media cap). Bounds a decompression bomb. */
 export const DEFAULT_IMPORT_MAX_BYTES = 200 * 1024 * 1024;
@@ -404,6 +405,42 @@ export async function importFromStream(
       // An archive packed with `tar -C dir .` names every entry `./…`; the export's keys have no such
       // segment, and on S3 it would become part of the object key.
       const key = header.name.replace(/^(?:\.\/)+/, '');
+      // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
+      // while still draining and accounting their bytes against per-entry and total import caps.
+      if (!isSafeStorageKey(key)) {
+        let skippedBytes = 0;
+        let skipAborted = false;
+        stream.on('data', (chunk: Buffer) => {
+          if (skipAborted || settled) return;
+          skippedBytes += chunk.length;
+          totalBytes += chunk.length;
+          if (skippedBytes > maxEntryBytes) {
+            skipAborted = true;
+            stream.resume();
+            fail(
+              new Error(
+                `Import aborted: entry "${key}" exceeds the ${maxEntryBytes}-byte per-entry cap (STORAGE_IMPORT_MAX_BYTES)`,
+              ),
+            );
+          } else if (totalBytes > maxTotalBytes) {
+            skipAborted = true;
+            stream.resume();
+            fail(
+              new Error(
+                `Import aborted: archive exceeds the ${maxTotalBytes}-byte total cap (STORAGE_IMPORT_MAX_TOTAL_BYTES)`,
+              ),
+            );
+          }
+        });
+        stream.on('end', () => {
+          if (skipAborted || settled) return;
+          failedCount++;
+          logger.error(`Failed to import file: ${key}`, `Error: Refusing to store an unsafe storage key: ${key}`);
+          next();
+        });
+        stream.resume();
+        return;
+      }
 
       const tmpEntryPath = path.join(tmpDir, `entry-${++tmpEntrySeq}`);
       const ws = fs.createWriteStream(tmpEntryPath);

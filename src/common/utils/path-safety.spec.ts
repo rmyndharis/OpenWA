@@ -32,6 +32,7 @@ describe('isSafeStorageKey', () => {
     'sessionId/messageId.jpg',
     'a/b/c.txt',
     'group:sid:123@g.us.json', // plugin/JID-style keys must survive (':' '@' '.' '-')
+    'media/back\\slash.bin',
   ])('accepts the safe relative key %s', k => {
     expect(isSafeStorageKey(k)).toBe(true);
   });
@@ -42,6 +43,10 @@ describe('isSafeStorageKey', () => {
     'media/../../../secret',
     '/etc/passwd', // absolute
     '..',
+    '.',
+    './file.jpg',
+    'a/./b',
+    'a\\.\\b',
     'a\\..\\b', // backslash traversal (pins the split on '\\' too)
     '', // empty
   ])('rejects the traversing/absolute key %j', k => {

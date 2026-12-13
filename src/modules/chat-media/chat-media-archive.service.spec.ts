@@ -1425,6 +1425,42 @@ describe('ChatMediaArchiveService', () => {
       putSpy.mockRestore();
     });
 
+    it('returns null without throwing when the archive limiter queue is full under burst load', async () => {
+      const rows = await Promise.all(
+        Array.from({ length: 24 }, (_, i) =>
+          saveRow({ mimetype: 'image/png', data: PNG.toString('base64') }, { waMessageId: `wa-burst-${i}` }),
+        ),
+      );
+      const releases: Array<() => void> = [];
+      let blockWrites = true;
+      const origPut = storageService.putFile.bind(storageService);
+      const putSpy = jest.spyOn(storageService, 'putFile').mockImplementation(async (key, bytes) => {
+        if (blockWrites) {
+          await new Promise<void>(resolve => releases.push(resolve));
+        }
+        return origPut(key, bytes);
+      });
+
+      const svc = enabled();
+      try {
+        // 4 active + 16 queued = 20 admitted; the extra 4 immediately shed to null without rejecting.
+        const pending = rows.map(r => svc.archive(r));
+        for (let i = 0; i < 10; i++) await Promise.resolve();
+        expect(releases.length).toBe(4);
+
+        const shedResults = await Promise.all(pending.slice(20));
+        expect(shedResults).toEqual([null, null, null, null]);
+
+        blockWrites = false;
+        while (releases.length > 0) releases.shift()!();
+        const admittedResults = await Promise.all(pending.slice(0, 20));
+        expect(admittedResults.every(r => typeof r === 'string' && r.startsWith('chat-media/'))).toBe(true);
+      } finally {
+        await svc.onModuleDestroy();
+        putSpy.mockRestore();
+      }
+    });
+
     it('uses Postgres jsonb md5 CAS clauses and verifies readback via getFile fallback or rejects mismatches', async () => {
       const bytes = Buffer.from('hello-pg-media');
       const base64 = bytes.toString('base64');

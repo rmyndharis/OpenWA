@@ -67,6 +67,27 @@ describe('iterateLocalFiles', () => {
     expect(await walk('x/')).toEqual(['x/y/b.bin']);
   });
 
+  it('filters keys by non-slash-terminated prefixes and skips the internal fallback sync marker', async () => {
+    write('alpha.bin');
+    write('chat-media/s1/a.jpg');
+    write('chat-media/s1/b.jpg');
+    write('chat-other/c.jpg');
+    write('other/d.jpg');
+    write('.fallback-sync-pending');
+
+    expect(await walk()).toEqual([
+      'alpha.bin',
+      'chat-media/s1/a.jpg',
+      'chat-media/s1/b.jpg',
+      'chat-other/c.jpg',
+      'other/d.jpg',
+    ]);
+    expect(await walk('chat-')).toEqual(['chat-media/s1/a.jpg', 'chat-media/s1/b.jpg', 'chat-other/c.jpg']);
+    expect(await walk('chat-media/s1/a')).toEqual(['chat-media/s1/a.jpg']);
+    expect(await walk('/abs')).toEqual([]);
+    expect(await walk('../escape')).toEqual([]);
+  });
+
   describe('by default', () => {
     // The message reaches the API caller, so it names the path relative to the storage root and the cause, never the
     // host path. The error the host raised, with its path, stays on `cause` for the log.

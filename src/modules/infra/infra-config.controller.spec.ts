@@ -3742,6 +3742,60 @@ describe('InfraConfigController.saveConfig PUPPETEER_ARGS allowlist and data-dir
 
       expect(writtenEnv()).toMatchObject({ STORAGE_LOCAL_PATH: './data/media', SESSION_DATA_PATH: './data/sessions' });
     });
+
+    it('rejects saveConfig with 409 RESTART_ALREADY_RUNNING while a restart is in flight or shutting down', async () => {
+      let releaseOrch!: () => void;
+      const docker = {
+        isDockerAvailable: jest.fn().mockReturnValue(true),
+        orchestrateProfiles: jest.fn(
+          () =>
+            new Promise(resolve => {
+              releaseOrch = () => resolve({ success: true, message: 'ok', containersStarted: ['redis'], errors: [] });
+            }),
+        ),
+        stopManagedService: jest.fn(),
+      };
+      let shuttingDown = false;
+      const shutdown = {
+        shutdown: jest.fn(() => {
+          shuttingDown = true;
+          return Promise.resolve();
+        }),
+        isShuttingDown: jest.fn(() => shuttingDown),
+      };
+      const controller = new InfraConfigController(
+        { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+        docker as never,
+        shutdown as never,
+      );
+
+      (fs.writeFileSync as jest.Mock).mockClear();
+      const restartP = controller.requestRestart({ profiles: ['redis'] });
+      await Promise.resolve();
+
+      let inFlightErr: unknown;
+      try {
+        controller.saveConfig(page('./data/media', './data/sessions'));
+      } catch (e) {
+        inFlightErr = e;
+      }
+      expect(inFlightErr).toBeInstanceOf(ConflictException);
+      expect((inFlightErr as ConflictException).getResponse()).toMatchObject({ code: 'RESTART_ALREADY_RUNNING' });
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+
+      releaseOrch();
+      await restartP;
+
+      let shutdownErr: unknown;
+      try {
+        controller.saveConfig(page('./data/media', './data/sessions'));
+      } catch (e) {
+        shutdownErr = e;
+      }
+      expect(shutdownErr).toBeInstanceOf(ConflictException);
+      expect((shutdownErr as ConflictException).getResponse()).toMatchObject({ code: 'RESTART_ALREADY_RUNNING' });
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
   });
 });
 

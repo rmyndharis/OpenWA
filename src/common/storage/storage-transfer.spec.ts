@@ -763,4 +763,47 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     await waitUntil(() => !fs.existsSync(createdTmpDir));
     expect(Buffer.concat(readChunks).toString()).toBe('first-payload');
   });
+
+  it('rejects unsafe tar entry keys before spilling temp files while still enforcing size caps', async () => {
+    const logger = makeLogger();
+    const realFs = jest.requireActual<typeof import('fs')>('fs');
+    const writeStreamSpy = jest.spyOn(realFs, 'createWriteStream');
+    const pack = tar.pack();
+    pack.entry({ name: '../evil.bin' }, Buffer.from('should-not-spill'));
+    pack.entry({ name: 'a/./dot.bin' }, Buffer.from('dot-segment'));
+    pack.entry({ name: 'safe/ok.bin' }, Buffer.from('ok'));
+    pack.finalize();
+
+    const imported = new Map<string, Buffer>();
+    try {
+      const result = await importFromStream(
+        pack.pipe(createGzip()),
+        (name, data) => {
+          imported.set(name, data);
+          return Promise.resolve();
+        },
+        logger as never,
+      );
+      expect(result).toEqual({ imported: 1, failed: 2 });
+      expect([...imported.keys()]).toEqual(['safe/ok.bin']);
+      // Only the single safe entry created a temp spill file.
+      expect(writeStreamSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      writeStreamSpy.mockRestore();
+    }
+
+    const prev = process.env.STORAGE_IMPORT_MAX_BYTES;
+    process.env.STORAGE_IMPORT_MAX_BYTES = '8';
+    try {
+      const bombPack = tar.pack();
+      bombPack.entry({ name: '../bomb.bin' }, Buffer.alloc(64, 0x61));
+      bombPack.finalize();
+      await expect(
+        importFromStream(bombPack.pipe(createGzip()), () => Promise.resolve(), logger as never),
+      ).rejects.toThrow(/8-byte per-entry cap/);
+    } finally {
+      if (prev === undefined) delete process.env.STORAGE_IMPORT_MAX_BYTES;
+      else process.env.STORAGE_IMPORT_MAX_BYTES = prev;
+    }
+  });
 });
