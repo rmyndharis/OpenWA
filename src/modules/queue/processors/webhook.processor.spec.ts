@@ -1613,6 +1613,76 @@ describe('WebhookProcessor', () => {
         expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, payload: rowData }));
       });
 
+      it('withholds replay copy when queuing node holds a lease even if unwrittenLost is kept', async () => {
+        outbox.currentMessagePayload.mockResolvedValue(undefined);
+        const job = queuedJob(2);
+        Object.assign(job.data, { unwritten: queuedData });
+        const redisClient = {
+          get: jest
+            .fn()
+            .mockResolvedValueOnce(null) // deliver() check before POST
+            .mockResolvedValueOnce('1'), // replayCopy() check after POST fails: queuing node now holds a revoke
+        };
+        const queueStub = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve(redisClient) }),
+          getJob: jest.fn().mockResolvedValue({
+            ...job,
+            data: { ...job.data, unwrittenLost: 'kept' as const },
+          }),
+        };
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = queueStub;
+        (processor as unknown as { messages: unknown }).messages = undefined;
+
+        await expect(processor.process(job)).rejects.toThrow('HTTP 503');
+
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        const inserted = (failureRepo.insert.mock.calls[0] as [Record<string, unknown>])[0];
+        expect(inserted).not.toHaveProperty('payload');
+      });
+
+      it('prefers unwrittenChange over stale replayData when unwrittenLost is kept after an edit', async () => {
+        outbox.currentMessagePayload.mockResolvedValue(undefined);
+        (outbox as unknown as { unwrittenCopy: jest.Mock }).unwrittenCopy = jest.fn().mockReturnValue(undefined);
+        const job = queuedJob(2);
+        Object.assign(job.data, { unwritten: queuedData });
+        const redisClient = { get: jest.fn().mockResolvedValue(null) };
+        const queueStub = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve(redisClient) }),
+          getJob: jest.fn().mockResolvedValue({
+            ...job,
+            data: { ...job.data, unwrittenChange: rowData, unwrittenLost: 'kept' as const },
+          }),
+        };
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = queueStub;
+        (processor as unknown as { messages: unknown }).messages = undefined;
+
+        await expect(processor.process(job)).rejects.toThrow('HTTP 503');
+
+        expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ attempts: 3, payload: rowData }));
+      });
+
+      it('fails closed and withholds replay copy when Redis getJob throws on an unwritten job', async () => {
+        outbox.currentMessagePayload.mockResolvedValue(undefined);
+        const job = queuedJob(2);
+        Object.assign(job.data, { unwritten: queuedData });
+        const redisClient = { get: jest.fn().mockResolvedValue(null) };
+        const queueStub = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve(redisClient) }),
+          getJob: jest.fn().mockRejectedValue(new Error('redis down')),
+        };
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = queueStub;
+        (processor as unknown as { messages: unknown }).messages = undefined;
+
+        await expect(processor.process(job)).rejects.toThrow('HTTP 503');
+
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        const inserted = (failureRepo.insert.mock.calls[0] as [Record<string, unknown>])[0];
+        expect(inserted).not.toHaveProperty('payload');
+      });
+
       it('is none once the message was taken back while the POST was out', async () => {
         outbox.currentMessagePayload.mockResolvedValueOnce({ ...queuedData }).mockResolvedValueOnce(null);
 

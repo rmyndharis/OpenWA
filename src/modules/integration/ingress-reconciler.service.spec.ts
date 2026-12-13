@@ -1402,6 +1402,24 @@ describe('IngressReconcilerService.sweep', () => {
     expect((await stored(id)).payload).not.toBeNull();
     expect(await failures.count()).toBe(0);
   });
+
+  it('does not clobber a concurrently settled row when a non-terminal inline replay fails', async () => {
+    const id = await insertEvent({ dispatchAttempts: 1 });
+    enqueue.mockImplementationOnce(async () => {
+      // Simulate another replica or redrive settling the row while this inline replay was in flight.
+      await events.update({ id }, { dispatchState: 'dispatched', payload: null, dispatchAttempts: 2 });
+      return { outcome: 'failed', error: 'handler failed' };
+    });
+
+    const stats = await service.sweep(OPTS);
+
+    expect(stats).toMatchObject({ scanned: 1, failed: 1 });
+    expect(await stored(id)).toMatchObject({
+      dispatchState: 'dispatched',
+      dispatchAttempts: 2,
+      payload: null,
+    });
+  });
 });
 
 describe('IngressReconcilerService.onModuleInit (scheduling)', () => {

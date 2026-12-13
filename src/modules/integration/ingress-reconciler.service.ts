@@ -651,13 +651,16 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         // settles it, and the replay counts against the budget, so a job that keeps vanishing ends in a dead
         // letter. Only while 'pending': the worker may already have finished it.
         await this.events.update(
-          { id: row.id, dispatchState: 'pending' },
+          { id: row.id, dispatchState: 'pending', dispatchAttempts: row.dispatchAttempts ?? 0 },
           { lastDispatchAt: now, dispatchAttempts: (row.dispatchAttempts ?? 0) + 1 },
         );
       } else {
         // The inline dispatch ran and succeeded: the plugin has the delivery, so the row retires its payload and
         // slims to its marker.
-        await this.events.update({ id: row.id }, { dispatchState: 'dispatched', lastDispatchAt: now, payload: null });
+        await this.events.update(
+          { id: row.id, dispatchState: 'pending' },
+          { dispatchState: 'dispatched', lastDispatchAt: now, payload: null },
+        );
       }
       // Retire any dead-letter row the live path already wrote for this delivery (the inline-failure
       // case): the replay delivers it, so a later manual redrive must not deliver it again.
@@ -679,8 +682,12 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     const attempts = (row.dispatchAttempts ?? 0) + 1;
     const terminal = attempts >= maxAttempts;
     if (terminal) return this.deadLetterExhausted(row, jobData, attempts, error, now);
-    // Non-terminal: keep the payload — the next sweep replays from it.
-    await this.events.update({ id: row.id }, { dispatchAttempts: attempts, lastDispatchAt: now });
+    // Non-terminal: keep the payload so the next sweep replays from it. Guard both dispatchState and
+    // dispatchAttempts so a concurrent settlement or peer attempt is never overwritten.
+    await this.events.update(
+      { id: row.id, dispatchState: 'pending', dispatchAttempts: row.dispatchAttempts ?? 0 },
+      { dispatchAttempts: attempts, lastDispatchAt: now },
+    );
     return 'failed';
   }
 

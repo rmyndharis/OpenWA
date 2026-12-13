@@ -186,7 +186,8 @@ const compiledMatcherCache = new Map<string, (ip: string) => boolean>();
 
 function compileIpMatcherCached(entries: readonly string[]): (ip: string) => boolean {
   if (!entries || entries.length === 0) return () => false;
-  const key = entries.join('\0');
+  // JSON.stringify is injective over string[] so an entry containing NUL cannot collide with two entries.
+  const key = JSON.stringify(entries);
   const existing = compiledMatcherCache.get(key);
   if (existing) {
     compiledMatcherCache.delete(key);

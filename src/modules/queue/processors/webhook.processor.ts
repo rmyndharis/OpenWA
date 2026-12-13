@@ -582,22 +582,34 @@ export class WebhookProcessor extends WorkerHost {
     let held = await this.outbox.currentMessagePayload(webhookId, payload.idempotencyKey, event).catch(() => undefined);
     if (held === undefined && job.data.unwritten) {
       // Re-read the job from Redis when available so marks written while the attempt ran or stalled are seen.
-      const freshJob =
-        (this.webhookQueue && job.id
-          ? await this.webhookQueue.getJob(String(job.id)).catch(() => undefined)
-          : undefined) ?? job;
+      // Fail closed if Redis cannot be queried: stale job.data could miss a revoke or edit mark.
+      let freshJob: Job<WebhookJobData> = job;
+      if (this.webhookQueue && job.id) {
+        try {
+          freshJob = (await this.webhookQueue.getJob(String(job.id))) ?? job;
+        } catch {
+          return undefined;
+        }
+      }
       const data = freshJob.data;
       if (data.unwrittenChange === null) {
         return undefined;
       }
-      if (data.unwrittenLost) {
-        return this.lostCopyTaken(freshJob) ? undefined : replayData;
-      }
+      // Check queuing-node hold BEFORE unwrittenLost/unwrittenChange (matching deliver()): a revoke still
+      // held on the queuing node must withhold the replay copy even if an earlier shed set unwrittenLost='kept'.
       try {
         if (await this.heldByQueuingNode(payload.deliveryId)) return undefined;
       } catch {
         // Cannot check whether the queuing node still holds a revoke/edit; withhold the replay copy.
         return undefined;
+      }
+      if (data.unwrittenLost) {
+        if (this.lostCopyTaken(freshJob)) return undefined;
+        if (data.unwrittenChange !== undefined) {
+          const changed = changedData(data.unwrittenChange, baseHash);
+          return changed === undefined ? data.unwrittenChange : (changed ?? undefined);
+        }
+        return replayData;
       }
       if (data.unwrittenChange !== undefined) {
         const changed = changedData(data.unwrittenChange, baseHash);

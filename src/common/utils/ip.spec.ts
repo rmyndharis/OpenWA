@@ -493,5 +493,11 @@ describe('ipEntriesWithin', () => {
       expect(matchAnyIp('172.18.1.2', ['172.18.0.0/16'])).toBe(true);
       expect(matchAnyIp('0:0:0:0:0:ffff:10.0.0.1', ['10.0.0.1'])).toBe(false);
     });
+
+    it('does not collide cached matchers when an entry contains a NUL separator', () => {
+      expect(matchAnyIp('10.0.0.1', ['10.0.0.1\x0010.0.0.2'])).toBe(false);
+      expect(matchAnyIp('10.0.0.1', ['10.0.0.1', '10.0.0.2'])).toBe(true);
+      expect(matchAnyIp('10.0.0.2', ['10.0.0.1\x0010.0.0.2'])).toBe(false);
+    });
   });
 });

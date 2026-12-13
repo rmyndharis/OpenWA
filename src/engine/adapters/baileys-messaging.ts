@@ -198,6 +198,13 @@ export async function blockSvgDecoding(): Promise<void> {
  * that cannot load is left to the library, which reports that itself. The 400 is raised before anything
  * reaches WhatsApp, so it carries markNothingSent.
  */
+/**
+ * Conservative input pixel cap (~50 MP) passed to sharp to block decompression bombs (tiny encoded
+ * files that expand to multi-hundred-MB raw pixel buffers) while allowing high-resolution photos
+ * and normal animated stickers.
+ */
+export const IMAGE_MAX_INPUT_PIXELS = 50_000_000;
+
 export async function assertReadableImage(data: Buffer): Promise<void> {
   const sharp = await import('sharp').then(
     module => module.default,
@@ -205,7 +212,7 @@ export async function assertReadableImage(data: Buffer): Promise<void> {
   );
   if (!sharp) return;
   try {
-    await sharp(data).metadata();
+    await sharp(data, { limitInputPixels: IMAGE_MAX_INPUT_PIXELS }).metadata();
   } catch (error) {
     throw markNothingSent(
       new BadRequestException(
@@ -244,7 +251,7 @@ async function toPreviewJpeg(data: Buffer): Promise<Buffer> {
   if (!sharp) return data;
   try {
     return await imageConversions.run(() =>
-      sharp(data)
+      sharp(data, { limitInputPixels: IMAGE_MAX_INPUT_PIXELS })
         .rotate()
         .flatten({ background: '#ffffff' })
         .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
@@ -285,7 +292,7 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
   // deferral the adapters already use for the engine libraries themselves.
   const sharp = await loadSharp();
   try {
-    const image = sharp(data, { animated: true });
+    const image = sharp(data, { animated: true, limitInputPixels: IMAGE_MAX_INPUT_PIXELS });
     return await imageConversions.run(async () => {
       // Counting frames only scans the file, so an oversized animation is refused before any decode.
       // The scan still runs on the threadpool and grows faster than the frame count, so it holds the

@@ -402,7 +402,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       if (msg.type === 'error') {
         const code = String(msg.code ?? '');
         currentEvents.onServerError?.({ code, message: String(msg.message ?? '') });
-        if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN_PERMISSION') {
+        if (code === 'UNAUTHORIZED' || code === 'FORBIDDEN_EVENTS') {
           verifySessionOnAuthError(activeActorIdRef.current);
         }
         return;

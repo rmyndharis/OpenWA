@@ -327,7 +327,7 @@ describe('SendIdempotencyService (sqlite)', () => {
       expect((await service.claim(input)).kind).toBe('claimed');
     });
 
-    it('uses the PostgreSQL server clock (SELECT NOW()) on postgres connections so host clock skew cannot steal active claims', async () => {
+    it('uses the PostgreSQL server clock (SELECT clock_timestamp()) on postgres connections so host clock skew cannot steal active claims', async () => {
       const dbNow = new Date('2026-06-01T12:00:00.000Z');
       // Claim created 1 minute ago according to DB clock (still well within 10-minute stale window).
       const storedRow = {
@@ -356,7 +356,7 @@ describe('SendIdempotencyService (sqlite)', () => {
       try {
         const pgService = new SendIdempotencyService(pgRepo as never);
         const res = await pgService.claim(input);
-        expect(query).toHaveBeenCalledWith('SELECT NOW() AS now');
+        expect(query).toHaveBeenCalledWith('SELECT clock_timestamp() AS now');
         expect(res).toEqual({ kind: 'in_progress' });
         expect(del).not.toHaveBeenCalled();
       } finally {

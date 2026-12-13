@@ -851,7 +851,7 @@ test('UNAUTHORIZED error frame probes /api/auth/session (deduped) and clears ses
   }
 });
 
-test('FORBIDDEN_PERMISSION error frame refreshes deniedPermissions from /api/auth/session', async () => {
+test('FORBIDDEN_EVENTS error frame refreshes deniedPermissions from /api/auth/session', async () => {
   const { createElement } = await import('react');
   const { RoleContext } = await import('./useRole.tsx');
   holdConnect();
@@ -893,7 +893,11 @@ test('FORBIDDEN_PERMISSION error frame refreshes deniedPermissions from /api/aut
     assert.ok(socket);
     rtl.act(() => socket.receive('connect'));
     rtl.act(() => {
-      socket.receive('message', { type: 'error', code: 'FORBIDDEN_PERMISSION', message: 'events:read denied' });
+      socket.receive('message', {
+        type: 'error',
+        code: 'FORBIDDEN_EVENTS',
+        message: 'API key is blocked from the event stream',
+      });
     });
     await new Promise(resolve => setTimeout(resolve, 10));
     assert.deepEqual(updatedDenied, ['events:read']);
