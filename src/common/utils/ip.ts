@@ -136,8 +136,8 @@ export function parseTrustedProxies(raw: string | undefined): string[] {
  */
 export function compileIpMatcher(entries: readonly string[]): (ip: string) => boolean {
   if (!entries || entries.length === 0) return () => false;
-  const v4List = new BlockList();
-  const v6List = new BlockList();
+  let v4List: BlockList | undefined;
+  let v6List: BlockList | undefined;
   let hasV4 = false;
   let hasV6 = false;
   for (const entry of entries) {
@@ -145,12 +145,14 @@ export function compileIpMatcher(entries: readonly string[]): (ip: string) => bo
     if (!parsed) continue;
     try {
       if (parsed.type === 'ipv4') {
-        if (parsed.bits === undefined) v4List.addAddress(parsed.address, 'ipv4');
-        else v4List.addSubnet(parsed.address, parsed.bits, 'ipv4');
+        const list = (v4List ??= new BlockList());
+        if (parsed.bits === undefined) list.addAddress(parsed.address, 'ipv4');
+        else list.addSubnet(parsed.address, parsed.bits, 'ipv4');
         hasV4 = true;
       } else {
-        if (parsed.bits === undefined) v6List.addAddress(parsed.address, 'ipv6');
-        else v6List.addSubnet(parsed.address, parsed.bits, 'ipv6');
+        const list = (v6List ??= new BlockList());
+        if (parsed.bits === undefined) list.addAddress(parsed.address, 'ipv6');
+        else list.addSubnet(parsed.address, parsed.bits, 'ipv6');
         hasV6 = true;
       }
     } catch {
@@ -158,21 +160,23 @@ export function compileIpMatcher(entries: readonly string[]): (ip: string) => bo
     }
   }
   if (!hasV4 && !hasV6) return () => false;
+  const activeV4 = hasV4 ? v4List : undefined;
+  const activeV6 = hasV6 ? v6List : undefined;
   return (ip: string): boolean => {
     const candidate = normalizeIp((ip || '').trim());
     const family = isIP(candidate);
     if (family === 4) {
-      if (!hasV4) return false;
+      if (!activeV4) return false;
       try {
-        return v4List.check(candidate, 'ipv4');
+        return activeV4.check(candidate, 'ipv4');
       } catch {
         return false;
       }
     }
     if (family === 6) {
-      if (!hasV6) return false;
+      if (!activeV6) return false;
       try {
-        return v6List.check(candidate, 'ipv6');
+        return activeV6.check(candidate, 'ipv6');
       } catch {
         return false;
       }

@@ -264,6 +264,44 @@ describe('EventsGateway connection auth + subscribe re-validation', () => {
     );
   });
 
+  it('does not audit, emit FORBIDDEN_EVENTS, or disconnect again when the socket disconnects while subscribe re-validation is in flight', async () => {
+    authService.validateApiKey.mockResolvedValueOnce({ id: 'k1', name: 'k', allowedSessions: null });
+    const sock = makeSocket({ apiKey: 'good' });
+    await gateway.handleConnection(asSocket(sock));
+
+    let resolveValidation!: (key: unknown) => void;
+    let entered!: () => void;
+    const validationStarted = new Promise<void>(yes => (entered = yes));
+    authService.validateApiKey.mockImplementationOnce(() => {
+      entered();
+      return new Promise(resolve => (resolveValidation = resolve));
+    });
+
+    const subscribing = gateway.handleMessage(asSocket(sock), subscribeMsg('sess-1', ['session.status']));
+    await validationStarted;
+
+    gateway.evictApiKey('k1', 'authorization_changed');
+    expect(sock.disconnected).toBe(true);
+    expect(sock.disconnect).toHaveBeenCalledTimes(1);
+    expect(sock.emit).toHaveBeenCalledTimes(1);
+
+    resolveValidation({
+      id: 'k1',
+      name: 'k',
+      allowedSessions: null,
+      deniedPermissions: [ApiKeyCapability.EVENTS_READ],
+    });
+
+    const res = (await subscribing) as WSErrorResponse;
+    expect(res.code).toBe('UNAUTHORIZED');
+    expect(res.message).toBe('Connection is closed');
+    expect(auditService.logWarn).not.toHaveBeenCalled();
+    expect(sock.disconnect).toHaveBeenCalledTimes(1);
+    expect(sock.emit).toHaveBeenCalledTimes(1);
+    expect(sock.emit).not.toHaveBeenCalledWith('message', expect.objectContaining({ code: 'FORBIDDEN_EVENTS' }));
+    expect(sessionRoomJoins(sock)).toEqual([]);
+  });
+
   it('removes message events from a wildcard when messages:read is blocked', async () => {
     const key = {
       id: 'k1',
@@ -2429,6 +2467,47 @@ describe('EventsGateway rate limiting', () => {
         if (savedRedis === undefined) delete process.env.REDIS_ENABLED;
         else process.env.REDIS_ENABLED = savedRedis;
       }
+    });
+
+    it('skips duplicate audit, error emit, and disconnect when evicted during in-flight subscribe re-validation', async () => {
+      process.env.WS_RATE_LIMIT_FRAME_PER_SECOND = '1000';
+      process.env.WS_RATE_LIMIT_FRAME_BURST = '1000';
+      const initialKey = { id: 'k-evict', name: 'evict', allowedSessions: null };
+      let rejectRevalidate!: (err: Error) => void;
+      authService.validateApiKey.mockResolvedValueOnce(initialKey).mockImplementationOnce(
+        () =>
+          new Promise((_res, rej) => {
+            rejectRevalidate = rej;
+          }),
+      );
+      const gw = buildGateway();
+      const sock = makeSock('s-evict', { apiKey: 'good' });
+      await gw.handleConnection(asSocket(sock));
+      sock.emit.mockClear();
+      sock.disconnect.mockClear();
+      auditService.logWarn.mockClear();
+
+      const pendingSubscribe = gw.handleMessage(asSocket(sock), {
+        type: 'subscribe',
+        sessionId: 'sess-1',
+        events: ['*'],
+        requestId: 'req-evict',
+      } as unknown as WSClientMessage);
+      await new Promise(resolve => setImmediate(resolve));
+
+      // Eviction disconnects the socket while validateApiKey is still awaiting.
+      gw.evictApiKey('k-evict', 'revoked');
+      sock.disconnected = true;
+      expect(sock.emit).toHaveBeenCalledTimes(1);
+      expect(sock.disconnect).toHaveBeenCalledTimes(1);
+
+      rejectRevalidate(new UnauthorizedException('API key revoked'));
+      const reply = await pendingSubscribe;
+
+      expect(reply).toMatchObject({ type: 'error', code: 'UNAUTHORIZED', message: 'Connection is closed' });
+      expect(sock.emit).toHaveBeenCalledTimes(1);
+      expect(sock.disconnect).toHaveBeenCalledTimes(1);
+      expect(auditService.logWarn).not.toHaveBeenCalled();
     });
   });
 });
