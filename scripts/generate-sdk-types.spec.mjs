@@ -416,3 +416,70 @@ test('direct CLI invocation works through a symlinked path', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Go renderer emits pointer slices/maps for optional containers and OpenAPINullable for optional nullable fields', () => {
+  const openapi = {
+    components: {
+      schemas: {
+        FilterDto: {
+          type: 'object',
+          required: ['conditions'],
+          properties: {
+            conditions: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        PatchDto: {
+          type: 'object',
+          required: ['requiredNullable'],
+          properties: {
+            requiredNullable: { type: 'string', nullable: true },
+            optionalSlice: { type: 'array', items: { type: 'string' } },
+            optionalMap: { type: 'object' },
+            optionalNullableScalar: { type: 'integer', nullable: true },
+            optionalNullableRef: { nullable: true, allOf: [{ $ref: '#/components/schemas/FilterDto' }] },
+          },
+        },
+      },
+    },
+  };
+
+  const rendered = renderGoSchemas(openapi, ['FilterDto', 'PatchDto']);
+  assert.match(rendered, /type OpenAPINullable\[T any\] struct/);
+  assert.match(rendered, /func OpenAPINull\[T any\]\(\) \*OpenAPINullable\[T\]/);
+  assert.match(rendered, /func OpenAPIValue\[T any\]\(v T\) \*OpenAPINullable\[T\]/);
+  assert.match(rendered, /\tConditions \[\]string `json:"conditions"`/);
+  assert.match(rendered, /\tRequiredNullable\s+\*string\s+`json:"requiredNullable"`/);
+  assert.match(rendered, /\tOptionalSlice\s+\*\[\]string\s+`json:"optionalSlice,omitempty"`/);
+  assert.match(rendered, /\tOptionalMap\s+\*map\[string\]any\s+`json:"optionalMap,omitempty"`/);
+  assert.match(rendered, /\tOptionalNullableScalar\s+\*OpenAPINullable\[int64\]\s+`json:"optionalNullableScalar,omitempty"`/);
+  assert.match(
+    rendered,
+    /\tOptionalNullableRef\s+\*OpenAPINullable\[OpenAPIFilterDto\]\s+`json:"optionalNullableRef,omitempty"`/,
+  );
+});
+
+test('--check detects PinDurationSeconds and StatusFont drift in sdk/javascript/src/types.ts and repairs it', () => {
+  const dir = makeTempCopy();
+  try {
+    const openapiPath = join(dir, 'openapi.json');
+    const openapi = JSON.parse(readFileSync(openapiPath, 'utf8'));
+    openapi.components.schemas.PinMessageDto.properties.durationSeconds.enum.push(172800);
+    openapi.components.schemas.SendTextStatusDto.properties.font.enum.push(11);
+    writeFileSync(openapiPath, JSON.stringify(openapi, null, 2), 'utf8');
+
+    const drifted = runScriptInCopy(dir, ['--check']);
+    assert.equal(drifted.status, 1, drifted.output);
+    assert.ok(drifted.output.includes('sdk/javascript/src/types.ts'), drifted.output);
+
+    const regen = runScriptInCopy(dir, []);
+    assert.equal(regen.status, 0, regen.output);
+    const jsTypes = readFileSync(join(dir, 'sdk/javascript/src/types.ts'), 'utf8');
+    assert.match(jsTypes, /export type PinDurationSeconds = 86400 \| 604800 \| 2592000 \| 172800;/);
+    assert.match(jsTypes, /export type StatusFont = 0 \| 1 \| 2 \| 6 \| 7 \| 8 \| 9 \| 10 \| 11;/);
+
+    const clean = runScriptInCopy(dir, ['--check']);
+    assert.equal(clean.status, 0, clean.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

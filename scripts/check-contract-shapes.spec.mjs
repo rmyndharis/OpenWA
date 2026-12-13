@@ -1165,7 +1165,12 @@ test('the CLI refuses numeric status fonts declared as strings in every typed SD
   const cases = [
     [
       'sdk/javascript/src/types.ts',
-      s => edit(s, 'font?: 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;', "font?: '0' | '1' | '2' | '6' | '7' | '8' | '9' | '10';"),
+      s =>
+        edit(
+          s,
+          'export type StatusFont = 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;',
+          "export type StatusFont = '0' | '1' | '2' | '6' | '7' | '8' | '9' | '10';",
+        ),
     ],
     [
       'sdk/python/openwa/types.py',

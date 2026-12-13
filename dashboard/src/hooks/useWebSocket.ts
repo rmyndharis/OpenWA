@@ -380,12 +380,14 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       .then(async res => {
         const body = (await res.json().catch(() => null)) as {
           message?: unknown;
+          apiKeyId?: unknown;
           deniedPermissions?: unknown;
         } | null;
         if (!mountedRef.current || (roleContextRef.current?.sessionEpoch ?? 0) !== sentSessionEpoch) {
           return;
         }
         const storedActorId = getActiveApiKeyId();
+        const responseActorId = typeof body?.apiKeyId === 'string' && body.apiKeyId.length > 0 ? body.apiKeyId : null;
         const sessionUnusable =
           isKeyUnusable(res.status, body?.message) ||
           (res.status === 403 && body?.message === 'API key is restricted to selected chats');
@@ -397,7 +399,12 @@ export function useWebSocket(events: WebSocketEvents = {}) {
           }
           return;
         }
-        if (res.ok && Array.isArray(body?.deniedPermissions) && storedActorId === sentActorId) {
+        if (
+          res.ok &&
+          Array.isArray(body?.deniedPermissions) &&
+          storedActorId === sentActorId &&
+          (responseActorId === null || responseActorId === sentActorId)
+        ) {
           const nextDenied = normalizeDeniedPermissions(body.deniedPermissions);
           const currentDenied = roleContextRef.current?.deniedPermissions ?? [];
           const unchanged =
