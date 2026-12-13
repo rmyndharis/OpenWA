@@ -131,8 +131,8 @@ describe('PluginsService plugin changes when registry.json cannot be written', (
     expect(storage.getPluginConfig('p1')).toEqual({ apiKey: 'old' });
   });
 
-  it('refuses a per-session config it cannot store', () => {
-    expect(service.updateSessionConfig('p1', 's1', { apiKey: 'tenant' }).success).toBe(false);
+  it('refuses a per-session config it cannot store', async () => {
+    expect((await service.updateSessionConfig('p1', 's1', { apiKey: 'tenant' })).success).toBe(false);
     expect(plugin.sessionConfig).toBeUndefined();
     expect(onDisk().getPluginSessionConfig('p1')).toBeNull();
   });

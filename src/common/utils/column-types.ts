@@ -2,20 +2,18 @@
  * Cross-database column type helpers.
  *
  * SQLite lacks native JSON and timestamp types, so we use `simple-json`
- * (JSON.stringify stored as TEXT) and `text` with DateTransformer.
+ * (JSON.stringify stored as TEXT) and `text` with DateTransformer on the data connection.
  *
  * PostgreSQL has native `jsonb` and `timestamp` types with better
  * indexing and query performance.
  *
- * DATA CONNECTION ONLY. These resolve the dialect of the *data* connection from the global
- * `DATABASE_TYPE` env var. Use them only on entities bound to the data connection. Entities on the
- * MAIN connection (auth, audit) are ALWAYS SQLite — it is hardcoded `type: 'better-sqlite3'` in
- * app.module.ts regardless of DATABASE_TYPE — so they must hardcode `simple-json` / `datetime`
- * (see audit-log.entity.ts) and must NOT call these helpers, or a Postgres deployment would emit a
- * `jsonb`/`timestamp` column on the always-SQLite main DB.
+ * Use `dateColumnType()` only on entities bound to the data connection (reads `DATABASE_TYPE`).
+ * Use `mainDateColumnType()` on entities bound to the main connection (reads `MAIN_DATABASE_TYPE`):
+ * SQLite main keeps its historical `datetime` column type while Postgres main uses `timestamp`.
  */
 
 const isPostgres = (): boolean => process.env.DATABASE_TYPE === 'postgres';
+const isMainPostgres = (): boolean => process.env.MAIN_DATABASE_TYPE === 'postgres';
 
 /**
  * Always 'simple-json' (TypeORM JSON.stringify/parse over a `text` column), on BOTH dialects.
@@ -34,3 +32,9 @@ export const jsonColumnType = (): 'simple-json' => 'simple-json';
  * Use with DateTransformer for SQLite compatibility.
  */
 export const dateColumnType = (): 'timestamp' | 'text' => (isPostgres() ? 'timestamp' : 'text');
+
+/**
+ * Returns 'timestamp' when the main connection uses PostgreSQL, 'datetime' when SQLite.
+ * Preserves SQLite's historical `datetime` column type on main.sqlite so migration drift stays empty.
+ */
+export const mainDateColumnType = (): 'timestamp' | 'datetime' => (isMainPostgres() ? 'timestamp' : 'datetime');

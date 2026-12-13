@@ -38,9 +38,12 @@ export function sqliteDataMainPathCollision(config: EnvConfig): string | null {
     const value = config[key];
     return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
   };
-  // Postgres uses a bare database NAME, never a file path — no collision is possible there.
+  // Postgres uses a bare database NAME, never a file path; no SQLite collision is possible when
+  // either connection targets PostgreSQL.
   const dbType = read('DATABASE_TYPE');
   if (dbType !== undefined && dbType !== 'sqlite') return null;
+  const mainDbType = read('MAIN_DATABASE_TYPE');
+  if (mainDbType !== undefined && mainDbType !== 'sqlite') return null;
   const dataDbName = read('DATABASE_NAME') || DATA_DB_DEFAULT_PATH;
   const mainDbPath = read('MAIN_DATABASE_NAME') || MAIN_DB_DEFAULT_PATH;
   if (resolve(dataDbName) === resolve(mainDbPath)) {
@@ -53,12 +56,12 @@ export function sqliteDataMainPathCollision(config: EnvConfig): string | null {
  * POSTGRES_SCHEMA rule shared by boot validation and the Infrastructure save path: a legal,
  * non-reserved, lower-case Postgres identifier. Returns the error message, or null when valid.
  */
-export function postgresSchemaError(schema: string): string | null {
+export function postgresSchemaError(schema: string, envName = 'POSTGRES_SCHEMA'): string | null {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(schema)) {
-    return `POSTGRES_SCHEMA must be a valid lower-case Postgres identifier (a lower-case letter or underscore, then lower-case letters/digits/underscores, max 63 chars; got ${JSON.stringify(schema)})`;
+    return `${envName} must be a valid lower-case Postgres identifier (a lower-case letter or underscore, then lower-case letters/digits/underscores, max 63 chars; got ${JSON.stringify(schema)})`;
   }
   if (schema.startsWith('pg_')) {
-    return `POSTGRES_SCHEMA must not use the reserved "pg_" prefix (got ${JSON.stringify(schema)})`;
+    return `${envName} must not use the reserved "pg_" prefix (got ${JSON.stringify(schema)})`;
   }
   return null;
 }
@@ -150,6 +153,11 @@ export function validateEnv(config: EnvConfig): EnvConfig {
   const dbType = rawEnum('DATABASE_TYPE');
   if (dbType && dbType !== 'sqlite' && dbType !== 'postgres') {
     errors.push(`DATABASE_TYPE must be "sqlite" or "postgres" (got ${JSON.stringify(dbType)})`);
+  }
+
+  const mainDbType = rawEnum('MAIN_DATABASE_TYPE');
+  if (mainDbType && mainDbType !== 'sqlite' && mainDbType !== 'postgres') {
+    errors.push(`MAIN_DATABASE_TYPE must be "sqlite" or "postgres" (got ${JSON.stringify(mainDbType)})`);
   }
 
   // Whitelist the registered engine/storage ids so a typo fails fast at boot: an unknown ENGINE_TYPE
@@ -277,6 +285,46 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     }
   }
 
+  if (mainDbType === 'postgres') {
+    for (const [overrideKey, inheritedKey] of [
+      ['MAIN_DATABASE_HOST', 'DATABASE_HOST'],
+      ['MAIN_DATABASE_USERNAME', 'DATABASE_USERNAME'],
+      ['MAIN_DATABASE_PASSWORD', 'DATABASE_PASSWORD'],
+    ] as const) {
+      if (!str(overrideKey) && !str(inheritedKey)) {
+        errors.push(`${overrideKey} (or ${inheritedKey}) is required when MAIN_DATABASE_TYPE=postgres`);
+      }
+    }
+    if (config['MAIN_DATABASE_SYNCHRONIZE'] === 'true') {
+      errors.push(
+        'MAIN_DATABASE_SYNCHRONIZE=true is not allowed with MAIN_DATABASE_TYPE=postgres: the Postgres main connection always runs migrations. Set MAIN_DATABASE_SYNCHRONIZE=false and manage the schema via migrations-main.',
+      );
+    }
+    const rawMainSchema = config.MAIN_DATABASE_SCHEMA;
+    if (typeof rawMainSchema === 'string' && rawMainSchema !== '') {
+      const mainSchemaErr = postgresSchemaError(rawMainSchema, 'MAIN_DATABASE_SCHEMA');
+      if (mainSchemaErr) errors.push(mainSchemaErr);
+    } else if (dbType !== 'postgres') {
+      const inheritedSchema = config.POSTGRES_SCHEMA;
+      if (typeof inheritedSchema === 'string' && inheritedSchema !== '') {
+        const inheritedErr = postgresSchemaError(inheritedSchema);
+        if (inheritedErr) errors.push(inheritedErr);
+      }
+    }
+    const mainDbHost = str('MAIN_DATABASE_HOST') ?? str('DATABASE_HOST');
+    if (
+      dbType !== 'postgres' &&
+      config.POSTGRES_BUILTIN === 'true' &&
+      config.DATABASE_SSL === 'true' &&
+      namesBundledContainer('postgres', mainDbHost)
+    ) {
+      errors.push(
+        `DATABASE_SSL=true cannot reach the built-in PostgreSQL container (POSTGRES_BUILTIN=true, MAIN_DATABASE_HOST=${mainDbHost}), ` +
+          'which runs without TLS: set DATABASE_SSL=false where it is set (data/.env.generated, the project .env or the environment)',
+      );
+    }
+  }
+
   const redisTlsError = builtinRedisTlsError(config);
   if (redisTlsError) errors.push(redisTlsError);
   const redisUsernameError = builtinRedisUsernameError(config);
@@ -304,6 +352,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     return typeof value === 'string' && value !== '' ? value : undefined;
   });
   checkPort('DATABASE_PORT');
+  checkPort('MAIN_DATABASE_PORT');
   checkPort('REDIS_PORT');
 
   // Other numeric knobs: a non-integer (e.g. `RATE_LIMIT_SHORT_LIMIT=abc`) parses to NaN downstream,

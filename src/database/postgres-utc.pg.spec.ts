@@ -10,6 +10,7 @@ import { Session, SessionStatus } from '../modules/session/entities/session.enti
 import { Webhook } from '../modules/webhook/entities/webhook.entity';
 import { Message, MessageDirection, MessageStatus } from '../modules/message/entities/message.entity';
 import { MessageBatch } from '../modules/message/entities/message-batch.entity';
+import { MessageBatchResult } from '../modules/message/entities/message-batch-result.entity';
 import { Template } from '../modules/template/entities/template.entity';
 import { BaileysStoredMessage } from '../engine/adapters/baileys-stored-message.entity';
 import { LidMapping } from '../engine/identity/lid-mapping.entity';
@@ -55,6 +56,7 @@ const ENTITIES = [
   Webhook,
   Message,
   MessageBatch,
+  MessageBatchResult,
   Template,
   BaileysStoredMessage,
   LidMapping,

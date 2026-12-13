@@ -19,6 +19,7 @@ const REQUIRED_PINS = [
   'AUTO_START_SESSIONS',
   'DATABASE_TYPE',
   'DATABASE_NAME',
+  'MAIN_DATABASE_TYPE',
   'MAIN_DATABASE_NAME',
   'REDIS_ENABLED',
   // The search module mounts conditionally on SEARCH_ENABLED — without this pin an export run

@@ -159,6 +159,14 @@ export class PluginsService {
     return this.serialize(id, () => this.enableInner(id).catch(notApplied));
   }
 
+  private async persistOperatorEnabled(id: string, enabled: boolean): Promise<void> {
+    if (this.pluginLoader.setOperatorEnabledDurable) {
+      await this.pluginLoader.setOperatorEnabledDurable(id, enabled);
+    } else {
+      this.pluginLoader.setOperatorEnabled(id, enabled);
+    }
+  }
+
   private async enableInner(id: string): Promise<{ success: boolean; message: string }> {
     const plugin = this.pluginLoader.getPlugin(id);
 
@@ -169,7 +177,7 @@ export class PluginsService {
     if (plugin.status === PluginStatus.ENABLED) {
       // Converge the persisted decision even on the no-op path, so a plugin left running by an older
       // build (which had no such field) is still restored after the next restart.
-      this.pluginLoader.setOperatorEnabled(id, true);
+      await this.persistOperatorEnabled(id, true);
       return { success: true, message: `Plugin ${id} is already enabled` };
     }
 
@@ -177,7 +185,7 @@ export class PluginsService {
       await this.pluginLoader.enablePlugin(id);
       // Only after the lifecycle actually succeeded: a plugin that failed to enable must not be
       // restored on every boot just to fail again.
-      this.pluginLoader.setOperatorEnabled(id, true);
+      await this.persistOperatorEnabled(id, true);
       return { success: true, message: `Plugin ${id} enabled successfully` };
     } catch (error) {
       // Running, but the decision could not be stored: stop it again, or it would run now and not after a restart.
@@ -207,7 +215,7 @@ export class PluginsService {
       if (!this.pluginLoader.getRegistryEntry(id)) {
         throw new NotFoundException(`Plugin ${id} not found`);
       }
-      this.pluginLoader.setOperatorEnabled(id, false);
+      await this.persistOperatorEnabled(id, false);
       return { success: true, message: `Plugin ${id} is not loaded; it will not be enabled on boot` };
     }
 
@@ -229,13 +237,13 @@ export class PluginsService {
     if (plugin.status !== PluginStatus.ENABLED && plugin.status !== PluginStatus.ERROR) {
       // Clear the decision here too so disabling an installed/disabled plugin stops the gateway
       // from retrying it on boot if an older registry entry kept enabledByOperator set.
-      this.pluginLoader.setOperatorEnabled(id, false);
+      await this.persistOperatorEnabled(id, false);
       return { success: true, message: `Plugin ${id} is not enabled` };
     }
 
     // The decision is stored before the plugin stops: one that cannot be stored refuses the disable (see
     // notApplied) with the plugin still running, as the answer says. A failed stop keeps the stored decision.
-    this.pluginLoader.setOperatorEnabled(id, false);
+    await this.persistOperatorEnabled(id, false);
     try {
       await this.pluginLoader.disablePlugin(id);
       return { success: true, message: `Plugin ${id} disabled successfully` };
@@ -257,7 +265,11 @@ export class PluginsService {
     // is fenced with @RequireUnscopedKey, so only an unrestricted key can reach this — a scoped key
     // must never be allowed to delete another tenant's activation by sending [] or its own session.
     try {
-      this.pluginLoader.setPluginSessions(id, sessions, { mustPersist: true });
+      if (this.pluginLoader.setPluginSessionsDurable) {
+        await this.pluginLoader.setPluginSessionsDurable(id, sessions, { mustPersist: true });
+      } else {
+        this.pluginLoader.setPluginSessions(id, sessions, { mustPersist: true });
+      }
     } catch (error) {
       if (error instanceof PluginRegistryWriteError) throw new InternalServerErrorException(error.message);
       if (error instanceof PluginUninstallingError) throw new ConflictException(error.message);
@@ -316,11 +328,11 @@ export class PluginsService {
    * the whole (redacted) slice back, so a sentinel secret restores the stored per-session value. An
    * empty slice clears the override (the session falls back to the base config).
    */
-  updateSessionConfig(
+  async updateSessionConfig(
     id: string,
     sessionId: string,
     config: Record<string, unknown>,
-  ): { success: boolean; message: string } {
+  ): Promise<{ success: boolean; message: string }> {
     const plugin = this.pluginLoader.getPlugin(id);
 
     if (!plugin) {
@@ -338,7 +350,11 @@ export class PluginsService {
         restorableConfig(existing, config, plugin.manifest, plugin.config),
         plugin.manifest.configSchema,
       );
-      this.pluginLoader.setPluginSessionConfig(id, sessionId, merged, { mustPersist: true });
+      if (this.pluginLoader.setPluginSessionConfigDurable) {
+        await this.pluginLoader.setPluginSessionConfigDurable(id, sessionId, merged, { mustPersist: true });
+      } else {
+        this.pluginLoader.setPluginSessionConfig(id, sessionId, merged, { mustPersist: true });
+      }
       return { success: true, message: `Plugin ${id} configuration for session ${sessionId} updated` };
     } catch (error) {
       if (error instanceof PluginUninstallingError) throw new ConflictException(error.message);

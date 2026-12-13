@@ -1,23 +1,39 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { ensurePostgresUuidGenerator } from '../pgcrypto-search-path';
 
 /**
- * Creates the `browser_sessions` table on the main (auth/audit) SQLite connection so dashboard
+ * Creates the `browser_sessions` table on the main (auth/audit) connection so dashboard
  * logins exchange an API key once for an opaque server-side session bound to the underlying API key.
  */
 export class CreateBrowserSessions1792000000000 implements MigrationInterface {
   name = 'CreateBrowserSessions1792000000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(
-      `CREATE TABLE IF NOT EXISTS "browser_sessions" (` +
-        `"id" varchar PRIMARY KEY NOT NULL, ` +
-        `"tokenHash" varchar(64) NOT NULL, ` +
-        `"apiKeyId" varchar(36) NOT NULL, ` +
-        `"createdAt" datetime NOT NULL DEFAULT (datetime('now')), ` +
-        `"expiresAt" datetime NOT NULL, ` +
-        `"revokedAt" datetime` +
-        `)`,
-    );
+    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
+    if (isPostgres) {
+      await ensurePostgresUuidGenerator(queryRunner);
+      await queryRunner.query(
+        `CREATE TABLE IF NOT EXISTS "browser_sessions" (` +
+          `"id" varchar PRIMARY KEY NOT NULL DEFAULT gen_random_uuid()::varchar, ` +
+          `"tokenHash" varchar(64) NOT NULL, ` +
+          `"apiKeyId" varchar(36) NOT NULL, ` +
+          `"createdAt" timestamp NOT NULL DEFAULT now(), ` +
+          `"expiresAt" timestamp NOT NULL, ` +
+          `"revokedAt" timestamp` +
+          `)`,
+      );
+    } else {
+      await queryRunner.query(
+        `CREATE TABLE IF NOT EXISTS "browser_sessions" (` +
+          `"id" varchar PRIMARY KEY NOT NULL, ` +
+          `"tokenHash" varchar(64) NOT NULL, ` +
+          `"apiKeyId" varchar(36) NOT NULL, ` +
+          `"createdAt" datetime NOT NULL DEFAULT (datetime('now')), ` +
+          `"expiresAt" datetime NOT NULL, ` +
+          `"revokedAt" datetime` +
+          `)`,
+      );
+    }
     await queryRunner.query(
       `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_browser_sessions_tokenHash" ON "browser_sessions" ("tokenHash")`,
     );

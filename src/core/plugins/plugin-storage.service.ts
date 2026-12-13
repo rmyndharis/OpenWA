@@ -1,12 +1,21 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createHash } from 'crypto';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { DataSource } from 'typeorm';
+import { CacheService } from '../../common/cache/cache.service';
 import { DEFAULT_DATA_DIR } from '../../config/configuration';
 import { createLogger } from '../../common/services/logger.service';
 import { isPathWithin, isSafeStorageKey } from '../../common/utils/path-safety';
 import { PluginStatus, PluginStorage, PluginRegistryEntry } from './plugin.interfaces';
+
+/** Redis pub/sub channel used to broadcast plugin_registry changes across replicas. */
+export const PLUGIN_REGISTRY_INVALIDATION_CHANNEL = 'openwa:plugin-registry:changed';
+
+/** Namespace key for per-plugin Postgres transaction advisory locks during quota-checked KV writes. */
+const POSTGRES_PLUGIN_KV_LOCK_NAMESPACE = 0x4f574b; // 'OWK'
 
 /** Unique-per-write counter so concurrent writes to the same key don't collide on the temp file. */
 let tmpWriteSeq = 0;
@@ -56,6 +65,67 @@ function atomicWriteFileSync(filePath: string, data: string, options?: { mode?: 
   }
 }
 
+/**
+ * Async counterpart to {@link atomicWriteFileSync}: write to an exclusively created sibling temp
+ * file, tighten its permissions, optionally fsync, then atomically rename into place.
+ */
+async function atomicWriteFile(
+  targetPath: string,
+  data: string,
+  options?: { mode?: number; durable?: boolean },
+): Promise<void> {
+  // Named by a hash of the target rather than target + suffix so keys at the 255-byte filename
+  // limit stay well within NAME_MAX.
+  const target = createHash('sha256').update(path.basename(targetPath)).digest('hex').slice(0, 16);
+  const tmpPath = path.join(
+    path.dirname(targetPath),
+    `.${target}.${process.pid}.${Date.now()}.${tmpWriteSeq++}.${Math.random().toString(36).slice(2, 8)}.tmp`,
+  );
+  let created = false;
+  try {
+    const handle = await fs.promises.open(tmpPath, 'wx', options?.mode);
+    created = true;
+    try {
+      await handle.writeFile(data, 'utf-8');
+      if (options?.durable) {
+        await handle.sync();
+      }
+    } finally {
+      await handle.close();
+    }
+    if (options?.mode !== undefined) {
+      await fs.promises.chmod(tmpPath, options.mode);
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+    if (options?.durable && process.platform !== 'win32') {
+      try {
+        const dirHandle = await fs.promises.open(path.dirname(targetPath), 'r');
+        try {
+          await dirHandle.sync();
+        } finally {
+          await dirHandle.close();
+        }
+      } catch {
+        // Directory sync is best-effort: the target has already been replaced.
+      }
+    }
+  } catch (err) {
+    if (created) {
+      try {
+        await fs.promises.unlink(tmpPath);
+      } catch {
+        /* best-effort temp cleanup */
+      }
+    }
+    throw err;
+  }
+}
+
+function isMissingFileError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === 'ENOENT' || code === 'ENAMETOOLONG' || code === 'ENOTDIR';
+}
+
 const ENCODED_KEY_PREFIX = 'key-';
 
 /** The package files of a plugin that keep its state apart from its code when both share a directory. */
@@ -65,10 +135,9 @@ const PACKAGE_FILES = ['manifest.json', 'package.json'];
  * Whether two paths name one file: the same device and file id. False when either does not exist, or when the
  * filesystem gives no file id (zero), which would make every pair look alike.
  */
-function sameFile(a: string, b: string): boolean {
+async function sameFile(a: string, b: string): Promise<boolean> {
   try {
-    const x = fs.statSync(a, { bigint: true });
-    const y = fs.statSync(b, { bigint: true });
+    const [x, y] = await Promise.all([fs.promises.stat(a, { bigint: true }), fs.promises.stat(b, { bigint: true })]);
     return x.ino !== 0n && x.dev === y.dev && x.ino === y.ino;
   } catch {
     return false;
@@ -133,23 +202,290 @@ function decodeStorageFileName(stem: string): string | null {
 }
 
 @Injectable()
-export class PluginStorageService {
+export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = createLogger('PluginStorageService');
   private readonly dataDir: string;
   private readonly registryPath: string;
   private readonly maxPluginStorageBytes: number;
+  private readonly instanceId = randomUUID();
   /** Bytes in each plugin's encoded key files, once a write or delete has seeded it. See assertStorageQuota. */
   private readonly storageUsage = new Map<string, number>();
+  /** Per-plugin serialization tail for mutating KV operations (set, delete, deletePluginData). */
+  private readonly storageQueues = new Map<string, Promise<void>>();
+  /** Serializes Postgres registry persistence and remote invalidation reloads. */
+  private registryWriteQueue: Promise<void> = Promise.resolve();
+  private readonly remoteRegistryListeners = new Set<(pluginId?: string) => void>();
+  private unsubscribeRedis: (() => void) | null = null;
+  private destroyed = false;
   private registry: Map<string, PluginRegistryEntry> = new Map();
 
-  constructor(private readonly configService: ConfigService) {
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() @InjectDataSource('main') private readonly mainDataSource?: DataSource,
+    @Optional() private readonly cacheService?: CacheService,
+  ) {
     // Same constant the `dataDir` key is built from, so this fallback (hit only by a ConfigService
     // that carries no app config, e.g. in unit tests) can never drift from the configured value.
     this.dataDir = this.configService.get<string>('dataDir') ?? DEFAULT_DATA_DIR;
     this.registryPath = path.join(this.dataDir, 'plugins', 'registry.json');
     this.maxPluginStorageBytes =
       this.configService.get<number>('plugins.storageMaxBytes') ?? DEFAULT_MAX_PLUGIN_STORAGE_BYTES;
-    this.loadRegistry();
+    if (!this.isPostgresBacked()) {
+      this.loadRegistry();
+    }
+  }
+
+  /** Whether plugin registry and KV state are persisted in PostgreSQL (`MAIN_DATABASE_TYPE=postgres`). */
+  isPostgresBacked(): boolean {
+    return this.mainDataSource?.options?.type === 'postgres';
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (!this.isPostgresBacked()) return;
+    await this.hydrateRegistryFromPostgres();
+    if (this.cacheService?.isEnabled()) {
+      this.unsubscribeRedis = this.cacheService.subscribe(
+        PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+        raw => this.handleRemoteRegistryMessage(raw),
+        () => {
+          if (this.destroyed) return;
+          void this.enqueueRegistryOp(async () => {
+            if (this.destroyed) return;
+            await this.fetchRegistryFromDb();
+            this.notifyRemoteListeners();
+          }).catch(error => {
+            this.logger.warn(
+              `Failed to resync plugin registry after Redis reconnect: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { action: 'registry_reconnect_resync_failed' },
+            );
+          });
+        },
+      );
+    }
+  }
+
+  onModuleDestroy(): void {
+    this.destroyed = true;
+    this.unsubscribeRedis?.();
+    this.unsubscribeRedis = null;
+  }
+
+  /** Register a listener invoked when a remote replica invalidates one or all plugin registry entries. */
+  onRemoteRegistryChange(listener: (pluginId?: string) => void): () => void {
+    this.remoteRegistryListeners.add(listener);
+    return () => {
+      this.remoteRegistryListeners.delete(listener);
+    };
+  }
+
+  private notifyRemoteListeners(pluginId?: string): void {
+    for (const listener of this.remoteRegistryListeners) {
+      try {
+        listener(pluginId);
+      } catch (error) {
+        this.logger.warn(
+          `Remote plugin registry listener failed: ${error instanceof Error ? error.message : String(error)}`,
+          { pluginId, action: 'registry_remote_listener_failed' },
+        );
+      }
+    }
+  }
+
+  private deserializeRegistryEntry(entryJson: string, fallbackUpdatedAt?: Date | string): PluginRegistryEntry {
+    const parsed = JSON.parse(entryJson) as PluginRegistryEntry;
+    if (typeof parsed.installedAt === 'string') parsed.installedAt = new Date(parsed.installedAt);
+    if (typeof parsed.updatedAt === 'string') {
+      parsed.updatedAt = new Date(parsed.updatedAt);
+    } else if (!parsed.updatedAt && fallbackUpdatedAt) {
+      parsed.updatedAt = new Date(fallbackUpdatedAt);
+    }
+    return parsed;
+  }
+
+  private async hydrateRegistryFromPostgres(): Promise<void> {
+    if (!this.mainDataSource) return;
+    type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+    let rows = await this.mainDataSource.query<RegistryRow[]>(
+      'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+    );
+
+    if (rows.length === 0 && fs.existsSync(this.registryPath)) {
+      try {
+        const content = fs.readFileSync(this.registryPath, 'utf-8');
+        const entries: unknown = JSON.parse(content);
+        if (!Array.isArray(entries)) throw new Error('registry is not a JSON array');
+        let imported = 0;
+        for (const rawEntry of entries as PluginRegistryEntry[]) {
+          if (!rawEntry || typeof rawEntry.id !== 'string' || rawEntry.id.length === 0) continue;
+          const updatedAt = rawEntry.updatedAt ? new Date(rawEntry.updatedAt) : new Date();
+          await this.mainDataSource.query(
+            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+             VALUES ($1, $2, $3)
+             ON CONFLICT ("pluginId") DO NOTHING`,
+            [rawEntry.id, JSON.stringify(rawEntry), updatedAt],
+          );
+          imported++;
+        }
+        if (imported > 0) {
+          this.logger.log(`Imported ${imported} plugin registry entries from ${this.registryPath} into PostgreSQL`, {
+            action: 'registry_migrated_to_postgres',
+            count: imported,
+          });
+        }
+        rows = await this.mainDataSource.query<RegistryRow[]>(
+          'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+        );
+      } catch (error) {
+        this.logger.error('Failed to import local plugin registry into PostgreSQL', String(error), {
+          action: 'registry_postgres_import_failed',
+        });
+      }
+    }
+
+    const next = new Map<string, PluginRegistryEntry>();
+    for (const row of rows) {
+      try {
+        next.set(row.pluginId, this.deserializeRegistryEntry(row.entryJson, row.updatedAt));
+      } catch (error) {
+        this.logger.error(`Failed to parse plugin_registry row for ${row.pluginId}`, String(error), {
+          pluginId: row.pluginId,
+          action: 'registry_row_parse_failed',
+        });
+      }
+    }
+    this.registry = next;
+    this.logger.debug(`Loaded ${this.registry.size} plugins from PostgreSQL registry`, {
+      action: 'registry_loaded',
+    });
+  }
+
+  /** Reload one or all plugin registry entries from PostgreSQL into the local cache (serialized with writes). */
+  async reloadRegistryFromDb(pluginId?: string): Promise<void> {
+    if (!this.isPostgresBacked() || !this.mainDataSource) return;
+    await this.enqueueRegistryOp(() => this.fetchRegistryFromDb(pluginId));
+  }
+
+  private async fetchRegistryFromDb(pluginId?: string): Promise<void> {
+    if (!this.isPostgresBacked() || !this.mainDataSource) return;
+    type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+    if (pluginId) {
+      const rows = await this.mainDataSource.query<RegistryRow[]>(
+        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1',
+        [pluginId],
+      );
+      if (rows.length === 0) {
+        this.registry.delete(pluginId);
+      } else {
+        this.registry.set(pluginId, this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt));
+      }
+      return;
+    }
+
+    const rows = await this.mainDataSource.query<RegistryRow[]>(
+      'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
+    );
+    const next = new Map<string, PluginRegistryEntry>();
+    for (const row of rows) {
+      try {
+        next.set(row.pluginId, this.deserializeRegistryEntry(row.entryJson, row.updatedAt));
+      } catch (error) {
+        this.logger.error(`Failed to parse plugin_registry row for ${row.pluginId}`, String(error), {
+          pluginId: row.pluginId,
+          action: 'registry_row_parse_failed',
+        });
+      }
+    }
+    this.registry = next;
+  }
+
+  private handleRemoteRegistryMessage(raw: string): void {
+    if (this.destroyed || !this.isPostgresBacked()) return;
+    let payload: { origin?: unknown; pluginId?: unknown };
+    try {
+      payload = JSON.parse(raw) as { origin?: unknown; pluginId?: unknown };
+    } catch {
+      return;
+    }
+    if (payload.origin === this.instanceId) return;
+    const pluginId = typeof payload.pluginId === 'string' && payload.pluginId.length > 0 ? payload.pluginId : undefined;
+    void this.enqueueRegistryOp(async () => {
+      await this.fetchRegistryFromDb(pluginId);
+      this.notifyRemoteListeners(pluginId);
+    }).catch(error => {
+      this.logger.warn(
+        `Failed to refresh plugin registry after remote invalidation: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+        { pluginId, action: 'registry_remote_refresh_failed' },
+      );
+    });
+  }
+
+  private publishRegistryInvalidation(pluginId?: string): void {
+    if (!this.isPostgresBacked() || !this.cacheService?.isEnabled()) return;
+    const payload = JSON.stringify({ origin: this.instanceId, pluginId });
+    void this.cacheService.publish(PLUGIN_REGISTRY_INVALIDATION_CHANNEL, payload);
+  }
+
+  private enqueueRegistryOp<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.registryWriteQueue;
+    const run = previous.then(fn, fn);
+    this.registryWriteQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Wait for all queued Postgres registry writes and remote refreshes to settle. */
+  async flushRegistryWrites(): Promise<void> {
+    await this.registryWriteQueue;
+  }
+
+  private async upsertRegistryRow(pluginId: string, serialized: string, updatedAt: Date): Promise<void> {
+    if (!this.mainDataSource) return;
+    await this.mainDataSource.query(
+      `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+       VALUES ($1, $2, $3)
+       ON CONFLICT ("pluginId") DO UPDATE
+       SET "entryJson" = EXCLUDED."entryJson",
+           "updatedAt" = EXCLUDED."updatedAt"`,
+      [pluginId, serialized, updatedAt],
+    );
+  }
+
+  private async deleteRegistryRow(pluginId: string): Promise<void> {
+    if (!this.mainDataSource) return;
+    await this.mainDataSource.query('DELETE FROM "plugin_registry" WHERE "pluginId" = $1', [pluginId]);
+  }
+
+  private enqueueBestEffortPostgresUpsert(entry: PluginRegistryEntry): void {
+    const pluginId = entry.id;
+    const serialized = JSON.stringify(entry);
+    const updatedAt = entry.updatedAt instanceof Date ? entry.updatedAt : new Date(entry.updatedAt ?? Date.now());
+    void this.enqueueRegistryOp(async () => {
+      await this.upsertRegistryRow(pluginId, serialized, updatedAt);
+      this.publishRegistryInvalidation(pluginId);
+    }).catch(error => {
+      this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
+        pluginId,
+        action: 'registry_save_failed',
+      });
+    });
+  }
+
+  private enqueueBestEffortPostgresDelete(pluginId: string): void {
+    void this.enqueueRegistryOp(async () => {
+      await this.deleteRegistryRow(pluginId);
+      this.publishRegistryInvalidation(pluginId);
+    }).catch(error => {
+      this.logger.error('Failed to delete plugin registry row from PostgreSQL', String(error), {
+        pluginId,
+        action: 'registry_save_failed',
+      });
+    });
   }
 
   private loadRegistry(): void {
@@ -183,7 +519,11 @@ export class PluginStorageService {
   }
 
   /** Best-effort write, for the load path and runtime status, where a disk fault must not fail the caller. */
-  private saveRegistry(): void {
+  private saveRegistry(changedEntry?: PluginRegistryEntry): void {
+    if (this.isPostgresBacked()) {
+      if (changedEntry) this.enqueueBestEffortPostgresUpsert(changedEntry);
+      return;
+    }
     try {
       this.writeRegistry();
     } catch {
@@ -230,6 +570,11 @@ export class PluginStorageService {
     change: Partial<PluginRegistryEntry>,
     { mustPersist = false }: RegistryWriteOptions = {},
   ): void {
+    if (this.isPostgresBacked()) {
+      Object.assign(entry, change, { updatedAt: new Date() });
+      this.enqueueBestEffortPostgresUpsert(entry);
+      return;
+    }
     if (!mustPersist) {
       Object.assign(entry, change, { updatedAt: new Date() });
       this.saveRegistry();
@@ -246,6 +591,48 @@ export class PluginStorageService {
     }
   }
 
+  /**
+   * Async durable counterpart to {@link commitEntryChange}: awaits PostgreSQL persistence when
+   * `MAIN_DATABASE_TYPE=postgres`, reading the latest entry, cloning/serializing, writing to
+   * PostgreSQL, and updating the in-memory cache strictly inside `enqueueRegistryOp` so concurrent
+   * writes or remote reloads can never interleave or leak failed mutations. On SQLite, delegates
+   * directly to synchronous {@link commitEntryChange}.
+   */
+  private async commitEntryChangeDurable(
+    pluginId: string,
+    change: Partial<PluginRegistryEntry>,
+    { mustPersist = false }: RegistryWriteOptions = {},
+  ): Promise<void> {
+    if (!this.isPostgresBacked()) {
+      const entry = this.registry.get(pluginId);
+      if (entry) this.commitEntryChange(entry, change, { mustPersist });
+      return;
+    }
+    await this.enqueueRegistryOp(async () => {
+      const current = this.registry.get(pluginId);
+      if (!current) return;
+      const updatedAt = new Date();
+      const candidate: PluginRegistryEntry = { ...current, ...change, updatedAt };
+      const serialized = JSON.stringify(candidate);
+      try {
+        await this.upsertRegistryRow(pluginId, serialized, updatedAt);
+        Object.assign(current, change, { updatedAt });
+        this.registry.set(pluginId, current);
+        this.publishRegistryInvalidation(pluginId);
+      } catch (error) {
+        this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        if (mustPersist) {
+          throw new PluginRegistryWriteError(error);
+        }
+        Object.assign(current, change, { updatedAt });
+        this.registry.set(pluginId, current);
+      }
+    });
+  }
+
   // ============================================================================
   // Registry Methods
   // ============================================================================
@@ -257,7 +644,7 @@ export class PluginStorageService {
   setPluginEntry(entry: PluginRegistryEntry): void {
     entry.updatedAt = new Date();
     this.registry.set(entry.id, entry);
-    this.saveRegistry();
+    this.saveRegistry(entry);
   }
 
   /** Throws PluginRegistryWriteError, keeping the entry, when the registry cannot be written. */
@@ -265,12 +652,39 @@ export class PluginStorageService {
     const entry = this.registry.get(pluginId);
     if (!entry) return;
     this.registry.delete(pluginId);
+    if (this.isPostgresBacked()) {
+      this.enqueueBestEffortPostgresDelete(pluginId);
+      return;
+    }
     try {
       this.writeRegistry();
     } catch (error) {
       this.registry.set(pluginId, entry);
       throw new PluginRegistryWriteError(error);
     }
+  }
+
+  /** Async durable counterpart to {@link deletePluginEntry}: awaits PostgreSQL deletion when enabled. */
+  async deletePluginEntryDurable(pluginId: string): Promise<void> {
+    if (!this.isPostgresBacked()) {
+      this.deletePluginEntry(pluginId);
+      return;
+    }
+    await this.enqueueRegistryOp(async () => {
+      const current = this.registry.get(pluginId);
+      if (!current) return;
+      try {
+        await this.deleteRegistryRow(pluginId);
+        this.registry.delete(pluginId);
+        this.publishRegistryInvalidation(pluginId);
+      } catch (error) {
+        this.logger.error('Failed to delete plugin registry row from PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        throw new PluginRegistryWriteError(error);
+      }
+    });
   }
 
   getAllEntries(): PluginRegistryEntry[] {
@@ -291,7 +705,7 @@ export class PluginStorageService {
     if (entry) {
       entry.status = status;
       entry.updatedAt = new Date();
-      this.saveRegistry();
+      this.saveRegistry(entry);
     }
   }
 
@@ -306,6 +720,11 @@ export class PluginStorageService {
   setPluginEnabledByOperator(pluginId: string, enabled: boolean): void {
     const entry = this.registry.get(pluginId);
     if (entry) this.commitEntryChange(entry, { enabledByOperator: enabled }, { mustPersist: true });
+  }
+
+  /** Async durable counterpart to {@link setPluginEnabledByOperator}. */
+  async setPluginEnabledByOperatorDurable(pluginId: string, enabled: boolean): Promise<void> {
+    await this.commitEntryChangeDurable(pluginId, { enabledByOperator: enabled }, { mustPersist: true });
   }
 
   /**
@@ -324,6 +743,15 @@ export class PluginStorageService {
     }
   }
 
+  /** Async durable counterpart to {@link clearOperatorSettings}. */
+  async clearOperatorSettingsDurable(pluginId: string, opts?: RegistryWriteOptions): Promise<void> {
+    await this.commitEntryChangeDurable(
+      pluginId,
+      { config: {}, activeSessions: undefined, sessionConfig: undefined, enabledByOperator: false },
+      opts,
+    );
+  }
+
   // ============================================================================
   // Config Management
   // ============================================================================
@@ -337,6 +765,15 @@ export class PluginStorageService {
   setPluginConfig(pluginId: string, config: Record<string, unknown>, opts?: RegistryWriteOptions): void {
     const entry = this.registry.get(pluginId);
     if (entry) this.commitEntryChange(entry, { config }, opts);
+  }
+
+  /** Async durable counterpart to {@link setPluginConfig}. */
+  async setPluginConfigDurable(
+    pluginId: string,
+    config: Record<string, unknown>,
+    opts?: RegistryWriteOptions,
+  ): Promise<void> {
+    await this.commitEntryChangeDurable(pluginId, { config }, opts);
   }
 
   /**
@@ -353,6 +790,16 @@ export class PluginStorageService {
     if (entry) this.commitEntryChange(entry, { config, sessionConfig }, opts);
   }
 
+  /** Async durable counterpart to {@link setPluginConfigAndSessionConfig}. */
+  async setPluginConfigAndSessionConfigDurable(
+    pluginId: string,
+    config: Record<string, unknown>,
+    sessionConfig: Record<string, Record<string, unknown>>,
+    opts?: RegistryWriteOptions,
+  ): Promise<void> {
+    await this.commitEntryChangeDurable(pluginId, { config, sessionConfig }, opts);
+  }
+
   getPluginSessions(pluginId: string): string[] | null {
     const entry = this.registry.get(pluginId);
     return entry?.activeSessions ?? null;
@@ -362,6 +809,11 @@ export class PluginStorageService {
   setPluginSessions(pluginId: string, sessions: string[], opts?: RegistryWriteOptions): void {
     const entry = this.registry.get(pluginId);
     if (entry) this.commitEntryChange(entry, { activeSessions: sessions }, opts);
+  }
+
+  /** Async durable counterpart to {@link setPluginSessions}. */
+  async setPluginSessionsDurable(pluginId: string, sessions: string[], opts?: RegistryWriteOptions): Promise<void> {
+    await this.commitEntryChangeDurable(pluginId, { activeSessions: sessions }, opts);
   }
 
   getPluginSessionConfig(pluginId: string): Record<string, Record<string, unknown>> | null {
@@ -379,9 +831,54 @@ export class PluginStorageService {
     if (entry) this.commitEntryChange(entry, { sessionConfig }, opts);
   }
 
+  /** Async durable counterpart to {@link setPluginSessionConfig}. */
+  async setPluginSessionConfigDurable(
+    pluginId: string,
+    sessionConfig: Record<string, Record<string, unknown>>,
+    opts?: RegistryWriteOptions,
+  ): Promise<void> {
+    await this.commitEntryChangeDurable(pluginId, { sessionConfig }, opts);
+  }
+
   // ============================================================================
   // Plugin Data Storage (sandboxed per-plugin storage)
   // ============================================================================
+
+  /**
+   * Serialize mutating KV operations per pluginId so concurrent async writes and deletes cannot
+   * race on rename or bypass the per-plugin storage quota. Cleans up the map entry once idle.
+   */
+  private enqueuePluginMutation<T>(pluginId: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.storageQueues.get(pluginId) ?? Promise.resolve();
+    const run = previous.then(fn, fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked: Promise<void> = tail.finally(() => {
+      if (this.storageQueues.get(pluginId) === tracked) {
+        this.storageQueues.delete(pluginId);
+      }
+    });
+    this.storageQueues.set(pluginId, tracked);
+    return run;
+  }
+
+  /**
+   * Wait for all in-flight mutating KV operations for `pluginId` to settle, then clear its cached
+   * usage total so callers can safely copy, swap, or remove the plugin's storage directory.
+   */
+  async flushPluginStorage(pluginId: string): Promise<void> {
+    while (true) {
+      const pending = this.storageQueues.get(pluginId);
+      if (!pending) break;
+      await pending;
+      if (this.storageQueues.get(pluginId) === pending) {
+        break;
+      }
+    }
+    this.storageUsage.delete(pluginId);
+  }
 
   /**
    * Remove a plugin's entire data-storage directory (<dataDir>/plugins/<id>). Called on uninstall.
@@ -390,7 +887,7 @@ export class PluginStorageService {
    * A removal failure is logged and thrown, so the uninstall fails with its registry entry still present,
    * already emptied of its operator settings.
    */
-  deletePluginData(pluginId: string): void {
+  async deletePluginData(pluginId: string): Promise<void> {
     const root = path.resolve(this.dataDir, 'plugins');
     const dir = path.resolve(root, pluginId);
     if (dir === root || !dir.startsWith(root + path.sep)) {
@@ -400,49 +897,57 @@ export class PluginStorageService {
       });
       return;
     }
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      this.storageUsage.delete(pluginId);
-      this.logger.debug(`Deleted plugin storage: ${pluginId}`, { pluginId, action: 'plugin_storage_deleted' });
-    } catch (error) {
-      this.logger.warn(`Failed to delete plugin storage for ${pluginId}`, {
-        pluginId,
-        action: 'plugin_storage_delete_failed',
-        error: error instanceof Error ? error.message : String(error),
-      });
-      throw error;
-    }
+    await this.flushPluginStorage(pluginId);
+    await this.enqueuePluginMutation(pluginId, async () => {
+      try {
+        if (this.isPostgresBacked() && this.mainDataSource) {
+          await this.mainDataSource.query('DELETE FROM "plugin_kv" WHERE "pluginId" = $1', [pluginId]);
+        }
+        await fs.promises.rm(dir, { recursive: true, force: true });
+        this.storageUsage.delete(pluginId);
+        this.logger.debug(`Deleted plugin storage: ${pluginId}`, { pluginId, action: 'plugin_storage_deleted' });
+      } catch (error) {
+        this.logger.warn(`Failed to delete plugin storage for ${pluginId}`, {
+          pluginId,
+          action: 'plugin_storage_delete_failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      }
+    });
   }
 
   /**
    * Reject a write that would push the plugin's storage past maxPluginStorageBytes. Only the encoded
-   * `key-*.json` files count — they are the only files a plugin can create through this service (new
-   * writes always use the encoded name), and when code and state share a directory the plugin's own
-   * package files must not eat its quota. The file being overwritten is excluded from the current
-   * usage so replacing a large key does not count its bytes twice.
+   * `key-*.json` files count (they are the only files a plugin can create through this service, and
+   * when code and state share a directory the plugin's own package files must not eat its quota).
+   * The file being overwritten is excluded from the current usage so replacing a large key does not
+   * count its bytes twice.
    */
-  private assertStorageQuota(
+  private async assertStorageQuota(
     pluginDataDir: string,
     targetPath: string,
     incomingBytes: number,
     pluginId: string,
-  ): number {
+  ): Promise<number> {
     let replaced = 0;
     try {
-      replaced = fs.statSync(targetPath).size;
+      replaced = (await fs.promises.stat(targetPath)).size;
     } catch {
       /* a new key */
     }
     // The running total is seeded by one scan and kept in step by set/delete, so a write costs one stat
-    // instead of a read of the whole directory: that read ran synchronously on the host's main thread for
-    // every write and grew with the number of keys the plugin had stored (about 50 ms per write at 20,000).
-    let total = this.storageUsage.get(pluginId) ?? this.scanStorageBytes(pluginDataDir);
+    // instead of a read of the whole directory.
+    const cached = this.storageUsage.get(pluginId);
+    let total = cached ?? (await this.scanStorageBytes(pluginDataDir));
     let used = Math.max(0, total - replaced);
     if (used + incomingBytes > this.maxPluginStorageBytes) {
-      // Files removed behind the service's back leave the total too high; confirm against the directory
-      // before refusing the write.
-      total = this.scanStorageBytes(pluginDataDir);
-      used = Math.max(0, total - replaced);
+      if (cached !== undefined) {
+        // Files removed behind the service's back leave the total too high; confirm against the directory
+        // before refusing the write.
+        total = await this.scanStorageBytes(pluginDataDir);
+        used = Math.max(0, total - replaced);
+      }
       this.storageUsage.set(pluginId, total);
     }
     if (used + incomingBytes > this.maxPluginStorageBytes) {
@@ -456,14 +961,24 @@ export class PluginStorageService {
   }
 
   /** Bytes held by the plugin's encoded key files, read from the directory. */
-  private scanStorageBytes(pluginDataDir: string): number {
+  private async scanStorageBytes(pluginDataDir: string): Promise<number> {
+    let entries: string[];
+    try {
+      entries = await fs.promises.readdir(pluginDataDir);
+    } catch (error) {
+      if (isMissingFileError(error)) return 0;
+      throw error;
+    }
     let total = 0;
-    for (const entry of fs.readdirSync(pluginDataDir)) {
+    for (const entry of entries) {
       if (!entry.startsWith(ENCODED_KEY_PREFIX) || !entry.endsWith('.json')) continue;
       try {
-        total += fs.statSync(path.join(pluginDataDir, entry)).size;
+        const entryPath = path.join(pluginDataDir, entry);
+        const entryStat = await fs.promises.lstat(entryPath);
+        if (entryStat.isSymbolicLink() || !entryStat.isFile()) continue;
+        total += entryStat.size;
       } catch {
-        /* vanished between readdir and stat; ignore */
+        /* vanished between readdir and lstat; ignore */
       }
     }
     return total;
@@ -475,22 +990,182 @@ export class PluginStorageService {
     if (total !== undefined) this.storageUsage.set(pluginId, Math.max(0, total - bytes));
   }
 
+  /**
+   * PostgreSQL-backed per-plugin KV store (`plugin_kv` on `main`), shared across every replica.
+   * Enforces the same key-safety rules, 184 UTF-8 byte key limit, and `maxPluginStorageBytes`
+   * quota as the filesystem store, with a per-plugin transaction advisory lock so concurrent
+   * writes across replicas cannot bypass the quota.
+   */
+  private createPostgresPluginStorage(pluginId: string): PluginStorage {
+    const logger = this.logger;
+    const ds = this.mainDataSource!;
+
+    return {
+      get: async <T = unknown>(key: string): Promise<T | null> => {
+        if (!isStorableKey(key)) {
+          logger.warn(`Refusing to read plugin data with an unsafe key: ${pluginId}/${key}`);
+          return null;
+        }
+        try {
+          const rows = await ds.query<Array<{ valueJson: string }>>(
+            'SELECT "valueJson" FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2',
+            [pluginId, key],
+          );
+          if (rows.length === 0) return null;
+          return JSON.parse(rows[0].valueJson) as T;
+        } catch (error) {
+          logger.error(`Failed to read plugin data: ${pluginId}/${key}`, String(error));
+          return null;
+        }
+      },
+
+      set: <T = unknown>(key: string, value: T): Promise<void> => {
+        if (!isStorableKey(key)) {
+          return Promise.reject(new Error(`Unsafe plugin storage key: ${key}`));
+        }
+        const keyBytes = Buffer.byteLength(key, 'utf8');
+        if (keyBytes > 184) {
+          return Promise.reject(new Error(`Plugin storage key exceeds 184 UTF-8 bytes (received ${keyBytes})`));
+        }
+        return this.enqueuePluginMutation(pluginId, async () => {
+          try {
+            const payload = JSON.stringify(value, null, 2);
+            const bytes = Buffer.byteLength(payload, 'utf8');
+            await ds.transaction(async manager => {
+              await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+                POSTGRES_PLUGIN_KV_LOCK_NAMESPACE,
+                pluginId,
+              ]);
+              const sumRows = await manager.query<Array<{ used: string | number }>>(
+                `SELECT COALESCE(SUM("byteSize"), 0)::bigint AS "used"
+                 FROM "plugin_kv"
+                 WHERE "pluginId" = $1 AND "storageKey" <> $2`,
+                [pluginId, key],
+              );
+              const used = Number(sumRows[0]?.used ?? 0);
+              if (used + bytes > this.maxPluginStorageBytes) {
+                throw new Error(
+                  `Plugin ${pluginId} storage quota exceeded: this write would bring the plugin to ${
+                    used + bytes
+                  } bytes (max ${this.maxPluginStorageBytes}). Delete unused keys or raise PLUGIN_STORAGE_MAX_BYTES.`,
+                );
+              }
+              await manager.query(
+                `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+                 VALUES ($1, $2, $3, $4, $5)
+                 ON CONFLICT ("pluginId", "storageKey") DO UPDATE
+                 SET "valueJson" = EXCLUDED."valueJson",
+                     "byteSize" = EXCLUDED."byteSize",
+                     "updatedAt" = EXCLUDED."updatedAt"`,
+                [pluginId, key, payload, bytes, new Date()],
+              );
+            });
+          } catch (error) {
+            logger.error(`Failed to write plugin data: ${pluginId}/${key}`, String(error));
+            throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
+          }
+        });
+      },
+
+      delete: (key: string): Promise<void> => {
+        if (!isStorableKey(key)) {
+          return Promise.reject(new Error(`Unsafe plugin storage key: ${key}`));
+        }
+        return this.enqueuePluginMutation(pluginId, async () => {
+          try {
+            await ds.query('DELETE FROM "plugin_kv" WHERE "pluginId" = $1 AND "storageKey" = $2', [pluginId, key]);
+          } catch (error) {
+            logger.error(`Failed to delete plugin data: ${pluginId}/${key}`, String(error));
+            throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
+          }
+        });
+      },
+
+      list: async (prefix?: string): Promise<string[]> => {
+        try {
+          const rows = prefix
+            ? await ds.query<Array<{ storageKey: string }>>(
+                'SELECT "storageKey" FROM "plugin_kv" WHERE "pluginId" = $1 AND LEFT("storageKey", LENGTH($2)) = $2 ORDER BY "storageKey"',
+                [pluginId, prefix],
+              )
+            : await ds.query<Array<{ storageKey: string }>>(
+                'SELECT "storageKey" FROM "plugin_kv" WHERE "pluginId" = $1 ORDER BY "storageKey"',
+                [pluginId],
+              );
+          return rows.map(row => row.storageKey);
+        } catch (error) {
+          logger.error(`Failed to list plugin data: ${pluginId}`, String(error));
+          return [];
+        }
+      },
+    };
+  }
+
   createPluginStorage(pluginId: string): PluginStorage {
+    if (this.isPostgresBacked()) {
+      return this.createPostgresPluginStorage(pluginId);
+    }
+
     const pluginDataDir = path.join(this.dataDir, 'plugins', pluginId);
 
-    // Ensure directory exists. 0o700 (owner-only) because plugin storage holds the same class of
-    // secret as the registry (OAuth/refresh tokens, webhook secrets a plugin persists) — mirror the
-    // hardening saveRegistry already applies rather than inherit a group/other-readable umask default.
-    if (!fs.existsSync(pluginDataDir)) {
+    // Ensure directory exists and is a real directory (never a symlink) before tightening permissions.
+    // 0o700 (owner-only) because plugin storage holds the same class of secret as the registry
+    // (OAuth/refresh tokens, webhook secrets a plugin persists).
+    let dirStat: fs.Stats | null = null;
+    try {
+      dirStat = fs.lstatSync(pluginDataDir);
+    } catch (error) {
+      if (!isMissingFileError(error)) throw error;
+    }
+    if (!dirStat) {
       fs.mkdirSync(pluginDataDir, { recursive: true, mode: 0o700 });
+      dirStat = fs.lstatSync(pluginDataDir);
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(`Refusing to use symlink or non-directory as plugin storage root: ${pluginId}`);
     }
     try {
-      fs.chmodSync(pluginDataDir, fs.statSync(pluginDataDir).mode & 0o7700);
+      fs.chmodSync(pluginDataDir, dirStat.mode & 0o7700);
     } catch {
       /* best-effort hardening */
     }
 
     const logger = this.logger;
+
+    // Verify pluginDataDir is still a real directory and that any existing target resolves via realpath
+    // strictly inside realpath(pluginDataDir), blocking symlinks planted inside pluginDataDir that point
+    // outside (e.g. ../registry.json).
+    const checkContainedFile = async (candidate: string): Promise<'ok' | 'missing' | 'unsafe'> => {
+      let baseStat: fs.Stats;
+      try {
+        baseStat = await fs.promises.lstat(pluginDataDir);
+      } catch (error) {
+        if (isMissingFileError(error)) return 'missing';
+        throw error;
+      }
+      if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) return 'unsafe';
+      const realBase = await fs.promises.realpath(pluginDataDir);
+
+      let entryStat: fs.Stats;
+      try {
+        entryStat = await fs.promises.lstat(candidate);
+      } catch (error) {
+        if (isMissingFileError(error)) return 'missing';
+        throw error;
+      }
+      let realTarget: string;
+      try {
+        realTarget = await fs.promises.realpath(candidate);
+      } catch (error) {
+        if (entryStat.isSymbolicLink()) return 'unsafe';
+        if (isMissingFileError(error)) return 'missing';
+        throw error;
+      }
+      if (realTarget === realBase || !realTarget.startsWith(realBase + path.sep)) {
+        return 'unsafe';
+      }
+      return 'ok';
+    };
 
     // Containment: validate the logical key, then encode it to a filesystem-safe filename. This keeps
     // JID-style keys (`group:sess-1:12345@g.us`) portable on Windows while still rejecting traversal.
@@ -502,7 +1177,7 @@ export class PluginStorageService {
 
     // Backward compatibility for pre-encoded storage files (`state.json`). Reads/deletes consult it,
     // but new writes always use the encoded filename above.
-    const resolveLegacyKeyPath = (key: string): string | null => {
+    const resolveLegacyKeyPath = async (key: string): Promise<string | null> => {
       if (!isStorableKey(key)) return null;
       // A canonical encoded filename belongs to the key it decodes to, not to a legacy key spelled like it.
       if (decodeStorageFileName(key) !== null) return null;
@@ -514,35 +1189,57 @@ export class PluginStorageService {
       // on the file the key reaches, not on how it is spelled: "./manifest" is that file, and so is "Manifest" on a
       // case-insensitive filesystem, or a spelling with a long s or a Kelvin sign on one that also folds those (APFS),
       // while on a case-sensitive one "Manifest.json" is a file of its own and stays a legacy key.
-      return PACKAGE_FILES.some(name => {
+      for (const name of PACKAGE_FILES) {
         const packagePath = path.join(pluginDataDir, name);
         // The exact path needs no file id, which a filesystem may not report (see sameFile).
-        return legacyPath === packagePath || sameFile(legacyPath, packagePath);
-      })
-        ? null
-        : legacyPath;
+        if (legacyPath === packagePath || (await sameFile(legacyPath, packagePath))) {
+          return null;
+        }
+      }
+      return legacyPath;
     };
 
     return {
-      get: <T = unknown>(key: string): Promise<T | null> => {
+      get: async <T = unknown>(key: string): Promise<T | null> => {
         const filePath = resolveKeyPath(key);
         if (!filePath) {
           logger.warn(`Refusing to read plugin data with an unsafe key: ${pluginId}/${key}`);
-          return Promise.resolve(null);
+          return null;
         }
         try {
-          const legacyPath = resolveLegacyKeyPath(key);
-          const candidates = legacyPath && legacyPath !== filePath ? [filePath, legacyPath] : [filePath];
-          for (const candidate of candidates) {
-            if (fs.existsSync(candidate)) {
-              const content = fs.readFileSync(candidate, 'utf-8');
-              return Promise.resolve(JSON.parse(content) as T);
+          const encodedStatus = await checkContainedFile(filePath);
+          if (encodedStatus === 'unsafe') {
+            logger.warn(`Refusing to read plugin data outside storage root: ${pluginId}/${key}`);
+            return null;
+          }
+          if (encodedStatus === 'ok') {
+            try {
+              const content = await fs.promises.readFile(filePath, 'utf-8');
+              return JSON.parse(content) as T;
+            } catch (error) {
+              if (!isMissingFileError(error)) throw error;
+            }
+          }
+          const legacyPath = await resolveLegacyKeyPath(key);
+          if (legacyPath && legacyPath !== filePath) {
+            const legacyStatus = await checkContainedFile(legacyPath);
+            if (legacyStatus === 'unsafe') {
+              logger.warn(`Refusing to read legacy plugin data outside storage root: ${pluginId}/${key}`);
+              return null;
+            }
+            if (legacyStatus === 'ok') {
+              try {
+                const content = await fs.promises.readFile(legacyPath, 'utf-8');
+                return JSON.parse(content) as T;
+              } catch (error) {
+                if (!isMissingFileError(error)) throw error;
+              }
             }
           }
         } catch (error) {
           logger.error(`Failed to read plugin data: ${pluginId}/${key}`, String(error));
         }
-        return Promise.resolve(null);
+        return null;
       },
 
       set: <T = unknown>(key: string, value: T): Promise<void> => {
@@ -555,23 +1252,26 @@ export class PluginStorageService {
             new Error(`Plugin storage key exceeds 184 UTF-8 bytes (received ${Buffer.byteLength(key, 'utf8')})`),
           );
         }
-        try {
-          const payload = JSON.stringify(value, null, 2);
-          const bytes = Buffer.byteLength(payload, 'utf8');
-          const usedByOtherKeys = this.assertStorageQuota(pluginDataDir, filePath, bytes, pluginId);
-          // 0o600 (owner-only): a plugin-persisted secret must not land in a group/other-readable file.
-          // The mode on the temp write carries through the rename; chmod is a backstop if the target
-          // pre-existed (writeFileSync mode only applies on create). Mirrors saveRegistry's hardening.
-          atomicWriteFileSync(filePath, payload, { mode: 0o600 });
-          fs.chmodSync(filePath, 0o600);
-          this.storageUsage.set(pluginId, usedByOtherKeys + bytes);
-          // Keep any legacy file in place. Encoded-first reads and de-duplicated lists ensure it cannot
-          // shadow this write, while avoiding an unlink outside the service-owned key-* namespace.
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(`Failed to write plugin data: ${pluginId}/${key}`, String(error));
-          return Promise.reject(new Error(error instanceof Error ? error.message : String(error)));
-        }
+        return this.enqueuePluginMutation(pluginId, async () => {
+          try {
+            const targetStatus = await checkContainedFile(filePath);
+            if (targetStatus === 'unsafe') {
+              throw new Error(`Unsafe plugin storage key: ${key}`);
+            }
+            const payload = JSON.stringify(value, null, 2);
+            const bytes = Buffer.byteLength(payload, 'utf8');
+            const usedByOtherKeys = await this.assertStorageQuota(pluginDataDir, filePath, bytes, pluginId);
+            // 0o600 (owner-only): a plugin-persisted secret must not land in a group/other-readable file.
+            // atomicWriteFile creates the temp file at 0o600, chmods it, and renames it atomically.
+            await atomicWriteFile(filePath, payload, { mode: 0o600 });
+            this.storageUsage.set(pluginId, usedByOtherKeys + bytes);
+            // Keep any legacy file in place. Encoded-first reads and de-duplicated lists ensure it cannot
+            // shadow this write, while avoiding an unlink outside the service-owned key-* namespace.
+          } catch (error) {
+            logger.error(`Failed to write plugin data: ${pluginId}/${key}`, String(error));
+            throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
+          }
+        });
       },
 
       delete: (key: string): Promise<void> => {
@@ -579,57 +1279,81 @@ export class PluginStorageService {
         if (!filePath) {
           return Promise.reject(new Error(`Unsafe plugin storage key: ${key}`));
         }
-        try {
-          const legacyPath = resolveLegacyKeyPath(key);
-          const candidates = legacyPath && legacyPath !== filePath ? [filePath, legacyPath] : [filePath];
-          for (const candidate of candidates) {
-            if (fs.existsSync(candidate)) {
+        return this.enqueuePluginMutation(pluginId, async () => {
+          try {
+            const legacyPath = await resolveLegacyKeyPath(key);
+            const candidates = legacyPath && legacyPath !== filePath ? [filePath, legacyPath] : [filePath];
+            for (const candidate of candidates) {
+              const status = await checkContainedFile(candidate);
+              if (status === 'missing') continue;
+              if (status === 'unsafe') {
+                throw new Error(`Unsafe plugin storage key: ${key}`);
+              }
               // Only the encoded file counts toward the quota; a legacy file is never in the total.
-              const bytes = candidate === filePath ? fs.statSync(candidate).size : 0;
-              fs.unlinkSync(candidate);
-              this.releaseStorageBytes(pluginId, bytes);
+              let bytes = 0;
+              if (candidate === filePath) {
+                try {
+                  bytes = (await fs.promises.stat(candidate)).size;
+                } catch (error) {
+                  if (isMissingFileError(error)) continue;
+                  throw error;
+                }
+              }
+              try {
+                await fs.promises.unlink(candidate);
+              } catch (error) {
+                if (isMissingFileError(error)) {
+                  if (bytes > 0) this.releaseStorageBytes(pluginId, bytes);
+                  continue;
+                }
+                throw error;
+              }
+              if (bytes > 0) {
+                this.releaseStorageBytes(pluginId, bytes);
+              }
             }
+          } catch (error) {
+            logger.error(`Failed to delete plugin data: ${pluginId}/${key}`, String(error));
+            throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
           }
-          return Promise.resolve();
-        } catch (error) {
-          logger.error(`Failed to delete plugin data: ${pluginId}/${key}`, String(error));
-          return Promise.reject(new Error(error instanceof Error ? error.message : String(error)));
-        }
+        });
       },
 
-      list: (prefix?: string): Promise<string[]> => {
+      list: async (prefix?: string): Promise<string[]> => {
         try {
-          const files = fs.readdirSync(pluginDataDir);
+          const baseStat = await fs.promises.lstat(pluginDataDir);
+          if (baseStat.isSymbolicLink() || !baseStat.isDirectory()) return [];
+          const files = await fs.promises.readdir(pluginDataDir);
           // A legacy stem is listed only when get()/delete() would consult it, so the package's own
           // manifest.json/package.json never surface as keys that read back null. In a package directory
           // (storage and the installed package share it by default) every other root JSON file is package
           // content too, so only encoded keys are listed there; get()/delete() still honor a legacy key
           // the plugin names explicitly.
           const isPackageDir = files.includes('manifest.json');
-          let keys = Array.from(
-            new Set(
-              files
-                .filter(f => f.endsWith('.json'))
-                .map(f => f.slice(0, -'.json'.length))
-                .map(stem => {
-                  // A listed key must be one get/set/delete accept, so a canonical name that decodes to an
-                  // unsafe or empty key is not listed (and is not a legacy key either, see resolveLegacyKeyPath).
-                  const decoded = decodeStorageFileName(stem);
-                  if (decoded !== null) return isSafeStorageKey(decoded) ? decoded : null;
-                  return !isPackageDir && resolveLegacyKeyPath(stem) ? stem : null;
-                })
-                .filter((k): k is string => k !== null),
-            ),
+          const resolved = await Promise.all(
+            files
+              .filter(f => f.endsWith('.json') && !f.includes('.tmp.'))
+              .map(async file => {
+                if ((await checkContainedFile(path.join(pluginDataDir, file))) !== 'ok') return null;
+                const stem = file.slice(0, -'.json'.length);
+                // A listed key must be one get/set/delete accept, so a canonical name that decodes to an
+                // unsafe or empty key is not listed (and is not a legacy key either, see resolveLegacyKeyPath).
+                const decoded = decodeStorageFileName(stem);
+                if (decoded !== null) return isSafeStorageKey(decoded) ? decoded : null;
+                return !isPackageDir && (await resolveLegacyKeyPath(stem)) ? stem : null;
+              }),
           );
+          let keys = Array.from(new Set(resolved.filter((k): k is string => k !== null)));
 
           if (prefix) {
             keys = keys.filter(k => k.startsWith(prefix));
           }
 
-          return Promise.resolve(keys);
+          return keys;
         } catch (error) {
+          if (isMissingFileError(error)) return [];
           logger.error(`Failed to list plugin data: ${pluginId}`, String(error));
-          return Promise.resolve([]);
+          return [];
         }
       },
     };

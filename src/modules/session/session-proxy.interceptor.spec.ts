@@ -83,6 +83,7 @@ describe('SessionProxyInterceptor', () => {
     req?: Req;
     timeoutMs?: number;
     proxySecret?: string;
+    mainDbType?: string;
   }) => {
     const req = opts.req ?? request();
     const res = makeResponse();
@@ -90,6 +91,7 @@ describe('SessionProxyInterceptor', () => {
     const configGet = jest.fn().mockImplementation((key: string, def?: unknown) => {
       if (key === 'session.proxyTimeoutMs') return opts.timeoutMs ?? 5000;
       if (key === 'session.proxySecret') return opts.proxySecret ?? '';
+      if (key === 'database.type') return opts.mainDbType ?? 'sqlite';
       return def;
     });
     const interceptor = new SessionProxyInterceptor(
@@ -1266,6 +1268,41 @@ describe('SessionProxyInterceptor', () => {
         storage.onApplicationShutdown();
         prefixedServer.closeAllConnections();
         await new Promise<void>(resolve => prefixedServer.close(() => resolve()));
+      }
+    });
+
+    it('forwards only openwa_session cookie and x-requested-with when main DB is PostgreSQL', async () => {
+      const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
+      const peer = http.createServer((req, res) => {
+        seenHeaders.push(req.headers);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+      const peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+      try {
+        const req = request({
+          method: 'POST',
+          originalUrl: `/api/sessions/${SID}/messages/send-text`,
+          headers: {
+            cookie: 'unrelated=secret-other; openwa_session=tok-abc123; analytics=xyz',
+            'x-requested-with': 'OpenWA-Dashboard',
+            'content-type': 'application/json',
+          },
+          body: { text: 'hello' },
+        });
+        const built = build({ req, row: row({ nodeUrl: peerUrl }), mainDbType: 'postgres' });
+        await built.interceptor.intercept(built.context, built.next);
+
+        expect(built.res.status).toHaveBeenCalledWith(200);
+        expect(seenHeaders).toHaveLength(1);
+        expect(seenHeaders[0].cookie).toBe('openwa_session=tok-abc123');
+        expect(seenHeaders[0]['x-requested-with']).toBe('OpenWA-Dashboard');
+        expect(seenHeaders[0]['x-api-key']).toBeUndefined();
+      } finally {
+        peer.closeAllConnections();
+        await new Promise<void>(resolve => peer.close(() => resolve()));
       }
     });
   });

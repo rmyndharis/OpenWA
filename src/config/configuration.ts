@@ -175,18 +175,36 @@ export default () => ({
     enabled: process.env.CACHE_ENABLED === 'true',
   },
 
-  // Main Database configuration (always SQLite for boot config)
+  // Main Database configuration (SQLite by default; opt-in PostgreSQL via MAIN_DATABASE_TYPE=postgres)
   database: {
-    type: 'sqlite' as const,
-    // SQLite file for the auth/audit DB. Overridable (e.g. e2e points it at a temp file) so tests
-    // never write api keys into the developer's ./data/main.sqlite.
+    type: (process.env.MAIN_DATABASE_TYPE || 'sqlite') as 'sqlite' | 'postgres',
+    // SQLite file for the auth/audit DB (used when MAIN_DATABASE_TYPE=sqlite). Overridable (e.g. e2e
+    // points it at a temp file) so tests never write api keys into the developer's ./data/main.sqlite.
     database: process.env.MAIN_DATABASE_NAME || './data/main.sqlite',
     journalMode: resolveSqliteJournalMode(process.env.SQLITE_JOURNAL_MODE),
+    // PostgreSQL settings (used when MAIN_DATABASE_TYPE=postgres). Inherit DATABASE_* by default so
+    // HA deployments can share one Postgres instance without duplicating credentials, with optional
+    // MAIN_DATABASE_* overrides when separating the main DB.
+    name:
+      process.env.MAIN_DATABASE_NAME ||
+      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME : undefined) ||
+      'openwa',
+    schema: process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA || 'public',
+    host: process.env.MAIN_DATABASE_HOST || process.env.DATABASE_HOST || 'localhost',
+    port: parseInt(process.env.MAIN_DATABASE_PORT || process.env.DATABASE_PORT || '5432', 10),
+    username: process.env.MAIN_DATABASE_USERNAME || process.env.DATABASE_USERNAME,
+    password: process.env.MAIN_DATABASE_PASSWORD || process.env.DATABASE_PASSWORD,
+    poolSize: parseInt(process.env.DATABASE_POOL_SIZE || '10', 10),
+    statementTimeoutMs: parseInt(process.env.DATABASE_STATEMENT_TIMEOUT_MS || '30000', 10),
+    idleTimeoutMs: parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
+    connectionTimeoutMs: parseInt(process.env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10),
+    ssl: process.env.DATABASE_SSL === 'true',
+    sslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
     // Schema management for the auth/audit DB. By default the main-owned migrations run at boot
-    // (they also adopt a file an earlier release built with synchronize); run them by hand with
+    // (they also adopt a SQLite file an earlier release built with synchronize); run them by hand with
     // `npm run migration:run:main` (or `migration:run:main:prod` for the compiled image), since the
     // plain `migration:run` only manages the data connection. MAIN_DATABASE_SYNCHRONIZE=true also
-    // synchronizes after the chain, which main.ts warns about in production.
+    // synchronizes after the chain on SQLite (rejected with MAIN_DATABASE_TYPE=postgres).
     synchronize: process.env.MAIN_DATABASE_SYNCHRONIZE === 'true',
     logging: process.env.DATABASE_LOGGING === 'true',
   },

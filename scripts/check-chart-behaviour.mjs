@@ -384,10 +384,49 @@ const check = (id, ok, detail) => results.push({ id, ok, detail });
   );
 }
 
-// Replicating above 1 while main.sqlite is pod-local must fail both schema validation and template rendering.
+// Multi-replica HA requires shared PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET.
+// Missing any prerequisite must fail template rendering cleanly; PORT remains forbidden.
 for (const [label, args] of [
-  ['replicaCount=2', ['--set', 'replicaCount=2']],
-  ['replicaCount=2 template fail guard', ['--skip-schema-validation', '--set', 'replicaCount=2']],
+  ['replicaCount=2 default SQLite', ['--set', 'replicaCount=2']],
+  [
+    'replicaCount=2 missing MAIN_DATABASE_TYPE=postgres',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.REDIS_ENABLED=true',
+      '--set',
+      'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    ],
+  ],
+  [
+    'replicaCount=2 missing REDIS_ENABLED=true',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.MAIN_DATABASE_TYPE=postgres',
+      '--set',
+      'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    ],
+  ],
+  [
+    'replicaCount=2 missing SESSION_PROXY_SECRET',
+    [
+      '--set',
+      'replicaCount=2',
+      '--set',
+      'env.DATABASE_TYPE=postgres',
+      '--set',
+      'env.MAIN_DATABASE_TYPE=postgres',
+      '--set',
+      'env.REDIS_ENABLED=true',
+    ],
+  ],
   ['env.PORT=3000', ['--set-string', 'env.PORT=3000']],
   ['secretEnv.PORT=3000', ['--set-string', 'secretEnv.PORT=3000']],
 ]) {
@@ -401,6 +440,82 @@ for (const [label, args] of [
     detail = String(error.stderr ?? error.message).split('\n')[0];
   }
   check(`rejects-${label.replaceAll(/[= ]/g, '-').toLowerCase()}`, failedCleanly, detail);
+}
+
+// Multi-replica HA succeeds when PostgreSQL (data + main), Redis, and SESSION_PROXY_SECRET (or
+// existingSecret) are configured, and injects Downward-API POD_NAME/NODE_ID + headless NODE_URL.
+{
+  const haBaseArgs = [
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+  ];
+  const haSecretOut = render(...haBaseArgs, '--set', 'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret');
+  const haExistingOut = render(...haBaseArgs, '--set', 'existingSecret=my-ha-secret');
+  const sts = byKind(haSecretOut, 'StatefulSet')[0] ?? '';
+  const stsExisting = byKind(haExistingOut, 'StatefulSet')[0] ?? '';
+  const headless = byKind(haSecretOut, 'Service').find(doc => (nameOf(doc) ?? '').endsWith('-headless'));
+  const hasReplicas = /^\s*replicas:\s*2\b/m.test(sts) && /^\s*replicas:\s*2\b/m.test(stsExisting);
+  const hasDownwardPodName =
+    /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(sts) &&
+    /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(stsExisting);
+  const hasDownwardNodeId =
+    /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(sts) &&
+    /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(stsExisting);
+  const hasHeadlessNodeUrl =
+    /-\s+name:\s*NODE_URL\s*\n\s*value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(
+      sts,
+    );
+  const hasHeadlessSvc = Boolean(headless) && /clusterIP:\s*None/.test(headless ?? '');
+  const customNodeIdOut = render(
+    ...haBaseArgs,
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    '--set',
+    'env.NODE_ID=custom-id',
+  );
+  const customNodeIdSts = byKind(customNodeIdOut, 'StatefulSet')[0] ?? '';
+  const podNameIdx = customNodeIdSts.indexOf('name: POD_NAME');
+  const nodeUrlIdx = customNodeIdSts.indexOf('name: NODE_URL');
+  const customNodeIdKeepsPodNameAndUrl =
+    podNameIdx > 0 &&
+    nodeUrlIdx > podNameIdx &&
+    !/name:\s*NODE_ID\b/.test(customNodeIdSts) &&
+    /value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(customNodeIdSts);
+  const overrideOut = render(
+    ...haBaseArgs,
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+    '--set',
+    'env.NODE_ID=custom-id',
+    '--set',
+    'env.NODE_URL=http://custom-node:2785',
+  );
+  const overrideSts = byKind(overrideOut, 'StatefulSet')[0] ?? '';
+  const respectsOverrides =
+    !/fieldPath:\s*metadata\.name/.test(overrideSts) && !/value:\s*"http:\/\/\$\(POD_NAME\)\./.test(overrideSts);
+  const problems = [
+    !hasReplicas && 'replicas: 2 missing from rendered StatefulSet',
+    !hasDownwardPodName && 'Downward-API POD_NAME missing from rendered StatefulSet',
+    !hasDownwardNodeId && 'Downward-API NODE_ID missing from rendered StatefulSet',
+    !hasHeadlessNodeUrl && 'headless NODE_URL using $(POD_NAME) missing from rendered StatefulSet',
+    !hasHeadlessSvc && 'headless Service missing or not clusterIP: None',
+    !customNodeIdKeepsPodNameAndUrl &&
+      'custom env.NODE_ID without env.NODE_URL must inject POD_NAME before NODE_URL using $(POD_NAME)',
+    !respectsOverrides && 'explicit env.NODE_ID/NODE_URL overrides were still shadowed by auto-injected env',
+  ].filter(Boolean);
+  check(
+    'multi-replica-ha-renders-with-downward-api-and-headless-url',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'replicaCount=2 renders with Downward-API POD_NAME/NODE_ID, headless $(POD_NAME) NODE_URL, custom NODE_ID fallback, and both secretEnv and existingSecret',
+  );
 }
 
 // Bounded /tmp emptyDir sizeLimit must be present on the StatefulSet volume.

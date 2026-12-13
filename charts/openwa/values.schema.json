@@ -5,8 +5,7 @@
   "properties": {
     "replicaCount": {
       "type": "integer",
-      "minimum": 0,
-      "maximum": 1
+      "minimum": 0
     },
     "env": {
       "type": ["object", "null"],

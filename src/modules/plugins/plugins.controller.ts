@@ -257,12 +257,12 @@ export class PluginsController {
   @ApiResponse({ status: 400, description: 'Plugin is global (not session-scoped), or the body failed validation' })
   @ApiResponse({ status: 404, description: 'Plugin not found' })
   @ApiResponse({ status: 409, description: UNINSTALLING_CONFLICT })
-  updateSessionConfig(
+  async updateSessionConfig(
     @Param('id') id: string,
     @Param('sessionId') sessionId: string,
     @Body() configDto: PluginConfigDto,
-  ): { success: boolean; message: string } {
-    const result = this.pluginsService.updateSessionConfig(id, sessionId, configDto.config);
+  ): Promise<{ success: boolean; message: string }> {
+    const result = await this.pluginsService.updateSessionConfig(id, sessionId, configDto.config);
     if (result.success) {
       this.record(AuditAction.PLUGIN_CONFIG_UPDATED, id, { fields: Object.keys(configDto.config ?? {}) }, sessionId);
     }

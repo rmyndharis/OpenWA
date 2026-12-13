@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import { CacheService, CACHE_QUIT_TIMEOUT_MS } from './cache.service';
+import { CacheModule, CacheService } from './index';
+import { CACHE_QUIT_TIMEOUT_MS } from './cache.service';
 
 // Auto-mock ioredis so no real socket is opened. The onModuleDestroy suite below injects its own fake
 // `redis` and never constructs one, so the mock is inert there; the resilience suite drives it.
@@ -196,5 +198,279 @@ describe('CacheService Redis-outage resilience', () => {
     await service.onModuleDestroy();
     expect(await service.isAvailable()).toBe(false);
     expect(RedisMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('CacheService pub/sub (publish, subscribe, awaitSubscriptionsReady, parallel shutdown)', () => {
+  const RedisMock = Redis as unknown as jest.Mock;
+
+  class FakePubSubClient extends EventEmitter {
+    status = 'ready';
+    connect = jest.fn().mockResolvedValue(undefined);
+    ping = jest.fn().mockResolvedValue('PONG');
+    publish = jest.fn().mockResolvedValue(1);
+    subscribe = jest.fn().mockResolvedValue(1);
+    unsubscribe = jest.fn().mockResolvedValue(0);
+    quit = jest.fn().mockResolvedValue('OK');
+    disconnect = jest.fn();
+  }
+
+  const enabledConfig = (): ConfigService =>
+    ({ get: (key: string, def?: unknown) => (key === 'cache.enabled' ? true : def) }) as unknown as ConfigService;
+  const disabledConfig = (): ConfigService =>
+    ({ get: (_key: string, def?: unknown) => def }) as unknown as ConfigService;
+
+  let savedEnabled: string | undefined;
+  beforeEach(() => {
+    savedEnabled = process.env.REDIS_ENABLED;
+    delete process.env.REDIS_ENABLED;
+    RedisMock.mockReset();
+  });
+  afterEach(() => {
+    if (savedEnabled === undefined) delete process.env.REDIS_ENABLED;
+    else process.env.REDIS_ENABLED = savedEnabled;
+  });
+
+  it('tracks isEnabled() across enabled, disabled, and destroyed states and exports CacheModule', async () => {
+    expect(CacheModule).toBeDefined();
+    expect(new CacheService(disabledConfig()).isEnabled()).toBe(false);
+
+    const service = new CacheService(enabledConfig());
+    expect(service.isEnabled()).toBe(true);
+    await service.onModuleDestroy();
+    expect(service.isEnabled()).toBe(false);
+  });
+
+  it('publish() returns false when disabled or destroyed and succeeds when ready', async () => {
+    const disabled = new CacheService(disabledConfig());
+    expect(await disabled.publish('ch', 'msg')).toBe(false);
+    expect(RedisMock).not.toHaveBeenCalled();
+
+    const pub = new FakePubSubClient();
+    pub.connect.mockRejectedValueOnce(new Error('initial connect failed'));
+    RedisMock.mockImplementation(() => pub);
+    const service = new CacheService(enabledConfig());
+
+    expect(await service.publish('ch', 'hello')).toBe(true);
+    expect(pub.publish).toHaveBeenCalledWith('ch', 'hello');
+
+    // Exercise client error/connect event handlers attached by ensureClient().
+    pub.emit('connect');
+    pub.emit('error', new Error('transient socket error'));
+
+    pub.publish.mockRejectedValueOnce(new Error('write failed'));
+    expect(await service.publish('ch', 'fail')).toBe(false);
+
+    await service.onModuleDestroy();
+    expect(await service.publish('ch', 'after-destroy')).toBe(false);
+  });
+
+  it('publish() waits for connecting/connect clients and fails cleanly on error, close, timeout, or destroy', async () => {
+    const pub = new FakePubSubClient();
+    pub.status = 'connecting';
+    RedisMock.mockImplementation(() => pub);
+    const service = new CacheService(enabledConfig());
+
+    const first = service.publish('ch', 'after-ready');
+    pub.status = 'ready';
+    pub.emit('ready');
+    expect(await first).toBe(true);
+
+    // Client emits error while connecting
+    pub.status = 'connect';
+    const onError = service.publish('ch', 'fail-error');
+    pub.emit('error', new Error('refused'));
+    expect(await onError).toBe(false);
+
+    // Client emits close while connecting
+    pub.status = 'connecting';
+    const onClose = service.publish('ch', 'fail-close');
+    pub.emit('close');
+    expect(await onClose).toBe(false);
+
+    // Client times out waiting for ready
+    jest.useFakeTimers();
+    try {
+      pub.status = 'connecting';
+      const timedOut = service.publish('ch', 'fail-timeout');
+      await jest.advanceTimersByTimeAsync(CACHE_QUIT_TIMEOUT_MS + 10);
+      expect(await timedOut).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    // Service destroyed before ready fires
+    pub.status = 'connecting';
+    const duringDestroy = service.publish('ch', 'destroyed');
+    await service.onModuleDestroy();
+    pub.emit('ready');
+    expect(await duringDestroy).toBe(false);
+  });
+
+  it('subscribe() dispatches messages, isolates listener errors, handles reconnects, and cleans up on unsubscribe', async () => {
+    const disabled = new CacheService(disabledConfig());
+    const noop = disabled.subscribe('ch', jest.fn());
+    expect(() => noop()).not.toThrow();
+    expect(RedisMock).not.toHaveBeenCalled();
+
+    const sub = new FakePubSubClient();
+    sub.connect.mockRejectedValueOnce(new Error('initial subscriber connect failed'));
+    sub.subscribe
+      .mockRejectedValueOnce(new Error('initial subscribe failed'))
+      .mockRejectedValueOnce(new Error('resubscribe failed'))
+      .mockResolvedValue(1);
+    RedisMock.mockImplementation(() => sub);
+    const service = new CacheService(enabledConfig());
+
+    const goodListener = jest.fn();
+    const badListener = jest.fn(() => {
+      throw new Error('listener boom');
+    });
+    const goodReconnect = jest.fn();
+    const badReconnect = jest.fn(() => {
+      throw new Error('reconnect boom');
+    });
+
+    const unsub1 = service.subscribe('chan:a', badListener, badReconnect);
+    const unsub2 = service.subscribe('chan:a', goodListener, goodReconnect);
+
+    // Only one Redis SUBSCRIBE issued for the same channel
+    expect(sub.subscribe).toHaveBeenCalledTimes(1);
+    expect(sub.subscribe).toHaveBeenCalledWith('chan:a');
+
+    // Subscriber retryStrategy keeps retrying with bounded backoff
+    const subOpts = (RedisMock.mock.calls as Array<[{ retryStrategy: (t: number) => number }]>)[0][0];
+    expect(subOpts.retryStrategy(1)).toBe(500);
+    expect(subOpts.retryStrategy(20)).toBe(5000);
+
+    // Subscriber error event is logged and never crashes
+    sub.emit('error', new Error('subscriber reset'));
+
+    // Message dispatch reaches all listeners even when the first throws; unknown channels are ignored
+    sub.emit('message', 'chan:a', '{"v":1}');
+    sub.emit('message', 'chan:unknown', '{"v":0}');
+    expect(badListener).toHaveBeenCalledWith('{"v":1}');
+    expect(goodListener).toHaveBeenCalledWith('{"v":1}');
+
+    // First ready event after a connect error triggers resync AFTER subscribe promises settle
+    let resolveResub!: () => void;
+    const resubGate = new Promise<void>(resolve => {
+      resolveResub = resolve;
+    });
+    sub.subscribe.mockImplementationOnce(() => resubGate);
+    sub.emit('ready');
+    expect(sub.subscribe).toHaveBeenCalledTimes(2);
+    // Reconnect callbacks MUST wait until SUBSCRIBE resolves
+    expect(goodReconnect).not.toHaveBeenCalled();
+    expect(badReconnect).not.toHaveBeenCalled();
+    resolveResub();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(badReconnect).toHaveBeenCalledTimes(1);
+    expect(goodReconnect).toHaveBeenCalledTimes(1);
+
+    // Subsequent ready event after close also re-subscribes and triggers reconnect callbacks
+    sub.emit('close');
+    sub.emit('ready');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(sub.subscribe).toHaveBeenCalledTimes(3);
+    expect(badReconnect).toHaveBeenCalledTimes(2);
+    expect(goodReconnect).toHaveBeenCalledTimes(2);
+
+    // Unsubscribing first listener keeps Redis subscription active for second listener; idempotent second call
+    unsub1();
+    unsub1();
+    expect(sub.unsubscribe).not.toHaveBeenCalled();
+
+    // Unsubscribing last listener unsubscribes channel in Redis (even if unsubscribe rejects)
+    sub.unsubscribe.mockRejectedValueOnce(new Error('unsub failed'));
+    unsub2();
+    expect(sub.unsubscribe).toHaveBeenCalledWith('chan:a');
+
+    // Ready/close events after destroy are ignored (and an in-flight resubscribe that settles after destroy skips callbacks)
+    const sub2 = new FakePubSubClient();
+    RedisMock.mockImplementation(() => sub2);
+    const service2 = new CacheService(enabledConfig());
+    const lateReconnect = jest.fn();
+    let resolveLateSub!: () => void;
+    service2.subscribe('chan:late', jest.fn(), lateReconnect);
+    sub2.emit('ready'); // clean initial ready (no prior error/close) does not fire reconnect callback
+    await new Promise(resolve => setImmediate(resolve));
+    expect(lateReconnect).not.toHaveBeenCalled();
+
+    sub2.subscribe.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveLateSub = resolve;
+        }),
+    );
+    sub2.emit('ready'); // reconnect in flight
+    await service2.onModuleDestroy();
+    sub2.emit('close');
+    resolveLateSub();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(lateReconnect).not.toHaveBeenCalled();
+
+    await service.onModuleDestroy();
+    sub.emit('ready');
+    expect(goodReconnect).toHaveBeenCalledTimes(2);
+
+    // Subscribing after destroy returns no-op handle
+    const afterDestroy = service.subscribe('chan:b', jest.fn());
+    expect(() => afterDestroy()).not.toThrow();
+  });
+
+  it('awaitSubscriptionsReady() resolves true when ready, false when disabled, unready, or timed out', async () => {
+    expect(await new CacheService(disabledConfig()).awaitSubscriptionsReady(50)).toBe(false);
+
+    const sub = new FakePubSubClient();
+    RedisMock.mockImplementation(() => sub);
+    const service = new CacheService(enabledConfig());
+
+    // No subscriber yet
+    expect(await service.awaitSubscriptionsReady(50)).toBe(false);
+
+    const unsub = service.subscribe('chan:ready', jest.fn());
+    expect(await service.awaitSubscriptionsReady(500)).toBe(true);
+
+    // Unready status returns false once pending settles
+    sub.status = 'reconnecting';
+    expect(await service.awaitSubscriptionsReady(500)).toBe(false);
+
+    // Empty pendingSubscribes returns subscriber.status === 'ready'
+    unsub();
+    sub.status = 'ready';
+    expect(await service.awaitSubscriptionsReady(500)).toBe(true);
+
+    // Timeout when subscribe never resolves
+    jest.useFakeTimers();
+    try {
+      sub.subscribe.mockImplementationOnce(() => new Promise(() => undefined));
+      service.subscribe('chan:hang', jest.fn());
+      const waiting = service.awaitSubscriptionsReady(100);
+      await jest.advanceTimersByTimeAsync(110);
+      expect(await waiting).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+
+    await service.onModuleDestroy();
+  });
+
+  it('onModuleDestroy() quits and disconnects both publisher and subscriber clients in parallel', async () => {
+    const pub = new FakePubSubClient();
+    const sub = new FakePubSubClient();
+    RedisMock.mockImplementationOnce(() => pub).mockImplementationOnce(() => sub);
+
+    const service = new CacheService(enabledConfig());
+    await service.publish('ch', 'init');
+    service.subscribe('ch', jest.fn());
+
+    sub.quit.mockRejectedValueOnce(new Error('subscriber already closed'));
+    await service.onModuleDestroy();
+
+    expect(pub.quit).toHaveBeenCalledTimes(1);
+    expect(sub.quit).toHaveBeenCalledTimes(1);
+    expect(pub.disconnect).toHaveBeenCalledTimes(1);
+    expect(sub.disconnect).toHaveBeenCalledTimes(1);
   });
 });
