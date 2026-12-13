@@ -362,10 +362,26 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   }
 
   /** Run the plugin on `sessions`, answering what that replaced, read in the same step as the write. */
-  private activate(pluginId: string, sessions: string[]): ActivationChange {
+  private async activate(pluginId: string, sessions: string[]): Promise<ActivationChange> {
     const from = this.loader.getPlugin(pluginId)?.activeSessions;
-    this.loader.setPluginSessions(pluginId, sessions);
+    if (this.loader.setPluginSessionsDurable) {
+      await this.loader.setPluginSessionsDurable(pluginId, sessions);
+    } else {
+      this.loader.setPluginSessions(pluginId, sessions);
+    }
     return { from, to: sessions };
+  }
+
+  private async writeSessionConfig(
+    pluginId: string,
+    sessionId: string,
+    config: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.loader.setPluginSessionConfigDurable) {
+      await this.loader.setPluginSessionConfigDurable(pluginId, sessionId, config);
+    } else {
+      this.loader.setPluginSessionConfig(pluginId, sessionId, config);
+    }
   }
 
   private async bindScope(
@@ -398,7 +414,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
             ...(await this.retractedBaseKeys(pluginId, config, opts.previousConfig)),
             ...config,
           });
-          return globalPlugin ? undefined : this.activate(pluginId, ['*']);
+          return globalPlugin ? undefined : await this.activate(pluginId, ['*']);
         }
         // One read of the instances serves the retraction and the activation, before either changes anything.
         const rows = globalPlugin ? [] : await this.instances.list(pluginId);
@@ -416,7 +432,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
           // concrete siblings bind, so put those back rather than leave them silenced until a restart.
           const current = this.loader.getPlugin(pluginId)?.activeSessions ?? [];
           const concrete = rows.filter(i => i.enabled && i.sessionScope).map(i => i.sessionScope as string);
-          return this.activate(pluginId, [...new Set([...current.filter(s => s !== '*'), ...concrete])]);
+          return await this.activate(pluginId, [...new Set([...current.filter(s => s !== '*'), ...concrete])]);
         }
         return;
       }
@@ -444,10 +460,10 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         // An operator's per-session override (PUT /plugins/:id/config/:sessionId) shares this slice
         // and is cleared with it. That is the safe direction — provisioning already overwrites such
         // an override, and a missing default beats another tenant's credential.
-        this.loader.setPluginSessionConfig(pluginId, scope, {});
+        await this.writeSessionConfig(pluginId, scope, {});
         return;
       }
-      this.loader.setPluginSessionConfig(pluginId, scope, activate ? config : {});
+      await this.writeSessionConfig(pluginId, scope, activate ? config : {});
       // No recorded activation runs the plugin on every session, as the dispatch gate and the API read it.
       const current = this.loader.getPlugin(pluginId)?.activeSessions ?? ['*'];
       // Provisioning retires '*' (this instance narrows the plugin to one session); the additive boot
@@ -466,7 +482,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
       if (current.includes('*') && siblings.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'))) {
         set.add('*');
       }
-      return this.activate(pluginId, [...set]);
+      return await this.activate(pluginId, [...set]);
     } catch (err) {
       // An instance route puts its change back and answers 503 for this, so a retry starts clean.
       if (opts.failOnDatabase && databaseRefused(err)) {

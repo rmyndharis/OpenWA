@@ -242,7 +242,6 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleInit(): Promise<void> {
     if (!this.isPostgresBacked()) return;
-    await this.hydrateRegistryFromPostgres();
     if (this.cacheService?.isEnabled()) {
       this.unsubscribeRedis = this.cacheService.subscribe(
         PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
@@ -252,6 +251,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           void this.enqueueRegistryOp(async () => {
             if (this.destroyed) return;
             await this.fetchRegistryFromDb();
+            if (this.destroyed) return;
             this.notifyRemoteListeners();
           }).catch(error => {
             this.logger.warn(
@@ -263,7 +263,13 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           });
         },
       );
+      await this.cacheService.awaitSubscribed?.(PLUGIN_REGISTRY_INVALIDATION_CHANNEL);
     }
+    if (this.destroyed) return;
+    await this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
+      await this.hydrateRegistryFromPostgres();
+    });
   }
 
   onModuleDestroy(): void {
@@ -411,7 +417,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     if (payload.origin === this.instanceId) return;
     const pluginId = typeof payload.pluginId === 'string' && payload.pluginId.length > 0 ? payload.pluginId : undefined;
     void this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
       await this.fetchRegistryFromDb(pluginId);
+      if (this.destroyed) return;
       this.notifyRemoteListeners(pluginId);
     }).catch(error => {
       this.logger.warn(
@@ -461,30 +469,64 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     await this.mainDataSource.query('DELETE FROM "plugin_registry" WHERE "pluginId" = $1', [pluginId]);
   }
 
-  private enqueueBestEffortPostgresUpsert(entry: PluginRegistryEntry): void {
-    const pluginId = entry.id;
-    const serialized = JSON.stringify(entry);
-    const updatedAt = entry.updatedAt instanceof Date ? entry.updatedAt : new Date(entry.updatedAt ?? Date.now());
+  private enqueueBestEffortPostgresPatch(pluginId: string, change: Partial<PluginRegistryEntry>): void {
     void this.enqueueRegistryOp(async () => {
-      await this.upsertRegistryRow(pluginId, serialized, updatedAt);
-      this.publishRegistryInvalidation(pluginId);
-    }).catch(error => {
-      this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-        pluginId,
-        action: 'registry_save_failed',
-      });
+      const current = this.registry.get(pluginId);
+      if (!current) return;
+      const updatedAt = new Date();
+      const candidate: PluginRegistryEntry = { ...current, ...change, updatedAt };
+      const serialized = JSON.stringify(candidate);
+      try {
+        await this.upsertRegistryRow(pluginId, serialized, updatedAt);
+        Object.assign(current, change, { updatedAt });
+        this.registry.set(pluginId, current);
+        this.publishRegistryInvalidation(pluginId);
+      } catch (error) {
+        this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        Object.assign(current, change, { updatedAt });
+        this.registry.set(pluginId, current);
+      }
+    });
+  }
+
+  private enqueueBestEffortPostgresSetEntry(snapshot: PluginRegistryEntry): void {
+    const pluginId = snapshot.id;
+    void this.enqueueRegistryOp(async () => {
+      const updatedAt =
+        snapshot.updatedAt instanceof Date ? snapshot.updatedAt : new Date(snapshot.updatedAt ?? Date.now());
+      const candidate: PluginRegistryEntry = { ...snapshot, updatedAt };
+      const serialized = JSON.stringify(candidate);
+      try {
+        await this.upsertRegistryRow(pluginId, serialized, updatedAt);
+        this.registry.set(pluginId, candidate);
+        this.publishRegistryInvalidation(pluginId);
+      } catch (error) {
+        this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        this.registry.set(pluginId, candidate);
+      }
     });
   }
 
   private enqueueBestEffortPostgresDelete(pluginId: string): void {
     void this.enqueueRegistryOp(async () => {
-      await this.deleteRegistryRow(pluginId);
-      this.publishRegistryInvalidation(pluginId);
-    }).catch(error => {
-      this.logger.error('Failed to delete plugin registry row from PostgreSQL', String(error), {
-        pluginId,
-        action: 'registry_save_failed',
-      });
+      if (!this.registry.has(pluginId)) return;
+      try {
+        await this.deleteRegistryRow(pluginId);
+        this.registry.delete(pluginId);
+        this.publishRegistryInvalidation(pluginId);
+      } catch (error) {
+        this.logger.error('Failed to delete plugin registry row from PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        this.registry.delete(pluginId);
+      }
     });
   }
 
@@ -519,11 +561,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Best-effort write, for the load path and runtime status, where a disk fault must not fail the caller. */
-  private saveRegistry(changedEntry?: PluginRegistryEntry): void {
-    if (this.isPostgresBacked()) {
-      if (changedEntry) this.enqueueBestEffortPostgresUpsert(changedEntry);
-      return;
-    }
+  private saveRegistry(): void {
+    if (this.isPostgresBacked()) return;
     try {
       this.writeRegistry();
     } catch {
@@ -566,15 +605,16 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * back and throws PluginRegistryWriteError; without it the change stays and the write is best-effort.
    */
   private commitEntryChange(
-    entry: PluginRegistryEntry,
+    pluginId: string,
     change: Partial<PluginRegistryEntry>,
     { mustPersist = false }: RegistryWriteOptions = {},
   ): void {
     if (this.isPostgresBacked()) {
-      Object.assign(entry, change, { updatedAt: new Date() });
-      this.enqueueBestEffortPostgresUpsert(entry);
+      this.enqueueBestEffortPostgresPatch(pluginId, change);
       return;
     }
+    const entry = this.registry.get(pluginId);
+    if (!entry) return;
     if (!mustPersist) {
       Object.assign(entry, change, { updatedAt: new Date() });
       this.saveRegistry();
@@ -604,8 +644,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     { mustPersist = false }: RegistryWriteOptions = {},
   ): Promise<void> {
     if (!this.isPostgresBacked()) {
-      const entry = this.registry.get(pluginId);
-      if (entry) this.commitEntryChange(entry, change, { mustPersist });
+      this.commitEntryChange(pluginId, change, { mustPersist });
       return;
     }
     await this.enqueueRegistryOp(async () => {
@@ -644,18 +683,22 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   setPluginEntry(entry: PluginRegistryEntry): void {
     entry.updatedAt = new Date();
     this.registry.set(entry.id, entry);
-    this.saveRegistry(entry);
+    if (this.isPostgresBacked()) {
+      this.enqueueBestEffortPostgresSetEntry({ ...entry });
+      return;
+    }
+    this.saveRegistry();
   }
 
   /** Throws PluginRegistryWriteError, keeping the entry, when the registry cannot be written. */
   deletePluginEntry(pluginId: string): void {
-    const entry = this.registry.get(pluginId);
-    if (!entry) return;
-    this.registry.delete(pluginId);
     if (this.isPostgresBacked()) {
       this.enqueueBestEffortPostgresDelete(pluginId);
       return;
     }
+    const entry = this.registry.get(pluginId);
+    if (!entry) return;
+    this.registry.delete(pluginId);
     try {
       this.writeRegistry();
     } catch (error) {
@@ -701,12 +744,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   setPluginStatus(pluginId: string, status: PluginStatus): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) {
-      entry.status = status;
-      entry.updatedAt = new Date();
-      this.saveRegistry(entry);
-    }
+    this.commitEntryChange(pluginId, { status });
   }
 
   /**
@@ -718,8 +756,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * decision cannot be stored.
    */
   setPluginEnabledByOperator(pluginId: string, enabled: boolean): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) this.commitEntryChange(entry, { enabledByOperator: enabled }, { mustPersist: true });
+    this.commitEntryChange(pluginId, { enabledByOperator: enabled }, { mustPersist: true });
   }
 
   /** Async durable counterpart to {@link setPluginEnabledByOperator}. */
@@ -733,14 +770,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * adopted as one at the next load. With `mustPersist`, throws PluginRegistryWriteError when it cannot be stored.
    */
   clearOperatorSettings(pluginId: string, opts?: RegistryWriteOptions): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) {
-      this.commitEntryChange(
-        entry,
-        { config: {}, activeSessions: undefined, sessionConfig: undefined, enabledByOperator: false },
-        opts,
-      );
-    }
+    this.commitEntryChange(
+      pluginId,
+      { config: {}, activeSessions: undefined, sessionConfig: undefined, enabledByOperator: false },
+      opts,
+    );
   }
 
   /** Async durable counterpart to {@link clearOperatorSettings}. */
@@ -763,8 +797,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   /** With `mustPersist`, throws PluginRegistryWriteError when the config cannot be stored. */
   setPluginConfig(pluginId: string, config: Record<string, unknown>, opts?: RegistryWriteOptions): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) this.commitEntryChange(entry, { config }, opts);
+    this.commitEntryChange(pluginId, { config }, opts);
   }
 
   /** Async durable counterpart to {@link setPluginConfig}. */
@@ -786,8 +819,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     sessionConfig: Record<string, Record<string, unknown>>,
     opts?: RegistryWriteOptions,
   ): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) this.commitEntryChange(entry, { config, sessionConfig }, opts);
+    this.commitEntryChange(pluginId, { config, sessionConfig }, opts);
   }
 
   /** Async durable counterpart to {@link setPluginConfigAndSessionConfig}. */
@@ -807,8 +839,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   /** With `mustPersist`, throws PluginRegistryWriteError when the activation cannot be stored. */
   setPluginSessions(pluginId: string, sessions: string[], opts?: RegistryWriteOptions): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) this.commitEntryChange(entry, { activeSessions: sessions }, opts);
+    this.commitEntryChange(pluginId, { activeSessions: sessions }, opts);
   }
 
   /** Async durable counterpart to {@link setPluginSessions}. */
@@ -827,8 +858,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     sessionConfig: Record<string, Record<string, unknown>>,
     opts?: RegistryWriteOptions,
   ): void {
-    const entry = this.registry.get(pluginId);
-    if (entry) this.commitEntryChange(entry, { sessionConfig }, opts);
+    this.commitEntryChange(pluginId, { sessionConfig }, opts);
   }
 
   /** Async durable counterpart to {@link setPluginSessionConfig}. */

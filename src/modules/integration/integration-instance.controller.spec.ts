@@ -2467,4 +2467,29 @@ describe('an instance change whose binding the database cannot serve', () => {
     // restore() asks whether the host still holds in its own turn, and puts nothing back.
     await expect(controller.remove('chatwoot-adapter', 'acct1')).rejects.toThrow(notPutBack);
   });
+
+  it('awaits setPluginSessionsDurable during rollback when available on loader', async () => {
+    const { controller, plugin, setPluginSessions } = build(
+      {
+        resolve: jest.fn().mockResolvedValue(row()),
+        update: updating(row(), row({ sessionScope: 'sess-2' })),
+        list: jest.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(down()).mockResolvedValue([]),
+      },
+      ['*'],
+    );
+    const setPluginSessionsDurable = jest.fn(async (_id: string, sessions: string[]) => {
+      await Promise.resolve();
+      plugin.activeSessions = sessions;
+      return plugin;
+    });
+    const loaderObj = (controller as unknown as { loader: Record<string, unknown> }).loader;
+    loaderObj.setPluginSessionsDurable = setPluginSessionsDurable;
+
+    await expect(controller.patch('chatwoot-adapter', 'acct1', { sessionScope: 'sess-2' })).rejects.toThrow(
+      backAsItWas,
+    );
+
+    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(setPluginSessionsDurable.mock.calls.at(-1)).toStrictEqual(['chatwoot-adapter', ['*']]);
+  });
 });

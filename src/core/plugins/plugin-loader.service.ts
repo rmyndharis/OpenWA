@@ -21,7 +21,7 @@ import type { PluginConversationMappingPort, PluginInstancePort } from './plugin
 import { PluginCapabilityContext } from './plugin-capability-context';
 import { PluginSandboxBridge } from './plugin-sandbox-bridge';
 import { PluginPackageScanner } from './plugin-package-scanner';
-import { PluginLifecycle } from './plugin-lifecycle';
+import { PluginLifecycle, type PluginConfigInput } from './plugin-lifecycle';
 import { PluginUninstaller } from './plugin-uninstaller';
 import { PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import { WorkerThreadChannel } from './sandbox/worker-thread-channel';
@@ -449,6 +449,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   private async restorePlugins(): Promise<void> {
     const restorable = this.queueRestore();
+    const isPostgres = this.pluginStorage.isPostgresBacked?.() === true;
     try {
       for (let i = 0; i < restorable.length; i++) {
         if (this.shuttingDown || this.shutdownService?.isShuttingDown()) {
@@ -458,8 +459,13 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
           return;
         }
         const pluginId = restorable[i];
+        let attemptedEnable = false;
         try {
-          await this.enablePlugin(pluginId);
+          if (this.pluginStorage.getPluginEntry(pluginId)?.enabledByOperator !== true) {
+            continue;
+          }
+          attemptedEnable = true;
+          await (isPostgres ? this.enablePlugin(pluginId, { persistStatus: false }) : this.enablePlugin(pluginId));
         } catch (error) {
           this.logger.error(
             `Failed to restore plugin ${pluginId} on startup; it stays disabled until re-enabled`,
@@ -467,12 +473,50 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             { pluginId, action: 'plugin_restore_failed' },
           );
         } finally {
+          if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
+            await this.reconcilePostRestore(pluginId, attemptedEnable);
+          }
           this.restorePending.delete(pluginId);
         }
       }
     } finally {
       this.restorePending.clear();
       this.restoreOver();
+    }
+  }
+
+  private async reconcilePostRestore(pluginId: string, attemptedEnable: boolean): Promise<void> {
+    const plugin = this.plugins.get(pluginId);
+    if (!plugin || plugin.builtIn) return;
+    const latestEntry = this.pluginStorage.getPluginEntry(pluginId);
+    if (!latestEntry) {
+      try {
+        await this.unloadPlugin(pluginId, { persistStatus: false });
+      } catch (error) {
+        this.logger.warn(
+          `Failed to unload remotely removed plugin ${pluginId} after boot restore: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { pluginId, action: 'plugin_remote_unload_failed' },
+        );
+      }
+      return;
+    }
+    if (
+      attemptedEnable &&
+      latestEntry.enabledByOperator === false &&
+      (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+    ) {
+      try {
+        await this.disablePlugin(pluginId, { persistStatus: false });
+      } catch (error) {
+        this.logger.warn(
+          `Failed to disable plugin ${pluginId} after remote disable during boot restore: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { pluginId, action: 'plugin_remote_disable_failed' },
+        );
+      }
     }
   }
 
@@ -518,11 +562,14 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   }
 
   private async disableEnabledPlugins(): Promise<void> {
+    const isPostgres = this.pluginStorage.isPostgresBacked?.() === true;
     const enabled = this.getAllPlugins().filter(p => p.status === PluginStatus.ENABLED);
     await Promise.allSettled(
       enabled.map(async plugin => {
         try {
-          await this.disablePlugin(plugin.manifest.id);
+          await (isPostgres
+            ? this.disablePlugin(plugin.manifest.id, { persistStatus: false })
+            : this.disablePlugin(plugin.manifest.id));
         } catch (error) {
           this.logger.error(
             `Failed to disable plugin ${plugin.manifest.id} during shutdown`,
@@ -646,7 +693,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   setPluginSessionConfigDurable(
     pluginId: string,
     sessionId: string,
-    config: Record<string, unknown>,
+    config: PluginConfigInput,
     opts?: RegistryWriteOptions,
   ): Promise<PluginInstance> {
     return this.lifecycle.setPluginSessionConfigDurable(pluginId, sessionId, config, opts);

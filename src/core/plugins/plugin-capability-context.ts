@@ -507,7 +507,7 @@ export class PluginCapabilityContext {
               const targetScope = sessionScopeKey(sid);
               const scopeIsAttributable =
                 listed && rows.filter(row => sessionScopeKey(row.sessionScope) === targetScope).length <= 1;
-              const hasEnabledWildcard = listed && rows.some(row => isAllSessionsScope(row.sessionScope));
+              const hasEnabledWildcard = !listed || rows.some(row => isAllSessionsScope(row.sessionScope));
               const withholdBase = hasConcreteSession ? hasEnabledWildcard : !scopeIsAttributable;
               const baseConfig = withholdBase ? {} : (plugin.config ?? {});
               const resolvedBase = hasConcreteSession
