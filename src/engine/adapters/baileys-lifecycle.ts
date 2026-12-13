@@ -416,7 +416,7 @@ export class BaileysLifecycle {
   private qrRenderSequence = 0;
   private phoneNumber: string | null = null;
   private pushName: string | null = null;
-  /** Aborted by disconnect()/logout()/destroy(); the adapter is single-use from then on. */
+  /** Aborted by disconnect()/logout()/destroy() and terminal closes; the adapter is single-use from then on. */
   private readonly teardown = new AbortController();
   private get intentionalClose(): boolean {
     return this.teardown.signal.aborted;
@@ -1718,16 +1718,22 @@ export class BaileysLifecycle {
 
   /**
    * Synchronous teardown for terminal non-logout closes (440 connectionReplaced, 403 forbidden):
-   * detaches socket listeners before ending the dead socket, tears down proxy/dispatcher resources,
-   * drops connection-scoped caches, and transitions to FAILED before onError is emitted.
+   * aborts any in-flight connect, clears pending timers, detaches socket listeners before ending
+   * the dead socket, tears down proxy/dispatcher resources, drops connection-scoped caches, and
+   * transitions to FAILED before onError is emitted.
    */
   private teardownTerminalClose(): void {
+    this.teardown.abort();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
     }
+    clearTimeout(this.connectingTimer);
+    this.connectingTimer = undefined;
+    this.cancelAddressbookRestore();
+    this.cancelPairingWindow();
     const dead = this.sock;
     this.sock = null;
     this.detachSocketListeners(dead);

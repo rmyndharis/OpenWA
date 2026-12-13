@@ -839,6 +839,56 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     },
   );
 
+  it.each([440, 403])(
+    'aborts an in-flight connectInner and blocks subsequent initialize on terminal %i close',
+    async statusCode => {
+      const sock1 = makeFakeSock();
+      const sock2 = makeFakeSock();
+      const inboundLimiter = new ConcurrencyLimiter(1);
+      const { engine, onError } = await initLifecycleWithSocks([sock1, sock2], { inboundLimiter });
+      jest.mocked(BaileysLib.default).mockClear();
+
+      let resolveSignal: AbortSignal | undefined;
+      let releaseVersion!: (v: [number, number, number]) => void;
+      const resolver = (engine as unknown as { versionResolver: BaileysVersionResolver }).versionResolver;
+      jest.spyOn(resolver, 'resolve').mockImplementationOnce(
+        (_lib, options?: ResolveOptions) =>
+          new Promise<[number, number, number]>(resolve => {
+            resolveSignal = options?.signal;
+            releaseVersion = resolve;
+          }),
+      );
+
+      const reconnect = (engine as unknown as { connect(): Promise<void> }).connect();
+      while (!releaseVersion) await new Promise(resolve => setImmediate(resolve));
+      expect(resolveSignal?.aborted).toBe(false);
+
+      sock1.ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode } } },
+      });
+
+      expect(resolveSignal?.aborted).toBe(true);
+      expect(engine.getStatus()).toBe(EngineStatus.FAILED);
+      expect(engine.sock).toBeNull();
+      expect(onError).toHaveBeenCalledTimes(1);
+      await expect(inboundLimiter.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
+
+      releaseVersion([2, 3000, 1]);
+      await reconnect;
+
+      expect(BaileysLib.default).not.toHaveBeenCalled();
+      expect(engine.sock).toBeNull();
+      expect(engine.getStatus()).toBe(EngineStatus.FAILED);
+
+      // Re-initializing a terminally closed adapter must remain a no-op (never reopen on a closed limiter).
+      await engine.initialize();
+      expect(BaileysLib.default).not.toHaveBeenCalled();
+      expect(engine.sock).toBeNull();
+      expect(engine.getStatus()).toBe(EngineStatus.FAILED);
+    },
+  );
+
   it('aborts teardown on handleRemoteLoggedOut so concurrent connect and re-initialize cannot open a new socket', async () => {
     const rmSpy = jest.spyOn(fs.promises, 'rm').mockResolvedValue(undefined);
     try {
@@ -976,8 +1026,28 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
     const limiter3 = new ConcurrencyLimiter(1);
     const h3 = makeHost(limiter3);
     const l3 = new BaileysLifecycle(h3.host);
-    (l3 as unknown as { teardownTerminalClose(reason: string): void }).teardownTerminalClose('logged_out');
+    const priv3 = l3 as unknown as {
+      teardownTerminalClose(): void;
+      reconnectTimer?: ReturnType<typeof setTimeout>;
+      connectingTimer?: ReturnType<typeof setTimeout>;
+      addressbookTimer?: ReturnType<typeof setTimeout>;
+      pairingTimers: ReturnType<typeof setTimeout>[];
+    };
+    const arm = () => {
+      const t = setTimeout(() => undefined, 60_000);
+      t.unref();
+      return t;
+    };
+    priv3.reconnectTimer = arm();
+    priv3.connectingTimer = arm();
+    priv3.addressbookTimer = arm();
+    priv3.pairingTimers = [arm()];
+    priv3.teardownTerminalClose();
     expect(h3.fenceStoredWrites).toHaveBeenCalledTimes(1);
+    expect(priv3.reconnectTimer).toBeUndefined();
+    expect(priv3.connectingTimer).toBeUndefined();
+    expect(priv3.addressbookTimer).toBeUndefined();
+    expect(priv3.pairingTimers).toEqual([]);
     await expect(limiter3.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
   });
 
