@@ -1255,8 +1255,9 @@ adapter boundary — none silently stubs.
   list's `lastMessage` still return it there.
 - **Click-to-WhatsApp ad attribution (`adReferral`) is Baileys only.** Baileys hands over the message's
   `contextInfo`, whose `externalAdReply` and `conversionSource` fields the adapter maps to `adReferral` on the first
-  message a contact sends from a Meta ad or a promoted Facebook post (`sourceType` `post`). whatsapp-web.js 1.34.8 exposes no such field on `Message` (0 hits for
-  `externalAdReply`, `ctwa` or `conversionSource` in `src/` and `index.d.ts`), so on that engine the field is absent.
+  message a contact sends from a Meta ad or a promoted Facebook post (`sourceType` `post`). whatsapp-web.js 1.34.8
+  exposes no such field on `Message` (0 hits for `externalAdReply`, `ctwa` or `conversionSource` in `src/` and
+  `index.d.ts`), so on that engine the field is absent.
 - **Inbound poll votes (`poll.vote`).** Baileys no longer reads a vote itself, so the adapter does,
   with the library's `decryptPollVote` and the secret of the poll creation message in the session's
   message store (`BAILEYS_MESSAGE_STORE_LIMIT`), and names the selected options by their SHA-256

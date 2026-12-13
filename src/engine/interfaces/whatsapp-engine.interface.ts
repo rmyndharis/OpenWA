@@ -249,9 +249,10 @@ export interface IncomingMessage {
   /**
    * Set on the message a contact sends by tapping a Meta Click-to-WhatsApp ad (Facebook or Instagram), or the
    * Send-message button of a promoted Facebook post: which ad or post brought them, read from the message's
-   * `contextInfo`. Present only when WhatsApp marks the message as coming from one, so a consumer can treat the key's
-   * presence as the signal and `sourceType` tells an ad from a post. Usually only the first message of the conversation
-   * carries it. Baileys only.
+   * `contextInfo`. Present only when the message carries an ad signal, and `sourceType` tells an ad from a post. The
+   * sender's client supplies it and nothing verifies it, so a modified client can invent it: the sender's report, not
+   * proof of an ad click. A message the account itself wrote from an ad carries it too, so read it with `fromMe`.
+   * Usually only the first message of the conversation carries it. Baileys only.
    */
   adReferral?: AdReferral;
   media?: {
@@ -469,8 +470,9 @@ export interface LocationInput extends Quotable {
 
 /**
  * The Click-to-WhatsApp ad attribution WhatsApp attaches to a message, as {@link IncomingMessage.adReferral} carries it.
- * Every member is optional and present only when WhatsApp sent it. Nothing binary is kept: the thumbnail bytes and the
- * opaque `ctwaPayload` / `conversionData` blobs are left out.
+ * Every member is optional, present only when the message carried it, and holds what the sender's client wrote,
+ * unverified. Nothing binary is kept: the thumbnail bytes and the opaque `ctwaPayload` / `conversionData` blobs are
+ * left out.
  */
 export interface AdReferral {
   /** What the referral points at: `ad` for an ad, `post` for a promoted Facebook post. */

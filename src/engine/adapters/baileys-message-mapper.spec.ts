@@ -495,6 +495,20 @@ describe('Click-to-WhatsApp ad attribution (adReferral)', () => {
     expect(buildIncomingMessageFromBaileys({ ...fields, adReferral: expected }).adReferral).toEqual(expected);
     expect(buildIncomingMessageFromBaileys(fields)).not.toHaveProperty('adReferral');
   });
+
+  it('keeps the attribution on a message the account itself sent from an ad', () => {
+    const own = buildIncomingMessageFromBaileys({
+      id: 'MSG2',
+      remoteJid: '628111@s.whatsapp.net',
+      fromMe: true,
+      body: "Hi, I'd like more information",
+      contentType: 'extendedTextMessage',
+      timestamp: 1750000000,
+      adReferral: expected,
+    });
+    expect(own.fromMe).toBe(true);
+    expect(own.adReferral).toEqual(expected);
+  });
 });
 
 describe('buildIncomingMessageFromBaileys', () => {

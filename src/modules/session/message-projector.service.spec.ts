@@ -788,6 +788,26 @@ describe('MessageProjector (inbound projection)', () => {
       );
     });
 
+    // docs/06 says a message the account itself wrote from an ad carries it too, so a consumer reads fromMe.
+    it('carries the ad attribution of an own message to message.sent, its websocket event and the row', async () => {
+      const engine = makeEngine();
+      engines.set(SESSION_ID, engine);
+      const adReferral = { sourceType: 'ad', sourceId: '120000000000000001', ctwaClid: 'ExampleClickId' };
+
+      projector.handleOwnSendEcho(SESSION_ID, engine, makeIncoming({ fromMe: true, adReferral }));
+      await new Promise(resolve => setImmediate(resolve));
+
+      const marker = expect.objectContaining({ adReferral }) as unknown;
+      expect(webhookService.dispatch).toHaveBeenCalledWith(SESSION_ID, 'message.sent', marker);
+      expect(eventsGateway.emitMessageSent).toHaveBeenCalledWith(SESSION_ID, marker);
+      expect(messageRepository.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          direction: MessageDirection.OUTGOING,
+          metadata: expect.objectContaining({ adReferral }) as unknown,
+        }),
+      );
+    });
+
     it('announces a message delivered already deleted without its ad attribution', async () => {
       const engine = makeEngine();
       engines.set(SESSION_ID, engine);

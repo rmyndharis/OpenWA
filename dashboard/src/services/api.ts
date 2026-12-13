@@ -409,7 +409,7 @@ export interface ChatMessage {
     album?: { id: string; index?: number };
     /** On an HD copy (Baileys): the id of the standard-quality message it copies. */
     hdCopyOf?: string;
-    /** The Click-to-WhatsApp ad that brought the contact (Baileys), on the message they sent from it. */
+    /** The Click-to-WhatsApp ad a message was sent from (Baileys), as its sender's client reported it. */
     adReferral?: {
       sourceType?: string;
       sourceId?: string;
