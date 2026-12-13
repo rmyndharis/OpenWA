@@ -469,6 +469,7 @@ export class WebhookProcessor extends WorkerHost {
     token: string | undefined,
   ): Promise<WebhookJobResult> {
     const { job, webhookId, event, payload, sessionId } = ctx;
+    const replay = this.lostCopyTaken(job) ? undefined : await this.replayCopy(job);
     const recorded = await recordWebhookDeliveryFailure(this.failureRepository, this.logger, {
       webhookId,
       sessionId,
@@ -479,7 +480,7 @@ export class WebhookProcessor extends WorkerHost {
       attempts: job.attemptsMade + 1,
       lastStatusCode: null,
       lastError: LOST_COPY_ERROR,
-      ...(this.lostCopyTaken(job) ? {} : this.failurePayload(job.data.replayData)),
+      ...this.failurePayload(replay),
     });
     if (recorded === null) return await this.delayWithoutAttempt(job, token);
     if (recorded) incrementWebhookDeliveryFailures();
@@ -609,9 +610,9 @@ export class WebhookProcessor extends WorkerHost {
           const changed = changedData(data.unwrittenChange, baseHash);
           return changed === undefined ? data.unwrittenChange : (changed ?? undefined);
         }
-        return replayData;
-      }
-      if (data.unwrittenChange !== undefined) {
+        // Even when unwrittenLost is kept, fall through to storedChange() so a revoke or edit
+        // persisted after the queuing node shed its in-memory copy still withholds or updates the DLQ row.
+      } else if (data.unwrittenChange !== undefined) {
         const changed = changedData(data.unwrittenChange, baseHash);
         return changed === undefined ? data.unwrittenChange : (changed ?? undefined);
       }
@@ -627,7 +628,23 @@ export class WebhookProcessor extends WorkerHost {
         return changed === undefined ? held : (changed ?? undefined);
       }
     }
-    if (held === 'lost') return this.lostCopyTaken(job) ? undefined : replayData;
+    if (held === 'lost') {
+      if (this.lostCopyTaken(job)) return undefined;
+      if (job.data.unwritten) {
+        let stored: Record<string, unknown> | null | undefined;
+        try {
+          stored = await this.storedChange(payload.sessionId, event, job.data.unwritten);
+        } catch {
+          return undefined;
+        }
+        if (stored === null) return undefined;
+        if (stored !== undefined) {
+          const changed = changedData(stored, baseHash);
+          return changed === undefined ? stored : (changed ?? undefined);
+        }
+      }
+      return replayData;
+    }
     const changed = changedData(held, baseHash);
     return changed === undefined ? replayData : (changed ?? undefined);
   }

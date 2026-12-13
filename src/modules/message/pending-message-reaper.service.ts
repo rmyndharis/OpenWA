@@ -112,11 +112,11 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
     let settle!: () => void;
     this.inFlight = new Promise(resolve => (settle = resolve));
     try {
-      // Exclude sessions leased by a live peer in SQL so a peer holding >= batchSize older PENDING
-      // rows cannot starve claimable sessions behind it, and never reap a row whose live owner
-      // holds an in-memory pending SENT write.
+      // Exclude sessions leased by a live peer and locally parked SENT writes in SQL so neither can
+      // fill the batchSize slice and starve reapable rows behind them.
       const heldElsewhere = this.ownership ? [...new Set(await this.ownership.heldByOtherNodes())] : [];
       if (this.stopping) return stats;
+      const keptRowIds = this.sender?.pendingSentWriteIds?.() ?? [];
       const cutoff = new Date(now.getTime() - opts.graceMs);
       const stuck: FindManyOptions<Message> = {
         where: {
@@ -124,6 +124,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
           status: MessageStatus.PENDING,
           createdAt: LessThan(cutoff),
           ...(heldElsewhere.length > 0 ? { sessionId: Not(In(heldElsewhere)) } : {}),
+          ...(keptRowIds.length > 0 ? { id: Not(In(keptRowIds)) } : {}),
         },
         order: { createdAt: 'ASC' },
         take: opts.batchSize,
@@ -157,7 +158,7 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
           action: 'pending_messages_reaped',
         });
       }
-      await this.reconcileEchoTwins(now, opts.batchSize, heldElsewhere);
+      await this.reconcileEchoTwins(now, opts.batchSize);
       return stats;
     } finally {
       this.inFlight = undefined;
@@ -170,18 +171,18 @@ export class PendingMessageReaperService implements OnModuleInit, OnModuleDestro
    * (see Message.echoOf), so the message is in its thread once, with its media. A failure is logged; the next sweep
    * tries again.
    */
-  private async reconcileEchoTwins(
-    now: Date,
-    batchSize: number,
-    excludedSessionIds: readonly string[] = [],
-  ): Promise<void> {
+  private async reconcileEchoTwins(now: Date, batchSize: number): Promise<void> {
     if (!this.sender || this.stopping) return;
     try {
+      // Refresh peer leases right before the echo-twin pass so a session claimed by a peer while
+      // the PENDING reap batch ran is not reconciled concurrently here.
+      const heldElsewhere = this.ownership ? [...new Set(await this.ownership.heldByOtherNodes())] : [];
+      if (this.stopping) return;
       const settled = await this.sender.reconcileEchoTwins(
         new Date(now.getTime() - ECHO_TWIN_GRACE_MS),
         batchSize,
         () => this.stopping,
-        excludedSessionIds,
+        heldElsewhere,
       );
       if (settled > 0) {
         this.logger.log(`Merged ${settled} sent message row(s) onto the row their own-send echo stored`, {

@@ -69,6 +69,11 @@ persistence:
   accessModes:
     - ReadWriteOnce
 
+# Size cap for the /tmp emptyDir volume used by Chromium caches, media conversion, and export/import
+# staging. Kubelet evicts the pod if /tmp exceeds this limit; raise it for large media or many
+# whatsapp-web.js sessions.
+tmpVolumeSizeLimit: 512Mi
+
 # Headless Chromium (whatsapp-web.js) is memory-heavy during QR/init; too-tight
 # limits show up as OOMKilled loops at session start.
 resources:

@@ -279,6 +279,57 @@ describe('PendingMessageReaperService.sweep', () => {
     }
   });
 
+  it('refreshes peer leases before reconciling echo twins so a mid-sweep peer claim is excluded', async () => {
+    await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
+    const ownership = {
+      heldByOtherNodes: jest
+        .fn()
+        .mockResolvedValueOnce(['sess-peer-a'])
+        .mockResolvedValueOnce(['sess-peer-a', 'sess-claimed-mid-sweep']),
+    };
+    const reconcileEchoTwins = jest.fn().mockResolvedValue(0);
+    const ownedReaper = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      { hasPendingSentWrite: () => false, pendingSentWriteIds: () => [], reconcileEchoTwins } as never,
+      ownership as never,
+    );
+
+    const stats = await ownedReaper.sweep(OPTS);
+
+    expect(stats).toEqual({ scanned: 1, reaped: 1, failed: 0 });
+    expect(ownership.heldByOtherNodes).toHaveBeenCalledTimes(2);
+    expect(reconcileEchoTwins).toHaveBeenCalledWith(expect.any(Date), OPTS.batchSize, expect.any(Function), [
+      'sess-peer-a',
+      'sess-claimed-mid-sweep',
+    ]);
+  });
+
+  it('excludes locally parked SENT writes in SQL so they do not starve reapable rows behind them', async () => {
+    const parked1 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(6) });
+    const parked2 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(5) });
+    const stuck1 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(4) });
+    const stuck2 = await insertMessage({ sessionId: 'sess-1', createdAt: hoursAgo(3) });
+    const parkedSet = new Set([parked1, parked2]);
+    const reaperWithSender = new PendingMessageReaperService(
+      messages,
+      { execute } as unknown as HookManager,
+      {
+        hasPendingSentWrite: (id: string) => parkedSet.has(id),
+        pendingSentWriteIds: () => [...parkedSet],
+        reconcileEchoTwins: jest.fn().mockResolvedValue(0),
+      } as never,
+    );
+
+    const stats = await reaperWithSender.sweep({ ...OPTS, batchSize: 2 });
+
+    expect(stats).toEqual({ scanned: 2, reaped: 2, failed: 0 });
+    expect((await stored(parked1)).status).toBe(MessageStatus.PENDING);
+    expect((await stored(parked2)).status).toBe(MessageStatus.PENDING);
+    expect((await stored(stuck1)).status).toBe(MessageStatus.FAILED);
+    expect((await stored(stuck2)).status).toBe(MessageStatus.FAILED);
+  });
+
   it('stops before warming or querying messages when destroyed while checking peer leases', async () => {
     const id = await insertMessage({ sessionId: 'sess-owned', createdAt: hoursAgo(4) });
     let destroyed: Promise<void> | undefined;

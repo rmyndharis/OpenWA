@@ -1608,6 +1608,11 @@ export class MessageSendService {
     return this.rerunRows.has(rowId);
   }
 
+  /** Row ids whose SENT write is currently parked for retry, so the pending reaper can exclude them in SQL. */
+  pendingSentWriteIds(): string[] {
+    return [...this.rerunRows];
+  }
+
   /** A SENT write left the queue: written, forgotten with its session, or given up on (`loss`), which is logged. */
   sentWriteGone(write: SentWrite, loss?: RecoveryLoss): void {
     if (write.kind === 'update') this.rerunRows.delete(write.rowId);
