@@ -242,6 +242,7 @@ export class WwebjsOnboardingWatcher {
   private onboardingDialogSignatures = new Set<string>();
   // Probe ticks run, for the lifetime-cap summary line.
   private onboardingProbes = 0;
+  private onboardingProbeInFlight = false;
 
   constructor(private readonly host: WwebjsOnboardingWatcherHost) {}
 
@@ -316,8 +317,10 @@ export class WwebjsOnboardingWatcher {
    * ACTION_REQUIRED transition. A rejected evaluate is NOT an operator signal — see the catch.
    */
   private async dismissOnboardingModalIfNeeded(): Promise<void> {
+    if (this.onboardingProbeInFlight) return;
     const client = this.host.getClient();
     if (!client) return;
+    this.onboardingProbeInFlight = true;
     this.onboardingProbes += 1;
     const page = (
       client as unknown as {
@@ -330,18 +333,28 @@ export class WwebjsOnboardingWatcher {
     const labels = resolveOnboardingContinueLabels();
     const headingOptionalFor = labels.filter(label => label !== ONBOARDING_DEFAULT_CONTINUE_LABEL);
 
-    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const runBounded = async <T>(promise: Promise<T> | undefined, label: string): Promise<T | undefined> => {
+      if (!promise) return undefined;
+      void promise.catch(() => undefined);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(label)), ONBOARDING_MODAL_PROBE_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
     try {
-      const result = await Promise.race([
+      const result = await runBounded(
         page?.evaluate(probeOnboardingModal, { labels, headingOptionalFor }),
-        new Promise<never>((_, reject) => {
-          timeout = setTimeout(
-            () => reject(new Error('onboarding modal probe timed out')),
-            ONBOARDING_MODAL_PROBE_TIMEOUT_MS,
-          );
-          timeout.unref?.();
-        }),
-      ]);
+        'onboarding modal probe timed out',
+      );
 
       // The probe found nothing to click: ask the page what dialogs ARE on screen, so a modal whose
       // title or button label the detector does not recognise is visible in the logs instead of
@@ -349,7 +362,10 @@ export class WwebjsOnboardingWatcher {
       // dispatch is deliberate: a probe that clicked (dismissed) needs no diagnostics, and an
       // absent/garbled result says the page is in no state to answer a second evaluate either.
       if (result && result.dismissed === false) {
-        const dialogs = await page?.evaluate(collectDialogDiagnostics);
+        const dialogs = await runBounded(
+          page?.evaluate(collectDialogDiagnostics),
+          'onboarding dialog diagnostics timed out',
+        );
         if (Array.isArray(dialogs) && dialogs.length > 0) {
           const signature = JSON.stringify(dialogs);
           if (!this.onboardingDialogSignatures.has(signature)) {
@@ -405,7 +421,7 @@ export class WwebjsOnboardingWatcher {
         action: 'onboarding_modal_probe_skipped',
       });
     } finally {
-      if (timeout) clearTimeout(timeout);
+      this.onboardingProbeInFlight = false;
     }
   }
 

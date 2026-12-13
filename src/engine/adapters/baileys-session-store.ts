@@ -2153,7 +2153,7 @@ export class BaileysSessionStore {
 
   /** The keys a deletion of the chat can be marked under: its state key and the lids its rows can sit under. */
   private markKeys(jid: string): string[] {
-    return this.stateKeys(jid, [jid], new Map());
+    return this.stateKeys(jid, [jid]);
   }
 
   addLidMappings(mappings: { lid?: string; pn?: string }[] = [], isReported = true): void {
@@ -2410,13 +2410,8 @@ export class BaileysSessionStore {
       const phone = this.resolvePhone(jid);
       if (phone) twins.push(`${phone}@s.whatsapp.net`);
     } else if (parsed.kind === 'user') {
-      if (lidIndex) {
-        twins.push(...(lidIndex.get(parsed.userPart) ?? []));
-      } else {
-        for (const [lid, pn] of this.lidToPn.entries()) {
-          if (userPart(pn) === parsed.userPart) twins.push(lid);
-        }
-      }
+      const mapped = lidIndex ? lidIndex.get(parsed.userPart) : this.lidsOfPhone.get(parsed.userPart);
+      if (mapped) twins.push(...mapped);
       for (const lid of this.lidStore?.lidsForPhone(parsed.userPart) ?? []) twins.push(`${lid}@lid`);
     }
     return twins;
@@ -3200,16 +3195,9 @@ export class BaileysSessionStore {
   private stateTwins(rawIds: string[], key: string, lidIndex?: Map<string, string[]>): string[] {
     const parsed = parseWaId(key);
     if (parsed.kind !== 'user' || this.mapsManyLids(parsed.userPart)) return [];
-    // A single update scans the mappings for this one phone; building the whole index per update
-    // blocked the event loop for seconds when a first sync carried thousands of state fields.
     const twins = new Set<string>();
-    if (lidIndex) {
-      for (const lid of lidIndex.get(parsed.userPart) ?? []) twins.add(`${userPart(lid)}@lid`);
-    } else {
-      for (const [lid, pn] of this.lidToPn.entries()) {
-        if (userPart(pn) === parsed.userPart) twins.add(`${userPart(lid)}@lid`);
-      }
-    }
+    const mapped = lidIndex ? lidIndex.get(parsed.userPart) : this.lidsOfPhone.get(parsed.userPart);
+    for (const lid of mapped ?? []) twins.add(`${userPart(lid)}@lid`);
     for (const lid of this.lidStore?.lidsForPhone(parsed.userPart) ?? []) twins.add(`${lid}@lid`);
     for (const rawId of rawIds) {
       const raw = parseWaId(rawId);

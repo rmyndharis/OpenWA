@@ -43,7 +43,12 @@ import {
   withoutFastRatchetDistribution,
 } from './baileys-message-mapper';
 import { LINK_PREVIEW_THUMBNAIL_MAX_BYTES, loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
-import { BadRequestException, InternalServerErrorException, PayloadTooLargeException } from '@nestjs/common';
+import {
+  BadRequestException,
+  InternalServerErrorException,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { inboundMediaMaxBytes } from './inbound-media-cap';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
@@ -222,7 +227,9 @@ export const MAX_STICKER_FRAMES = 500;
  * (a sticker's frame scan, then the pipeline) holds a libuv threadpool worker (4 by default) for its
  * whole run, and that pool also serves fs, dns.lookup, crypto and zlib.
  */
-const imageConversions = new ConcurrencyLimiter(2);
+const IMAGE_CONVERSION_MAX_QUEUED = 16;
+
+const imageConversions = new ConcurrencyLimiter(2, IMAGE_CONVERSION_MAX_QUEUED);
 
 /**
  * Re-encode a link preview image as the JPEG Baileys labels it (it stamps image/jpeg on any input),
@@ -245,6 +252,9 @@ async function toPreviewJpeg(data: Buffer): Promise<Buffer> {
         .toBuffer(),
     );
   } catch (error) {
+    if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+      throw markNothingSent(new ServiceUnavailableException('Image conversion queue is full; retry shortly'));
+    }
     throw markNothingSent(
       new BadRequestException(
         `The picture could not be read as an image (SVG is not accepted): ${error instanceof Error ? error.message : String(error)}`,
@@ -295,8 +305,11 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
     });
   } catch (error) {
     if (error instanceof BadRequestException) throw error;
+    if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+      throw markNothingSent(new ServiceUnavailableException('Image conversion queue is full; retry shortly'));
+    }
     // Bytes that do not decode as the image they claim to be. Refuse before the socket rather than
-    // ship them mislabelled — that is the whole point.
+    // ship them mislabelled: that is the whole point.
     throw markNothingSent(
       new BadRequestException(
         `The sticker image could not be converted to WebP: ${error instanceof Error ? error.message : String(error)}`,

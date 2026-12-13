@@ -975,7 +975,10 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
       const failingSock = makeSock();
       jest.mocked(failingSock!.query).mockRejectedValueOnce(new Error('iq timeout'));
       failedEngine.sock = failingSock;
+      const closeSpy = jest.spyOn(limiterFailedLogout, 'close');
       await expect(failedEngine.logout()).rejects.toThrow('iq timeout');
+      expect(failedHost.fenceStoredWrites).toHaveBeenCalledTimes(1);
+      expect(failedHost.fenceStoredWrites.mock.invocationCallOrder[0]).toBeLessThan(closeSpy.mock.invocationCallOrder[0]);
       await expect(limiterFailedLogout.run(() => Promise.resolve('x'))).rejects.toThrow(/closed/i);
 
       const limiterRemote = new ConcurrencyLimiter(1);
@@ -988,6 +991,45 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
     } finally {
       rmSpy.mockRestore();
     }
+  });
+
+  it('ignores a duplicate close emitted while a reconnect is already connecting and clears any pending timer on open', () => {
+    const limiter = new ConcurrencyLimiter(1);
+    const { host } = makeHost(limiter);
+    Object.assign(host, {
+      extractPhone: () => '628999',
+      getOnReady: () => undefined,
+      getOnReconnecting: () => undefined,
+      hydrateNames: jest.fn().mockResolvedValue(undefined),
+      addLidMappings: jest.fn(),
+    });
+    const lifecycle = new BaileysLifecycle(host);
+    const sock = {
+      user: { id: '628999:1@s.whatsapp.net' },
+      authState: { creds: { me: { name: 'Bot' } } },
+      fetchAccountReachoutTimelock: jest.fn().mockResolvedValue(undefined),
+      end: jest.fn(),
+      ev: { removeAllListeners: jest.fn() },
+    } as unknown as BaileysLifecycle['sock'];
+    lifecycle.sock = sock;
+    const priv = lifecycle as unknown as {
+      connecting: boolean;
+      reconnectTimer?: ReturnType<typeof setTimeout>;
+      handleConnectionUpdate(update: { connection?: string; lastDisconnect?: { error?: unknown } }, s?: unknown): void;
+    };
+
+    // Duplicate close arriving while connectInner() is awaiting auth/version must not arm a timer.
+    priv.connecting = true;
+    priv.handleConnectionUpdate({ connection: 'close', lastDisconnect: { error: new Error('drop') } }, sock);
+    expect(priv.reconnectTimer).toBeUndefined();
+
+    // Even if a reconnect timer somehow existed before open, connection 'open' clears it.
+    priv.connecting = false;
+    const staleTimer = setTimeout(() => undefined, 60_000);
+    staleTimer.unref();
+    priv.reconnectTimer = staleTimer;
+    priv.handleConnectionUpdate({ connection: 'open' }, sock);
+    expect(priv.reconnectTimer).toBeUndefined();
   });
 
   it('closes any pre-socket fetchDispatcher before throwing in pre-socket logout', async () => {

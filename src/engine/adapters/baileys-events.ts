@@ -949,7 +949,11 @@ export class BaileysEvents {
       void processed.finally(() => ticket?.drop());
       // A message the phone typed is created by that processing, and an ack that reached the projector
       // first would find nothing to advance, so it waits until the message was handed on.
-      if (mergedAck) void processed.then(() => this.handleMessagesUpdate([mergedAck]));
+      if (mergedAck) {
+        void processed.then(() => {
+          if (generation === this.storeGeneration) this.handleMessagesUpdate([mergedAck]);
+        });
+      }
       const id = msg.key.id;
       if (id) {
         // A repeat delivery can arrive while the first is still downloading and finish before it, so
