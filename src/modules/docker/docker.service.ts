@@ -440,7 +440,7 @@ export class DockerService implements OnModuleInit {
     const redisPassword = nextBoot('REDIS_PASSWORD');
     const specs: Record<string, ReturnType<typeof this.getContainerSpec>> = {
       redis: {
-        image: 'redis:7-alpine',
+        image: 'redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe',
         name: 'openwa-redis',
         alias: 'redis', // DNS alias for resolution
         // noeviction mirrors docker-compose.yml: BullMQ requires it, or Redis may evict queue keys
@@ -475,7 +475,7 @@ export class DockerService implements OnModuleInit {
         pidsLimit: 256,
       },
       postgres: {
-        image: 'postgres:16-alpine',
+        image: 'postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6',
         name: 'openwa-postgres',
         alias: 'postgres',
         // The built-in credentials: the dashboard saves them to data/.env.generated

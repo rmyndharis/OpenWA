@@ -126,7 +126,7 @@ describe('release gate jobs can stop the publish jobs', () => {
   const jobs = (): Record<string, GateJob> =>
     (yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as { jobs?: Record<string, GateJob> })
       .jobs ?? {};
-  const GATES = ['lint', 'test', 'test-postgres', 'dashboard', 'scripts-smoke', 'chart', 'build'];
+  const GATES = ['lint', 'audit', 'test', 'test-postgres', 'dashboard', 'scripts-smoke', 'chart', 'build'];
   // The jobs that put the image on the registries and the Release on GitHub.
   const PUBLISHERS = ['docker', 'promote', 'release'];
   const needsOf = (job: GateJob): string[] => (typeof job.needs === 'string' ? [job.needs] : (job.needs ?? []));
@@ -658,7 +658,7 @@ describe('every npm tree is audited and kept current', () => {
   // carries the root and the dashboard, the npm package is built from the SDK. Exact, so moving a
   // tree from one path to the other is a deliberate edit here.
   it.each([
-    ['release.yml', 'lint', ['', 'dashboard']],
+    ['release.yml', 'audit', ['', 'dashboard']],
     ['js-sdk-release.yml', 'build', ['sdk/javascript']],
   ])('%s %s audits exactly the trees it publishes', (file, job, published) => {
     const audits = releaseAudits(file, job);
@@ -877,7 +877,7 @@ describe('released images carry a verifiable build-provenance attestation', () =
   });
 
   // The signing grant stays on the one job that needs it, away from the build and test jobs.
-  it.each(['docker', 'boot-smoke', 'image-scan'])('%s cannot mint an OIDC token', job => {
+  it.each(['docker-build', 'docker', 'boot-smoke', 'image-scan'])('%s cannot mint an OIDC token', job => {
     expect(jobs()[job]).toBeDefined();
     expect(grant(jobs()[job].permissions, 'id-token')).toBeUndefined();
   });
@@ -937,17 +937,31 @@ describe('both paths exercise the real engine libraries', () => {
     expect(jobRun('ci.yml', 'docker')).toContain('./scripts/smoke-test-engine-libs.sh');
   });
 
-  it('release.yml loads both engine libraries on both architectures', () => {
-    const run = jobRun('release.yml', 'boot-smoke');
-    expect(run).toContain('./scripts/smoke-test-engine-libs.sh');
-    expect(run).toMatch(/for platform in linux\/amd64 linux\/arm64/);
-    expect(run).toContain('OPENWA_SMOKE_PLATFORM="$platform"');
+  it('release.yml loads both engine libraries natively on both architectures', () => {
+    type BootJob = {
+      'runs-on'?: string;
+      strategy?: { 'fail-fast'?: boolean; matrix?: { arch?: string[] } };
+      steps?: Array<{ name?: string; if?: string; run?: string; env?: Record<string, string> }>;
+    };
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
+      jobs?: Record<string, BootJob>;
+    };
+    const job = workflow.jobs?.['boot-smoke'];
+    expect(job?.['runs-on']).toBe("${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}");
+    expect(job?.strategy?.['fail-fast']).toBe(false);
+    expect(job?.strategy?.matrix?.arch).toEqual(['amd64', 'arm64']);
+    const libs = (job?.steps ?? []).find(step =>
+      executableLinesConservative(step.run ?? '').includes('./scripts/smoke-test-engine-libs.sh'),
+    );
+    expect(libs).toBeDefined();
+    expect(libs?.env?.PLATFORM).toBe('linux/${{ matrix.arch }}');
+    expect(executableLinesConservative(libs?.run ?? '')).toContain('OPENWA_SMOKE_PLATFORM="$PLATFORM"');
   });
 
-  // A failure on one architecture must not hide the other's result: both are probed, the step
-  // still fails, and the boot check after it still runs and reports.
-  it('release.yml probes both architectures and still boots them when one fails', () => {
-    type Step = { name?: string; if?: string; run?: string };
+  // A failure on one architecture must not hide the other's result (fail-fast: false on the matrix),
+  // and the boot check after engine-libs still runs on that leg so its log is not lost.
+  it('release.yml probes both architectures and still boots them when engine-libs fails', () => {
+    type Step = { name?: string; if?: string; run?: string; env?: Record<string, string> };
     const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
       jobs?: Record<string, { steps?: Step[] }>;
     };
@@ -957,31 +971,13 @@ describe('both paths exercise the real engine libraries', () => {
     expect(libs).toBeGreaterThan(-1);
     expect(boot).toBeGreaterThan(libs);
     expect(steps[boot].if).toBe('${{ !cancelled() }}');
-
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-libs-'));
-    try {
-      fs.mkdirSync(path.join(dir, 'scripts'));
-      const stub = path.join(dir, 'scripts', 'smoke-test-engine-libs.sh');
-      fs.writeFileSync(stub, '#!/bin/sh\necho "$OPENWA_SMOKE_PLATFORM" >> probed\nexit 1\n', { mode: 0o755 });
-      // The runner's default shell for `run:` steps.
-      const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', steps[libs].run ?? ''], {
-        cwd: dir,
-        env: { ...process.env, IMAGE: 'img' },
-      });
-      expect(result.status).not.toBe(0);
-      expect(fs.readFileSync(path.join(dir, 'probed'), 'utf8').trim().split('\n')).toEqual([
-        'linux/amd64',
-        'linux/arm64',
-      ]);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+    expect(steps[boot].env?.PLATFORM).toBe('linux/${{ matrix.arch }}');
   });
 
   /**
    * Runs scripts/smoke-test-engine-libs.sh against a stub `docker` that records every call. What follows the
-   * image name is what the container would run: a `find` runs on the host inside a synthetic /app (the image's
-   * working directory), the migration CLI prints `listing`, and anything else is only recorded.
+   * image name is what the container would run: a `find` runs on the host inside a synthetic /app (and
+   * synthetic /usr/local/...) directory, `node --run` prints `listing`, and anything else is only recorded.
    */
   const smokeAgainstStubDocker = (
     options: { platform?: string; layout?: (app: string) => void; listing?: string } = {},
@@ -990,6 +986,8 @@ describe('both paths exercise the real engine libraries', () => {
     try {
       const app = path.join(dir, 'app');
       fs.mkdirSync(path.join(app, 'node_modules', '.bin'), { recursive: true });
+      fs.mkdirSync(path.join(app, 'usr', 'local', 'lib', 'node_modules'), { recursive: true });
+      fs.mkdirSync(path.join(app, 'usr', 'local', 'bin'), { recursive: true });
       options.layout?.(app);
       const calls = path.join(dir, 'calls');
       fs.writeFileSync(
@@ -1001,8 +999,25 @@ describe('both paths exercise the real engine libraries', () => {
           'while [ "$#" -gt 0 ] && [ "$1" != img ]; do shift; done',
           'if [ "$#" -gt 0 ]; then shift; fi',
           'case "$1" in',
-          `  find) cd '${app}' && exec "$@" ;;`,
-          '  npm) printf "%s" "$MIGRATION_LISTING" ;;',
+          '  find)',
+          `    cd '${app}'`,
+          '    n=$#',
+          '    i=0',
+          '    while [ "$i" -lt "$n" ]; do',
+          '      arg=$1',
+          '      shift',
+          '      case "$arg" in',
+          `        /usr/local/*) set -- "$@" '${app}'"$arg" ;;`,
+          '        *) set -- "$@" "$arg" ;;',
+          '      esac',
+          '      i=$((i + 1))',
+          '    done',
+          '    out=$("$@") || exit $?',
+          `    if [ -n "$out" ]; then printf '%s\\n' "$out" | sed "s|^${app}||"; fi`,
+          '    ;;',
+          '  node)',
+          '    if [ "$2" = --run ]; then printf "%s" "$MIGRATION_LISTING"; fi',
+          '    ;;',
           'esac',
           '',
         ].join('\n'),
@@ -1053,11 +1068,11 @@ describe('both paths exercise the real engine libraries', () => {
   // The image is built per platform, so the toolchain check and the migration CLI run on each, an
   // emulated one included.
   it.each([undefined, 'linux/amd64', 'linux/arm64'])(
-    'the engine library smoke on %s checks the toolchain and runs the migration CLI',
+    'the engine library smoke on %s checks the toolchain, global npm removal, and runs the migration CLI',
     platform => {
       const [toolchain, migrations] = smokeAgainstStubDocker({ platform }).runs.slice(2);
-      expect(toolchain).toContain('find node_modules node_modules/.bin');
-      expect(migrations).toContain('npm run --silent migration:show:prod');
+      expect(toolchain).toContain('find node_modules node_modules/.bin /usr/local/lib/node_modules /usr/local/bin');
+      expect(migrations).toContain('node --run migration:show:prod');
       if (platform) {
         expect(toolchain).toContain(`--platform ${platform}`);
         expect(migrations).toContain(`--platform ${platform}`);
@@ -1066,7 +1081,8 @@ describe('both paths exercise the real engine libraries', () => {
   );
 
   // npm ci --omit=dev keeps typescript and ts-node (devDependencies that valibot and typeorm list as optional
-  // peers), so the Dockerfile removes both with their bin links and the smoke proves it on the built image.
+  // peers), so the Dockerfile removes both with their bin links and strips global npm/npx/corepack,
+  // and the smoke proves it on the built image.
   // A bin link left behind by a removal that stopped halfway is dangling, which a plain existence test misses.
   const danglingBin = (app: string, name: string, target: string): void =>
     fs.symlinkSync(target, path.join(app, 'node_modules', '.bin', name));
@@ -1092,6 +1108,35 @@ describe('both paths exercise the real engine libraries', () => {
       'a dangling ts-node-esm link',
       'node_modules/.bin/ts-node-esm',
       app => danglingBin(app, 'ts-node-esm', '../ts-node/dist/bin-esm.js'),
+    ],
+    [
+      'the global npm package',
+      '/usr/local/lib/node_modules/npm',
+      app => fs.mkdirSync(path.join(app, 'usr', 'local', 'lib', 'node_modules', 'npm')),
+    ],
+    [
+      'the global npm binary link',
+      '/usr/local/bin/npm',
+      app => fs.symlinkSync('../lib/node_modules/npm/bin/npm-cli.js', path.join(app, 'usr', 'local', 'bin', 'npm')),
+    ],
+    [
+      'the global npx binary link',
+      '/usr/local/bin/npx',
+      app => fs.symlinkSync('../lib/node_modules/npm/bin/npx-cli.js', path.join(app, 'usr', 'local', 'bin', 'npx')),
+    ],
+    [
+      'the global corepack package',
+      '/usr/local/lib/node_modules/corepack',
+      app => fs.mkdirSync(path.join(app, 'usr', 'local', 'lib', 'node_modules', 'corepack')),
+    ],
+    [
+      'the global corepack binary link',
+      '/usr/local/bin/corepack',
+      app =>
+        fs.symlinkSync(
+          '../lib/node_modules/corepack/dist/corepack.js',
+          path.join(app, 'usr', 'local', 'bin', 'corepack'),
+        ),
     ],
   ];
 

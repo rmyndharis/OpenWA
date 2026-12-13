@@ -4,13 +4,15 @@
  * Sixteen conditional steps, each skipped when its target is absent so the hook is a no-op where the
  * piece is missing (the Docker builder stage copies package*.json long before any source):
  *
- *   1. `npm ci` inside dashboard/ when dashboard/ exists: the dashboard carries its own lockfile and
- *      the root install would otherwise leave it without dependencies. We run `npm ci` directly in
- *      dashboard/ with any `npm_config_allow_scripts` environment variable stripped so that npm 11
- *      does not reject `allow-scripts=true` from user `.npmrc` with EALLOWSCRIPTS. A failure here
- *      MUST abort the install: the old inline hook swallowed spawnSync's exit status, so a red
- *      dashboard install still reported `npm install` success and the breakage surfaced only at
- *      build/run time.
+ *   1. `npm ci` inside dashboard/ when dashboard/ exists (unless `OPENWA_SKIP_DASHBOARD_POSTINSTALL`
+ *      is `1` or `true` for backend-only CI jobs): the dashboard carries its own lockfile and
+ *      the root install would otherwise leave it without dependencies. We invoke `npm ci` directly
+ *      via `process.execPath` and `npm_execpath` when present (avoiding `shell: true`, falling back
+ *      to `npm` / `npm.cmd` only when `npm_execpath` is absent) with any `npm_config_allow_scripts`
+ *      environment variable stripped so that npm 11 does not reject `allow-scripts=true` from user
+ *      `.npmrc` with EALLOWSCRIPTS. A failure here MUST abort the install: the old inline hook
+ *      swallowed spawnSync's exit status, so a red dashboard install still reported `npm install`
+ *      success and the breakage surfaced only at build/run time.
  *   2. `node scripts/patch-wwebjs-newsletter-preview.js --best-effort` when present. The production
  *      Docker stage runs it again without best-effort, making dependency drift a build failure.
  *   3. `node scripts/patch-wwebjs-status.js --best-effort` when present: the status posting
@@ -75,16 +77,45 @@ function sanitizeEnv(env = process.env) {
   return clean;
 }
 
+function shouldSkipDashboardInstall(env) {
+  const raw = env.OPENWA_SKIP_DASHBOARD_POSTINSTALL;
+  if (typeof raw !== 'string') return false;
+  const normalized = raw.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+function dashboardInstallStep(root, cleanEnv, platform = process.platform) {
+  const cwd = path.join(root, 'dashboard');
+  if (cleanEnv.npm_execpath && /\.[cm]?js$/i.test(cleanEnv.npm_execpath)) {
+    return {
+      name: 'dashboard dependencies (npm ci)',
+      command: process.execPath,
+      args: [cleanEnv.npm_execpath, 'ci'],
+      options: { stdio: 'inherit', cwd, env: cleanEnv },
+    };
+  }
+  if (platform === 'win32') {
+    return {
+      name: 'dashboard dependencies (npm ci)',
+      command: 'npm.cmd',
+      args: ['ci'],
+      options: { stdio: 'inherit', shell: true, cwd, env: cleanEnv },
+    };
+  }
+  return {
+    name: 'dashboard dependencies (npm ci)',
+    command: 'npm',
+    args: ['ci'],
+    options: { stdio: 'inherit', cwd, env: cleanEnv },
+  };
+}
+
 /** The steps to run for a given repo root, in order. */
-function planSteps(root, env = process.env) {
+function planSteps(root, env = process.env, platform = process.platform) {
   const cleanEnv = sanitizeEnv(env);
   const steps = [];
-  if (fs.existsSync(path.join(root, 'dashboard'))) {
-    steps.push({
-      name: 'dashboard dependencies (npm ci)',
-      command: 'npm ci',
-      options: { stdio: 'inherit', shell: true, cwd: path.join(root, 'dashboard'), env: cleanEnv },
-    });
+  if (fs.existsSync(path.join(root, 'dashboard')) && !shouldSkipDashboardInstall(cleanEnv)) {
+    steps.push(dashboardInstallStep(root, cleanEnv, platform));
   }
   const previewPatcher = path.join(root, 'scripts', 'patch-wwebjs-newsletter-preview.js');
   if (fs.existsSync(previewPatcher)) {

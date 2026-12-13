@@ -4,48 +4,6 @@
 
 # An ID goes here, above these notes, only with its reason and the condition for removing it. The file
 # stays even when empty because both scan workflows pass it to the scan.
-#
-# CVE-2026-140252 (node-tar 7.5.22, HIGH, fixed in 8.0.0): the copy bundled in the image's npm CLI
-# (/usr/local/lib/node_modules/npm). npm is not on the request path (the entrypoint runs `node dist/main`);
-# the image keeps it for `npm run migration:run:prod`, and nothing in the CLI's tree outside tar itself asks
-# for the synchronous extraction the advisory covers. No npm release bundles a fixed tar yet (12.2.3 asks for
-# ^7.5.22), and replacing the bundled package with tar 8.0.5 breaks npm 12.2.1: `npm pack` fails with
-# `source.once is not a function`. Remove it when an npm release bundles tar 8.0.0 or later.
-CVE-2026-140252
-#
-# The nineteen IDs below (node-tar 7.5.22, HIGH, published with CVE-2026-140252 on 2026-12-01): the same
-# copy in the npm CLI. Fixed in 8.0.0, except CVE-2026-140240 (8.0.2) and CVE-2026-140242 (7.5.24). Each
-# needs the CLI to parse, extract or pack an archive (PAX and name parsing, symlink containment, resource
-# use, a zstd header, re-packing), which the image never asks of it: `npm run` opens no archive, and
-# nothing in the image runs `npm install` or `npm pack`. A swap to 7.5.24 would close one of the nineteen,
-# so it is no reason to replace the bundled copy. Remove them together with CVE-2026-140252.
-CVE-2026-140229
-CVE-2026-140230
-CVE-2026-140231
-CVE-2026-140234
-CVE-2026-140235
-CVE-2026-140236
-CVE-2026-140238
-CVE-2026-140239
-CVE-2026-140240
-CVE-2026-140241
-CVE-2026-140242
-CVE-2026-140244
-CVE-2026-140245
-CVE-2026-140246
-CVE-2026-140247
-CVE-2026-140248
-CVE-2026-140249
-CVE-2026-140250
-CVE-2026-140251
-#
-# CVE-2026-140118 and CVE-2026-140119 (node-tar 7.5.22, HIGH, published 2026-12-07, fixed in 8.0.0): the same
-# copy in the npm CLI. A deep link path makes the extractor's directory bookkeeping quadratic until the process
-# runs out of memory, which needs the CLI to extract an archive. The image never asks that of it: `npm run`
-# opens no archive, and nothing in the image runs `npm install` or `npm pack`. Remove them together with
-# CVE-2026-140252.
-CVE-2026-140118
-CVE-2026-140119
 
 # Chromium: no entry, and the two architectures are not scanned alike.
 #
@@ -66,6 +24,6 @@ CVE-2026-140119
 # shipped newer chromium builds since.
 #
 # amd64 downloads a Chrome for Testing binary into /opt/puppeteer. No dpkg package owns it and no
-# lockfile names it, so neither the OS nor the library scanner can see it: a clean amd64 scan says
-# nothing about the browser. Its version is the pin in the Dockerfile, and no scan will flag that pin
-# as outdated.
+# lockfile names it, so neither the OS nor the library scanner can see it: a clean amd64 Trivy scan
+# says nothing about the browser. Its version is the pin in the Dockerfile; the weekly `chrome-drift`
+# job in .github/workflows/security-scan.yml checks that pin against Chrome for Testing Stable.

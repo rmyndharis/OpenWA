@@ -643,9 +643,9 @@ git pull
 docker compose build openwa-api
 
 # 7. Run database migrations (if any)
-# Use migration:run:prod in the production image — `migration:run` needs ts-node + the TS
-# source, and the image ships neither: it holds the compiled dist/ only.
-docker compose run --rm openwa-api npm run migration:run:prod
+# Use `node --run migration:run:prod` in the production image: `migration:run` needs ts-node and
+# the TS source, and the production image strips global npm and holds the compiled dist/ only.
+docker compose run --rm openwa-api node --run migration:run:prod
 
 # 8. Start services
 docker compose up -d

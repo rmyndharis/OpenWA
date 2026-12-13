@@ -3,35 +3,56 @@ import { join } from 'node:path';
 import * as yaml from 'js-yaml';
 
 /**
- * The doc-lint suites live in two hand-maintained lists in package.json: the `test:docs` script
- * runs them as explicit positionals, and the jest `testPathIgnorePatterns` array keeps them out of
- * the default unit lane. Nothing else knows the lists are a pair, so a suite added to one but not
- * the other drifts silently — excluded from `jest` yet never enumerated by `test:docs`, it runs in
- * no lane at all. And a rename that only reaches one list empties that lane the same way. Only a
- * spec that reads package.json the way both lanes do can see either drift.
+ * The doc-lint suites live in one canonical list (`jest.doc-specs.cjs`), which feeds both
+ * `jest.config.cjs` (excluding them from the unit lane and coverage denominators) and
+ * `jest.docs.config.cjs` (matching them for `npm run test:docs`). This spec verifies both configs
+ * stay derived from that list, that `coveragePathIgnorePatterns` hides no real source path, and
+ * that every listed spec exists on disk.
  */
 describe('Test lane partition', () => {
   const repoRoot = join(__dirname, '..', '..');
   const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
     scripts: { 'test:docs'?: string; 'test:scripts'?: string; 'test:engine-real'?: string };
-    jest?: { testPathIgnorePatterns?: string[]; coveragePathIgnorePatterns?: string[] };
+    jest?: unknown;
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const docSpecs = require(join(repoRoot, 'jest.doc-specs.cjs')) as string[];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const jestConfig = require(join(repoRoot, 'jest.config.cjs')) as {
+    testPathIgnorePatterns?: string[];
+    coveragePathIgnorePatterns?: string[];
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const jestDocsConfig = require(join(repoRoot, 'jest.docs.config.cjs')) as {
+    testRegex?: unknown;
+    testMatch?: string[];
+    testPathIgnorePatterns?: string[];
   };
 
-  /** Every spec path the `test:docs` script names as a positional, however the flags are ordered. */
+  /** Every spec path the docs Jest config matches, normalized back to repo-relative `src/...`. */
   const docLane = (): Set<string> =>
-    new Set((pkg.scripts['test:docs'] ?? '').split(/\s+/).filter(token => token.endsWith('.spec.ts')));
+    new Set((jestDocsConfig.testMatch ?? []).map(entry => entry.replace(/^<rootDir>\//, 'src/')));
 
-  /** The ignore patterns with `/node_modules/` dropped — it excludes dependency code, not a lane. */
+  /** The ignore patterns with `/node_modules/` dropped (dependency code, not a lane). */
   const unitLaneExcludes = (): string[] =>
-    (pkg.jest?.testPathIgnorePatterns ?? []).filter(pattern => pattern !== '/node_modules/');
+    (jestConfig.testPathIgnorePatterns ?? []).filter(pattern => pattern !== '/node_modules/');
 
   /** A spec path as the ignore patterns write it: dots escaped, anchored at the end. */
   const asPattern = (path: string): string => `${path.replace(/\./g, '\\.')}$`;
 
-  /** An ignore pattern back as the spec path the script would name. */
+  /** An ignore pattern back as the spec path. */
   const asPath = (pattern: string): string => pattern.replace(/\\\./g, '.').replace(/\$$/, '');
 
-  it('lists the same suites in the test:docs script and the ignore patterns', () => {
+  it('wires test:docs through jest.docs.config.cjs with no duplicate inline package.json jest config', () => {
+    expect(pkg.scripts['test:docs']).toBe('jest --config jest.docs.config.cjs');
+    expect(pkg.jest).toBeUndefined();
+    expect(jestDocsConfig.testRegex).toBeUndefined();
+    expect(jestDocsConfig.testPathIgnorePatterns).toEqual(['/node_modules/']);
+    expect(docSpecs.length).toBeGreaterThan(20);
+    expect(new Set(docSpecs).size).toBe(docSpecs.length);
+  });
+
+  it('lists the same suites in jest.docs.config.cjs and the unit-lane ignore patterns', () => {
     const docs = docLane();
     const excluded = unitLaneExcludes();
 
@@ -39,14 +60,13 @@ describe('Test lane partition', () => {
     expect(docs.size).toBeGreaterThan(20);
     expect(excluded.length).toBeGreaterThan(20);
 
-    const onlyInScript = [...docs].filter(path => !excluded.includes(asPattern(path)));
+    const onlyInDocs = [...docs].filter(path => !excluded.includes(asPattern(path)));
     const onlyInIgnored = excluded.filter(pattern => !docs.has(asPath(pattern)));
-    if (onlyInScript.length || onlyInIgnored.length) {
+    if (onlyInDocs.length || onlyInIgnored.length) {
       throw new Error(
-        'test:docs and testPathIgnorePatterns name different suites — a suite listed in one but ' +
-          'not the other runs in no lane (the unit lane ignores it, the docs lane never invokes ' +
-          'it). Add the suite to both lists in package.json. ' +
-          `Only in test:docs: ${onlyInScript.join(', ') || '(none)'}. ` +
+        'jest.docs.config.cjs and jest.config.cjs testPathIgnorePatterns name different suites: ' +
+          'a suite listed in one but not the other runs in no lane. ' +
+          `Only in jest.docs.config.cjs: ${onlyInDocs.join(', ') || '(none)'}. ` +
           `Only in testPathIgnorePatterns: ${onlyInIgnored.join(', ') || '(none)'}.`,
       );
     }
@@ -60,12 +80,11 @@ describe('Test lane partition', () => {
    *
    * The second half is the one that bites. Adding a real source path here removes that code from
    * every ratio silently: the floors keep passing, on a smaller denominator, and coverage that
-   * never existed reads as coverage that does. The commit that introduced the array said it was
-   * "enforced by the lane-partition spec"; it never was, and this is that enforcement.
+   * never existed reads as coverage that does.
    */
   it('keeps the coverage ignore list a mirror of the test ignore list, and nothing more', () => {
-    const testIgnores = pkg.jest?.testPathIgnorePatterns ?? [];
-    const coverageIgnores = pkg.jest?.coveragePathIgnorePatterns ?? [];
+    const testIgnores = jestConfig.testPathIgnorePatterns ?? [];
+    const coverageIgnores = jestConfig.coveragePathIgnorePatterns ?? [];
 
     // Vacuity guard: two empty arrays are trivially equal.
     expect(coverageIgnores.length).toBeGreaterThan(20);

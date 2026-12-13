@@ -95,7 +95,7 @@ describe('a rollback after the chat deletion marker', () => {
       .filter(line => line.startsWith('| `') && line.includes(markerMigrationName()) && ROLLBACK.test(line));
     expect(row).toContain(markerMigrationName());
     expect(row).toMatch(
-      /migration:revert:prod`[^|]*, until `npm run migration:show:prod` lists that migration as pending/,
+      /migration:revert:prod`[^|]*, until `node --run migration:show:prod` lists that migration as pending/,
     );
     expect(row).not.toMatch(/\b(once|twice|one time|two times|\d+ times)\b/i);
   });
@@ -157,7 +157,7 @@ describe('a rollback after the chat deletion floor', () => {
     expect(row).toMatch(ROLLBACK);
     expect(row).toMatch(
       new RegExp(
-        'migration:revert:prod`[^|]*, until `npm run migration:show:prod` lists `' +
+        'migration:revert:prod`[^|]*, until `node --run migration:show:prod` lists `' +
           floorMigrationName() +
           '` as pending',
       ),

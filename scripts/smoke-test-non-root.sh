@@ -81,7 +81,7 @@ set --
 for cap in $CAPS; do
   set -- "$@" --cap-add "$cap"
 done
-SIGNAL_CONTAINER=$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL "$@" \
+SIGNAL_CONTAINER=$(docker run -d --read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m --cap-drop ALL "$@" \
   --security-opt no-new-privileges "$IMAGE_TAG" node -e \
   'const fs=require("fs");if(process.getuid()!==997||!/^CapEff:\s+0+$/m.test(fs.readFileSync("/proc/self/status","utf8")))process.exit(1);process.on("SIGTERM",()=>process.exit(0));console.log("signal-ready");setInterval(()=>{},1000)')
 # A container that exited will never print the line, so report that at once with its exit code and logs
@@ -150,7 +150,7 @@ case "$PINNED" in
 esac
 # The Pod Security "restricted" shape: no capabilities at all, read-only rootfs, and the volume a
 # root start has already re-owned. The entrypoint must skip its chown and gosu drop, not fail on them.
-if ! NONROOT=$(docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+if ! NONROOT=$(docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m --cap-drop ALL --security-opt no-new-privileges \
   --user 997:997 -v "$VOL":/app/data "$IMAGE_TAG" id -u 2>&1); then
   echo "FAIL: a start as 997:997 with no capabilities exited non-zero: $NONROOT" >&2
   exit 1
@@ -178,7 +178,7 @@ echo "==> Booting the gateway with the openwa-api hardening from docker-compose.
 # Everything above runs a probe, never node dist/main, so a change that writes outside /app/data and /tmp
 # or needs a dropped capability would pass here and fail on `docker compose up`. These are the compose
 # flags, limits at their defaults; scripts/smoke-test-non-root.spec.js fails when the two drift apart.
-API_HARDENING="--read-only --tmpfs /tmp --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID --cap-add SETUID --security-opt no-new-privileges:true --pids-limit 2048 --memory 2g"
+API_HARDENING="--read-only --tmpfs /tmp:rw,noexec,nosuid,size=512m --cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add KILL --cap-add SETGID --cap-add SETUID --security-opt no-new-privileges:true --pids-limit 2048 --memory 2g"
 # shellcheck disable=SC2086 # one flag per word
 BOOT_CONTAINER=$(docker run -d $API_HARDENING -v "$VOL":/app/data "$IMAGE_TAG")
 for attempt in $(seq 1 120); do

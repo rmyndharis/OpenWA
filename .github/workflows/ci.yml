@@ -64,6 +64,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Run ESLint
@@ -120,6 +122,9 @@ jobs:
       - name: Client wire-shape contract check
         run: npm run check:contract-shapes
 
+      - name: Check generated SDK types are up to date
+        run: npm run check:sdk-types
+
   # Deliberately its own job rather than a step inside Lint. `npm audit` reports against the
   # advisory database, not against the diff, so a newly published advisory turns red on unrelated
   # PRs. While it lived as the first step of Lint, that failure aborted the job before ESLint, the
@@ -137,32 +142,22 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: 'npm'
-          # Both trees are installed below, so both lockfiles belong in the cache key.
-          cache-dependency-path: |
-            package-lock.json
-            dashboard/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Security audit
         # Same high (not critical) threshold, applied per advisory rather than all-or-nothing: an
         # advisory with no patched version can be excused BY ID in scripts/check-audit.mjs, with its
         # reason recorded, instead of lowering the bar for everything. The script also fails on an
-        # allowlist entry whose advisory has gone, so a carve-out cannot outlive its cause.
+        # allowlist entry whose advisory has gone, so a carve-out cannot outlive its cause. `npm
+        # audit` reads the lockfile alone, so none of the three trees need `npm ci` here.
         run: npm run check:audit
 
       # The dashboard is a SECOND dependency tree, and it is the one that reaches a browser: its
       # runtime deps are bundled into dashboard/dist, which the production image copies and serves.
-      # It went unscanned by every job in both the PR and the tag path — the image scan sees OS
-      # packages and the bundled output, not the npm graph behind it — so a HIGH advisory in a
+      # It went unscanned by every job in both the PR and the tag path (the image scan sees OS
+      # packages and the bundled output, not the npm graph behind it), so a HIGH advisory in a
       # runtime dep could ride a release undetected. Audited here rather than as a step in the
       # `dashboard` job for the same reason this job exists at all: an advisory must not abort that
       # job's lint, typecheck, i18n, build and unit tests before they run.
-      - name: Install dashboard dependencies
-        run: cd dashboard && npm ci
-
       - name: Security audit (dashboard)
         # The same gate and allowlist as the root, read for this tree. It requires the audit: when
         # npm's audit endpoint cannot answer, this step fails even though the root audit above skips,
@@ -208,17 +203,17 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Run unit tests
         run: npm test -- --coverage
 
       # Repo-file drift gates (docs, manifests, compose, workflows vs the code they describe). They
-      # read files and assert content — no runtime behavior — so they run as their own jest selection
-      # (`test:docs`) instead of padding the unit lane; `testPathIgnorePatterns` in package.json keeps
-      # the default run to behavioral suites only. The two lists must stay in sync.
-      # `--testPathIgnorePatterns` must stay AFTER the positional paths in `test:docs` — jest array
-      # options greedily consume trailing positionals.
+      # read files and assert content (no runtime behavior), so they run as their own jest selection
+      # (`test:docs` via jest.docs.config.cjs) instead of padding the unit lane; jest.config.cjs
+      # derives its testPathIgnorePatterns and coveragePathIgnorePatterns from jest.doc-specs.cjs.
       - name: Run doc-lint tests
         run: npm run test:docs
 
@@ -267,6 +262,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build (compiles the data migrations to dist/)
@@ -311,7 +308,7 @@ jobs:
         # spec's own two-migrator race is in-file (Promise.all) and unaffected by runInBand. The
         # synchronize spec additionally CREATEs and DROPs a scratch database of its own, which is
         # only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts
+        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -358,12 +355,8 @@ jobs:
       - name: Build dashboard
         run: cd dashboard && npm run build
 
-      # --test-timeout in test:unit fails a hung test by name; this bounds a hang it cannot see.
-      - name: Run dashboard unit tests
-        timeout-minutes: 10
-        run: cd dashboard && npm run test:unit
-
-      # Gate the coverage runner script so coverage-specific exclusions and concurrency stay working.
+      # --test-timeout in test:cov fails a hung test by name; this bounds a hang it cannot see.
+      # Runs the full dashboard unit suite once with coverage thresholds enforced.
       - name: Run dashboard unit tests with coverage
         timeout-minutes: 10
         run: cd dashboard && npm run test:cov
@@ -475,6 +468,8 @@ jobs:
           cache: 'npm'
 
       - name: Install dependencies
+        env:
+          OPENWA_SKIP_DASHBOARD_POSTINSTALL: '1'
         run: npm ci
 
       - name: Build project

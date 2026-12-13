@@ -2,12 +2,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
- * `docs/09-testing-strategy.md` §9.5 restates the coverage floors from `package.json`, and calls that
+ * `docs/09-testing-strategy.md` §9.5 restates the coverage floors from `jest.config.cjs`, and calls that
  * file the authoritative gate. A restated table has no mechanism keeping it accurate: it was written
  * when there were eight scopes and would quietly rot now that there are more than thirty, leaving
  * contributors reading a floor the build does not enforce.
  *
- * This gate makes the two agree. It is deliberately a plain comparison of both directions — a scope
+ * This gate makes the two agree. It is deliberately a plain comparison of both directions: a scope
  * added to the config without the document, or left in the document after the config drops it, fails
  * here, as does any changed number.
  */
@@ -16,11 +16,12 @@ describe('docs/09 §9.5 matches the enforced coverage floors', () => {
   type Thresholds = Record<(typeof METRICS)[number], number>;
 
   const enforced = (): Map<string, Thresholds> => {
-    const pkg = JSON.parse(readFileSync(join(__dirname, '..', '..', 'package.json'), 'utf8')) as {
-      jest: { coverageThreshold: Record<string, Thresholds> };
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const jestConfig = require(join(__dirname, '..', '..', 'jest.config.cjs')) as {
+      coverageThreshold: Record<string, Thresholds>;
     };
     return new Map(
-      Object.entries(pkg.jest.coverageThreshold).map(([scope, t]) => [
+      Object.entries(jestConfig.coverageThreshold).map(([scope, t]) => [
         // The document names the global group "Global" and drops the leading `./` from paths.
         scope === 'global' ? 'Global' : scope.replace(/^\.\//, ''),
         t,
