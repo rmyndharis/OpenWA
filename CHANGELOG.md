@@ -60,10 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
-- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1188.0 and `bullmq` to 6.7.13 in the gateway.
+- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1189.0 and `bullmq` to 6.7.13 in the gateway.
 - Update `@fontsource-variable/*` fonts to 5.3.1, `@tanstack/react-query` to 5.108.7 and `lucide-react` to 1.89.0 in the dashboard bundle.
-- Update `vite` to 8.4.2 and `jsdom` to 31.1.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
-- Update `guzzlehttp/guzzle` to 8.6.5 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
+- Update `vite` to 8.4.2 and `jsdom` to 31.2.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.7.0 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
 
 ## [0.37.0] - 2026-12-11
 
