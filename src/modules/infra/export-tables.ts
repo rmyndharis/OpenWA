@@ -296,6 +296,11 @@ export interface ExportTable<K extends keyof MigrationTables = keyof MigrationTa
   /** Optional explicit ORDER BY columns for deterministic export ordering. */
   orderBy?: readonly string[];
   /**
+   * Column carrying potentially large inline payloads whose stored byte size bounds each full-row
+   * read chunk (key scan + `WHERE id IN (...)`) without omitting payloads.
+   */
+  chunkByPayloadColumn?: keyof MigrationTables[K][number] & string;
+  /**
    * Rows carry an FK `sessionId` to sessions. A row whose session the archive does not hold would fail
    * the restore's FK check and roll the whole import back, so the export drops it. Every read comes
    * from one snapshot, which leaves this to a database whose rows predate the constraint.
@@ -341,7 +346,8 @@ export interface ExportTable<K extends keyof MigrationTables = keyof MigrationTa
  * ExportTable<K> can be assigned to, and soundness comes from the export loop only ever handing an
  * entry rows it read for that entry's own table).
  */
-export type AnyExportTable = Omit<ExportTable, 'afterRead' | 'inlineMedia'> & {
+export type AnyExportTable = Omit<ExportTable, 'afterRead' | 'inlineMedia' | 'chunkByPayloadColumn'> & {
+  chunkByPayloadColumn?: string;
   afterRead?: (rows: never[], context?: ExportReadContext) => void;
   inlineMedia?: {
     bucket: 'messages' | 'messageBatches';
@@ -457,7 +463,12 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     ],
     afterRead: stripWebhookFailurePayload,
   }),
-  defineExportTable({ key: 'webhookOutboxEvents', table: 'webhook_outbox_events', optional: true }),
+  defineExportTable({
+    key: 'webhookOutboxEvents',
+    table: 'webhook_outbox_events',
+    optional: true,
+    chunkByPayloadColumn: 'payload',
+  }),
   defineExportTable({
     key: 'integrationDeliveryFailures',
     table: 'integration_delivery_failures',

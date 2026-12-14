@@ -814,13 +814,8 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
       const orderClause = entry.orderBy?.length
         ? ` ORDER BY ${entry.orderBy.map(column => `"${column}"`).join(', ')}`
         : '';
-      const batches = !entry.inlineMedia
-        ? await open(
-            entry,
-            `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}${orderClause}`,
-            EXPORT_READ_BATCH_ROWS,
-          )
-        : plan &&
+      const batches = entry.inlineMedia
+        ? plan &&
           this.readInlineMediaRows(
             snapshot,
             entry,
@@ -828,7 +823,20 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             plan,
             inlineMediaBudget.bytes,
             summary.omittedInlineMedia,
-          );
+          )
+        : entry.chunkByPayloadColumn
+          ? this.readPayloadBoundedRows(
+              snapshot,
+              entry,
+              entry.chunkByPayloadColumn,
+              open,
+              inlineMediaBudget.bytes,
+            )
+          : await open(
+              entry,
+              `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}${orderClause}`,
+              EXPORT_READ_BATCH_ROWS,
+            );
       summary.counts[entry.key] = 0;
       for await (const rows of batches ?? []) {
         signal?.throwIfAborted();
@@ -1000,6 +1008,41 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     }
   }
 
+  /**
+   * Read a table whose rows may carry large payloads in byte-bounded chunks, preserving every
+   * payload intact: scans ids and `OCTET_LENGTH(payloadColumn)` first, then fetches full rows
+   * via `readRowsById` in chunks capped by `chunkKeys`.
+   */
+  private async *readPayloadBoundedRows(
+    snapshot: ExportSnapshot,
+    entry: AnyExportTable,
+    payloadColumn: string,
+    open: OpenTable,
+    budgetBytes: number,
+  ): AsyncGenerator<unknown[], void, undefined> {
+    const orderClause = entry.orderBy?.length
+      ? ` ORDER BY ${entry.orderBy.map(column => `"${column}"`).join(', ')}`
+      : '';
+    const keys = await open(
+      entry,
+      `SELECT id, OCTET_LENGTH("${payloadColumn}") AS "payloadBytes" FROM ${entry.table}${orderClause}`,
+      EXPORT_KEY_BATCH_ROWS,
+    );
+    if (!keys) return;
+    const chunkLimit = Math.max(budgetBytes, EXPORT_READ_CHUNK_MIN_BYTES);
+    for await (const batch of keys) {
+      for (const ids of chunkKeys(batch as InlineMediaKey[], chunkLimit)) {
+        const byId = await this.readRowsById(snapshot, entry, ids);
+        const rows: unknown[] = [];
+        for (const id of ids) {
+          const row = byId.get(id);
+          if (row) rows.push(row);
+        }
+        yield rows;
+      }
+    }
+  }
+
   /** One chunk of full rows by id. */
   private async readRowsById(
     snapshot: ExportSnapshot,
@@ -1007,8 +1050,9 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
     ids: unknown[],
   ): Promise<Map<unknown, unknown>> {
     if (ids.length === 0) return new Map();
+    const selectList = entry.columns?.map(column => `"${column}"`).join(', ') ?? '*';
     const rows = await snapshot.query<Array<{ id: unknown }>>(
-      `SELECT * FROM ${entry.table} WHERE id IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
+      `SELECT ${selectList} FROM ${entry.table} WHERE id IN (${ids.map((_, i) => snapshot.placeholder(i + 1)).join(', ')})`,
       ids,
     );
     return new Map(rows.map(row => [row.id, row]));
