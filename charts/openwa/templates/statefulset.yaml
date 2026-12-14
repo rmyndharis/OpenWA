@@ -1,5 +1,5 @@
 {{- $env := .Values.env | default dict }}
-{{- $secretEnv := .Values.secretEnv | default dict }}
+{{- $secretEnv := ternary (dict) (.Values.secretEnv | default dict) (ne (toString (.Values.existingSecret | default "")) "") }}
 {{- $replicas := int .Values.replicaCount }}
 {{- $hasNodeId := or (ne (toString (get $env "NODE_ID" | default "")) "") (ne (toString (get $secretEnv "NODE_ID" | default "")) "") }}
 {{- $hasNodeUrl := or (ne (toString (get $env "NODE_URL" | default "")) "") (ne (toString (get $secretEnv "NODE_URL" | default "")) "") }}
@@ -29,7 +29,7 @@ metadata:
   labels:
     {{- include "openwa.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ include "openwa.fullname" . }}-headless
+  serviceName: {{ include "openwa.headlessServiceName" . }}
   replicas: {{ .Values.replicaCount }}
   selector:
     matchLabels:
@@ -88,7 +88,7 @@ spec:
             {{- end }}
             {{- if not $hasNodeUrl }}
             - name: NODE_URL
-              value: "http://$(POD_NAME).{{ include "openwa.fullname" . }}-headless.{{ .Release.Namespace }}.svc.cluster.local:2785"
+              value: "http://$(POD_NAME).{{ include "openwa.headlessServiceName" . }}.{{ .Release.Namespace }}.svc.{{ .Values.clusterDomain | default "cluster.local" }}:2785"
             {{- end }}
           {{- end }}
           envFrom:

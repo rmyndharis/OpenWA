@@ -1336,3 +1336,197 @@ test('UNAUTHORIZED 200 session probe ignores deniedPermissions when response api
     window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
   }
 });
+
+test('UNAUTHORIZED 200 session probe applies role/scoped/deniedPermissions via RoleProvider and clears React Query cache on change', async () => {
+  const { createElement } = await import('react');
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const { RoleProvider } = await import('../components/RoleProvider.tsx');
+  const { useRole } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  let serverPayload: Record<string, unknown> = {
+    valid: true,
+    role: 'admin',
+    scoped: false,
+    deniedPermissions: [],
+    apiKeyId: 'key-evict-1',
+  };
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(serverPayload), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-evict-1');
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.removeItem('openwa_key_scoped');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
+
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClient.setQueryData(['api-keys'], [{ id: 'secret-admin-row' }]);
+  queryClient.setQueryData(['stats-overview'], { total: 42 });
+
+  let latestRole!: ReturnType<typeof useRole>;
+  function Probe() {
+    latestRole = useRole();
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    rtl.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RoleProvider, null, createElement(Probe)),
+      ),
+    );
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    // Unchanged role/scoped/deniedPermissions leaves the query cache intact.
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'check' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(queryClient.getQueryData(['api-keys']), [{ id: 'secret-admin-row' }]);
+    assert.equal(latestRole.role, 'admin');
+    assert.equal(latestRole.scoped, false);
+
+    // Cross-actor response must not mutate role, scope, or cached queries.
+    serverPayload = {
+      valid: true,
+      role: 'viewer',
+      scoped: true,
+      deniedPermissions: ['messages:read'],
+      apiKeyId: 'other-key',
+    };
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'authorization changed' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(queryClient.getQueryData(['api-keys']), [{ id: 'secret-admin-row' }]);
+    assert.equal(latestRole.role, 'admin');
+    assert.equal(latestRole.scoped, false);
+
+    // Same-actor demotion + narrowing updates RoleProvider state, persists to sessionStorage, and clears cache.
+    serverPayload = {
+      valid: true,
+      role: 'viewer',
+      scoped: true,
+      deniedPermissions: ['messages:read'],
+      apiKeyId: 'key-evict-1',
+    };
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'authorization changed' });
+    });
+    await rtl.waitFor(() => {
+      assert.equal(latestRole.role, 'viewer');
+      assert.equal(latestRole.scoped, true);
+      assert.deepEqual(latestRole.deniedPermissions, ['messages:read']);
+    });
+    assert.equal(window.sessionStorage.getItem('openwa_user_role'), 'viewer');
+    assert.equal(window.sessionStorage.getItem('openwa_key_scoped'), 'true');
+    assert.equal(window.sessionStorage.getItem('openwa_denied_permissions'), JSON.stringify(['messages:read']));
+    assert.equal(queryClient.getQueryData(['api-keys']), undefined);
+    assert.equal(queryClient.getQueryData(['stats-overview']), undefined);
+  } finally {
+    queryClient.clear();
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+    window.sessionStorage.removeItem('openwa_user_role');
+    window.sessionStorage.removeItem('openwa_key_scoped');
+    window.sessionStorage.removeItem('openwa_denied_permissions');
+  }
+});
+
+test('UNAUTHORIZED 200 session probe clears React Query cache when only role or only scoped changes', async () => {
+  const { createElement } = await import('react');
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  const roles: Array<string | null> = [];
+  const scopes: boolean[] = [];
+  let serverPayload: Record<string, unknown> = {
+    valid: true,
+    role: 'operator',
+    scoped: false,
+    apiKeyId: 'key-ws-1',
+  };
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify(serverPayload), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    })) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const value = {
+    role: 'admin' as const,
+    setRole: (next: string | null) => {
+      roles.push(next);
+    },
+    isAdmin: true,
+    isOperator: false,
+    isViewer: false,
+    canWrite: true,
+    deniedPermissions: [] as string[],
+    setDeniedPermissions: () => undefined,
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: (next: boolean) => {
+      scopes.push(next);
+    },
+    apiKeyId: 'key-ws-1',
+    setApiKeyId: () => undefined,
+  };
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    queryClient.setQueryData(['audit-logs'], [{ id: '1' }]);
+    rtl.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RoleContext.Provider, { value }, createElement(Probe)),
+      ),
+    );
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    // Role-only change (without deniedPermissions in response) still updates role and clears cache.
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'demoted' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(roles, ['operator']);
+    assert.deepEqual(scopes, []);
+    assert.equal(queryClient.getQueryData(['audit-logs']), undefined);
+
+    // Scope-only change clears cache and updates scoped.
+    queryClient.setQueryData(['sessions'], [{ id: 's-other' }]);
+    serverPayload = {
+      valid: true,
+      role: 'admin',
+      scoped: true,
+      apiKeyId: 'key-ws-1',
+    };
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'narrowed' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(scopes, [true]);
+    assert.equal(queryClient.getQueryData(['sessions']), undefined);
+  } finally {
+    queryClient.clear();
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});

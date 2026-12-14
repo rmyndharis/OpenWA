@@ -214,14 +214,20 @@ export function useChatRowActions({
     staleTime: 60_000,
     retry: false,
   });
-  const resolvedPhoneOf = (chat: Chat): string | null | undefined =>
-    chat.id === activeChat?.id ? resolvedPhoneData : undefined;
+  const resolvedPhoneOf = (chat: Chat): string | null | undefined => {
+    const cached = selectedSessionId
+      ? queryClient.getQueryData<unknown>(['resolvedPhone', selectedSessionId, chat.id])
+      : undefined;
+    if (typeof cached === 'string') return cached;
+    if (chat.id === activeChat?.id && typeof resolvedPhoneData === 'string') return resolvedPhoneData;
+    return undefined;
+  };
 
   const blockedIdOf = (chat: Chat) => findBlockedContactId(chat, blockedQuery.data, resolvedPhoneOf(chat));
   const isBlocked = (chat: Chat) => blockedIdOf(chat) !== null;
 
   // The address book is keyed by phone number, so a contact can be saved only under a phone-based id: the
-  // chat's own when it has one, else its mapped chat.phone, else (for the open chat) the number the engine
+  // chat's own when it has one, else its mapped chat.phone, else any cached number the engine
   // resolved for its @lid. The digits of a @lid are no phone number and are never used as one.
   const addressbookIdOf = (chat: Chat): string | null => addressbookContactId(chat, resolvedPhoneOf(chat));
 
@@ -391,6 +397,7 @@ export function useChatRowActions({
     contactsQuery,
     savedContactKeys,
     contactsFailed,
+    resolvedPhoneOf,
     rowActions,
     renameChat,
     groupDialogChat,

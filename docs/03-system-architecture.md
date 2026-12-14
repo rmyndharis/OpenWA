@@ -81,10 +81,12 @@ sequenceDiagram
 
 OpenWA is designed with a **Pluggable Architecture** that allows infrastructure components to be swapped without changing application code. This enables flexible deployments ranging from minimal single-session bots to larger single-node, multi-session installs.
 
-> **Note — single-instance:** the live WhatsApp engine layer is stateful and held in-process
-> (an in-memory `Map` in `EngineRegistry`). OpenWA currently runs as **one API instance per
-> session-data volume**; horizontal scaling across multiple API replicas is a future design
-> (not implemented). See [13 - Horizontal Scaling](13-horizontal-scaling.md).
+> **Note (stateful engine ownership & multi-replica HA):** the live WhatsApp engine layer is stateful
+> and held in-process (an in-memory `Map` in `EngineRegistry`), so each session runs on one owning
+> replica at a time. Multi-replica deployments pin sessions via database leases, proxy requests to
+> the owning replica over internal HTTP/WS (`SESSION_PROXY_SECRET`), and share state through
+> PostgreSQL (`DATABASE_TYPE=postgres` and `MAIN_DATABASE_TYPE=postgres`) plus Redis pub/sub.
+> See [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ### Design Philosophy
 
@@ -244,8 +246,9 @@ OpenWA does **not** use a dynamic `AdaptersModule` or string DI tokens. `AppModu
 (`src/app.module.ts`) imports concrete feature modules directly and configures two **named TypeORM
 connections**:
 
-- **`main`** — always SQLite (`./data/main.sqlite`); owns the auth (`api_keys`) and audit
-  (`audit_logs`) entities. Fixed boot config, not pluggable.
+- **`main`** (SQLite by default at `./data/main.sqlite`, or opt-in PostgreSQL via
+  `MAIN_DATABASE_TYPE=postgres`): owns the auth (`api_keys`, `browser_sessions`), audit
+  (`audit_logs`), and shared plugin state (`plugin_registry`, `plugin_kv`) entities.
 - **`data`** — the pluggable user-data connection: `sqlite` (default) or `postgres`, selected by
   `DATABASE_TYPE`. Owns the session/webhook/message/template/engine entities, plus the
   integration-fabric (`plugin_instances`, `ingress_events`, `conversation_mappings`,
@@ -262,8 +265,8 @@ their respective modules.
   imports: [
     ConfigModule.forRoot({ isGlobal: true, load: [configuration], validate: validateEnv }),
 
-    // Auth + audit — always SQLite
-    TypeOrmModule.forRootAsync({ name: 'main' /* ... ./data/main.sqlite ... */ }),
+    // Auth, audit, browser sessions, shared plugin state: sqlite (default) | postgres via MAIN_DATABASE_TYPE
+    TypeOrmModule.forRootAsync({ name: 'main' /* ... ./data/main.sqlite or postgres ... */ }),
 
     // Pluggable user data — sqlite | postgres via DATABASE_TYPE
     TypeOrmModule.forRootAsync({ name: 'data' /* ... */ }),
@@ -1423,8 +1426,9 @@ OpenWA supports SQLite for lightweight deployments and PostgreSQL for high-volum
 
 Database wiring lives inline in `AppModule` (`src/app.module.ts`) as two named
 `TypeOrmModule.forRootAsync` connections — there is no standalone `getDatabaseConfig` helper. The
-`data` connection is the one shown below; the `main` connection is always SQLite (auth + audit). The
-`data` connection's type comes from `DATABASE_TYPE` (`sqlite` default, or `postgres`):
+`data` connection is the one shown below; the `main` connection defaults to SQLite (`./data/main.sqlite`)
+and supports opt-in PostgreSQL (`MAIN_DATABASE_TYPE=postgres`) for auth, audit, browser sessions, and shared
+plugin state. The `data` connection's type comes from `DATABASE_TYPE` (`sqlite` default, or `postgres`):
 
 ```typescript
 // shape of the 'data' connection useFactory in src/app.module.ts

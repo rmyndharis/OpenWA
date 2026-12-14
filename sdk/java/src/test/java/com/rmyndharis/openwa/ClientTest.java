@@ -15,6 +15,7 @@ import com.rmyndharis.openwa.http.BinaryResponse;
 import com.rmyndharis.openwa.http.HttpMethod;
 import com.rmyndharis.openwa.model.AuthValidateResponse;
 import com.rmyndharis.openwa.model.SuccessResult;
+import com.rmyndharis.openwa.schema.OpenApiSchemas;
 import com.rmyndharis.openwa.support.MockTransport;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -55,6 +56,8 @@ class ClientTest {
         assertThrows(IllegalArgumentException.class, () -> client.webhooks.delete("s1", "a/./b"));
         assertThrows(IllegalArgumentException.class,
             () -> client.requestVoid(HttpMethod.DELETE, "/api/sessions/s1/contacts/..%2Fwebhooks%2Fw1", null, null));
+        assertThrows(IllegalArgumentException.class,
+            () -> client.requestVoid(HttpMethod.DELETE, "/api/sessions/s1/contacts/..\\webhooks\\w1", null, null));
         assertNull(tx.lastRequest());
 
         // A slash inside an id with no dot part, as a caller-chosen batch or label id may hold, still goes out.
@@ -266,5 +269,36 @@ class ClientTest {
         BinaryResponse r = client.requestBytes(HttpMethod.GET, "/api/x", null);
         assertEquals(0, r.data().length);
         assertNull(r.contentType());
+    }
+
+    @Test
+    void generatedNullableClearDtosEmitExplicitNullsWhilePartialUpdatesOmitNulls() {
+        tx.respond(200, "{\"success\":true}");
+        client.request(
+            HttpMethod.POST,
+            "/api/sessions/s1/chats/mute",
+            null,
+            new OpenApiSchemas.MuteChatDto("628123@c.us", null),
+            SuccessResult.class);
+        assertEquals("{\"chatId\":\"628123@c.us\",\"muteUntil\":null}", tx.lastRequest().body());
+
+        tx.respond(200, "{\"success\":true}");
+        client.request(
+            HttpMethod.PATCH,
+            "/api/sessions/s1/proxy",
+            null,
+            new OpenApiSchemas.UpdateSessionProxyDto(null),
+            SuccessResult.class);
+        assertEquals("{\"proxyUrl\":null}", tx.lastRequest().body());
+
+        // Partial-update generated DTOs must stay on the default Gson instance so omitted fields are not reset.
+        tx.respond(200, "{\"success\":true}");
+        client.request(
+            HttpMethod.PATCH,
+            "/api/sessions/s1/config",
+            null,
+            new OpenApiSchemas.UpdateSessionConfigDto(true, null, null, null),
+            SuccessResult.class);
+        assertEquals("{\"autoRejectCalls\":true}", tx.lastRequest().body());
     }
 }

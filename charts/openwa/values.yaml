@@ -7,6 +7,9 @@
 # identically across replicas. See docs/13-horizontal-scaling.md.
 replicaCount: 1
 
+# Kubernetes cluster DNS domain used in the auto-injected multi-replica headless NODE_URL.
+clusterDomain: cluster.local
+
 image:
   repository: ghcr.io/rmyndharis/openwa
   # Defaults to the chart's appVersion when empty.

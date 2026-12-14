@@ -529,6 +529,125 @@ for (const [label, args] of [
   );
 }
 
+// Long release names (48-53 chars) must keep the headless Service name within the 63-char DNS label limit
+// and agree across the headless Service, StatefulSet serviceName, and auto-injected NODE_URL.
+{
+  const haValues =
+    'replicaCount: 2\n' +
+    'env:\n' +
+    '  DATABASE_TYPE: postgres\n' +
+    '  MAIN_DATABASE_TYPE: postgres\n' +
+    '  REDIS_ENABLED: "true"\n' +
+    'secretEnv:\n' +
+    '  SESSION_PROXY_SECRET: test-proxy-secret\n';
+  const problems = [];
+  for (const [label, release] of [
+    ['48-char release', 'a'.repeat(48)],
+    ['53-char release (hyphen at 54)', 'a'.repeat(53)],
+  ]) {
+    const out = renderValues(haValues, release);
+    const sts = byKind(out, 'StatefulSet')[0] ?? '';
+    const headless = byKind(out, 'Service').find(doc => /clusterIP:\s*None/.test(doc));
+    const headlessName = nameOf(headless ?? '') ?? '';
+    const serviceName = /^\s*serviceName:\s*(\S+)/m.exec(sts)?.[1] ?? '';
+    const expectedUrl = `"http://$(POD_NAME).${headlessName}.default.svc.cluster.local:2785"`;
+    if (!headlessName || headlessName.length > 63) {
+      problems.push(`${label}: headless Service name "${headlessName}" exceeds 63 chars`);
+    }
+    if (!headlessName.endsWith('-headless') || headlessName.endsWith('--headless')) {
+      problems.push(`${label}: malformed headless Service name "${headlessName}"`);
+    }
+    if (serviceName !== headlessName) {
+      problems.push(`${label}: StatefulSet serviceName "${serviceName}" disagrees with headless Service "${headlessName}"`);
+    }
+    if (!sts.includes(`value: ${expectedUrl}`)) {
+      problems.push(`${label}: NODE_URL does not target headless Service "${headlessName}"`);
+    }
+  }
+  check(
+    'headless-service-name-bounded-to-63-chars',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'long release names keep headless Service, StatefulSet serviceName, and NODE_URL consistent and <= 63 chars',
+  );
+}
+
+// When existingSecret is set, secretEnv is ignored and no chart Secret is created, so leftover
+// secretEnv.NODE_ID / secretEnv.NODE_URL entries must not suppress Downward-API injection.
+{
+  const out = render(
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+    '--set',
+    'existingSecret=my-ha-secret',
+    '--set',
+    'secretEnv.NODE_ID=ignored-node-id',
+    '--set',
+    'secretEnv.NODE_URL=http://ignored-node:2785',
+  );
+  const sts = byKind(out, 'StatefulSet')[0] ?? '';
+  const hasPodName = /-\s+name:\s*POD_NAME[\s\S]*?fieldPath:\s*metadata\.name/.test(sts);
+  const hasNodeId = /-\s+name:\s*NODE_ID[\s\S]*?fieldPath:\s*metadata\.name/.test(sts);
+  const hasNodeUrl =
+    /-\s+name:\s*NODE_URL\s*\n\s*value:\s*"http:\/\/\$\(POD_NAME\)\.ci-openwa-headless\.default\.svc\.cluster\.local:2785"/.test(
+      sts,
+    );
+  const problems = [
+    !hasPodName && 'POD_NAME missing',
+    !hasNodeId && 'NODE_ID missing',
+    !hasNodeUrl && 'headless NODE_URL missing',
+  ].filter(Boolean);
+  check(
+    'existing-secret-ignores-secret-env-node-overrides',
+    problems.length === 0,
+    problems.length
+      ? `existingSecret let secretEnv.NODE_ID/NODE_URL suppress injection: ${problems.join(', ')}`
+      : 'existingSecret ignores secretEnv.NODE_ID/NODE_URL and injects Downward-API POD_NAME/NODE_ID + headless NODE_URL',
+  );
+}
+
+// Custom clusterDomain overrides cluster.local in auto-injected NODE_URL, and null/absent falls back to cluster.local.
+{
+  const haBaseArgs = [
+    '--set',
+    'replicaCount=2',
+    '--set',
+    'env.DATABASE_TYPE=postgres',
+    '--set',
+    'env.MAIN_DATABASE_TYPE=postgres',
+    '--set',
+    'env.REDIS_ENABLED=true',
+    '--set',
+    'secretEnv.SESSION_PROXY_SECRET=test-proxy-secret',
+  ];
+  const customSts = byKind(render(...haBaseArgs, '--set', 'clusterDomain=corp.internal'), 'StatefulSet')[0] ?? '';
+  const fallbackSts = byKind(render(...haBaseArgs, '--set', 'clusterDomain=null'), 'StatefulSet')[0] ?? '';
+  const customOk = customSts.includes(
+    'value: "http://$(POD_NAME).ci-openwa-headless.default.svc.corp.internal:2785"',
+  );
+  const fallbackOk = fallbackSts.includes(
+    'value: "http://$(POD_NAME).ci-openwa-headless.default.svc.cluster.local:2785"',
+  );
+  const problems = [
+    !customOk && 'clusterDomain=corp.internal did not reach NODE_URL',
+    !fallbackOk && 'clusterDomain=null did not fall back to cluster.local',
+  ].filter(Boolean);
+  check(
+    'cluster-domain-customizable-with-default',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'clusterDomain customizes NODE_URL and falls back to cluster.local when unset',
+  );
+}
+
 const failed = results.filter(r => !r.ok);
 if (failed.length) {
   console.error('\n✖ Chart behaviour check failed:');

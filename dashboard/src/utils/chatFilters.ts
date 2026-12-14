@@ -75,7 +75,7 @@ export function savedContactKeySet(
 
 /**
  * A 1:1 chat whose contact the address book holds as saved (`isMyContact`). Checks the chat's own
- * key first, then its mapped `chat.phone`, then an externally resolved phone for the open chat.
+ * key first, then its mapped `chat.phone`, then an externally resolved phone for a privacy-id chat.
  */
 export function isSavedChatContact(
   chat: ChatLike,
@@ -84,9 +84,9 @@ export function isSavedChatContact(
 ): boolean {
   if (!savedKeys) return false;
   if (savedKeys.has(contactKey(chat.id))) return true;
-  const listedDigits = chat.phone?.replace(/\D/g, '');
+  const listedDigits = typeof chat.phone === 'string' ? chat.phone.replace(/\D/g, '') : '';
   if (listedDigits && savedKeys.has(listedDigits)) return true;
-  const resolvedDigits = resolvedPhone?.replace(/\D/g, '');
+  const resolvedDigits = typeof resolvedPhone === 'string' ? resolvedPhone.replace(/\D/g, '') : '';
   return Boolean(resolvedDigits && savedKeys.has(resolvedDigits));
 }
 
@@ -110,7 +110,7 @@ export function phoneContactId(chatId: string): string | null {
 
 /**
  * Resolve the phone-based address book contact id for a chat: its own phone JID when present,
- * otherwise its mapped `chat.phone` digits, otherwise an externally resolved phone for the open chat.
+ * otherwise its mapped `chat.phone` digits, otherwise an externally resolved phone for a privacy-id chat.
  */
 export function addressbookContactId(
   chat: Pick<ChatLike, 'id' | 'phone'>,
@@ -118,9 +118,9 @@ export function addressbookContactId(
 ): string | null {
   const direct = phoneContactId(chat.id);
   if (direct) return direct;
-  const listedDigits = chat.phone?.replace(/\D/g, '');
+  const listedDigits = typeof chat.phone === 'string' ? chat.phone.replace(/\D/g, '') : '';
   if (listedDigits) return `${listedDigits}@c.us`;
-  const resolvedDigits = resolvedPhone?.replace(/\D/g, '');
+  const resolvedDigits = typeof resolvedPhone === 'string' ? resolvedPhone.replace(/\D/g, '') : '';
   return resolvedDigits ? `${resolvedDigits}@c.us` : null;
 }
 
@@ -149,9 +149,10 @@ export function findBlockedContactId(
     id => id === chat.id || contactKey(id) === chatKey || (chatLidKey !== null && lidIdentityKey(id) === chatLidKey),
   );
   if (direct) return direct;
-  const phoneCandidates = [chat.phone?.replace(/\D/g, ''), resolvedPhone?.replace(/\D/g, '')].filter(
-    (digits): digits is string => Boolean(digits),
-  );
+  const phoneCandidates = [
+    typeof chat.phone === 'string' ? chat.phone.replace(/\D/g, '') : '',
+    typeof resolvedPhone === 'string' ? resolvedPhone.replace(/\D/g, '') : '',
+  ].filter(Boolean);
   if (phoneCandidates.length === 0) return null;
   return (
     blockedIds.find(id => {

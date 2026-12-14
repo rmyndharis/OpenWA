@@ -486,12 +486,20 @@ services:
       # No committed default secret. Empty unless the operator sets it; the postgres
       # image refuses to initialize with an empty password (clear fail-fast), and the app's
       # production boot guard rejects empty/placeholder secrets before startup.
-      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-}
+      # Falls back to MAIN_DATABASE_PASSWORD for split-DB setups where only the main DB uses Postgres.
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:-${MAIN_DATABASE_PASSWORD:-}}
       POSTGRES_DB: ${DATABASE_NAME:-openwa}
       # PostgreSQL schema for OpenWA's tables + migration ledger. Default 'public'. The init
       # script below creates the schema (if non-public) and sets the database default search_path,
       # so the built-in container works zero-config with a custom schema. Ignored when 'public'.
       POSTGRES_SCHEMA: ${POSTGRES_SCHEMA:-public}
+      # Passed to scripts/postgres-init-schema.sh so split-DB setups (MAIN_DATABASE_TYPE=postgres
+      # with a separate MAIN_DATABASE_NAME or MAIN_DATABASE_SCHEMA, or DATABASE_TYPE=sqlite with
+      # MAIN_DATABASE_TYPE=postgres) initialize the main database and schema automatically.
+      DATABASE_TYPE: ${DATABASE_TYPE:-}
+      MAIN_DATABASE_TYPE: ${MAIN_DATABASE_TYPE:-}
+      MAIN_DATABASE_NAME: ${MAIN_DATABASE_NAME:-}
+      MAIN_DATABASE_SCHEMA: ${MAIN_DATABASE_SCHEMA:-}
     volumes:
       - postgres-data:/var/lib/postgresql/data
       # Runs only on first init (postgres image docker-entrypoint-initdb.d semantics): creates the

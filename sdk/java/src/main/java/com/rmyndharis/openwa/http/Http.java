@@ -42,9 +42,10 @@ public final class Http {
             throw new IllegalArgumentException("OpenWA: path must begin with \"/\": \"" + path + "\"");
         }
         String pathOnly = path.split("[?#]", 2)[0];
-        // %2F and %5C split too: a proxy that decodes them before it resolves dot segments reads an id sent
-        // as "..%2Fx" as "../x" and sends the call to another route.
-        for (String segment : pathOnly.split("(?i)/|%2f|%5c", -1)) {
+        // Literal \, %2F, and %5C split too: a proxy that normalizes backslashes or decodes them before
+        // it resolves dot segments reads an id sent as "..%2Fx" or "..\x" as "../x" and sends the call
+        // to another route.
+        for (String segment : pathOnly.split("(?i)/|\\\\|%2f|%5c", -1)) {
             String dots = segment.replaceAll("(?i)%2e", ".");
             if (dots.equals(".") || dots.equals("..")) {
                 throw new IllegalArgumentException("OpenWA: dot path segment in \"" + path + "\"");

@@ -126,6 +126,8 @@
 #       DATABASE_NAME), warns only on an actually separate PostgreSQL target (not on MAIN_DATABASE_SCHEMA with
 #       default POSTGRES_SCHEMA=public), and restore refuses archives carrying ./main.sqlite while accepting archives
 #       without it
+#   (be) online sqlite3 .backup handles staging paths (TMPDIR) containing spaces, single quotes, and double quotes
+#       (skipped without sqlite3)
 #
 # Usage: ./scripts/smoke-test-backup-restore.sh
 # Requires: bash, tar, node (restore.sh path resolution). sqlite3 is optional (see (c) and (k)).
@@ -3717,6 +3719,34 @@ if [ "$RC_BD_OK" -ne 0 ] || [ ! -f "$BD/dst-ok/data/database.sql" ] || [ -e "$BD
   fail "(bd) restore under MAIN_DATABASE_TYPE=postgres failed on archive without main.sqlite (rc $RC_BD_OK): $OUT_BD_OK"
 fi
 pass "(bd) MAIN_DATABASE_TYPE=postgres backup contract, separate-target warnings, and restore refusal verified"
+
+echo ""
+if [ "$HAS_SQLITE3" -eq 1 ]; then
+  echo "==> (be) online sqlite3 .backup handles staging paths with quotes and spaces"
+  BE="$WORK/be"
+  BE_TMP="$BE/tmp dir with 'single' and \"double\" quotes"
+  mkdir -p "$BE/src/data" "$BE_TMP" "$BE/dst"
+  sqlite3 "$BE/src/data/main.sqlite" "CREATE TABLE sentinel(payload TEXT); INSERT INTO sentinel VALUES('be-main');"
+  sqlite3 "$BE/src/data/openwa.sqlite" "CREATE TABLE sentinel(payload TEXT); INSERT INTO sentinel VALUES('be-data');"
+  (
+    cd "$BE/src"
+    TMPDIR="$BE_TMP" BACKUP_DIR="$BE/out" "$BACKUP" >/dev/null
+  )
+  ARCHIVE_BE="$(ls "$BE"/out/openwa-backup-*.tar.gz)"
+  (
+    cd "$BE/dst"
+    "$RESTORE" "$ARCHIVE_BE" >/dev/null
+  )
+  if [ "$(sqlite3 "$BE/dst/data/main.sqlite" 'SELECT payload FROM sentinel;')" != "be-main" ]; then
+    fail "(be) main DB did not survive backup with quoted TMPDIR"
+  fi
+  if [ "$(sqlite3 "$BE/dst/data/openwa.sqlite" 'SELECT payload FROM sentinel;')" != "be-data" ]; then
+    fail "(be) data DB did not survive backup with quoted TMPDIR"
+  fi
+  pass "(be) sqlite3 .backup preserves data when staging path contains quotes and spaces"
+else
+  echo "SKIP: (be) sqlite3 not found on this host, skipping quoted-path .backup test"
+fi
 
 echo ""
 echo "All smoke tests passed!"

@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useCallback, useState, useContext } from 'react';
+import { QueryClientContext } from '@tanstack/react-query';
 import { io, Socket } from 'socket.io-client';
 import { API_ORIGIN, authApi } from '../services/api';
 import { resolveSocketUrl, warnIfInsecureHttpUrl } from '../utils/urlSecurity';
 import {
   broadcastAuthEvent,
+  clearActorState,
   clearSessionMetadata,
   getActiveApiKeyId,
   isKeyUnusable,
+  isUserRole,
   normalizeDeniedPermissions,
 } from '../utils/authLifecycle';
 import { RoleContext } from './useRole';
@@ -183,6 +186,7 @@ const subscriptionKey = ({ sessionId, events }: Subscription) => `${sessionId}\n
 
 export function useWebSocket(events: WebSocketEvents = {}) {
   const roleContext = useContext(RoleContext);
+  const queryClient = useContext(QueryClientContext);
   const hasContextApiKeyId = roleContext?.apiKeyId !== undefined;
   const contextApiKeyId = roleContext?.apiKeyId ?? null;
   const eventsDenied = roleContext?.deniedPermissions?.includes('events:read') ?? false;
@@ -199,6 +203,7 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   const [connectionFailed, setConnectionFailed] = useState(false);
   const eventsRef = useRef(events);
   const roleContextRef = useRef(roleContext);
+  const queryClientRef = useRef(queryClient);
   const mountedRef = useRef(true);
   const socketCleanupRef = useRef<(() => void) | null>(null);
   const activeActorIdRef = useRef<string | null>(null);
@@ -207,7 +212,8 @@ export function useWebSocket(events: WebSocketEvents = {}) {
   useLayoutEffect(() => {
     eventsRef.current = events;
     roleContextRef.current = roleContext;
-  }, [events, roleContext]);
+    queryClientRef.current = queryClient;
+  }, [events, roleContext, queryClient]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -379,6 +385,9 @@ export function useWebSocket(events: WebSocketEvents = {}) {
       .getSession()
       .then(async res => {
         const body = (await res.json().catch(() => null)) as {
+          valid?: unknown;
+          role?: unknown;
+          scoped?: unknown;
           message?: unknown;
           apiKeyId?: unknown;
           deniedPermissions?: unknown;
@@ -393,25 +402,47 @@ export function useWebSocket(events: WebSocketEvents = {}) {
           (res.status === 403 && body?.message === 'API key is restricted to selected chats');
         if (sessionUnusable && (storedActorId === sentActorId || storedActorId === null)) {
           clearSessionMetadata();
+          if (queryClientRef.current) clearActorState(queryClientRef.current);
           if (sentActorId !== null && storedActorId === sentActorId) {
             broadcastAuthEvent({ type: 'logout' });
             if (typeof window !== 'undefined') window.location.assign('/');
           }
           return;
         }
+        const currentRoleContext = roleContextRef.current;
         if (
           res.ok &&
-          Array.isArray(body?.deniedPermissions) &&
+          body?.valid === true &&
+          currentRoleContext &&
           storedActorId === sentActorId &&
           (responseActorId === null || responseActorId === sentActorId)
         ) {
-          const nextDenied = normalizeDeniedPermissions(body.deniedPermissions);
-          const currentDenied = roleContextRef.current?.deniedPermissions ?? [];
-          const unchanged =
-            nextDenied.length === currentDenied.length &&
-            nextDenied.every((permission, index) => permission === currentDenied[index]);
-          if (!unchanged) {
-            roleContextRef.current?.setDeniedPermissions?.(nextDenied);
+          const nextRole = isUserRole(body.role) ? body.role : null;
+          const roleChanged = nextRole !== null && currentRoleContext.role !== nextRole;
+          const nextScoped = typeof body.scoped === 'boolean' ? body.scoped : null;
+          const scopedChanged = nextScoped !== null && currentRoleContext.scoped !== nextScoped;
+          const nextDenied = Array.isArray(body.deniedPermissions)
+            ? normalizeDeniedPermissions(body.deniedPermissions)
+            : null;
+          const currentDenied = currentRoleContext.deniedPermissions ?? [];
+          const deniedChanged =
+            nextDenied !== null &&
+            (nextDenied.length !== currentDenied.length ||
+              nextDenied.some((permission, index) => permission !== currentDenied[index]));
+
+          if (roleChanged || scopedChanged || deniedChanged) {
+            if (queryClientRef.current) {
+              clearActorState(queryClientRef.current);
+            }
+            if (roleChanged) {
+              currentRoleContext.setRole(nextRole);
+            }
+            if (scopedChanged) {
+              currentRoleContext.setScoped(nextScoped);
+            }
+            if (deniedChanged) {
+              currentRoleContext.setDeniedPermissions?.(nextDenied);
+            }
           }
         }
       })

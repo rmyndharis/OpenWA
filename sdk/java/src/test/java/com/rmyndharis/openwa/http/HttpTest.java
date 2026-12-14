@@ -36,7 +36,15 @@ class HttpTest {
 
     @Test
     void buildUrlRefusesDotSegmentsButKeepsEmptyOnes() {
-        for (String path : new String[] {"/api/sessions/s1/..", "/api/./x", "/api/sessions/s1/labels/%2E%2e"}) {
+        for (String path : new String[] {
+            "/api/sessions/s1/..",
+            "/api/./x",
+            "/api/sessions/s1/labels/%2E%2e",
+            "/api/sessions/s1/contacts/..\\x",
+            "/api/sessions/s1/contacts/.\\x",
+            "/api/sessions/s1/contacts/%2e%2e\\x",
+            "/api/sessions/s1/contacts/x\\..",
+        }) {
             assertThrows(IllegalArgumentException.class, () -> Http.buildUrl("http://h", path, null, gson), path);
         }
         assertEquals("http://h/api/sessions/", Http.buildUrl("http://h", "/api/sessions/", null, gson));
