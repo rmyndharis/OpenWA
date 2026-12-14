@@ -17,7 +17,10 @@ jest.mock('undici', () => {
   const actual = jest.requireActual<typeof import('undici')>('undici');
   return {
     ...actual,
-    Agent: jest.fn((options: { connect: Connect }) => ({ connect: options.connect })),
+    Agent: jest.fn((options: { connect: Connect }) => ({
+      connect: options.connect,
+      destroy: jest.fn().mockResolvedValue(undefined),
+    })),
     Dispatcher1Wrapper: jest.fn((dispatcher: unknown) => dispatcher),
   };
 });
@@ -95,7 +98,7 @@ describe('SOCKS connector callback', () => {
     }
   });
 
-  it('stops iterating remaining pinned IPs on AbortSignal and destroys any late socket', async () => {
+  it('stops iterating remaining pinned IPs when dispatcher.destroy() runs and destroys any late socket', async () => {
     let resolvePending!: (value: { socket: net.Socket }) => void;
     const destroy = jest.fn();
     const lateSocket = { destroy, setNoDelay: jest.fn() } as unknown as net.Socket;
@@ -106,22 +109,20 @@ describe('SOCKS connector callback', () => {
         }),
     );
     try {
-      const ac = new AbortController();
       const dispatcher = createProxyDispatcher('socks5://127.0.0.1:1080', {
         pinnedAddresses: ['203.0.113.1', '203.0.113.2', '203.0.113.3'],
-        signal: ac.signal,
-      }) as unknown as { connect: Connect };
+      }) as unknown as { connect: Connect; destroy: () => Promise<void> };
       const callback = jest.fn<void, Parameters<Parameters<Connect>[1]>>();
       dispatcher.connect({ hostname: 'example.com', protocol: 'http:', port: '80' }, callback);
       await waitUntil(() => createConn.mock.calls.length === 1);
 
-      ac.abort(new Error('request cancelled'));
+      await dispatcher.destroy();
       await waitUntil(() => callback.mock.calls.length > 0);
 
       expect(callback).toHaveBeenCalledTimes(1);
       expect(callback.mock.calls[0][0]).toBeInstanceOf(Error);
       expect(callback.mock.calls[0][1]).toBeNull();
-      // Never dialled the remaining pinned IPs after abort.
+      // Never dialled the remaining pinned IPs after destroy.
       expect(createConn).toHaveBeenCalledTimes(1);
 
       // A late-resolving socket from the aborted attempt is destroyed immediately.
@@ -133,17 +134,15 @@ describe('SOCKS connector callback', () => {
     }
   });
 
-  it('rejects immediately when signal is already aborted and tolerates late rejection after abort', async () => {
-    const preAborted = new AbortController();
-    preAborted.abort('already aborted');
+  it('rejects immediately when already destroyed and tolerates late rejection after destroy', async () => {
     const preCb = jest.fn<void, Parameters<Parameters<Connect>[1]>>();
     const dispatcherPre = createProxyDispatcher('socks5://127.0.0.1:1080', {
       pinnedAddresses: ['203.0.113.1'],
-      signal: preAborted.signal,
-    }) as unknown as { connect: Connect };
+    }) as unknown as { connect: Connect; destroy: () => Promise<void> };
+    await dispatcherPre.destroy();
     dispatcherPre.connect({ hostname: 'example.com', protocol: 'http:', port: '80' }, preCb);
     await waitUntil(() => preCb.mock.calls.length > 0);
-    expect(preCb.mock.calls[0][0]).toBeInstanceOf(DOMException);
+    expect(preCb.mock.calls[0][0]).toBeInstanceOf(Error);
     expect(preCb.mock.calls[0][1]).toBeNull();
 
     let rejectPending!: (err: unknown) => void;
@@ -154,15 +153,13 @@ describe('SOCKS connector callback', () => {
         }),
     );
     try {
-      const ac = new AbortController();
       const dispatcher = createProxyDispatcher('socks5://127.0.0.1:1080', {
         pinnedAddresses: ['203.0.113.1', '203.0.113.2'],
-        signal: ac.signal,
-      }) as unknown as { connect: Connect };
+      }) as unknown as { connect: Connect; destroy: () => Promise<void> };
       const cb = jest.fn<void, Parameters<Parameters<Connect>[1]>>();
       dispatcher.connect({ hostname: 'example.com', protocol: 'http:', port: '80' }, cb);
       await waitUntil(() => createConn.mock.calls.length === 1);
-      ac.abort('cancelled');
+      await dispatcher.destroy();
       await waitUntil(() => cb.mock.calls.length > 0);
       rejectPending('late failure');
       await settle();
@@ -173,7 +170,7 @@ describe('SOCKS connector callback', () => {
     }
   });
 
-  it('destroys tunnel socket when request AbortSignal fires during HTTPS TLS upgrade', async () => {
+  it('destroys tunnel socket when dispatcher.destroy() fires during HTTPS TLS upgrade', async () => {
     const sinkSockets: net.Socket[] = [];
     const sink = net.createServer(sock => {
       sinkSockets.push(sock);
@@ -181,23 +178,17 @@ describe('SOCKS connector callback', () => {
     });
     await new Promise<void>(resolve => sink.listen(0, '127.0.0.1', resolve));
     const sinkPort = (sink.address() as AddressInfo).port;
-    const reqAc = new AbortController();
-    const dispAc = new AbortController();
     try {
       proxy = await startSocks5Proxy({ relayTo: sinkPort });
       const dispatcher = createProxyDispatcher(proxy.url, {
         pinnedAddresses: ['203.0.113.7'],
-        signal: dispAc.signal,
-      }) as unknown as { connect: Connect };
+      }) as unknown as { connect: Connect; destroy: () => Promise<void> };
       const cb = jest.fn<void, Parameters<Parameters<Connect>[1]>>();
-      dispatcher.connect(
-        { hostname: 'example.com', servername: 'example.com', protocol: 'https:', port: '443', signal: reqAc.signal },
-        cb,
-      );
+      dispatcher.connect({ hostname: 'example.com', servername: 'example.com', protocol: 'https:', port: '443' }, cb);
       await settle();
-      reqAc.abort('tls cancelled');
+      await dispatcher.destroy();
       await waitUntil(() => cb.mock.calls.length > 0);
-      expect(cb.mock.calls[0][0]).toBeInstanceOf(DOMException);
+      expect(cb.mock.calls[0][0]).toBeInstanceOf(Error);
       expect(cb.mock.calls[0][1]).toBeNull();
     } finally {
       for (const sock of sinkSockets) sock.destroy();

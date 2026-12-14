@@ -29,6 +29,7 @@ import { normalizeChatAllowList } from '../../common/security/chat-scope';
 import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gateway';
 import { BrowserSessionService } from './browser-session.service';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
+import { isSharedMainDatabase } from '../../database/main-connection';
 
 /**
  * A 401 that names no stored key: the credential was missing or matched no row. Producing one costs
@@ -137,7 +138,7 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
   ) {}
 
   private isPostgres(): boolean {
-    return this.apiKeyRepository.manager?.connection?.options?.type === 'postgres';
+    return isSharedMainDatabase(this.apiKeyRepository);
   }
 
   private notifyKeyIndex(evictApiKeyId?: string): void {

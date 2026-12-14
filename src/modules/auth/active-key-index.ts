@@ -16,6 +16,7 @@ import { presentedApiKey } from '../../common/security/bearer-token';
 import { compileIpMatcher } from '../../common/utils/ip';
 import { createLogger } from '../../common/services/logger.service';
 import { CacheService } from '../../common/cache/cache.service';
+import { isSharedMainDatabase } from '../../database/main-connection';
 
 const REFRESH_INTERVAL_MS = 30_000;
 /** Shorter fallback refresh cadence when multiple replicas share a PostgreSQL main DB. */
@@ -78,7 +79,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   ) {}
 
   private isSharedMainDb(): boolean {
-    return this.apiKeyRepository.manager?.connection?.options?.type === 'postgres';
+    return isSharedMainDatabase(this.apiKeyRepository);
   }
 
   async onApplicationBootstrap(): Promise<void> {
