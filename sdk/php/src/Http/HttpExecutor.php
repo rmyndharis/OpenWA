@@ -481,13 +481,17 @@ class HttpExecutor
         $cleanRequest = $uriNeedsRedaction
             ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
             : $request;
-        $response = $e->getResponse();
+        $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
         $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $cls = get_class($e);
-        if ($cls !== RequestException::class && $response !== null && is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true)) {
+        if ($cls !== RequestException::class && $response !== null && (is_a($cls, ResponseException::class, true) || is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true))) {
             return new $cls($cleanMessage, $cleanRequest, $response, null, $ctx);
         }
-        return new RequestException($cleanMessage, $cleanRequest, $response, null, $ctx);
+        // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 dropped $response from RequestException.
+        if (method_exists(RequestException::class, 'getResponse')) {
+            return new RequestException($cleanMessage, $cleanRequest, $response, null, $ctx);
+        }
+        return new RequestException($cleanMessage, $cleanRequest, null, $ctx);
     }
 
     /**
