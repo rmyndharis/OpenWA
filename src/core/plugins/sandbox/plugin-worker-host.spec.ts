@@ -4563,6 +4563,168 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       // Distinct payloads (own __proto__ vs empty object) must not collide in webhook send deduplication.
       expect(dispatcher).toHaveBeenCalledTimes(2);
     });
+
+    it('coalesces duplicate webhook sends while an earlier attempt is still in flight even past the dedup TTL', async () => {
+      const ch = new FakeChannel();
+      let resolveFirst!: (val: unknown) => void;
+      const dispatcher = jest.fn(
+        () =>
+          new Promise(resolve => {
+            resolveFirst = resolve;
+          }),
+      );
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      let fakeNow = 1_700_000_000_000;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+      try {
+        const d1 = host.dispatchWebhook({
+          instanceId: 'inst-1',
+          route: 'chatwoot',
+          method: 'POST',
+          headers: {},
+          query: {},
+          body: '{}',
+          rawBody: '{}',
+          verified: true,
+          deliveryId: 'del-slow-ttl',
+          sessionId: 'sess-1',
+          timeoutMs: 30_000,
+        });
+        const w1 = ch.sent.filter(
+          (m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook',
+        )[0];
+
+        ch.reply({
+          kind: 'cap',
+          id: 1,
+          verb: 'conversation.send',
+          args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'slow', idempotencyKey: 'slow-k' }],
+          dispatchId: w1.dispatchId,
+        });
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+
+        // Advance past the 15-minute dedup TTL while the first send is still pending.
+        fakeNow += 16 * 60 * 1000;
+
+        ch.reply({
+          kind: 'cap',
+          id: 2,
+          verb: 'conversation.send',
+          args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'slow', idempotencyKey: 'slow-k' }],
+          dispatchId: w1.dispatchId,
+        });
+        await flush();
+        expect(dispatcher).toHaveBeenCalledTimes(1);
+
+        resolveFirst({ messageId: 'wamid-slow-once' });
+        await flush();
+
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 1)).toMatchObject({
+          ok: true,
+          result: { messageId: 'wamid-slow-once' },
+        });
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 2)).toMatchObject({
+          ok: true,
+          result: { messageId: 'wamid-slow-once' },
+        });
+
+        ch.reply({ kind: 'webhook-result', id: w1.id, status: 200 });
+        await expect(d1).resolves.toMatchObject({ ok: true, status: 200 });
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('coalesces concurrent waiters onto a single fresh retry after an in-flight send rejects without fan-out', async () => {
+      const ch = new FakeChannel();
+      const pending: Array<{ resolve: (v: unknown) => void; reject: (e: Error) => void }> = [];
+      const dispatcher = jest.fn(
+        () =>
+          new Promise((resolve, reject) => {
+            pending.push({ resolve, reject });
+          }),
+      );
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      const d1 = host.dispatchWebhook({
+        instanceId: 'inst-1',
+        route: 'chatwoot',
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId: 'del-fanout',
+        sessionId: 'sess-1',
+        timeoutMs: 10_000,
+      });
+      const w1 = ch.sent.filter((m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook')[0];
+
+      // Launch Attempt 0 plus 3 concurrent waiters sharing the same idempotencyKey.
+      for (const id of [1, 2, 3, 4]) {
+        ch.reply({
+          kind: 'cap',
+          id,
+          verb: 'conversation.send',
+          args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'hi', idempotencyKey: 'shared-k' }],
+          dispatchId: w1.dispatchId,
+        });
+      }
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(1);
+
+      // Attempt 0 fails: Waiter 1 must start ONE shared retry and Waiters 2 & 3 must coalesce onto it.
+      pending[0].reject(new Error('transient-0'));
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(2);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 1)).toMatchObject({
+        ok: false,
+        error: 'transient-0',
+      });
+
+      pending[1].resolve({ messageId: 'wamid-retry-once' });
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(2);
+      for (const id of [2, 3, 4]) {
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({
+          ok: true,
+          result: { messageId: 'wamid-retry-once' },
+        });
+      }
+
+      // If the shared retry ALSO fails, waiters must all reject instead of cascading into 3 serial retries.
+      for (const id of [10, 11, 12, 13]) {
+        ch.reply({
+          kind: 'cap',
+          id,
+          verb: 'conversation.send',
+          args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'hi', idempotencyKey: 'shared-fail' }],
+          dispatchId: w1.dispatchId,
+        });
+      }
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(3);
+
+      pending[2].reject(new Error('fail-0'));
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(4);
+
+      pending[3].reject(new Error('fail-1'));
+      await flush();
+      expect(dispatcher).toHaveBeenCalledTimes(4);
+      for (const id of [11, 12, 13]) {
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({
+          ok: false,
+          error: 'fail-1',
+        });
+      }
+
+      ch.reply({ kind: 'webhook-result', id: w1.id, status: 200 });
+      await expect(d1).resolves.toMatchObject({ ok: true, status: 200 });
+    });
   });
 
   describe('bounded host-side storage capability queue', () => {

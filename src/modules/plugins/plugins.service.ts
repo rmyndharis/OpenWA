@@ -77,6 +77,8 @@ export class PluginsService {
   // given plugin id so two of them on the SAME id can't interleave (e.g. enable racing uninstall, or two
   // updates racing on the backup dir). Mirrors the promise-chain serializer in session.service.ts.
   private readonly opChains = new Map<string, Promise<unknown>>();
+  /** Per-install filesystem rollback callbacks so installPackage can undo disk writes if registry persistence fails. */
+  private readonly installRollbacks = new WeakMap<PluginDto, () => void>();
 
   private serialize<T>(id: string, op: () => Promise<T>): Promise<T> {
     // A boot restore that outlasted the boot wait enables plugins in the background, outside this chain, so a
@@ -493,6 +495,36 @@ export class PluginsService {
     // The first directory each mkdir is to create: nothing below it existed before, so all of it is this install's.
     // Recorded before the call, since a mkdir that fails part-way (a name past the filesystem limit) leaves what it made.
     const createdDirs: string[] = [];
+    const rollbackFiles = (): void => {
+      if (dirExisted) {
+        for (const { dest, previous } of written) {
+          // One file that cannot be put back must not stop the others or hide why the install failed.
+          try {
+            if (previous === null) fs.rmSync(dest, { force: true });
+            else fs.writeFileSync(dest, previous);
+          } catch (undoError) {
+            logger.warn(`Could not undo the write of ${dest} after a failed install of ${manifest.id}`, {
+              pluginId: manifest.id,
+              action: 'plugin_install_undo_failed',
+              error: undoError instanceof Error ? undoError.message : String(undoError),
+            });
+          }
+        }
+        for (const created of [...createdDirs].reverse()) {
+          try {
+            fs.rmSync(created, { recursive: true, force: true });
+          } catch (undoError) {
+            logger.warn(`Could not remove ${created} after a failed install of ${manifest.id}`, {
+              pluginId: manifest.id,
+              action: 'plugin_install_undo_failed',
+              error: undoError instanceof Error ? undoError.message : String(undoError),
+            });
+          }
+        }
+      } else {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    };
     try {
       for (const entry of entries) {
         const dest = path.join(dir, entry.relPath);
@@ -514,41 +546,16 @@ export class PluginsService {
       }
       this.pluginLoader.loadPlugin(dir);
     } catch (error) {
-      if (dirExisted) {
-        for (const { dest, previous } of written) {
-          // One file that cannot be put back must not stop the others or hide why the install failed.
-          try {
-            if (previous === null) fs.rmSync(dest, { force: true });
-            else fs.writeFileSync(dest, previous);
-          } catch (undoError) {
-            logger.warn(`Could not undo the write of ${dest} after a failed install of ${manifest.id}`, {
-              pluginId: manifest.id,
-              action: 'plugin_install_undo_failed',
-              error: undoError instanceof Error ? undoError.message : String(undoError),
-            });
-          }
-        }
-        for (const created of createdDirs.reverse()) {
-          try {
-            fs.rmSync(created, { recursive: true, force: true });
-          } catch (undoError) {
-            logger.warn(`Could not remove ${created} after a failed install of ${manifest.id}`, {
-              pluginId: manifest.id,
-              action: 'plugin_install_undo_failed',
-              error: undoError instanceof Error ? undoError.message : String(undoError),
-            });
-          }
-        }
-      } else {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
+      rollbackFiles();
       if (error instanceof HttpException) throw error;
       throw new BadRequestException(
         `Failed to install plugin: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
 
-    return this.findOne(manifest.id);
+    const dto = this.findOne(manifest.id);
+    this.installRollbacks.set(dto, rollbackFiles);
+    return dto;
   }
 
   /**
@@ -569,13 +576,35 @@ export class PluginsService {
    * {@link install} under the same per-id lock as uninstall and update. The id is peeked from the package
    * first, so an install (which writes the plugin directory) cannot interleave with a teardown of that
    * plugin that is still awaiting its takeovers, and then remove the files the install just wrote.
+   * Awaits durable registry persistence before returning so HTTP 201 is never returned for an
+   * unpersisted plugin.
    */
   async installPackage(file?: { buffer?: Buffer }): Promise<PluginDto> {
     if (!file?.buffer?.length) {
       throw new BadRequestException('No plugin file uploaded');
     }
     const { manifest } = this.parsePackage(file.buffer);
-    return this.serialize(manifest.id, () => Promise.resolve(this.install(file)));
+    return this.serialize(manifest.id, async () => {
+      const dto = this.install(file);
+      const rollbackFiles = this.installRollbacks.get(dto);
+      this.installRollbacks.delete(dto);
+      try {
+        if (typeof this.pluginLoader.ensurePluginEntryDurable === 'function') {
+          await this.pluginLoader.ensurePluginEntryDurable(manifest.id);
+        }
+      } catch (error) {
+        await this.pluginLoader.unloadPlugin(manifest.id, { persistStatus: false }).catch(() => undefined);
+        rollbackFiles?.();
+        if (error instanceof PluginRegistryWriteError) {
+          throw new InternalServerErrorException(error.message);
+        }
+        if (error instanceof HttpException) throw error;
+        throw new InternalServerErrorException(
+          `Failed to persist plugin registry entry: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return this.findOne(manifest.id);
+    });
   }
 
   /**
@@ -792,6 +821,9 @@ export class PluginsService {
 
     try {
       this.pluginLoader.loadPlugin(dir);
+      if (typeof this.pluginLoader.ensurePluginEntryDurable === 'function') {
+        await this.pluginLoader.ensurePluginEntryDurable(id);
+      }
       // Shutdown may have begun while the old version was being stopped: roll back below rather than
       // keep the new version untested with its backup deleted.
       refuseDuringShutdown();
@@ -819,9 +851,15 @@ export class PluginsService {
       fs.renameSync(backup, dir);
       try {
         this.pluginLoader.loadPlugin(dir);
+        if (typeof this.pluginLoader.ensurePluginEntryDurable === 'function') {
+          await this.pluginLoader.ensurePluginEntryDurable(id).catch(() => undefined);
+        }
         if (wasEnabled) await this.pluginLoader.enablePlugin(id);
       } catch {
         /* best-effort restore; surface the original failure below */
+      }
+      if (error instanceof PluginRegistryWriteError) {
+        throw new InternalServerErrorException(error.message);
       }
       if (error instanceof HttpException) throw error;
       throw new BadRequestException(
