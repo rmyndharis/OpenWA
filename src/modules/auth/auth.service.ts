@@ -149,12 +149,11 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
     const sqlitePath = resolveLocalMainSqlitePath();
     const inspected = inspectLocalMainSqliteApiKeys(sqlitePath);
     if (!inspected.exists || inspected.keyCount === 0) return;
-    const countDetail =
-      inspected.keyCount !== undefined ? ` containing ${inspected.keyCount} API key(s)` : '';
+    const countDetail = inspected.keyCount !== undefined ? ` containing ${inspected.keyCount} API key(s)` : '';
     this.logger.warn(
       `PostgreSQL main database has no API keys while local SQLite file ${sqlitePath} exists${countDetail}. ` +
         'Existing SQLite API keys, audit logs, and plugin state are not carried over automatically; ' +
-        'run `npm run migrate:main-to-postgres` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
+        'run `node --run migrate:main-to-postgres:prod` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
         'with the same API_KEY_PEPPER to migrate them.',
       {
         path: sqlitePath,

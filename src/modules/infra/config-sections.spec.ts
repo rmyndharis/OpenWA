@@ -804,9 +804,18 @@ describe('split-DB MAIN_DATABASE_TYPE=postgres preservation', () => {
     expect(saved.MAIN_DATABASE_NAME).toBe('wa_prod');
 
     // Simulate next boot loading the saved values alongside pinned MAIN_DATABASE_TYPE=postgres.
-    Object.assign(process.env, saved);
-    delete process.env.DATABASE_NAME;
-    expect(configuration().database.name).toBe('wa_prod');
+    const touchedKeys = Array.from(new Set([...Object.keys(saved), 'DATABASE_NAME', 'POSTGRES_BUILTIN']));
+    const snapshot = Object.fromEntries(touchedKeys.map(key => [key, process.env[key]]));
+    try {
+      Object.assign(process.env, saved);
+      delete process.env.DATABASE_NAME;
+      expect(configuration().database.name).toBe('wa_prod');
+    } finally {
+      for (const key of touchedKeys) {
+        if (snapshot[key] === undefined) delete process.env[key];
+        else process.env[key] = snapshot[key];
+      }
+    }
   });
 
   it('keeps an explicit MAIN_DATABASE_NAME override untouched when switching data DB to sqlite', () => {

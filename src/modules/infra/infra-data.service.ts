@@ -825,13 +825,7 @@ export class InfraDataService implements OnApplicationBootstrap, OnModuleDestroy
             summary.omittedInlineMedia,
           )
         : entry.chunkByPayloadColumn
-          ? this.readPayloadBoundedRows(
-              snapshot,
-              entry,
-              entry.chunkByPayloadColumn,
-              open,
-              inlineMediaBudget.bytes,
-            )
+          ? this.readPayloadBoundedRows(snapshot, entry, entry.chunkByPayloadColumn, open, inlineMediaBudget.bytes)
           : await open(
               entry,
               `SELECT ${entry.columns?.map(column => `"${column}"`).join(', ') ?? '*'} FROM ${entry.table}${orderClause}`,

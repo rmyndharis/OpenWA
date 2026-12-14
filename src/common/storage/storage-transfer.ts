@@ -440,9 +440,7 @@ export async function importFromStream(
         stream.resume();
         if (declaredSize > 0) {
           fail(
-            new Error(
-              `Invalid tar archive: directory entry "${header.name}" declares non-zero size (${declaredSize})`,
-            ),
+            new Error(`Invalid tar archive: directory entry "${header.name}" declares non-zero size (${declaredSize})`),
           );
           return;
         }

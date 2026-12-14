@@ -556,7 +556,8 @@ describe('BuiltInFtsProvider (sqlite)', () => {
               throw Object.assign(new Error(`simulated ${errorCode}`), { driverError: { code: errorCode } });
             }
           }
-          return origRunnerQuery(sql, params);
+          const result: unknown = await origRunnerQuery(sql, params);
+          return result;
         });
 
       try {

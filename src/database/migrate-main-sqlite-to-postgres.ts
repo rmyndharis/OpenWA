@@ -158,6 +158,10 @@ function wasInserted(result: unknown): boolean {
   return result.length > 0;
 }
 
+function parseSqliteBoolean(raw: unknown): boolean {
+  return raw === true || raw === 1 || raw === '1' || raw === 'true';
+}
+
 function recordOutcome(counter: TableMigrationCount, inserted: boolean): void {
   counter.read++;
   if (inserted) counter.inserted++;
@@ -216,7 +220,7 @@ export async function migrateMainSqliteToPostgres(
               row.allowedSessions ?? null,
               hasAllowedChats ? (row.allowedChats ?? null) : null,
               hasDeniedPermissions ? (row.deniedPermissions ?? null) : null,
-              Boolean(row.isActive),
+              parseSqliteBoolean(row.isActive),
               parseSqliteUtcTimestamp(row.expiresAt),
               parseSqliteUtcTimestamp(row.lastUsedAt),
               Number(row.usageCount ?? 0),
@@ -264,7 +268,9 @@ export async function migrateMainSqliteToPostgres(
       }
 
       if (sqliteHasTable(db, 'plugin_registry')) {
-        const rows = db.prepare(`SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"`).iterate() as IterableIterator<{
+        const rows = db
+          .prepare(`SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"`)
+          .iterate() as IterableIterator<{
           pluginId: string;
           entryJson: string;
           updatedAt: unknown;
@@ -363,7 +369,9 @@ export async function migrateMainSqliteToPostgres(
       try {
         files = fs.readdirSync(pluginDir);
       } catch (error) {
-        warn(`Could not read plugin state directory ${pluginDir}: ${error instanceof Error ? error.message : String(error)}`);
+        warn(
+          `Could not read plugin state directory ${pluginDir}: ${error instanceof Error ? error.message : String(error)}`,
+        );
         continue;
       }
       for (const file of files) {

@@ -131,11 +131,7 @@ async function connectThroughSocks(
  * socket is handed to undici's own connector for the TLS upgrade: the request options pass through
  * untouched, so SNI and certificate validation still use the destination hostname, not the proxy's.
  */
-function socksConnector(
-  proxyUrl: URL,
-  pinnedAddresses?: string[],
-  signal?: AbortSignal,
-): buildConnector.connector {
+function socksConnector(proxyUrl: URL, pinnedAddresses?: string[], signal?: AbortSignal): buildConnector.connector {
   const type = proxyUrl.protocol === 'socks4:' ? 4 : 5;
   // SOCKS4 has no authentication: `socks` sends the user id in the connect request and drops the
   // password. Credentials are decoded here because URL keeps them percent-encoded.

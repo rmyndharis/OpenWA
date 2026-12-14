@@ -127,12 +127,10 @@
 #       --allow-partial or OPENWA_BACKUP_ALLOW_PARTIAL=1 is set (not on MAIN_DATABASE_SCHEMA with
 #       default POSTGRES_SCHEMA=public), and restore refuses archives carrying ./main.sqlite while accepting archives
 #       without it
-#   (be) online sqlite3 .backup handles staging paths with quotes and spaces
-#   (bf) restore.sh stages SQLite replacements through .restore-tmp + atomic mv and prints the safety snapshot path
-#       from its ERR trap when apply fails mid-way
-#       without it
 #   (be) online sqlite3 .backup handles staging paths (TMPDIR) containing spaces, single quotes, and double quotes
 #       (skipped without sqlite3)
+#   (bf) restore.sh stages SQLite replacements through .restore-tmp + atomic mv and prints the safety snapshot path
+#       from its ERR trap when apply fails mid-way
 #
 # Usage: ./scripts/smoke-test-backup-restore.sh
 # Requires: bash, tar, node (restore.sh path resolution). sqlite3 is optional (see (c) and (k)).

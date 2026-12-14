@@ -41,7 +41,7 @@ function createFakePostgresTarget() {
   const pluginKv = new Map<string, Record<string, unknown>>();
 
   const target: PostgresQueryTarget = {
-    query: jest.fn(async (sql: string, params: unknown[] = []): Promise<unknown> => {
+    query: jest.fn((sql: string, params: unknown[] = []): Promise<unknown> => {
       if (sql.includes('INSERT INTO "api_keys"')) {
         const [
           id,
@@ -61,7 +61,7 @@ function createFakePostgresTarget() {
           updatedAt,
         ] = params;
         if (apiKeys.has(String(id)) || apiKeyHashes.has(String(keyHash))) {
-          return [];
+          return Promise.resolve([]);
         }
         apiKeys.set(String(id), {
           id,
@@ -81,7 +81,7 @@ function createFakePostgresTarget() {
           updatedAt,
         });
         apiKeyHashes.add(String(keyHash));
-        return [{ id }];
+        return Promise.resolve([{ id }]);
       }
 
       if (sql.includes('INSERT INTO "audit_logs"')) {
@@ -103,7 +103,7 @@ function createFakePostgresTarget() {
           createdAt,
         ] = params;
         if (auditLogs.has(String(id))) {
-          return [];
+          return Promise.resolve([]);
         }
         auditLogs.set(String(id), {
           id,
@@ -122,29 +122,29 @@ function createFakePostgresTarget() {
           errorMessage,
           createdAt,
         });
-        return [{ id }];
+        return Promise.resolve([{ id }]);
       }
 
       if (sql.includes('INSERT INTO "plugin_registry"')) {
         const [pluginId, entryJson, updatedAt] = params;
         if (pluginRegistry.has(String(pluginId))) {
-          return [];
+          return Promise.resolve([]);
         }
         pluginRegistry.set(String(pluginId), { pluginId, entryJson, updatedAt });
-        return [{ pluginId }];
+        return Promise.resolve([{ pluginId }]);
       }
 
       if (sql.includes('INSERT INTO "plugin_kv"')) {
         const [pluginId, storageKey, valueJson, byteSize, updatedAt] = params;
         const composite = `${String(pluginId)}\u0000${String(storageKey)}`;
         if (pluginKv.has(composite)) {
-          return [];
+          return Promise.resolve([]);
         }
         pluginKv.set(composite, { pluginId, storageKey, valueJson, byteSize, updatedAt });
-        return [{ storageKey }];
+        return Promise.resolve([{ storageKey }]);
       }
 
-      throw new Error(`Unexpected SQL in fake PG target: ${sql}`);
+      return Promise.reject(new Error(`Unexpected SQL in fake PG target: ${sql}`));
     }),
   };
 
@@ -228,14 +228,11 @@ describe('migrateMainSqliteToPostgres', () => {
           '2026-01-01 08:00:01.000',
         ],
       );
-      await ds.query(
-        `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES (?, ?, ?)`,
-        [
-          'db-plugin',
-          JSON.stringify({ id: 'db-plugin', enabled: true, config: { apiSecret: 'top-secret-1' } }),
-          '2026-04-01 09:00:00.000',
-        ],
-      );
+      await ds.query(`INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES (?, ?, ?)`, [
+        'db-plugin',
+        JSON.stringify({ id: 'db-plugin', enabled: true, config: { apiSecret: 'top-secret-1' } }),
+        '2026-04-01 09:00:00.000',
+      ]);
     } finally {
       await ds.destroy();
     }
@@ -361,7 +358,8 @@ describe('migrateMainSqliteToPostgres', () => {
           "updatedAt" datetime NOT NULL DEFAULT (datetime('now'))
         );
         INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "usageCount", "createdAt", "updatedAt")
-        VALUES ('legacy-1', 'Legacy Key', 'hash-legacy', 'owa_k1_legac', 'admin', 1, 5, '2025-12-01 00:00:00', '2025-12-01 00:00:00');
+        VALUES ('legacy-1', 'Legacy Key', 'hash-legacy', 'owa_k1_legac', 'admin', 1, 5, '2025-12-01 00:00:00', '2025-12-01 00:00:00'),
+               ('legacy-revoked', 'Revoked Key', 'hash-revoked', 'owa_k1_revok', 'operator', '0', 1, '2025-12-01 00:00:00', '2025-12-01 00:00:00');
       `);
     } finally {
       db.close();
@@ -376,12 +374,16 @@ describe('migrateMainSqliteToPostgres', () => {
       warn: () => undefined,
     });
 
-    expect(counts.apiKeys).toEqual({ read: 1, inserted: 1, skipped: 0 });
+    expect(counts.apiKeys).toEqual({ read: 2, inserted: 2, skipped: 0 });
     expect(pg.apiKeys.get('legacy-1')).toMatchObject({
       id: 'legacy-1',
       allowedChats: null,
       deniedPermissions: null,
       isActive: true,
+    });
+    expect(pg.apiKeys.get('legacy-revoked')).toMatchObject({
+      id: 'legacy-revoked',
+      isActive: false,
     });
   });
 });
@@ -413,11 +415,11 @@ describe('AuthService PostgreSQL boot warning when local main.sqlite has existin
   const makePgAuthService = (existingCount: number) => {
     const order: string[] = [];
     const repoInTx = {
-      count: jest.fn(async () => existingCount),
+      count: jest.fn(() => Promise.resolve(existingCount)),
       create: jest.fn((data: Partial<ApiKey>) => ({ id: 'seeded-1', ...data })),
-      save: jest.fn(async (entity: Partial<ApiKey>) => {
+      save: jest.fn((entity: Partial<ApiKey>) => {
         order.push('save');
-        return entity;
+        return Promise.resolve(entity);
       }),
     };
     const apiKeyRepository = {
@@ -461,7 +463,7 @@ describe('AuthService PostgreSQL boot warning when local main.sqlite has existin
 
     expect(order).toEqual(['warn', 'save']);
     expect(warnSpy).toHaveBeenCalledWith(
-      expect.stringContaining('migrate:main-to-postgres'),
+      expect.stringContaining('node --run migrate:main-to-postgres:prod'),
       expect.objectContaining({
         action: 'main_sqlite_not_migrated_to_postgres',
         path: sqlitePath,
