@@ -166,6 +166,7 @@ export function applyChatListFilter<T extends ChatLike & { unreadCount: number }
   chats: T[],
   filter: ChatListFilter,
   savedKeys?: ReadonlySet<string>,
+  resolvedPhoneFor?: (chat: T) => string | null | undefined,
 ): T[] {
   switch (filter) {
     case 'unread':
@@ -175,7 +176,7 @@ export function applyChatListFilter<T extends ChatLike & { unreadCount: number }
     case 'groups':
       return chats.filter(c => c.kind === 'group');
     case 'unknown':
-      return chats.filter(c => isUnsavedContact(c, savedKeys));
+      return chats.filter(c => isUnsavedContact(c, savedKeys, resolvedPhoneFor?.(c)));
     default:
       return chats;
   }

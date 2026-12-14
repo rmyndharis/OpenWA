@@ -504,7 +504,7 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
         Inner: { type: 'object', properties: { id: { type: 'string' } } },
         EdgeDto: {
           type: 'object',
-          required: ['nullableNestedObj', 'nullableNestedArr', 'emptyUnion', 'floatEnum', 'closedObj'],
+          required: ['nullableNestedObj', 'nullableNestedArr', 'emptyUnion', 'floatEnum', 'closedObj', 'nullOnlyEnum'],
           properties: {
             nullableNestedObj: {
               type: 'object',
@@ -526,6 +526,18 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
             },
             floatEnum: { type: 'number', enum: [1.5, 2.5], nullable: true },
             closedObj: { type: 'object', additionalProperties: false },
+            nullOnlyEnum: { enum: [null] },
+            nullableOneOfWithNull: {
+              nullable: true,
+              oneOf: [{ type: 'string' }, { type: 'null' }],
+            },
+            optionalNullBranchUnion: {
+              oneOf: [{ type: 'string' }, { type: 'null' }],
+            },
+            nullableUnknownRef: {
+              $ref: '#/components/schemas/NotExposed',
+              nullable: true,
+            },
           },
         },
       },
@@ -538,6 +550,8 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
   assert.match(tsRendered, /emptyUnion: unknown;/);
   assert.match(tsRendered, /doubleNullableRef\?: Inner \| null;/);
   assert.match(tsRendered, /closedObj: Record<string, never>;/);
+  assert.match(tsRendered, /nullOnlyEnum: null;/);
+  assert.doesNotMatch(tsRendered, /never \| null/);
 
   const pyRendered = renderPythonSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
   assert.match(pyRendered, /emptyUnion: Any/);
@@ -545,11 +559,15 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
   assert.doesNotMatch(pyRendered, /Optional\[Optional\[/);
   assert.match(pyRendered, /floatEnum: Optional\[float\]/);
   assert.doesNotMatch(pyRendered, /Literal\[1\.5/);
+  assert.match(pyRendered, /nullOnlyEnum: None/);
+  assert.match(pyRendered, /nullableOneOfWithNull: NotRequired\[Optional\[str\]\]/);
+  assert.doesNotMatch(pyRendered, /Optional\[Union\[[^\]]*None/);
 
   const goRendered = renderGoSchemas(openapi, ['Inner', 'EdgeDto']);
   assert.match(goRendered, /\tEmptyUnion\s+any\s+`json:"emptyUnion"`/);
   assert.match(goRendered, /\tDoubleNullableRef\s+OpenAPINullable\[OpenAPIInner\]\s+`json:"doubleNullableRef,omitempty"`/);
   assert.match(goRendered, /\tFloatEnum\s+\*float64\s+`json:"floatEnum"`/);
+  assert.match(goRendered, /\tOptionalNullBranchUnion\s+OpenAPINullable\[any\]\s+`json:"optionalNullBranchUnion,omitempty"`/);
 
   const javaRendered = renderJavaSchemas(openapi, ['Inner', 'EdgeDto']);
   assert.match(javaRendered, /Object emptyUnion/);
@@ -562,4 +580,9 @@ test('all five renderers handle nested nullable unions, empty unions, double-nul
   assert.match(phpRendered, /emptyUnion: mixed/);
   assert.match(phpRendered, /doubleNullableRef\?: Inner\|null/);
   assert.match(phpRendered, /closedObj: array\{\}/);
+  assert.match(phpRendered, /floatEnum: int\|float\|null/);
+  assert.match(phpRendered, /nullOnlyEnum: null/);
+  assert.match(phpRendered, /nullableUnknownRef\?: mixed/);
+  assert.doesNotMatch(phpRendered, /mixed\|null/);
+  assert.doesNotMatch(phpRendered, /1\.5/);
 });

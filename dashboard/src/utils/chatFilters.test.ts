@@ -319,6 +319,18 @@ test('a @lid chat carrying chat.phone resolves its addressbook contact id and sa
   assert.equal(isUnsavedContact(unmappedLid, saved, '+1 555-000-6666'), false);
   assert.equal(isSavedChatContact(unmappedLid, saved, '+1 555-000-9999'), false);
 
+  const otherUnmappedLid = { id: '262813461250074@lid', kind: 'individual', unreadCount: 0 };
+  const unknownRows = applyChatListFilter(
+    [{ ...unmappedLid, unreadCount: 0 }, otherUnmappedLid],
+    'unknown',
+    saved,
+    c => (c.id === unmappedLid.id ? '+1 555-000-6666' : undefined),
+  );
+  assert.deepEqual(
+    unknownRows.map(c => c.id),
+    [otherUnmappedLid.id],
+  );
+
   assert.equal(findBlockedContactId(mappedLid, ['15550006666@c.us']), '15550006666@c.us');
   assert.equal(findBlockedContactId(mappedLid, ['15550006666:0@s.whatsapp.net']), '15550006666:0@s.whatsapp.net');
   assert.equal(findBlockedContactId(mappedLid, ['262813461250072@lid']), '262813461250072@lid');

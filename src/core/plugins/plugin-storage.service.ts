@@ -495,7 +495,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       }
     }
     const baseExpr = '(("entryJson"::jsonb - $4::text[]) || $2::jsonb)';
-    const hasDefaults = Boolean(configDefaults && Object.keys(configDefaults).length > 0);
+    const hasDefaults = configDefaults !== undefined;
     const entryExpr = hasDefaults
       ? `jsonb_set(
            ${baseExpr},
@@ -755,9 +755,15 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       this.commitEntryChange(pluginId, change, { mustPersist });
       return;
     }
+    const existedBeforeQueue = this.registry.has(pluginId);
     await this.enqueueRegistryOp(async () => {
       const current = this.registry.get(pluginId);
-      if (!current) return;
+      if (!current) {
+        if (existedBeforeQueue && mustPersist) {
+          throw new PluginRegistryWriteError(new Error(`Plugin ${pluginId} no longer exists in registry`));
+        }
+        return;
+      }
       const updatedAt = new Date();
       try {
         const persisted = await this.patchRegistryRow(pluginId, change, updatedAt);
@@ -828,15 +834,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     seedConfig: (stored: Record<string, unknown>) => Record<string, unknown>,
   ): void {
     const existing = this.registry.get(manifest.id);
+    const isPlainConfigObject = (value: unknown): value is Record<string, unknown> =>
+      value !== null && typeof value === 'object' && !Array.isArray(value);
     if (!this.isPostgresBacked()) {
       const enabledByOperator = existing?.enabledByOperator ?? existing?.status === PluginStatus.ENABLED;
+      const existingConfig = isPlainConfigObject(existing?.config) ? existing.config : {};
       this.setPluginEntry({
         id: manifest.id,
         type: manifest.type,
         name: manifest.name,
         version: manifest.version,
         status: PluginStatus.INSTALLED,
-        config: seedConfig(existing?.config ?? {}),
+        config: seedConfig(existingConfig),
         builtIn,
         installedAt: existing?.installedAt ?? new Date(),
         updatedAt: new Date(),
@@ -862,7 +871,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         enabledByOperator: false,
       });
     } else {
-      const mergedConfig = seedConfig(existing.config ?? {});
+      const existingConfigIsObject = isPlainConfigObject(existing.config);
+      const existingConfig = existingConfigIsObject ? existing.config : {};
+      const mergedConfig = seedConfig(existingConfig);
       const enabledByOperator = existing.enabledByOperator ?? existing.status === PluginStatus.ENABLED;
       const changed =
         existing.type !== manifest.type ||
@@ -870,8 +881,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         existing.version !== manifest.version ||
         existing.builtIn !== builtIn ||
         existing.enabledByOperator !== enabledByOperator ||
+        !existingConfigIsObject ||
         !isDeepStrictEqual(
-          this.normalizeForJsonComparison(existing.config ?? {}),
+          this.normalizeForJsonComparison(existingConfig),
           this.normalizeForJsonComparison(mergedConfig),
         );
       if (changed) {
@@ -947,13 +959,16 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const dbEntry = this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
         const prevInMemory = this.registry.get(manifest.id);
         const rawDbConfig = dbEntry.config;
-        const dbConfigIsObject = rawDbConfig !== null && typeof rawDbConfig === 'object' && !Array.isArray(rawDbConfig);
+        const dbConfigIsObject = isPlainConfigObject(rawDbConfig);
         const baseConfig = dbConfigIsObject ? rawDbConfig : {};
         const mergedConfig = seedConfig(baseConfig);
         const configDefaults = Object.fromEntries(
           Object.entries(seedConfig({})).filter(([, value]) => value !== undefined),
         );
-        const hasConfigDefaults = Object.keys(configDefaults).length > 0;
+        const isPureDefaultFill = isDeepStrictEqual(
+          this.normalizeForJsonComparison({ ...configDefaults, ...baseConfig }),
+          this.normalizeForJsonComparison(mergedConfig),
+        );
         const enabledByOperator = dbEntry.enabledByOperator ?? dbEntry.status === PluginStatus.ENABLED;
         const metadataChanged =
           dbEntry.type !== manifest.type ||
@@ -980,13 +995,13 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const patch: Partial<PluginRegistryEntry> = {
           ...(metadataChanged ? { type: manifest.type, name: manifest.name, version: manifest.version, builtIn } : {}),
           ...(enabledChanged ? { enabledByOperator } : {}),
-          ...(configSeeded && !hasConfigDefaults ? { config: mergedConfig } : {}),
+          ...(configSeeded && !isPureDefaultFill ? { config: mergedConfig } : {}),
         };
         const persisted = await this.patchRegistryRow(
           manifest.id,
           patch,
           new Date(),
-          configSeeded && hasConfigDefaults ? configDefaults : undefined,
+          configSeeded && isPureDefaultFill ? configDefaults : undefined,
         );
         if (this.destroyed) return;
         if (!persisted) {

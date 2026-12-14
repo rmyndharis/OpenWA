@@ -412,7 +412,8 @@ function tsTypeOf(node, exposedSet) {
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
     const members = node.enum.filter(v => v !== null).map(formatTsLiteral);
-    const base = members.length > 0 ? members.join(' | ') : 'never';
+    if (members.length === 0) return hasNull ? 'null' : 'never';
+    const base = members.join(' | ');
     return hasNull ? `${base} | null` : base;
   }
 
@@ -552,17 +553,32 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
     const branches = dedupe(
       union.map(n => pyTypeOf(n, exposedSet, definedFunctionalNames, isFunctional, usedTyping)),
     );
-    if (branches.length === 1) return wrapNullable(branches[0]);
+    const hasNone = branches.includes('None');
+    const nonNone = branches.filter(b => b !== 'None');
+    if (nonNone.length === 0) return 'None';
+    if (nonNone.length === 1) {
+      const single = nonNone[0];
+      if (hasNone || nullable) {
+        if (single.startsWith('Optional[')) return single;
+        usedTyping.add('Optional');
+        return `Optional[${single}]`;
+      }
+      return single;
+    }
     usedTyping.add('Union');
-    return wrapNullable(`Union[${branches.join(', ')}]`);
+    const joined = `Union[${nonNone.join(', ')}]`;
+    if (hasNone || nullable) {
+      usedTyping.add('Optional');
+      return `Optional[${joined}]`;
+    }
+    return joined;
   }
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
     const nonNull = node.enum.filter(v => v !== null);
     if (nonNull.length === 0) {
-      usedTyping.add('Any');
-      return hasNull ? wrapNullable('Any') : 'Any';
+      return 'None';
     }
     const literalSafe = nonNull.every(
       v => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v)),
@@ -808,7 +824,9 @@ function goTypeOf(node, exposedSet, { optional = false, state = null } = {}) {
 
   const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
   if (union && union.length > 0) {
-    return wrapAny();
+    const unionHasNull =
+      nullable || union.some(b => b && typeof b === 'object' && (b.type === 'null' || b.nullable === true));
+    return wrapAny(unionHasNull);
   }
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
@@ -1017,7 +1035,7 @@ function phpTypeOf(node, exposedSet) {
   if (!node || typeof node !== 'object') return 'mixed';
 
   const nullable = node.nullable === true;
-  const wrapNullable = base => (nullable && !hasTopLevelNull(base) ? `${base}|null` : base);
+  const wrapNullable = base => (nullable && base !== 'mixed' && !hasTopLevelNull(base) ? `${base}|null` : base);
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
@@ -1039,8 +1057,17 @@ function phpTypeOf(node, exposedSet) {
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
-    const members = node.enum.filter(v => v !== null).map(phpLiteral);
-    const base = members.length > 0 ? members.join('|') : 'mixed';
+    const nonNull = node.enum.filter(v => v !== null);
+    if (nonNull.length === 0) return 'null';
+    const literalSafe = nonNull.every(
+      v => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v)),
+    );
+    if (!literalSafe) {
+      const base = nonNull.every(v => typeof v === 'number') ? 'int|float' : 'mixed';
+      return hasNull && base !== 'mixed' ? `${base}|null` : base;
+    }
+    const members = nonNull.map(phpLiteral);
+    const base = members.join('|');
     return hasNull ? `${base}|null` : base;
   }
 

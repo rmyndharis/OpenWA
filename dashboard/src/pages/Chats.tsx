@@ -225,6 +225,7 @@ export function Chats() {
     searching ? searchedChats : searchedChats.filter(c => c.archived === showArchived),
     chatFilter,
     rowActionState.savedContactKeys,
+    chat => (chat.id === activeChat?.id ? tabData.resolvedPhoneData : undefined),
   );
   const filteredChats = showArchived
     ? shownChats

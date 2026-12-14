@@ -2497,4 +2497,114 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
+
+  it('ensurePluginEntry preserves concurrent peer config when repairing non-object config with empty schema defaults', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    await storageA.onModuleInit();
+
+    pg.registryRows.set('null-no-defaults', {
+      pluginId: 'null-no-defaults',
+      entryJson: JSON.stringify({
+        ...makeEntry('null-no-defaults'),
+        config: null,
+      }),
+      updatedAt: new Date(),
+    });
+    await storageA.reloadRegistryFromDb('null-no-defaults');
+    await storageB.onModuleInit();
+
+    const baseQuery = pg.query.getMockImplementation()!;
+    let releaseUpdate!: () => void;
+    let updateStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      updateStarted = resolve;
+    });
+    let pausedOnce = false;
+    pg.query.mockImplementation((sql: string, params?: unknown[]) => {
+      if (!pausedOnce && sql.replace(/\s+/g, ' ').trim().startsWith('UPDATE "plugin_registry"')) {
+        pausedOnce = true;
+        updateStarted();
+        return new Promise<unknown[]>(resolve => {
+          releaseUpdate = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    // Replica B runs ensurePluginEntry on a plugin with no schema defaults (seedConfig({}) === {}).
+    storageB.ensurePluginEntry(
+      { id: 'null-no-defaults', type: PluginType.EXTENSION, name: 'Null No Defaults', version: '1.0.0' },
+      false,
+      stored => stored,
+    );
+    await started;
+
+    // Between Replica B's SELECT (config: null) and UPDATE, Replica A writes real operator config.
+    await storageA.setPluginConfigDurable('null-no-defaults', { apiKey: 'secret-from-peer' }, { mustPersist: true });
+
+    releaseUpdate();
+    await storageB.flushRegistryWrites();
+
+    expect(storageB.getPluginConfig('null-no-defaults')).toEqual({ apiKey: 'secret-from-peer' });
+    await storageA.reloadRegistryFromDb('null-no-defaults');
+    expect(storageA.getPluginConfig('null-no-defaults')).toEqual({ apiKey: 'secret-from-peer' });
+
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
+
+  it('rejects a queued mustPersist durable write when a preceding reload observes remote deletion', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    await storage.onModuleInit();
+
+    storage.setPluginEntry(makeEntry('queued-del', { config: { endpoint: 'https://v1.example' } }));
+    await storage.flushRegistryWrites();
+
+    // Pause the reload SELECT so setPluginConfigDurable queues behind it while entry still exists in memory.
+    const baseQuery = pg.query.getMockImplementation()!;
+    let releaseReload!: () => void;
+    let reloadStarted!: () => void;
+    const started = new Promise<void>(resolve => {
+      reloadStarted = resolve;
+    });
+    let pausedReload = false;
+    pg.query.mockImplementation((sql: string, params?: unknown[]) => {
+      if (!pausedReload && sql.replace(/\s+/g, ' ').trim().startsWith('SELECT "pluginId", "entryJson"')) {
+        pausedReload = true;
+        reloadStarted();
+        return new Promise<unknown[]>(resolve => {
+          releaseReload = () => {
+            void baseQuery(sql, params).then(resolve);
+          };
+        });
+      }
+      return baseQuery(sql, params);
+    });
+
+    // Remote peer deletes row in Postgres; local reload starts before durable write is queued.
+    pg.registryRows.delete('queued-del');
+    const reloadPromise = storage.reloadRegistryFromDb('queued-del');
+    await started;
+
+    // Entry is still in local cache when mustPersist write is invoked, then vanishes before its turn runs.
+    const writePromise = storage.setPluginConfigDurable(
+      'queued-del',
+      { endpoint: 'https://v2.example' },
+      { mustPersist: true },
+    );
+
+    releaseReload();
+    await reloadPromise;
+    await expect(writePromise).rejects.toThrow(PluginRegistryWriteError);
+    expect(storage.getPluginEntry('queued-del')).toBeUndefined();
+
+    storage.onModuleDestroy();
+  });
 });

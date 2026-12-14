@@ -642,6 +642,49 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       await storageA.reloadRegistryFromDb('boot-race');
       expect(storageA.getPluginConfig('boot-race')).toEqual({ retries: 3 });
 
+      // Repairing `config: null` when schema defaults are empty (`{}`) still uses atomic SQL jsonb_set
+      // so a concurrent peer config write between SELECT and UPDATE is preserved.
+      await dsA.query(
+        `UPDATE "plugin_registry"
+         SET "entryJson" = jsonb_set("entryJson"::jsonb, '{config}', 'null'::jsonb, true)::text
+         WHERE "pluginId" = $1`,
+        ['boot-race'],
+      );
+      await storageB.reloadRegistryFromDb('boot-race');
+      let releaseRepairUpdate!: () => void;
+      let repairUpdateStarted!: () => void;
+      const repairStarted = new Promise<void>(resolve => {
+        repairUpdateStarted = resolve;
+      });
+      const origQueryB2 = dsB.query.bind(dsB);
+      let pausedRepair = false;
+      const querySpyB2 = jest.spyOn(dsB, 'query').mockImplementation(((sql: string, params?: unknown[]) => {
+        if (!pausedRepair && sql.replace(/\s+/g, ' ').trim().startsWith('UPDATE "plugin_registry"')) {
+          pausedRepair = true;
+          repairUpdateStarted();
+          return new Promise(resolve => {
+            releaseRepairUpdate = () => {
+              void origQueryB2(sql, params).then(resolve);
+            };
+          });
+        }
+        return origQueryB2(sql, params);
+      }) as typeof dsB.query);
+
+      storageB.ensurePluginEntry(
+        { id: 'boot-race', type: PluginType.EXTENSION, name: 'Boot Race', version: '1.2.0' },
+        false,
+        stored => stored,
+      );
+      await repairStarted;
+      await storageA.setPluginConfigDurable('boot-race', { apiKey: 'live-pg-secret' }, { mustPersist: true });
+      releaseRepairUpdate();
+      await storageB.flushRegistryWrites();
+      querySpyB2.mockRestore();
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginConfig('boot-race')).toEqual({ apiKey: 'live-pg-secret' });
+      expect(storageB.getPluginConfig('boot-race')).toEqual({ apiKey: 'live-pg-secret' });
+
       // Explicit undefined-valued object properties in config do not trigger a spurious remote notification.
       const undefListener = jest.fn();
       const unsubUndef = storageA.onRemoteRegistryChange(undefListener);
