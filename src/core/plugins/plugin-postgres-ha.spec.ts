@@ -635,6 +635,28 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     expect(await kv.list()).toEqual([]);
   });
 
+  it('rejects oversized binary payloads on PostgreSQL plugin_kv before JSON.stringify and writes compact JSON', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const storage = new PluginStorageService(makeConfig(50 * 1024 * 1024), pg.dataSource);
+    await storage.onModuleInit();
+    const kv = storage.createPluginStorage('kv-guard');
+
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const queriesBefore = pg.query.mock.calls.length;
+    const start = performance.now();
+    await expect(kv.set('k', new Uint8Array(20_000_000))).rejects.toThrow(/binary|typed array/i);
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(stringifySpy).not.toHaveBeenCalled();
+    expect(pg.query.mock.calls.length).toBe(queriesBefore);
+    stringifySpy.mockRestore();
+
+    await kv.set('obj', { a: 1, b: [2, 3] });
+    expect(pg.kvRows.get('kv-guard\0obj')?.valueJson).toBe('{"a":1,"b":[2,3]}');
+    storage.onModuleDestroy();
+  });
+
   it('does not clobber newer durable config when setPluginStatus queues behind setPluginConfigDurable', async () => {
     const pg = createFakePostgresMainDataSource();
     const storage = new PluginStorageService(makeConfig(), pg.dataSource);

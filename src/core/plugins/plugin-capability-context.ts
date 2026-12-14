@@ -541,7 +541,11 @@ export class PluginCapabilityContext {
             `Plugin ${plugin.manifest.id} may not fetch ${url} - add its host to net.allow or net.allowConfigHosts`,
           );
         }
-        return signal ? performPluginFetch(url, init, { signal }) : performPluginFetch(url, init);
+        return performPluginFetch(
+          url,
+          init,
+          signal ? { signal, pluginId: plugin.manifest.id } : { pluginId: plugin.manifest.id },
+        );
       },
     } satisfies PluginNetCapability;
   }

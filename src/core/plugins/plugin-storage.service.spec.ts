@@ -992,3 +992,63 @@ describe('PluginStorageService filesystem symlink containment', () => {
     );
   });
 });
+
+describe('PluginStorageService pre-stringify size and binary guards', () => {
+  let dataDir: string;
+
+  beforeEach(() => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-pluginguard-'));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  const makeStorage = (maxBytes?: number) => {
+    const configService = {
+      get: (k: string) => (k === 'dataDir' ? dataDir : k === 'plugins.storageMaxBytes' ? maxBytes : undefined),
+    } as unknown as ConfigService;
+    return new PluginStorageService(configService).createPluginStorage('guard-plugin');
+  };
+
+  it('rejects a 20 MB Uint8Array in under 50 ms without blocking the event loop', async () => {
+    const storage = makeStorage();
+    const bigBytes = new Uint8Array(20_000_000);
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const start = performance.now();
+    await expect(storage.set('k', bigBytes)).rejects.toThrow(/binary|typed array|not supported/i);
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(stringifySpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects nested typed arrays, Buffer, ArrayBuffer, and DataView before JSON.stringify', async () => {
+    const storage = makeStorage();
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    await expect(storage.set('nested', { buf: new Uint8Array(1024) })).rejects.toThrow(/binary|typed array/i);
+    await expect(storage.set('node-buf', Buffer.alloc(64))).rejects.toThrow(/binary|typed array/i);
+    await expect(storage.set('ab', new ArrayBuffer(64))).rejects.toThrow(/binary|typed array/i);
+    await expect(storage.set('dv', new DataView(new ArrayBuffer(64)))).rejects.toThrow(/binary|typed array/i);
+    expect(stringifySpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects oversized strings and arrays before JSON.stringify and writes compact JSON for valid objects', async () => {
+    const storage = makeStorage(1024);
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    await expect(storage.set('big-str', 'x'.repeat(2000))).rejects.toThrow(/storage quota exceeded/);
+    await expect(storage.set('big-arr', new Array(1000).fill(1))).rejects.toThrow(/storage quota exceeded/);
+    expect(stringifySpy).not.toHaveBeenCalled();
+
+    stringifySpy.mockRestore();
+    await storage.set('compact', { a: 1, b: [2, 3] });
+    const dir = path.join(dataDir, 'plugins', 'guard-plugin');
+    const files = fs.readdirSync(dir).filter(f => f.startsWith('key-') && f.endsWith('.json'));
+    expect(files).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, files[0]), 'utf8')).toBe('{"a":1,"b":[2,3]}');
+  });
+});

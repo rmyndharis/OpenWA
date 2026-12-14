@@ -501,6 +501,23 @@ describe('PluginLoaderService capability facade — ctx.net', () => {
       };
     }
 
+    it('forwards pluginId to performPluginFetch for per-plugin concurrency fair share', async () => {
+      const { loader } = buildNetLoader([]);
+      const plugin = scopedNetPlugin({ allow: ['static.example.com'] });
+      const ctx = contextFor(loader, plugin);
+      const controller = new AbortController();
+
+      await ctx.net.fetch('https://static.example.com/a');
+      expect(fetchSpy).toHaveBeenLastCalledWith('https://static.example.com/a', undefined, { pluginId: 'net-ext' });
+
+      await ctx.net.fetch('https://static.example.com/b', { method: 'POST' }, controller.signal);
+      expect(fetchSpy).toHaveBeenLastCalledWith(
+        'https://static.example.com/b',
+        { method: 'POST' },
+        { signal: controller.signal, pluginId: 'net-ext' },
+      );
+    });
+
     it('outside dispatch, restricts ctx.net.fetch strictly to static manifest net.allow', async () => {
       const { loader } = buildNetLoader([
         instanceRow('inst-active', 'sess-1', 'https://inst-active.example'),

@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { isDeepStrictEqual } from 'util';
+import { isDeepStrictEqual, types } from 'util';
 import { DataSource } from 'typeorm';
 import { CacheService } from '../../common/cache/cache.service';
 import { DEFAULT_DATA_DIR } from '../../config/configuration';
@@ -1801,6 +1801,149 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     return total;
   }
 
+  /**
+   * Pre-validate a plugin KV value before JSON.stringify so binary typed arrays / ArrayBuffers
+   * (which expand 10x+ in JSON and can stall the host event loop) and payloads whose lower-bound
+   * JSON size already exceeds maxPluginStorageBytes fail fast without running JSON.stringify.
+   */
+  private estimateMinJsonBytesOrThrow(pluginId: string, root: unknown): void {
+    const maxBytes = this.maxPluginStorageBytes;
+    const quotaError = (): Error =>
+      new Error(
+        `Plugin ${pluginId} storage quota exceeded: this write would bring the plugin to more than ${maxBytes} bytes (max ${maxBytes}). Delete unused keys or raise PLUGIN_STORAGE_MAX_BYTES.`,
+      );
+    const checkBudget = (next: number): void => {
+      if (next > maxBytes) throw quotaError();
+    };
+    const isBinary = (v: unknown): boolean =>
+      ArrayBuffer.isView(v) || types.isArrayBuffer(v) || types.isSharedArrayBuffer(v);
+
+    type Frame = { kind: 'enter'; value: unknown; inArray: boolean } | { kind: 'exit'; obj: object };
+    const stack: Frame[] = [{ kind: 'enter', value: root, inArray: false }];
+    const ancestors = new Set<object>();
+    let estimatedBytes = 0;
+    let inspectedEntries = 0;
+    const maxInspectedEntries = Math.max(10_000, maxBytes);
+
+    while (stack.length > 0) {
+      const frame = stack.pop()!;
+      if (frame.kind === 'exit') {
+        ancestors.delete(frame.obj);
+        continue;
+      }
+      const v = frame.value;
+      if (v === null) {
+        estimatedBytes += 4;
+        checkBudget(estimatedBytes);
+        continue;
+      }
+      switch (typeof v) {
+        case 'string':
+          estimatedBytes += v.length + 2;
+          checkBudget(estimatedBytes);
+          continue;
+        case 'boolean':
+          estimatedBytes += v ? 4 : 5;
+          checkBudget(estimatedBytes);
+          continue;
+        case 'number':
+          estimatedBytes += Number.isFinite(v) ? 1 : 4;
+          checkBudget(estimatedBytes);
+          continue;
+        case 'bigint':
+          throw new TypeError('Do not know how to serialize a BigInt');
+        case 'undefined':
+        case 'function':
+        case 'symbol':
+          if (frame.inArray) {
+            estimatedBytes += 4;
+            checkBudget(estimatedBytes);
+          }
+          continue;
+        case 'object':
+          break;
+      }
+
+      if (isBinary(v)) {
+        throw new Error(
+          'Plugin storage values must be JSON-serializable; binary buffers and typed arrays are not supported',
+        );
+      }
+
+      const obj = v as object;
+      if (ancestors.has(obj)) {
+        throw new TypeError('Converting circular structure to JSON');
+      }
+
+      if (types.isDate(obj)) {
+        estimatedBytes += 4;
+        checkBudget(estimatedBytes);
+        continue;
+      }
+      if (typeof (obj as { toJSON?: unknown }).toJSON === 'function') {
+        estimatedBytes += 1;
+        checkBudget(estimatedBytes);
+        continue;
+      }
+
+      if (Array.isArray(obj)) {
+        const len = obj.length;
+        if (len === 0) {
+          estimatedBytes += 2;
+          checkBudget(estimatedBytes);
+          continue;
+        }
+        checkBudget(estimatedBytes + len * 2 + 1);
+        estimatedBytes += len + 1;
+        checkBudget(estimatedBytes);
+        ancestors.add(obj);
+        stack.push({ kind: 'exit', obj });
+        for (let i = len - 1; i >= 0; i--) {
+          stack.push({ kind: 'enter', value: obj[i], inArray: true });
+        }
+        continue;
+      }
+
+      estimatedBytes += 2;
+      checkBudget(estimatedBytes);
+      ancestors.add(obj);
+      stack.push({ kind: 'exit', obj });
+      let propCount = 0;
+      const record = obj as Record<string, unknown>;
+      for (const key in record) {
+        if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+        inspectedEntries++;
+        if (inspectedEntries > maxInspectedEntries) {
+          throw quotaError();
+        }
+        const propVal = record[key];
+        if (propVal === undefined || typeof propVal === 'function' || typeof propVal === 'symbol') {
+          continue;
+        }
+        estimatedBytes += key.length + 3 + (propCount > 0 ? 1 : 0);
+        propCount++;
+        checkBudget(estimatedBytes + propCount);
+        stack.push({ kind: 'enter', value: propVal, inArray: false });
+      }
+    }
+  }
+
+  /** Validate and serialize a plugin KV value as compact JSON, rejecting binary or over-quota payloads fast. */
+  private serializePluginStorageValue(pluginId: string, value: unknown): { payload: string; bytes: number } {
+    this.estimateMinJsonBytesOrThrow(pluginId, value);
+    const payload = JSON.stringify(value);
+    if (payload === undefined) {
+      throw new Error('Plugin storage value is not JSON-serializable');
+    }
+    const bytes = Buffer.byteLength(payload, 'utf8');
+    if (bytes > this.maxPluginStorageBytes) {
+      throw new Error(
+        `Plugin ${pluginId} storage quota exceeded: this write would bring the plugin to ${bytes} bytes (max ${this.maxPluginStorageBytes}). Delete unused keys or raise PLUGIN_STORAGE_MAX_BYTES.`,
+      );
+    }
+    return { payload, bytes };
+  }
+
   /** Take a removed key's bytes out of the running total, if one has been seeded. */
   private releaseStorageBytes(pluginId: string, bytes: number): void {
     const total = this.storageUsage.get(pluginId);
@@ -1846,11 +1989,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         return this.enqueuePluginMutation(pluginId, async () => {
           try {
-            const payload = JSON.stringify(value, null, 2);
-            if (payload === undefined) {
-              throw new Error('Plugin storage value is not JSON-serializable');
-            }
-            const bytes = Buffer.byteLength(payload, 'utf8');
+            const { payload, bytes } = this.serializePluginStorageValue(pluginId, value);
             await ds.transaction(async manager => {
               await manager.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
                 POSTGRES_PLUGIN_KV_LOCK_NAMESPACE,
@@ -2078,11 +2217,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
             if (targetStatus === 'unsafe') {
               throw new Error(`Unsafe plugin storage key: ${key}`);
             }
-            const payload = JSON.stringify(value, null, 2);
-            if (payload === undefined) {
-              throw new Error('Plugin storage value is not JSON-serializable');
-            }
-            const bytes = Buffer.byteLength(payload, 'utf8');
+            const { payload, bytes } = this.serializePluginStorageValue(pluginId, value);
             const usedByOtherKeys = await this.assertStorageQuota(pluginDataDir, filePath, bytes, pluginId);
             // 0o600 (owner-only): a plugin-persisted secret must not land in a group/other-readable file.
             // atomicWriteFile creates the temp file at 0o600, chmods it, and renames it atomically.
