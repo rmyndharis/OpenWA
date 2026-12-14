@@ -456,12 +456,20 @@ export class WwebjsLifecycle {
       const puppeteerArgs = withPinnedBrowserLocale(validatedArgs);
       // Configured args that name the feature have chosen a backend. Appended after validation: the allowlist
       // takes plain feature names only.
-      if (
-        !puppeteerArgs.some(arg => arg.includes('IdbSqlite')) &&
-        !holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))
-      ) {
+      let idbBackend: 'custom_args' | 'legacy_sqlite' | 'leveldb_stage';
+      if (puppeteerArgs.some(arg => arg.includes('IdbSqlite'))) {
+        idbBackend = 'custom_args';
+      } else if (holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))) {
+        idbBackend = 'legacy_sqlite';
+      } else {
+        idbBackend = 'leveldb_stage';
         puppeteerArgs.push(NEW_PROFILE_IDB_BACKEND_ARG);
       }
+      this.host.logger.log(`Using IndexedDB backend: ${idbBackend}`, {
+        sessionId: this.host.config.sessionId,
+        action: 'idb_backend_selected',
+        backend: idbBackend,
+      });
 
       // Add proxy configuration if provided. A stored proxy that does not parse to a supported scheme
       // fails the session, as on Baileys (#859): launching without it would send the session's traffic
