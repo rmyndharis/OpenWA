@@ -581,7 +581,7 @@ function stripMessageContextInfo(message: WAMessage['message'], depth = 0): WAMe
   if (!changed) return message;
   const out = copy ?? { ...record };
   delete out.messageContextInfo;
-  return out as WAMessage['message'];
+  return out;
 }
 
 export class BaileysMessaging {

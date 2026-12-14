@@ -416,11 +416,11 @@ describe('toUnixSeconds shared timestamp normalization', () => {
     const roundTrippedTs = JSON.parse(
       JSON.stringify({ low: 1_700_000_500, high: 0, unsigned: true }, BufferJSON.replacer),
       BufferJSON.reviver,
-    );
+    ) as unknown as number;
     const roundTrippedMute = JSON.parse(
       JSON.stringify({ low: -1, high: -1, unsigned: false }, BufferJSON.replacer),
       BufferJSON.reviver,
-    );
+    ) as unknown as number;
 
     store.upsertChats([
       {
@@ -434,7 +434,7 @@ describe('toUnixSeconds shared timestamp normalization', () => {
         key: { id: 'M-LONG-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
         message: { conversation: 'round-tripped' },
         messageTimestamp: roundTrippedTs,
-      } as WAMessage,
+      },
       'text',
     );
 

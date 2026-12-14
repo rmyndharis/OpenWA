@@ -2543,7 +2543,7 @@ describe('BaileysSessionStore', () => {
       expect(s.listChats().map(c => c.id)).toEqual(['628999@c.us']);
     });
 
-    it('isolates in-session unreported display mappings from chat state routing until confirmed', async () => {
+    it('isolates in-session unreported display mappings from chat state routing until confirmed', () => {
       const fakeChatState = new FakeChatStateStore();
       const lidStore = makeFakeLidStore();
       const s = new BaileysSessionStore(lidStore, 'sess-1', fakeChatState);

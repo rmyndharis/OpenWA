@@ -372,7 +372,7 @@ describe('useAtomicMultiFileAuthState', () => {
       id4: secret(4),
       id5: secret(5),
     });
-    const listed: Array<[string, unknown]> = [];
+    const listed: Array<readonly [string, unknown]> = [];
     for await (const entry of second.state.keys.list!('message-secret')) listed.push(entry);
     expect(listed.map(([id]) => id).sort()).toEqual(['id1', 'id4', 'id5']);
     await second.close();
@@ -464,7 +464,10 @@ describe('useAtomicMultiFileAuthState', () => {
   it('quarantines message-secrets.json alongside corrupt creds.json', async () => {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'creds.json'), '{bad');
-    const body = JSON.stringify({ version: 1, entries: [['k1', { secret: Buffer.alloc(32, 7) }, Date.now()]] }, BufferJSON.replacer);
+    const body = JSON.stringify(
+      { version: 1, entries: [['k1', { secret: Buffer.alloc(32, 7) }, Date.now()]] },
+      BufferJSON.replacer,
+    );
     fs.writeFileSync(path.join(dir, 'message-secrets.json'), body);
 
     const { state, close } = await load();

@@ -127,7 +127,12 @@ function decodeIdForType(type: string, encodedId: string): string {
 function isSecretExpired(entry: StoredMessageSecret, now: number, maxAgeMs: number): boolean {
   if (maxAgeMs > 0 && now - entry.updatedAt > maxAgeMs) return true;
   const record = entry.value as { expiresAtS?: unknown } | null | undefined;
-  if (record && typeof record === 'object' && typeof record.expiresAtS === 'number' && record.expiresAtS * 1000 <= now) {
+  if (
+    record &&
+    typeof record === 'object' &&
+    typeof record.expiresAtS === 'number' &&
+    record.expiresAtS * 1000 <= now
+  ) {
     return true;
   }
   return false;
@@ -353,7 +358,7 @@ export async function useAtomicMultiFileAuthState(
         for (const item of parsed.entries) {
           if (!Array.isArray(item) || typeof item[0] !== 'string') continue;
           const id = item[0];
-          const value = item[1];
+          const value: unknown = item[1];
           const updatedAt = typeof item[2] === 'number' && Number.isFinite(item[2]) ? item[2] : now;
           if (value !== null && value !== undefined) {
             secrets.set(id, { value, updatedAt });
@@ -368,10 +373,11 @@ export async function useAtomicMultiFileAuthState(
       }
     }
 
-    const dirEntries = await fsp.readdir(folder).catch(err => (isMissing(err) ? [] : Promise.reject(err)));
-    const legacyFiles = dirEntries.filter(
-      name => name.startsWith(LEGACY_SECRET_PREFIX) && name.endsWith('.json'),
-    );
+    const dirEntries = await fsp.readdir(folder).catch((err: unknown): string[] => {
+      if (isMissing(err)) return [];
+      throw err;
+    });
+    const legacyFiles = dirEntries.filter(name => name.startsWith(LEGACY_SECRET_PREFIX) && name.endsWith('.json'));
 
     if (legacyFiles.length > 0) {
       const statted: Array<{ name: string; mtimeMs: number }> = [];
@@ -390,7 +396,10 @@ export async function useAtomicMultiFileAuthState(
       let migratedCount = 0;
       for (let i = 0; i < statted.length && migratedCount < maxSecretEntries; i += LEGACY_MIGRATION_CONCURRENCY) {
         const batch = statted.slice(i, i + LEGACY_MIGRATION_CONCURRENCY);
-        const results: Array<{ id: string; entry: StoredMessageSecret } | null> = new Array(batch.length).fill(null);
+        const results: Array<{ id: string; entry: StoredMessageSecret } | null> = Array.from(
+          { length: batch.length },
+          () => null,
+        );
         await Promise.all(
           batch.map(async (item, idx) => {
             if (maxSecretAgeMs > 0 && now - item.mtimeMs > maxSecretAgeMs) return;
@@ -474,8 +483,9 @@ export async function useAtomicMultiFileAuthState(
         get: async <T extends keyof SignalDataTypeMap>(type: T, ids: string[]) => {
           const data: { [id: string]: SignalDataTypeMap[T] } = {};
           if (type === 'message-secret') {
+            const absent = null as unknown as SignalDataTypeMap[T];
             if (closed) {
-              for (const id of ids) data[id] = null as SignalDataTypeMap[T];
+              for (const id of ids) data[id] = absent;
               return data;
             }
             const now = Date.now();
@@ -483,13 +493,13 @@ export async function useAtomicMultiFileAuthState(
             for (const id of ids) {
               const entry = secrets.get(id);
               if (!entry) {
-                data[id] = null as SignalDataTypeMap[T];
+                data[id] = absent;
                 continue;
               }
               if (isSecretExpired(entry, now, maxSecretAgeMs)) {
                 secrets.delete(id);
                 dropped = true;
-                data[id] = null as SignalDataTypeMap[T];
+                data[id] = absent;
                 continue;
               }
               // Refresh LRU position without altering write timestamp used for max-age TTL.

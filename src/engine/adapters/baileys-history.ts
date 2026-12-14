@@ -73,12 +73,7 @@ const TWO_PWR_32 = 0x100000000;
  * objects left when a `Long` is serialized without `.toNumber()` (e.g. placeholder-resent messages).
  */
 export type BaileysTimestamp =
-  | number
-  | string
-  | { toNumber(): number }
-  | { low: number; high: number; unsigned?: boolean }
-  | null
-  | undefined;
+  number | string | { toNumber(): number } | { low: number; high: number; unsigned?: boolean } | null | undefined;
 
 /**
  * Normalize a Baileys timestamp (`number`, decimal `string`, `Long`, or plain `{ low, high, unsigned }`

@@ -4704,9 +4704,9 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
         }
       ).processInboundMessage.bind(events);
 
-      const yieldSlot = jest.fn(async () => {
+      const yieldSlot = jest.fn(() => {
         events.fenceStoredWrites();
-        throw new Error('ConcurrencyLimiter closed');
+        return Promise.reject(new Error('ConcurrencyLimiter closed'));
       });
 
       await processInbound(
@@ -4722,9 +4722,7 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
       expect(loggerError).not.toHaveBeenCalled();
 
       // Without a generation fence, an unexpected failure still logs an error.
-      const unexpectedYield = jest.fn(async () => {
-        throw new Error('unexpected change failure');
-      });
+      const unexpectedYield = jest.fn(() => Promise.reject(new Error('unexpected change failure')));
       await processInbound(
         {
           key: { id: 'YIELD-ERR-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
@@ -4733,10 +4731,7 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
         },
         { generation: events.getStoredWriteGeneration(), yieldSlot: unexpectedYield },
       );
-      expect(loggerError).toHaveBeenCalledWith(
-        expect.stringContaining('YIELD-ERR-1'),
-        'unexpected change failure',
-      );
+      expect(loggerError).toHaveBeenCalledWith(expect.stringContaining('YIELD-ERR-1'), 'unexpected change failure');
     });
 
     it('does not re-insert editedWhileInFlight via stale target fallback after inbound completes mid-await', async () => {
