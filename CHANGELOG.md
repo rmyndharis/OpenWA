@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- whatsapp-web.js: resolve the MMS media type via `WAWebMmsMediaTypes.getMsgMediaType` (with `mediaData.type`, `interactiveHeader.mediaType`, and `mimetype` fallbacks) before calling `downloadAndMaybeDecrypt`, fixing inbound media downloads on WhatsApp Business `interactive` messages and other composite media types ([#2312](https://github.com/rmyndharis/OpenWA/issues/2312)). Thanks @robbie-thompson for the report.
+
+### Dependencies
+
+- Update `i18next` to 27.2.12 and `lucide-react` to 1.90.0 in the dashboard bundle.
+
 ## [0.38.0] - 2026-12-14
 
 ### Upgrade notes (behavior changes)

@@ -128,23 +128,29 @@ export interface PageMediaDownload {
 }
 
 /**
- * Page-side `Message#downloadMedia()` (whatsapp-web.js 1.34.7) with two changes. It passes `mimetype`
- * to `downloadAndMaybeDecrypt()`, which current WhatsApp Web builds require (upstream issue #201908),
- * and it checks the decrypted length against `maxBytes`. The size the sender declares is not the size
- * WhatsApp serves, and upstream base64-encodes and ships whatever it decrypts, so an understated
- * `fileLength` brought an arbitrarily large string over the protocol into Node. An over-cap payload
- * comes back with its size and no data. `undefined` and `null` keep upstream's meaning: no usable
- * media. whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache instead
- * (`WWebJS.resolveMediaBlob`); this keeps the decrypt, which is what lets it measure before encoding.
+ * Page-side `Message#downloadMedia()` (whatsapp-web.js 1.34.7) with three changes. It resolves the
+ * MMS media type via `WAWebMmsMediaTypes.getMsgMediaType(msg)` (falling back to `mediaData.type`,
+ * `interactiveHeader.mediaType`, or `mimetype` for composite messages like `interactive`, matching
+ * `WAWebMediaDownloadMsg`), passes `mimetype` to `downloadAndMaybeDecrypt()` (upstream issue
+ * #201908), and checks the decrypted length against `maxBytes`. The size the sender declares is not
+ * the size WhatsApp serves, and upstream base64-encodes and ships whatever it decrypts, so an
+ * understated `fileLength` brought an arbitrarily large string over the protocol into Node. An
+ * over-cap payload comes back with its size and no data. `undefined` and `null` keep upstream's
+ * meaning: no usable media. whatsapp-web.js 1.34.8 reads the blob from WhatsApp Web's own cache
+ * instead (`WWebJS.resolveMediaBlob`); this keeps the decrypt, which is what lets it measure before
+ * encoding.
  */
 export async function downloadMediaInPage(args: {
   msgId: string;
   maxBytes: number;
 }): Promise<PageMediaDownload | null | undefined> {
   type PageMsg = Record<string, unknown> & {
+    type?: string;
     mimetype: string;
     filename?: string;
-    mediaData?: { mediaStage: string };
+    staticUrl?: string;
+    interactiveHeader?: { mediaType?: string };
+    mediaData?: { mediaStage: string; type?: string };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -156,6 +162,9 @@ export async function downloadMediaInPage(args: {
     };
     require(m: 'WAWebDownloadManager'): {
       downloadManager: { downloadAndMaybeDecrypt: (opts: object) => Promise<ArrayBuffer> };
+    };
+    require(m: 'WAWebMmsMediaTypes'): {
+      getMsgMediaType?: (msg: PageMsg) => string;
     };
     WWebJS: { arrayBufferToBase64Async: (buffer: ArrayBuffer) => Promise<string> };
   };
@@ -176,13 +185,55 @@ export async function downloadMediaInPage(args: {
         return this;
       },
     };
+    const isUsableMediaType = (value: unknown): value is string =>
+      typeof value === 'string' &&
+      value.length > 0 &&
+      value !== 'interactive' &&
+      value !== 'native_flow' &&
+      value !== 'instant_image' &&
+      value !== 'instant_video' &&
+      value !== 'unknown';
+    let mediaType: string | undefined;
+    try {
+      const resolved = w.require('WAWebMmsMediaTypes')?.getMsgMediaType?.(msg);
+      if (isUsableMediaType(resolved)) mediaType = resolved;
+    } catch {
+      // Fall back below when WAWebMmsMediaTypes is unavailable or rejects the message shape.
+    }
+    if (!mediaType && isUsableMediaType(msg.mediaData.type)) {
+      mediaType = msg.mediaData.type;
+    }
+    if (!mediaType && msg.type === 'instant_image') {
+      mediaType = 'image';
+    } else if (!mediaType && msg.type === 'instant_video') {
+      mediaType = 'video';
+    } else if (!mediaType && (msg.type === 'interactive' || msg.type === 'native_flow')) {
+      const headerType = msg.interactiveHeader?.mediaType;
+      if (typeof headerType === 'string') {
+        const lower = headerType.toLowerCase();
+        if (lower === 'image' || lower === 'video' || lower === 'document' || lower === 'product') {
+          mediaType = lower;
+        }
+      }
+      if (!mediaType && typeof msg.mimetype === 'string') {
+        const mime = msg.mimetype.trim().toLowerCase();
+        if (mime.startsWith('image/')) mediaType = 'image';
+        else if (mime.startsWith('video/')) mediaType = 'video';
+        else if (mime.startsWith('audio/')) mediaType = 'audio';
+        else if (mime) mediaType = 'document';
+      }
+    }
+    if (!mediaType) {
+      mediaType = msg.type;
+    }
     const decrypted = await w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
       directPath: msg.directPath,
       encFilehash: msg.encFilehash,
       filehash: msg.filehash,
       mediaKey: msg.mediaKey,
       mediaKeyTimestamp: msg.mediaKeyTimestamp,
-      type: msg.type,
+      ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
+      type: mediaType,
       mimetype: msg.mimetype,
       signal: new AbortController().signal,
       downloadQpl: noopQpl,
