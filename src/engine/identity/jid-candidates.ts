@@ -25,6 +25,7 @@ export interface ContactDirectory {
 }
 
 export async function resolveJidCandidates(value: string, directory?: ContactDirectory): Promise<string[]> {
+  if (typeof value !== 'string') return [];
   const parsed = parseWaId(value);
   // Group ids are stored in the neutral `<id>@g.us` form, so normalize rather than echo the input:
   // an upper-case domain must not make the guard's answer disagree with the list filter's.

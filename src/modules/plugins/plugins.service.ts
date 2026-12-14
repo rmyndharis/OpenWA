@@ -406,11 +406,14 @@ export class PluginsService {
     }
     // Anchored to the package's own directory: the plugin is loaded by this point, and a package
     // found in the legacy plugins directory does not live under the configured root.
-    const base = path.resolve(this.pluginLoader.getPluginPackageDir(id));
+    const base = path.resolve(this.pluginLoader.getPluginPackageDir(plugin.manifest.id));
     let file: string;
     try {
-      file = resolvePluginEntryPath(base, entry);
+      file = path.resolve(resolvePluginEntryPath(base, entry));
     } catch {
+      throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
+    }
+    if (!file.startsWith(base + path.sep)) {
       throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
     }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
@@ -421,7 +424,7 @@ export class PluginsService {
     // re-check containment before reading an arbitrary host file into the main process and serving it.
     const real = fs.realpathSync(file);
     const realBase = fs.realpathSync(base);
-    if (real !== realBase && !real.startsWith(realBase + path.sep)) {
+    if (!real.startsWith(realBase + path.sep)) {
       throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
     }
     return fs.readFileSync(real, 'utf-8');

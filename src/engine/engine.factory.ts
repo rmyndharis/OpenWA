@@ -162,18 +162,22 @@ export class EngineFactory implements OnModuleInit {
   hasAuthCredentials(sessionId: string): boolean {
     if (!isSafeSessionName(sessionId)) return false;
     if (this.engineType === 'baileys') {
-      const dir = this.baileysAuthDir(sessionId);
-      if (!this.authDirExists(dir)) return false;
+      const root = path.resolve(this.baileysAuthBase());
+      const dir = path.resolve(root, sessionId);
+      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
+      const credsPath = path.resolve(dir, 'creds.json');
+      if (!credsPath.startsWith(dir + path.sep)) return false;
       try {
-        const stat = fs.statSync(path.join(dir, 'creds.json'));
+        const stat = fs.statSync(credsPath);
         return stat.isFile() && stat.size > 0;
       } catch {
         return false;
       }
     }
     if (this.engineType === 'whatsapp-web.js') {
-      const dir = this.wwjsAuthDir(sessionId);
-      if (!this.authDirExists(dir)) return false;
+      const root = path.resolve(this.sessionDataPath());
+      const dir = path.resolve(root, `session-${sessionId}`);
+      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
       try {
         return fs.readdirSync(dir).length > 0;
       } catch {

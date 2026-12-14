@@ -813,7 +813,14 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
    * location for an id that is not loaded, which is what a fresh install wants.
    */
   getPluginPackageDir(pluginId: string): string {
-    return this.plugins.get(pluginId)?.packageDir ?? path.join(this.pluginsDir, pluginId);
+    const loaded = this.plugins.get(pluginId)?.packageDir;
+    if (loaded) return loaded;
+    const root = path.resolve(this.pluginsDir);
+    const resolved = path.resolve(root, pluginId);
+    if (!resolved.startsWith(root + path.sep)) {
+      throw new Error(`Invalid plugin package id: ${pluginId}`);
+    }
+    return resolved;
   }
 
   /** Whether a plugin is a first-party built-in (engine / bundled extension) vs an installed user plugin. */
