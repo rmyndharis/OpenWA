@@ -13,7 +13,7 @@ export class AddMessageBatchResultsAndMessageIndexes1792600000000 implements Mig
   name = 'AddMessageBatchResultsAndMessageIndexes1792600000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    if (queryRunner.dataSource.options.type === 'postgres') {
+    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
 
@@ -46,7 +46,7 @@ export class AddMessageBatchResultsAndMessageIndexes1792600000000 implements Mig
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const isPostgres = queryRunner.dataSource.options.type === 'postgres';
+    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
     if (isPostgres) {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }

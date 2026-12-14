@@ -266,13 +266,13 @@ export class PluginPackageScanner {
           error instanceof Error ? error.message : String(error),
           { pluginPath, action: 'plugin_load_failed' },
         );
-        // The runtime just dropped this plugin, but a registry entry from a previous successful
-        // load still claims it installed/enabled — reconcile the persisted state to ERROR so the
-        // mismatch surfaces instead of silently persisting. The entry itself (operator config,
-        // enabledByOperator) is preserved: fix the manifest/main and the next boot loads and
-        // re-enables it (ensureRegistryEntry resets the status on a successful load). No-op when
-        // no entry exists (a hand-placed dir that never loaded).
-        this.pluginStorage.setPluginStatus(entry.name, PluginStatus.ERROR);
+        // On SQLite (single-node), reconcile the persisted registry entry to ERROR so a broken local
+        // package surfaces instead of silently persisting as installed/enabled. On PostgreSQL HA,
+        // plugin_registry is cluster-shared so a single replica's local disk error must not mark the
+        // plugin ERROR for healthy peers.
+        if (!this.pluginStorage.isPostgresBacked?.()) {
+          this.pluginStorage.setPluginStatus(entry.name, PluginStatus.ERROR);
+        }
         // Keyed by folder and by manifest id, which differ for a hand-placed folder.
         failedLoads.add(entry.name);
         try {
@@ -435,18 +435,13 @@ export class PluginPackageScanner {
    * load into a 500). Does NOT enable or run the plugin — boot never auto-executes plugin code.
    */
   ensureRegistryEntry(manifest: PluginManifest, builtIn: boolean): void {
-    // Reconcile the persisted entry with the freshly-loaded runtime: loading never runs the plugin, so
-    // the entry's status is (re)set to INSTALLED to match the runtime. Enabling is a separate step that
-    // runs the lifecycle — at bootstrap for a plugin the operator had enabled (see
-    // PluginLoaderService.onApplicationBootstrap), or on an explicit ADMIN action. The operator's
-    // persisted config and enable decision are preserved so settings/secrets and the decision itself
-    // survive. Best-effort: saveRegistry swallows fs errors, so a disk failure never turns a load
-    // into a 500.
+    const seed = (stored: Record<string, unknown>): Record<string, unknown> =>
+      seedConfigDefaults(manifest.configSchema, stored);
+    if (typeof this.pluginStorage.ensurePluginEntry === 'function') {
+      this.pluginStorage.ensurePluginEntry(manifest, builtIn, seed);
+      return;
+    }
     const existing = this.pluginStorage.getPluginEntry(manifest.id);
-    // The operator's standing enable decision (#856). `status` below is deliberately reset, so intent
-    // has to live in its own field or a restart loses it. A pre-#856 row has no such field: adopt it
-    // from a status of ENABLED, which can only have been written by an explicit enable since the last
-    // boot (every boot rewrites the status to INSTALLED), so it is a faithful record of the intent.
     const enabledByOperator = existing?.enabledByOperator ?? existing?.status === PluginStatus.ENABLED;
     this.pluginStorage.setPluginEntry({
       id: manifest.id,
@@ -454,14 +449,10 @@ export class PluginPackageScanner {
       name: manifest.name,
       version: manifest.version,
       status: PluginStatus.INSTALLED,
-      // The operator's persisted config survives, with schema-declared defaults seeded under it so
-      // the persisted entry matches the seeded runtime config (see loadPlugin).
-      config: seedConfigDefaults(manifest.configSchema, existing?.config ?? {}),
+      config: seed(existing?.config ?? {}),
       builtIn,
       installedAt: existing?.installedAt ?? new Date(),
       updatedAt: new Date(),
-      // setPluginEntry REPLACES the entry, so the operator's per-session activation + config must be
-      // carried over or every boot wipes them from disk (lost after the second restart).
       activeSessions: existing?.activeSessions,
       sessionConfig: existing?.sessionConfig,
       enabledByOperator,

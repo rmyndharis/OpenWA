@@ -566,4 +566,59 @@ describe('ingress dispatch keeps what was decided when the delivery was admitted
 
     expect(noWildCalls[0].config).toEqual({ apiUrl: 'https://base.example', inboxId: '42', label: 'tenant-1' });
   });
+
+  it('fails closed on list() errors for concrete instances by withholding both plugin.config and sessionConfig', async () => {
+    const concrete = instanceRow('acct-conc', { label: 'tenant-1' }, 'S1');
+    const calls: WebhookCall[] = [];
+    const sandboxHosts = new Map<string, PluginWorkerHost>([
+      [
+        PLUGIN_ID,
+        {
+          dispatchWebhook: (payload: WebhookCall) => {
+            calls.push(payload);
+            return Promise.resolve({ ok: true, status: 200 });
+          },
+        } as unknown as PluginWorkerHost,
+      ],
+    ]);
+    const plugins = new Map<string, LoadedPlugin>([
+      [
+        PLUGIN_ID,
+        {
+          manifest: manifest(),
+          status: PluginStatus.ENABLED,
+          config: { apiUrl: 'https://wild.example', apiToken: 'token-W' },
+          sessionConfig: { S1: { inboxId: '42' } },
+        } as unknown as LoadedPlugin,
+      ],
+    ]);
+    const hostServices = {
+      getPluginInstancePort: () => ({
+        resolve: () => Promise.resolve(concrete),
+        list: () => Promise.reject(new Error('transient db outage')),
+      }),
+    } as unknown as PluginHostServices;
+    const bridge = new PluginSandboxBridge(
+      createLogger('test'),
+      new HookManager(),
+      undefined as unknown as PluginCapabilityContext,
+      hostServices,
+      undefined as unknown as ConfigService,
+      undefined as unknown as PluginStorageService,
+      plugins,
+      sandboxHosts,
+      new Map(),
+      '/plugins',
+      (() => undefined) as never,
+      () => '/plugins/index.js',
+    );
+
+    await bridge.dispatchWebhookForInstance(job('acct-conc', 'S1'));
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].config).toEqual({ label: 'tenant-1' });
+    expect(calls[0].config).not.toHaveProperty('apiUrl');
+    expect(calls[0].config).not.toHaveProperty('apiToken');
+    expect(calls[0].config).not.toHaveProperty('inboxId');
+  });
 });

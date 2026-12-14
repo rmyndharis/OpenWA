@@ -736,10 +736,13 @@ describe('PluginLoaderService capability facade — ctx.net', () => {
       });
     });
 
-    it('inside a concrete ingress dispatch, withholds sessionConfig when listing sibling instances fails', async () => {
+    it('inside a concrete ingress dispatch, withholds both plugin.config and sessionConfig when listing sibling instances fails', async () => {
       const sparse = {
         ...instanceRow('inst-a', 'sess-1', 'https://unused.example'),
         config: { apiToken: 'tok-a' } as Record<string, unknown>,
+      };
+      const ownHost = {
+        ...instanceRow('inst-own', 'sess-1', 'https://own-instance.example'),
       };
       const hookManager = new HookManager();
       const configService = { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService;
@@ -749,13 +752,16 @@ describe('PluginLoaderService capability facade — ctx.net', () => {
           token === PLUGIN_INSTANCE_PORT
             ? {
                 list: jest.fn().mockRejectedValue(new Error('db unavailable')),
-                resolve: jest.fn().mockResolvedValue(sparse),
+                resolve: jest.fn((_pluginId: string, instanceId: string) =>
+                  Promise.resolve(instanceId === 'inst-own' ? ownHost : sparse),
+                ),
               }
             : undefined,
         ),
       } as unknown as ModuleRef;
       const loader = new PluginLoaderService(configService, hookManager, pluginStorage, moduleRef);
       const plugin = scopedNetPlugin({
+        allow: ['static.example:443'],
         config: { baseUrl: 'https://base.example' },
         sessionConfig: { 'sess-1': { baseUrl: 'https://sibling-projected.example' } },
         activeSessions: ['sess-1'],
@@ -764,10 +770,16 @@ describe('PluginLoaderService capability facade — ctx.net', () => {
       const caps = capabilitiesOf(loader);
 
       await caps.runWithDispatchContext({ sessionId: 'sess-1', instanceId: 'inst-a' }, async () => {
-        await expect(ctx.net.fetch('https://base.example/ok')).resolves.toMatchObject({ ok: true });
+        await expect(ctx.net.fetch('https://static.example/ok')).resolves.toMatchObject({ ok: true });
+        await expect(ctx.net.fetch('https://base.example/no')).rejects.toBeInstanceOf(PluginCapabilityError);
         await expect(ctx.net.fetch('https://sibling-projected.example/no')).rejects.toBeInstanceOf(
           PluginCapabilityError,
         );
+      });
+
+      await caps.runWithDispatchContext({ sessionId: 'sess-1', instanceId: 'inst-own' }, async () => {
+        await expect(ctx.net.fetch('https://own-instance.example/ok')).resolves.toMatchObject({ ok: true });
+        await expect(ctx.net.fetch('https://base.example/no')).rejects.toBeInstanceOf(PluginCapabilityError);
       });
     });
 

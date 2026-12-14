@@ -86,8 +86,12 @@ export class PluginsService {
         new ConflictException(`Plugin ${id} is still being restored after startup. Retry in a moment.`),
       );
     }
+    const fencedOp = (): Promise<T> =>
+      typeof this.pluginLoader.runLocalLifecycleOp === 'function'
+        ? this.pluginLoader.runLocalLifecycleOp(id, op)
+        : op();
     const prior = this.opChains.get(id) ?? Promise.resolve();
-    const next = prior.catch(() => undefined).then(op);
+    const next = prior.catch(() => undefined).then(fencedOp);
     this.opChains.set(id, next);
     void next
       .catch(() => undefined)
@@ -293,16 +297,20 @@ export class PluginsService {
       // config, not the runtime one: a built-in's runtime config carries its env-derived settings, and
       // restoring a mask from those would store them over every later .env change. A write that points
       // an allowConfigHosts key at another origin gets no stored secret back.
-      const stored = this.pluginLoader.getRegistryEntry(id)?.config ?? {};
-      const base = getBuiltInBaseConfig(plugin);
-      const merged = restoreSecretConfig(
-        config,
-        restorableConfig(stored, config, plugin.manifest, base, { nullRevertsToBeneath: Boolean(base) }),
-        plugin.manifest.configSchema,
-        { mergedOverStored: true },
-      );
-      if (!(await updatePluginConfigDurable(plugin, merged, { mustPersist: true }))) {
-        this.pluginLoader.updatePluginConfig(id, merged, { mustPersist: true });
+      // Evaluate secret restoration inside PluginLifecycle's per-plugin lock so a racing base-host
+      // redirect or sibling config write cannot cause stale secrets to be restored.
+      const buildMerged = (current: typeof plugin): Record<string, unknown> => {
+        const stored = this.pluginLoader.getRegistryEntry(id)?.config ?? {};
+        const base = getBuiltInBaseConfig(current);
+        return restoreSecretConfig(
+          config,
+          restorableConfig(stored, config, current.manifest, base, { nullRevertsToBeneath: Boolean(base) }),
+          current.manifest.configSchema,
+          { mergedOverStored: true },
+        );
+      };
+      if (!(await updatePluginConfigDurable(plugin, buildMerged, { mustPersist: true }))) {
+        this.pluginLoader.updatePluginConfig(id, buildMerged(plugin), { mustPersist: true });
       }
       return { success: true, message: `Plugin ${id} configuration updated` };
     } catch (error) {
@@ -344,16 +352,18 @@ export class PluginsService {
     }
 
     try {
-      const existing = plugin.sessionConfig?.[sessionId];
-      const merged = restoreSecretConfig(
-        config,
-        restorableConfig(existing, config, plugin.manifest, plugin.config),
-        plugin.manifest.configSchema,
-      );
+      const buildMerged = (current: typeof plugin): Record<string, unknown> => {
+        const existing = current.sessionConfig?.[sessionId];
+        return restoreSecretConfig(
+          config,
+          restorableConfig(existing, config, current.manifest, current.config),
+          current.manifest.configSchema,
+        );
+      };
       if (this.pluginLoader.setPluginSessionConfigDurable) {
-        await this.pluginLoader.setPluginSessionConfigDurable(id, sessionId, merged, { mustPersist: true });
+        await this.pluginLoader.setPluginSessionConfigDurable(id, sessionId, buildMerged, { mustPersist: true });
       } else {
-        this.pluginLoader.setPluginSessionConfig(id, sessionId, merged, { mustPersist: true });
+        this.pluginLoader.setPluginSessionConfig(id, sessionId, buildMerged(plugin), { mustPersist: true });
       }
       return { success: true, message: `Plugin ${id} configuration for session ${sessionId} updated` };
     } catch (error) {

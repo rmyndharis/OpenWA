@@ -122,6 +122,10 @@
 #   (bc) a restore that replaces the SQLite data store or stages a PostgreSQL dump moves the recovery journal aside, at
 #       the path the app reads (default, environment, ./.env), and leaves it in place otherwise; a journal path from the
 #       archive's .env.generated outside the data dir is refused
+#   (bd) MAIN_DATABASE_TYPE=postgres skips main.sqlite in backup (preserving the DATABASE_URL non-read contract for
+#       DATABASE_NAME), warns only on an actually separate PostgreSQL target (not on MAIN_DATABASE_SCHEMA with
+#       default POSTGRES_SCHEMA=public), and restore refuses archives carrying ./main.sqlite while accepting archives
+#       without it
 #
 # Usage: ./scripts/smoke-test-backup-restore.sh
 # Requires: bash, tar, node (restore.sh path resolution). sqlite3 is optional (see (c) and (k)).
@@ -3602,6 +3606,117 @@ if [ "$rc" -ne 1 ] ||
   fail "(bc) a journal path from the archive's .env.generated outside the data dir was not refused (rc $rc): $OUT_BC"
 fi
 pass "(bc) the recovery journal is moved aside when the data store is replaced or staged, and only then"
+
+echo ""
+echo "==> (bd) MAIN_DATABASE_TYPE=postgres backup (DATABASE_URL contract, separate-target warnings) and restore"
+BD="$WORK/bd"
+mkdir -p "$BD/bin" "$BD/url-src/data" "$BD/host-src/data" "$BD/with-main" "$BD/dst-refuse" "$BD/dst-ok"
+cat >"$BD/bin/pg_dump" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo "pg_dump (PostgreSQL) 17.6"
+  exit 0
+fi
+echo "-- stub pg dump"
+EOF
+chmod +x "$BD/bin/pg_dump"
+
+# (a) DATABASE_TYPE=postgres + MAIN_DATABASE_TYPE=postgres + DATABASE_URL=... with an unparseable
+# DATABASE_NAME line in ./.env skips main.sqlite and succeeds without reading DATABASE_NAME.
+printf 'DATABASE_NAME="openwa" # unparseable trailing comment\n' >"$BD/url-src/.env"
+set +e
+OUT_BD_URL="$(cd "$BD/url-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_URL='postgres://openwa@db.example.invalid:5432/openwa' \
+  BACKUP_DIR="$BD/out-url" "$BACKUP" 2>&1)"
+RC_BD_URL=$?
+set -e
+if [ "$RC_BD_URL" -ne 0 ]; then
+  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_TYPE=postgres failed on unparseable DATABASE_NAME (rc $RC_BD_URL): $OUT_BD_URL"
+fi
+ARCHIVE_BD_NO_MAIN="$(ls "$BD"/out-url/openwa-backup-*.tar.gz)"
+if ! tar_lists -tzf "$ARCHIVE_BD_NO_MAIN" -x './database.sql' || tar_lists -tzf "$ARCHIVE_BD_NO_MAIN" -x './main.sqlite'; then
+  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_TYPE=postgres did not produce database.sql without main.sqlite"
+fi
+if grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_URL" || ! grep -qF 'shares PostgreSQL with the data store' <<<"$OUT_BD_URL"; then
+  fail "(bd) shared DATABASE_URL backup emitted unexpected main-store log: $OUT_BD_URL"
+fi
+
+# DATABASE_URL + MAIN_DATABASE_HOST override still skips DATABASE_NAME and warns about a separate target.
+set +e
+OUT_BD_URL_SEP="$(cd "$BD/url-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_URL='postgres://openwa@db.example.invalid:5432/openwa' \
+  MAIN_DATABASE_HOST=other-pg.example.invalid \
+  BACKUP_DIR="$BD/out-url-sep" "$BACKUP" 2>&1)"
+RC_BD_URL_SEP=$?
+set -e
+if [ "$RC_BD_URL_SEP" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_URL_SEP"; then
+  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_HOST did not warn on separate target (rc $RC_BD_URL_SEP): $OUT_BD_URL_SEP"
+fi
+
+# (b) Without DATABASE_URL: differing MAIN_DATABASE_HOST emits the separate-target warning, while
+# MAIN_DATABASE_SCHEMA=auth with default POSTGRES_SCHEMA=public does NOT emit a false warning (and
+# a non-public POSTGRES_SCHEMA with a differing MAIN_DATABASE_SCHEMA DOES warn).
+set +e
+OUT_BD_HOST="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_HOST=pg-data.internal MAIN_DATABASE_HOST=pg-main.internal \
+  BACKUP_DIR="$BD/out-host" "$BACKUP" 2>&1)"
+RC_BD_HOST=$?
+set -e
+if [ "$RC_BD_HOST" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_HOST"; then
+  fail "(bd) differing MAIN_DATABASE_HOST did not emit separate-target warning (rc $RC_BD_HOST): $OUT_BD_HOST"
+fi
+
+set +e
+OUT_BD_PUB_SCHEMA="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_HOST=pg-shared.internal MAIN_DATABASE_SCHEMA=auth \
+  BACKUP_DIR="$BD/out-schema-pub" "$BACKUP" 2>&1)"
+RC_BD_PUB_SCHEMA=$?
+set -e
+if [ "$RC_BD_PUB_SCHEMA" -ne 0 ] || grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_PUB_SCHEMA" ||
+  ! grep -qF 'shares PostgreSQL with the data store' <<<"$OUT_BD_PUB_SCHEMA"; then
+  fail "(bd) MAIN_DATABASE_SCHEMA=auth with default POSTGRES_SCHEMA=public emitted false separate-target warning (rc $RC_BD_PUB_SCHEMA): $OUT_BD_PUB_SCHEMA"
+fi
+
+set +e
+OUT_BD_CUSTOM_SCHEMA="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_HOST=pg-shared.internal POSTGRES_SCHEMA=app_data MAIN_DATABASE_SCHEMA=auth \
+  BACKUP_DIR="$BD/out-schema-custom" "$BACKUP" 2>&1)"
+RC_BD_CUSTOM_SCHEMA=$?
+set -e
+if [ "$RC_BD_CUSTOM_SCHEMA" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_CUSTOM_SCHEMA"; then
+  fail "(bd) MAIN_DATABASE_SCHEMA=auth with POSTGRES_SCHEMA=app_data did not warn on separate target (rc $RC_BD_CUSTOM_SCHEMA): $OUT_BD_CUSTOM_SCHEMA"
+fi
+
+# (c) restore.sh under MAIN_DATABASE_TYPE=postgres refuses an archive containing ./main.sqlite
+# before writing anything, and succeeds on an archive without ./main.sqlite.
+make_fixture "$BD/with-main/main.sqlite" "bd-main"
+printf -- '-- dump\n' >"$BD/with-main/database.sql"
+tar -czf "$BD/with-main.tar.gz" -C "$BD/with-main" .
+set +e
+OUT_BD_REFUSE="$(cd "$BD/dst-refuse" && MAIN_DATABASE_TYPE=postgres "$RESTORE" "$BD/with-main.tar.gz" 2>&1)"
+RC_BD_REFUSE=$?
+set -e
+if [ "$RC_BD_REFUSE" -ne 1 ] ||
+  ! grep -qF 'the archive holds a SQLite auth/audit database (main.sqlite), but MAIN_DATABASE_TYPE is postgres' <<<"$OUT_BD_REFUSE" ||
+  [ -n "$(find "$BD/dst-refuse" -mindepth 1)" ]; then
+  fail "(bd) restore under MAIN_DATABASE_TYPE=postgres did not refuse archive with main.sqlite cleanly (rc $RC_BD_REFUSE): $OUT_BD_REFUSE"
+fi
+
+set +e
+OUT_BD_OK="$(cd "$BD/dst-ok" && MAIN_DATABASE_TYPE=postgres "$RESTORE" "$ARCHIVE_BD_NO_MAIN" 2>&1)"
+RC_BD_OK=$?
+set -e
+if [ "$RC_BD_OK" -ne 0 ] || [ ! -f "$BD/dst-ok/data/database.sql" ] || [ -e "$BD/dst-ok/data/main.sqlite" ] ||
+  ! grep -qF 'main.sqlite is not expected' <<<"$OUT_BD_OK" ||
+  grep -qF 'WARN: main.sqlite not in archive' <<<"$OUT_BD_OK"; then
+  fail "(bd) restore under MAIN_DATABASE_TYPE=postgres failed on archive without main.sqlite (rc $RC_BD_OK): $OUT_BD_OK"
+fi
+pass "(bd) MAIN_DATABASE_TYPE=postgres backup contract, separate-target warnings, and restore refusal verified"
 
 echo ""
 echo "All smoke tests passed!"

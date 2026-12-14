@@ -1,8 +1,15 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
-import { LAST_ACTIVE_WRITE_WINDOW_MS, MessageProjector, PERSIST_RETRY_DELAY_MS } from './message-projector.service';
+import {
+  ACK_RECONCILE_DELAY_MS,
+  LAST_ACTIVE_WRITE_WINDOW_MS,
+  MessageProjector,
+  PERSIST_RETRY_DELAY_MS,
+} from './message-projector.service';
 import { EngineRegistry } from '../../engine/engine-registry.service';
+import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
+import { SessionOwnershipService } from './session-ownership.service';
 import { IsNull, Not, Or, type Repository } from 'typeorm';
 import { Message, MessageDirection, MessageStatus } from '../message/entities/message.entity';
 import { Session } from './entities/session.entity';
@@ -2706,5 +2713,522 @@ describe('MessageProjector (inbound projection)', () => {
       expect(emitEdited).not.toHaveBeenCalled();
       expect(webhookService.dispatch).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('MessageProjector (ownership loss fences on async ack and revoke paths)', () => {
+  const SESSION_ID = 'session-owned';
+  const CHAT_ID = '15550001111@c.us';
+
+  let owned: boolean;
+  let ownership: { owns: jest.Mock<boolean, [string]> };
+  let lidMappingStore: {
+    findPhoneForLid: jest.Mock;
+    findLidsForPhone: jest.Mock;
+    rowVetoes: jest.Mock;
+  };
+  let messageRepository: {
+    create: jest.Mock;
+    insert: jest.Mock;
+    findOne: jest.Mock;
+    update: jest.Mock;
+  };
+  let eventsGateway: {
+    emitMessage: jest.Mock;
+    emitMessageSent: jest.Mock;
+    emitMessageAck: jest.Mock;
+    emitMessageReceipt: jest.Mock;
+    emitMessageRevoked: jest.Mock;
+    emitStatusReceived: jest.Mock;
+  };
+  let statusStore: { ingest: jest.Mock; removeDeletedStory: jest.Mock; removeRevoked: jest.Mock };
+  let webhookService: { dispatch: jest.Mock; changeMessageCopies: jest.Mock };
+  let hookManager: { execute: jest.Mock };
+  let engines: EngineRegistry;
+  let engine: IWhatsAppEngine;
+  let projector: MessageProjector;
+
+  const flush = async (): Promise<void> => {
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  };
+
+  afterEach(() => projector?.settleParkedChanges(0));
+
+  beforeEach(async () => {
+    owned = true;
+    ownership = { owns: jest.fn<boolean, [string]>(() => owned) };
+    lidMappingStore = {
+      findPhoneForLid: jest.fn().mockResolvedValue(null),
+      findLidsForPhone: jest.fn().mockResolvedValue([]),
+      rowVetoes: jest.fn().mockReturnValue({ unreported: [], revoking: [], held: [] }),
+    };
+    messageRepository = {
+      create: jest.fn((row: unknown) => row),
+      insert: jest.fn().mockResolvedValue({ identifiers: [{ id: 1 }], generatedMaps: [{}] }),
+      findOne: jest.fn().mockResolvedValue(null),
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+    };
+    eventsGateway = {
+      emitMessage: jest.fn(),
+      emitMessageSent: jest.fn(),
+      emitMessageAck: jest.fn(),
+      emitMessageReceipt: jest.fn(),
+      emitMessageRevoked: jest.fn(),
+      emitStatusReceived: jest.fn(),
+    };
+    statusStore = {
+      ingest: jest.fn(),
+      removeDeletedStory: jest.fn(),
+      removeRevoked: jest.fn().mockResolvedValue(undefined),
+    };
+    webhookService = {
+      dispatch: jest.fn().mockResolvedValue(undefined),
+      changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+    };
+    hookManager = { execute: jest.fn((_event: string, data: unknown) => Promise.resolve({ continue: true, data })) };
+
+    const module: TestingModule = await Test.createTestingModule({
+      providers: [
+        MessageProjector,
+        EngineRegistry,
+        { provide: getRepositoryToken(Message, 'data'), useValue: messageRepository },
+        {
+          provide: getRepositoryToken(Session, 'data'),
+          useValue: { update: jest.fn().mockResolvedValue(undefined), findOne: jest.fn().mockResolvedValue(null) },
+        },
+        { provide: EventsGateway, useValue: eventsGateway },
+        { provide: WebhookService, useValue: webhookService },
+        { provide: HookManager, useValue: hookManager },
+        { provide: StatusStoreService, useValue: statusStore },
+        { provide: SessionLidResolver, useValue: { resolveSenderPhone: jest.fn().mockResolvedValue(null) } },
+        { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: LidMappingStoreService, useValue: lidMappingStore },
+        { provide: SessionOwnershipService, useValue: ownership },
+      ],
+    }).compile();
+
+    projector = module.get<MessageProjector>(MessageProjector);
+    engines = module.get<EngineRegistry>(EngineRegistry);
+    engine = {} as IWhatsAppEngine;
+    engines.set(SESSION_ID, engine);
+  });
+
+  it('bails queued Baileys handleMessageAck when ownership drops before the queued task runs', async () => {
+    let releaseBlocker!: () => void;
+    const blocker = new Promise<void>(resolve => (releaseBlocker = resolve));
+    projector.enqueueMessageMutation(SESSION_ID, 'M-ack-queued', () => blocker);
+
+    projector.handleMessageAck(SESSION_ID, engine, 'M-ack-queued', 'delivered', CHAT_ID);
+    await flush();
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    releaseBlocker();
+    await flush();
+
+    expect(messageRepository.findOne).not.toHaveBeenCalled();
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessageAck).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+    expect(hookManager.execute).not.toHaveBeenCalled();
+  });
+
+  it('bails queued Baileys handleMessageAck when ownership drops during receiptVerdict lookup', async () => {
+    let releaseFind!: (row: unknown) => void;
+    messageRepository.findOne.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseFind = resolve;
+        }),
+    );
+
+    projector.handleMessageAck(SESSION_ID, engine, 'M-ack-read', 'read', CHAT_ID);
+    await flush();
+    expect(releaseFind).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseFind({ chatId: CHAT_ID, direction: 'outgoing' });
+    await flush();
+
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessageAck).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+    expect(hookManager.execute).not.toHaveBeenCalled();
+  });
+
+  it('bails queued Baileys handleMessageAck catch path when ownership drops during a failing receiptVerdict read', async () => {
+    let rejectFind!: (err: Error) => void;
+    messageRepository.findOne.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectFind = reject;
+        }),
+    );
+
+    projector.handleMessageAck(SESSION_ID, engine, 'M-ack-err', 'delivered', CHAT_ID);
+    await flush();
+    expect(rejectFind).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    rejectFind(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+    await flush();
+
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessageAck).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails Baileys handleMessageAck delayed retry if ownership drops during judged() receiptVerdict', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      let releaseRetryFind!: (row: unknown) => void;
+      messageRepository.findOne.mockResolvedValueOnce(null).mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            releaseRetryFind = resolve;
+          }),
+      );
+
+      projector.handleMessageAck(SESSION_ID, engine, 'M-ack-retry', 'delivered', CHAT_ID);
+      await flush();
+
+      jest.advanceTimersByTime(ACK_RECONCILE_DELAY_MS);
+      await flush();
+      expect(releaseRetryFind).toBeDefined();
+
+      owned = false;
+      expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+      releaseRetryFind({ chatId: CHAT_ID, direction: 'outgoing' });
+      await flush();
+
+      expect(messageRepository.update).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('bails async handleMessageRevoked when ownership drops while storedRowVerdict awaits the DB', async () => {
+    let releaseFind!: (row: unknown) => void;
+    messageRepository.findOne.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseFind = resolve;
+        }),
+    );
+
+    projector.handleMessageRevoked(
+      SESSION_ID,
+      engine,
+      { id: 'M-rev-read', revokedId: 'M-rev-read', chatId: CHAT_ID } as never,
+      { fromMe: false },
+    );
+    await flush();
+    expect(releaseFind).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseFind({ id: 'row-1', chatId: CHAT_ID, direction: 'incoming' });
+    await flush();
+
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessageRevoked).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails async handleMessageRevoked when ownership drops while changeInFlight awaits LID resolution', async () => {
+    hookManager.execute.mockImplementationOnce(() => new Promise(() => undefined));
+    projector.handleInboundMessage(SESSION_ID, engine, {
+      id: 'M-rev-lid',
+      chatId: CHAT_ID,
+      from: CHAT_ID,
+      to: 'me',
+      body: 'secret',
+      type: 'text',
+      timestamp: 1_700_000_000,
+      fromMe: false,
+      isGroup: false,
+      kind: 'individual',
+    });
+    await flush();
+    messageRepository.findOne.mockClear();
+
+    let releaseLid!: (phone: string | null) => void;
+    lidMappingStore.findPhoneForLid.mockImplementationOnce(
+      () =>
+        new Promise<string | null>(resolve => {
+          releaseLid = resolve;
+        }),
+    );
+
+    projector.handleMessageRevoked(
+      SESSION_ID,
+      engine,
+      { id: 'M-rev-lid', revokedId: 'M-rev-lid', chatId: '99887766@lid' } as never,
+      { fromMe: false },
+    );
+    await flush();
+    expect(releaseLid).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseLid('15550001111');
+    await flush();
+
+    expect(projector.inFlightInbound(SESSION_ID, 'M-rev-lid')).toEqual({ chatId: CHAT_ID, body: 'secret' });
+    expect(messageRepository.findOne).not.toHaveBeenCalled();
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessageRevoked).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails queued engine revokeRow when ownership drops while queued, while leaving REST recordRevoke unguarded', async () => {
+    let releaseBlocker!: () => void;
+    const blocker = new Promise<void>(resolve => (releaseBlocker = resolve));
+    projector.enqueueMessageMutation(SESSION_ID, 'M-rev-queued', () => blocker);
+
+    projector.handleMessageRevoked(SESSION_ID, engine, { id: 'M-rev-queued' } as never);
+    await flush();
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    releaseBlocker();
+    await flush();
+
+    expect(messageRepository.update).not.toHaveBeenCalled();
+    expect(webhookService.changeMessageCopies).not.toHaveBeenCalled();
+
+    // REST delete callers invoke recordRevoke directly without an engine liveness guard and still proceed.
+    await projector.recordRevoke(SESSION_ID, 'M-rest-delete');
+    expect(messageRepository.update).toHaveBeenCalledWith(
+      { sessionId: SESSION_ID, waMessageId: 'M-rest-delete' },
+      expect.objectContaining({ type: 'revoked' }),
+    );
+  });
+
+  it('skips status.received notifications when ownership drops while statusStore.ingest awaits', async () => {
+    let releaseIngest!: (val: unknown) => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseIngest = resolve;
+        }),
+    );
+
+    projector.handleInboundMessage(SESSION_ID, engine, {
+      id: 'ST-owned-loss',
+      chatId: 'status@broadcast',
+      from: 'status@broadcast',
+      author: CHAT_ID,
+      to: 'me',
+      body: 'story caption',
+      type: 'text',
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      isStatusBroadcast: true,
+      kind: 'status',
+    });
+    await flush();
+    expect(releaseIngest).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseIngest({
+      created: true,
+      row: {
+        waStatusId: 'ST-owned-loss',
+        contactJid: CHAT_ID,
+        type: 'text',
+        caption: 'story caption',
+        mediaPath: null,
+        mediaOmitted: false,
+        postedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+    await flush();
+
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails persistHistoryMessages immediately when cluster ownership is already lost', async () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    const persisted = await projector.persistHistoryMessages(SESSION_ID, engine, [
+      {
+        id: 'H-1',
+        chatId: CHAT_ID,
+        from: CHAT_ID,
+        to: 'me',
+        body: 'old',
+        type: 'text',
+        timestamp: 1_700_000_000,
+        fromMe: false,
+        isGroup: false,
+        kind: 'individual',
+      },
+    ]);
+
+    expect(persisted).toEqual([]);
+    expect(messageRepository.insert).not.toHaveBeenCalled();
+    expect(hookManager.execute).not.toHaveBeenCalled();
+  });
+
+  it('skips persisting and dispatching inbound messages when ownership drops mid-hook-chain', async () => {
+    let releaseHook!: (val: { continue: boolean; data: unknown }) => void;
+    hookManager.execute.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseHook = resolve;
+        }),
+    );
+
+    const incoming = {
+      id: 'IN-owned-loss',
+      chatId: CHAT_ID,
+      from: CHAT_ID,
+      to: 'me',
+      body: 'hello',
+      type: 'text' as const,
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      kind: 'individual' as const,
+    };
+
+    projector.handleInboundMessage(SESSION_ID, engine, incoming);
+    await flush();
+    expect(releaseHook).toBeDefined();
+
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    releaseHook({ continue: true, data: incoming });
+    await flush();
+
+    expect(messageRepository.insert).not.toHaveBeenCalled();
+    expect(eventsGateway.emitMessage).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('bails admitInbound immediately when cluster ownership is already lost', () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+    const ticket = projector.admitInbound(SESSION_ID, engine, {
+      id: 'ADMIT-lost',
+      chatId: CHAT_ID,
+      needsRoom: false,
+      status: false,
+    });
+    expect(ticket).toBeUndefined();
+  });
+
+  it('bails inbound status ingest immediately when cluster ownership is already lost', async () => {
+    owned = false;
+    expect(engines.isLive(SESSION_ID, engine)).toBe(true);
+
+    projector.handleInboundMessage(SESSION_ID, engine, {
+      id: 'ST-already-lost',
+      chatId: 'status@broadcast',
+      from: 'status@broadcast',
+      author: CHAT_ID,
+      to: 'me',
+      body: 'story caption',
+      type: 'text',
+      timestamp: Math.floor(Date.now() / 1000),
+      fromMe: false,
+      isGroup: false,
+      isStatusBroadcast: true,
+      kind: 'status',
+    });
+    await flush();
+
+    expect(statusStore.ingest).not.toHaveBeenCalled();
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('does not park story removal into recovery when ownership drops during statusStore.removeRevoked', async () => {
+    let rejectRemove!: (err: Error) => void;
+    statusStore.removeRevoked.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRemove = reject;
+        }),
+    );
+
+    projector.handleMessageRevoked(
+      SESSION_ID,
+      engine,
+      { id: 'ST-rev-1', revokedId: 'ST-rev-1', chatId: 'status@broadcast' } as never,
+      { fromMe: false, participant: CHAT_ID },
+    );
+    await flush();
+    expect(rejectRemove).toBeDefined();
+
+    owned = false;
+    const dbErr = Object.assign(new Error('connection terminated'), { code: 'ECONNREFUSED' });
+    rejectRemove(dbErr);
+    await flush();
+
+    const recovery = (
+      projector as unknown as { recoveryPark: { recovery: { records: (kind: string) => Iterable<unknown> } } }
+    ).recoveryPark.recovery;
+    expect([...recovery.records('receive')]).toEqual([]);
+  });
+
+  it('skips status.received dispatch in applyKeptStory when cluster ownership drops during ingest', async () => {
+    let releaseIngest!: (val: unknown) => void;
+    statusStore.ingest.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          releaseIngest = resolve;
+        }),
+    );
+
+    const statusProjector = (
+      projector as unknown as {
+        statusProjector: {
+          applyKeptStory: (kept: {
+            sessionId: string;
+            messageId: string;
+            targetId?: string;
+            kind: 'story';
+            raw: string;
+          }) => Promise<boolean>;
+        };
+      }
+    ).statusProjector;
+
+    const p = statusProjector.applyKeptStory({
+      sessionId: SESSION_ID,
+      messageId: 'ST-kept-1',
+      targetId: 'ST-kept-1',
+      kind: 'story',
+      raw: JSON.stringify({ waStatusId: 'ST-kept-1', contactJid: CHAT_ID, type: 'text' }),
+    });
+    await flush();
+    expect(releaseIngest).toBeDefined();
+
+    owned = false;
+    releaseIngest({
+      created: true,
+      row: {
+        waStatusId: 'ST-kept-1',
+        contactJid: CHAT_ID,
+        type: 'text',
+        caption: null,
+        mediaPath: null,
+        mediaOmitted: false,
+        postedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    });
+    expect(await p).toBe(true);
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
   });
 });

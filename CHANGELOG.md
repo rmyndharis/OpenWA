@@ -10,37 +10,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Upgrade notes (behavior changes)
 
 - Image: global `npm`, `npx`, and `corepack` are removed from the production image; run in-container migrations with `node --run migration:run:prod` (and `migration:revert:prod` / `migration:show:prod`) instead of `npm run`.
+- Bulk messaging: migration `AddMessageBatchResultsAndMessageIndexes1792600000000` stores new bulk item outcomes in `message_batch_results` instead of `message_batches.results`; before rolling back to `0.37.0` with the database kept, run `node --run migration:revert:prod` in the new image to copy results back into `message_batches.results` (see `docs/14-migration-guide.md`).
 - Go and Java SDKs: `CreateCallLinkRequest.StartTime` / `CreateCallLinkRequest.startTime` changed from `float64` / `Double` to `int64` / `Long` to match the integer OpenAPI contract.
 
 ### Added
 
 - Messages: on Baileys, the message a contact sends by tapping a Meta Click-to-WhatsApp ad carries `adReferral` (the ad's id, link, headline, click id and conversion source) in `message.received` and `metadata.adReferral`, so a client can tell which ad brought each contact ([#2301](https://github.com/rmyndharis/OpenWA/issues/2301)). Thanks @csura-jflores.
-- Horizontal scaling: opt-in `MAIN_DATABASE_TYPE=postgres` stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in PostgreSQL with dedicated `migrations_main` ledger, Redis pub/sub cache and plugin-state invalidation across replicas, `openwa_session` cookie proxy forwarding, and Helm `replicaCount > 1` support with Downward-API `NODE_ID`/`POD_NAME` and headless `NODE_URL`.
-- Bulk messaging and database: normalize per-item bulk send outcomes into child table `message_batch_results` (eliminating per-message `message_batches.results` JSON rewrites), add composite and partial `messages` indexes (`IDX_messages_createdAt_direction_sessionId`, `IDX_messages_sessionId_chatId_direction_createdAt`, `IDX_messages_mediaPath_createdAt_id`), and drop the redundant single-column `messages(status)` index.
-- SDKs: generate deterministic OpenAPI wire types (`scripts/generate-sdk-types.mjs`) across JavaScript, Python, Go, Java, and PHP SDKs with a CI drift gate (`npm run check:sdk-types`), and replace the last two inline `@ApiBody` schemas with `AddLabelDto` and `SubscribeChannelDto`.
-- CI and security: add a `chrome-drift` scheduled check in `.github/workflows/security-scan.yml` comparing the Dockerfile Chrome for Testing pin against Stable with upstream `Last-Modified` grace handling.
+- Horizontal scaling: opt-in `MAIN_DATABASE_TYPE=postgres` stores `api_keys`, `audit_logs`, `browser_sessions`, `plugin_registry`, and `plugin_kv` in PostgreSQL with a dedicated `migrations_main` ledger.
+- Horizontal scaling: Redis pub/sub propagates API key, browser session, plugin registry, and WebSocket evictions across replicas, and session proxy requests forward the `openwa_session` cookie.
+- Helm chart: support `replicaCount > 1` with Downward-API `NODE_ID`/`POD_NAME` and headless `NODE_URL`.
+- Bulk messaging: store per-item bulk send outcomes in child table `message_batch_results` instead of rewriting `message_batches.results` JSON on every send.
+- Database: add composite and partial `messages` indexes (`IDX_messages_createdAt_direction_sessionId`, `IDX_messages_sessionId_chatId_direction_createdAt`, `IDX_messages_mediaPath_createdAt_id`) and drop the redundant `messages(status)` index.
+- SDKs: add deterministic OpenAPI wire type generation (`scripts/generate-sdk-types.mjs`) across JavaScript, Python, Go, Java, and PHP with a CI drift check (`npm run check:sdk-types`), and replace the remaining inline `@ApiBody` schemas with `AddLabelDto` and `SubscribeChannelDto`.
+- CI: add a scheduled `chrome-drift` check in `security-scan.yml` comparing the Dockerfile Chrome for Testing pin against Stable.
 
 ### Changed
 
-- Plugins: migrate `PluginStorageService` runtime KV operations to per-plugin-queued async `fs.promises` with `flushPluginStorage` on teardown/uninstall, enforce symlink/realpath containment on local KV paths, and add a bounded FIFO `storage.*` wait queue in `PluginWorkerHost` with webhook timeout eviction.
-- Image and Compose: remove global `npm` from the production stage and drop all 22 `node-tar` `.trivyignore` entries, pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml`, and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
-- CI and build: verify `js-sdk-release.yml` npm/undici tarballs by SHA-512, build and smoke-test release images natively on `ubuntu-24.04-arm` without QEMU, split `audit` from `lint` in `release.yml`, add `--paginate` to staging package cleanup, add `OPENWA_SKIP_DASHBOARD_POSTINSTALL` and shell-free dashboard installs in `scripts/postinstall.js`, and consolidate the 40-file `test:docs` configuration into `jest.config.cjs` / `jest.docs.config.cjs`.
-- Maintainability: modularize `dashboard/src/pages/Chats.tsx`, `src/modules/session/message-projector.service.ts`, and `src/engine/adapters/baileys-events.ts` into focused domain hooks, UI components, and acyclic collaborator modules without changing public interfaces.
-- Infra: `PUT /api/infra/config` and `GET /api/infra/storage/export` return `409 Conflict` when concurrent config writes or storage exports overlap, instead of racing on disk.
-- Baileys: image, product, and image status sends validate decoded image dimensions up front (50M pixel limit, SVG refused) and fail with `400` before writing to the socket.
+- Plugins: migrate local KV storage in `PluginStorageService` to per-plugin-queued async `fs.promises`, drain writes on teardown/uninstall, enforce symlink/realpath containment, and bound `PluginWorkerHost` `storage.*` queues with webhook timeout eviction.
+- Image: strip global `npm`, `npx`, and `corepack` from the production stage and remove all 22 `node-tar` `.trivyignore` entries.
+- Compose: pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml` and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
+- CI: verify `js-sdk-release.yml` npm/undici tarballs by SHA-512, build and smoke-test arm64 release images natively on `ubuntu-24.04-arm`, split `audit` from `lint` in `release.yml`, and paginate staging package cleanup.
+- Build and tests: add `OPENWA_SKIP_DASHBOARD_POSTINSTALL` and shell-free dashboard installs in `scripts/postinstall.js`, and consolidate `test:docs` into `jest.docs.config.cjs`.
+- Infra: `PUT /api/infra/config` and `GET /api/infra/storage/export` return `409 Conflict` when concurrent config writes or storage exports overlap.
+- Baileys: image, product, and image status sends reject SVGs and images over 50M pixels with `400` before writing to the socket.
+- Code structure: split `dashboard/src/pages/Chats.tsx`, `MessageProjectorService`, and `BaileysEvents` into smaller collaborator modules with no public API change.
 
 ### Fixed
 
-- Baileys: close a reconnect-drop race when a socket closes during startup, run full local socket cleanup on pre-socket `logout()`, fence group ack aggregation on store generation, and drain `releasedChatUpdates` before emitting in the event-buffer patch.
+- Baileys: close a reconnect-drop race during startup, abort reconnects on terminal 440/403 closes, and run full local cleanup on pre-socket `logout()`.
+- Baileys: fence group ack aggregation on store generation and drain `releasedChatUpdates` before emitting in the event-buffer patch.
 - whatsapp-web.js: cancel in-flight onboarding probe timers and skip post-teardown dialog diagnostics on disconnect or destroy.
-- Webhooks: delay retries instead of writing payload-less failure rows on transient Redis/DB errors, close `replayCopy` hold/unwritten bypasses, close a `writeJobMarks` microtask race, clamp hold-wait delays to `[1000, 2147483647]` ms, and handle `BigInt`, invalid dates, and empty `statusId` in idempotency keys.
-- Plugins & Integrations: guard worker capability error replies against closed ports, normalize send-dedup keys independently of property order, CAS-gate ingress dead-letter retirement, retire malformed redrive rows, withhold shared wildcard `plugin.config` from concrete instances, and retract both secret and non-secret keys when a wildcard instance is disabled, removed, or narrowed.
-- Runtime & Storage: fix `SendPacingService` cold-cap double counting on repeat sends, reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, clear `MessageProjector` ack-reconcile timers on shutdown, and bound `openSqliteReader` busy timeouts to signed 32-bit integers.
-- Dashboard & Auth: establish the replacement browser-session cookie before revoking the prior session and defer socket eviction until response completion, fix cross-tab re-login races and stale-socket listener leaks in `useWebSocket`, and handle `403` chat-restricted session probes.
+- Webhooks: delay retries on transient Redis/DB errors instead of recording payload-less failures, and close `replayCopy` hold/unwritten bypasses.
+- Webhooks: fix a `writeJobMarks` microtask race, clamp hold-wait delays to `[1000, 2147483647]` ms, and handle `BigInt`, invalid dates, and empty `statusId` in idempotency keys.
+- Plugins: guard worker capability error replies against closed ports, normalize send-dedup keys regardless of property order, CAS-gate dead-letter retirement, and retire malformed redrive rows.
+- Integrations: withhold shared wildcard `plugin.config` from concrete instances, and retract both secret and non-secret keys when a wildcard instance is disabled, removed, or narrowed.
+- Plugins (HA): apply atomic PostgreSQL `plugin_registry` patches and schema default seeding without clobbering concurrent peer fields, preserve extension defaults during remote sync, and fence remote reconciles behind active local lifecycle operations.
+- Runtime: fix `SendPacingService` cold-cap double counting on repeat sends, clear `MessageProjector` ack-reconcile timers on shutdown, and fence async inbound, history, status, and mutation paths on cluster ownership loss.
+- Storage and infra: reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, bound `openSqliteReader` busy timeouts to signed 32-bit integers, and cover `MAIN_DATABASE_TYPE=postgres` in secret validation, built-in Postgres password/orchestration, and host-pin restart guards.
+- Auth: issue the replacement browser-session cookie before revoking the prior session, defer socket eviction until response completion, and evict narrowed API keys from `ActiveKeyIndex` across replicas.
+- Dashboard: fix cross-tab re-login races, stale-socket listener leaks in `useWebSocket`, and `403` handling on chat-restricted session probes.
+- Dashboard: resolve mapped and active-chat `@lid` phone numbers for contact saving, block/unblock state, and the Unknown filter.
 
 ### Security
 
-- WebSocket & MCP: short-circuit in-flight `subscribe` re-validation on evicted sockets before emitting, disconnecting again, or joining rooms, and enforce `groupId` length caps on group write tools.
+- WebSocket & MCP: short-circuit in-flight `subscribe` re-validation on evicted sockets before emitting, disconnecting, or joining rooms, and enforce `groupId` length caps on group write tools.
 - Docker & Storage: canonicalize `SESSION_DATA_PATH` with `cd -P` before clearing Chromium `Singleton*` locks in `docker-entrypoint.sh`, and use `lstat` when sweeping stale import temp directories.
 
 ## [0.37.0] - 2026-12-11

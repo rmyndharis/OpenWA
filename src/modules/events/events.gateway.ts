@@ -22,6 +22,7 @@ import { DataSource, In } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { hostname } from 'os';
 import { createLogger } from '../../common/services/logger.service';
+import { CacheService } from '../../common/cache/cache.service';
 import { getRequestActor, runWithRequestId } from '../../common/services/request-context';
 import { ConfigService } from '@nestjs/config';
 import { AuthService } from '../auth/auth.service';
@@ -206,6 +207,13 @@ const BROWSER_SESSION_EVICTION_MESSAGES: Record<BrowserSessionEvictionReason, st
   expired: 'Session has expired',
 };
 
+/** Redis pub/sub channel used to propagate WebSocket API-key and browser-session evictions across replicas. */
+export const WS_EVICTION_CHANNEL = 'openwa:ws:evict';
+
+type WsEvictionPayload =
+  | { origin?: string; kind: 'api_key'; keyId: string; reason: ApiKeyEvictionReason }
+  | { origin?: string; kind: 'browser_session'; browserSessionId: string; reason: BrowserSessionEvictionReason };
+
 /**
  * Largest client frame the socket accepts, in bytes. A client only sends subscribe, unsubscribe and ping
  * frames, and the longest legal one (the longest session and request id, every event) is under 1 KB.
@@ -271,8 +279,10 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     Socket,
     Set<{ sessionId: string; cancelled: boolean; left: Set<string> }>
   >();
+  private readonly instanceId = randomUUID();
   private authzSweepTimer?: ReturnType<typeof setInterval>;
   private unsubscribeMappingLearned?: () => void;
+  private unsubscribeEvictions?: () => void;
 
   /**
    * Rate limiting for the WS surface (see ws-rate-limit.ts). Frames never pass through the
@@ -313,6 +323,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     @Optional()
     @InjectDataSource('main')
     private readonly mainDataSource?: DataSource,
+    @Optional()
+    private readonly cacheService?: CacheService,
   ) {
     this.rateLimits = readWsRateLimitConfig();
     this.frameLimiter = new TokenBucketLimiter(this.rateLimits.framePerSecond, this.rateLimits.frameBurst);
@@ -328,6 +340,10 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.restrictedPresence?.bindLocalCheck(() => this.hasLocalRestrictedSocket());
   }
 
+  private isSharedMainDb(): boolean {
+    return this.mainDataSource?.options?.type === 'postgres';
+  }
+
   afterInit() {
     this.logger.log('WebSocket Gateway initialized');
     this.authzSweepTimer = setInterval(() => {
@@ -339,6 +355,21 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       );
     }, 60_000);
     this.authzSweepTimer.unref?.();
+    if (this.isSharedMainDb() && this.cacheService?.isEnabled()) {
+      this.unsubscribeEvictions?.();
+      this.unsubscribeEvictions = this.cacheService.subscribe(
+        WS_EVICTION_CHANNEL,
+        message => this.handleEvictionMessage(message),
+        () => {
+          void this.sweepApiKeyAuthorization().catch(error =>
+            this.logger.error(
+              'Failed to sweep WebSocket API key authorization after Redis reconnect',
+              error instanceof Error ? error.stack : error,
+            ),
+          );
+        },
+      );
+    }
     if (!this.restrictedPresence && isWsRedisEnabled()) {
       const nodeId = this.configService.get<string>('session.nodeId') || process.env.NODE_ID || hostname();
       this.restrictedPresence = WsRestrictedPresenceTracker.createDefault(nodeId, () =>
@@ -352,6 +383,8 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     this.destroyed = true;
     if (this.authzSweepTimer) clearInterval(this.authzSweepTimer);
     this.authzSweepTimer = undefined;
+    this.unsubscribeEvictions?.();
+    this.unsubscribeEvictions = undefined;
     this.unsubscribeMappingLearned?.();
     this.unsubscribeMappingLearned = undefined;
     this.chatDeliveries.clear();
@@ -381,7 +414,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
     // events until the first tick whose read succeeds.
     for (const [keyId, sockets] of Array.from(this.socketsByKeyId.entries())) {
       if (Array.from(sockets).some(client => this.isSnapshotExpired(client, now))) {
-        this.evictApiKey(keyId, 'expired');
+        this.evictApiKeyLocal(keyId, 'expired');
       }
     }
     const keyIds = Array.from(this.socketsByKeyId.keys());
@@ -391,7 +424,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
         const byId = new Map(current.map(key => [key.id, key]));
         for (const keyId of keyIds) {
           const reason = this.evictionReason(byId.get(keyId), this.socketsByKeyId.get(keyId), now);
-          if (reason) this.evictApiKey(keyId, reason);
+          if (reason) this.evictApiKeyLocal(keyId, reason);
         }
       } catch (error) {
         this.logger.error(
@@ -404,7 +437,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       // Enforce stored browser-session expiry offline before hitting the DB, independent of API-key sweep errors.
       for (const [browserSessionId, sockets] of Array.from(this.socketsByBrowserSessionId.entries())) {
         if (Array.from(sockets).some(client => this.isBrowserSessionExpired(client, now))) {
-          this.evictBrowserSession(browserSessionId, 'expired');
+          this.evictBrowserSessionLocal(browserSessionId, 'expired');
         }
       }
     }
@@ -417,12 +450,12 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
           for (const browserSessionId of sessionIds) {
             const row = bySessionId.get(browserSessionId);
             if (!row || row.revokedAt !== null) {
-              this.evictBrowserSession(browserSessionId, 'revoked');
+              this.evictBrowserSessionLocal(browserSessionId, 'revoked');
               continue;
             }
             const expiry = apiKeyExpiryTime(row.expiresAt);
             if (expiry !== null && expiry <= now) {
-              this.evictBrowserSession(browserSessionId, 'expired');
+              this.evictBrowserSessionLocal(browserSessionId, 'expired');
             }
           }
         } catch (error) {
@@ -445,7 +478,7 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
             if (isKeyRefusal(error)) {
               const msg = error instanceof Error ? error.message.toLowerCase() : '';
               const reason: BrowserSessionEvictionReason = msg.includes('expired') ? 'expired' : 'revoked';
-              this.evictBrowserSession(browserSessionId, reason);
+              this.evictBrowserSessionLocal(browserSessionId, reason);
             } else {
               this.logger.error(
                 `Failed to re-validate browser session ${browserSessionId} during WebSocket sweep`,
@@ -587,14 +620,16 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   }
 
   /**
-   * Tear down every active socket authenticated with `keyId`. Called by AuthService when a key is
-   * revoked, deleted, or has its authorization (role/allowedSessions/allowedChats/allowedIps/expiry) narrowed, and
-   * by sweepApiKeyAuthorization for the same changes when they only reach this process through the
-   * database, so the key's already-subscribed sockets stop receiving events immediately instead of
-   * lingering until they disconnect on their own. Each socket gets a clean close (an `UNAUTHORIZED`
-   * reason) reflecting the actual trigger, rather than a silent drop.
+   * Tear down every active socket authenticated with `keyId`, and on a shared PostgreSQL main DB
+   * with Redis enabled, broadcast the eviction to peer replicas even when this replica holds zero
+   * local sockets for the key.
    */
   evictApiKey(keyId: string, reason: ApiKeyEvictionReason = 'revoked'): void {
+    this.evictApiKeyLocal(keyId, reason);
+    this.publishEviction({ origin: this.instanceId, kind: 'api_key', keyId, reason });
+  }
+
+  private evictApiKeyLocal(keyId: string, reason: ApiKeyEvictionReason = 'revoked'): void {
     const sockets = this.socketsByKeyId.get(keyId);
     if (!sockets || sockets.size === 0) return;
     this.logger.log(`Evicting ${sockets.size} WebSocket connection(s) (${reason}) for key ${keyId}`);
@@ -610,9 +645,17 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
 
   /**
    * Tear down every active socket authenticated with a specific browser session id (logout, revoke,
-   * or expiry).
+   * or expiry), and broadcast across replicas on a shared PostgreSQL main DB with Redis enabled.
    */
   evictBrowserSession(browserSessionId: string, reason: BrowserSessionEvictionReason = 'logged_out'): void {
+    this.evictBrowserSessionLocal(browserSessionId, reason);
+    this.publishEviction({ origin: this.instanceId, kind: 'browser_session', browserSessionId, reason });
+  }
+
+  private evictBrowserSessionLocal(
+    browserSessionId: string,
+    reason: BrowserSessionEvictionReason = 'logged_out',
+  ): void {
     const sockets = this.socketsByBrowserSessionId.get(browserSessionId);
     if (!sockets || sockets.size === 0) return;
     this.logger.log(
@@ -626,6 +669,44 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
       client.disconnect(true);
     }
     void this.syncRestrictedPresence();
+  }
+
+  private publishEviction(payload: WsEvictionPayload): void {
+    if (this.destroyed || !this.isSharedMainDb() || !this.cacheService?.isEnabled()) return;
+    void this.cacheService.publish(WS_EVICTION_CHANNEL, JSON.stringify(payload));
+  }
+
+  private handleEvictionMessage(raw: string): void {
+    if (this.destroyed) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object') return;
+    const payload = parsed as Partial<WsEvictionPayload>;
+    if (payload.origin === this.instanceId) return;
+    if (payload.kind === 'api_key' && typeof payload.keyId === 'string' && payload.keyId.length > 0) {
+      const reason: ApiKeyEvictionReason =
+        typeof payload.reason === 'string' && Object.prototype.hasOwnProperty.call(EVICTION_MESSAGES, payload.reason)
+          ? payload.reason
+          : 'revoked';
+      this.evictApiKeyLocal(payload.keyId, reason);
+      return;
+    }
+    if (
+      payload.kind === 'browser_session' &&
+      typeof payload.browserSessionId === 'string' &&
+      payload.browserSessionId.length > 0
+    ) {
+      const reason: BrowserSessionEvictionReason =
+        typeof payload.reason === 'string' &&
+        Object.prototype.hasOwnProperty.call(BROWSER_SESSION_EVICTION_MESSAGES, payload.reason)
+          ? payload.reason
+          : 'revoked';
+      this.evictBrowserSessionLocal(payload.browserSessionId, reason);
+    }
   }
 
   handleConnection(client: Socket): Promise<void> {

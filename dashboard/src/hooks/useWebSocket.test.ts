@@ -1267,3 +1267,72 @@ test('changing apiKeyId and sessionEpoch in the same commit opens only one repla
     proto.disconnect = origDisconnect;
   }
 });
+
+test('UNAUTHORIZED 200 session probe ignores deniedPermissions when response apiKeyId belongs to another actor', async () => {
+  const { createElement } = await import('react');
+  const { RoleContext } = await import('./useRole.tsx');
+  holdConnect();
+  const prevFetch = globalThis.fetch;
+  const calls: string[][] = [];
+  let responseApiKeyId = 'key-B';
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        valid: true,
+        role: 'admin',
+        apiKeyId: responseApiKeyId,
+        deniedPermissions: ['messages:send'],
+      }),
+      {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      },
+    )) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-A');
+  const value = {
+    role: 'admin' as const,
+    setRole: () => undefined,
+    isAdmin: true,
+    isOperator: false,
+    isViewer: false,
+    canWrite: true,
+    deniedPermissions: [] as string[],
+    setDeniedPermissions: (next: readonly string[]) => {
+      calls.push([...next]);
+    },
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    apiKeyId: 'key-A',
+    setApiKeyId: () => undefined,
+  };
+  function Probe() {
+    useWebSocket();
+    return null;
+  }
+
+  try {
+    rtl.render(createElement(RoleContext.Provider, { value }, createElement(Probe)));
+    const socket = lastSocket();
+    assert.ok(socket);
+    rtl.act(() => socket.receive('connect'));
+
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, [], 'cross-actor session response must not overwrite deniedPermissions');
+
+    responseApiKeyId = 'key-A';
+    rtl.act(() => {
+      socket.receive('message', { type: 'error', code: 'UNAUTHORIZED', message: 'revoked' });
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, [['messages:send']]);
+  } finally {
+    globalThis.fetch = prevFetch;
+    window.sessionStorage.setItem('openwa_api_key_id', 'key-ws-1');
+  }
+});

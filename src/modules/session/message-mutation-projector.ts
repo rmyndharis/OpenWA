@@ -322,8 +322,10 @@ export class MessageMutationProjector {
           judge,
           verdict,
         );
+        if (isLive && !isLive()) return;
         await this.settled(id, event.messageId, kept);
       } catch (err) {
+        if (isLive && !isLive()) return;
         await this.park(id, event.messageId, kept, err);
       }
       const reactions = metadata?.reactions as Record<string, string> | undefined;
@@ -372,13 +374,16 @@ export class MessageMutationProjector {
       // nothing, so an ordinary edit costs no extra read. A revoke that lands between the write and this read (a
       // history tombstone or a row stored deleted is written off this chain) makes it read revoked, which is right:
       // the message is deleted by then.
+      if (isLive && !isLive()) return;
       if (!changed && target) {
         revoked =
           (await this.messageRepository.findOne({ where: { ...target, type: 'revoked' }, select: { id: true } })) !==
           null;
       }
+      if (isLive && !isLive()) return;
       await this.settled(id, message.messageId, { edit: slot });
     } catch (err) {
+      if (isLive && !isLive()) return;
       await this.park(id, message.messageId, { edit: slot }, err);
     }
     if (revoked || (isLive && !isLive())) return;

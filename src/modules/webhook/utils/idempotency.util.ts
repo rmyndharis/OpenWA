@@ -26,7 +26,12 @@ function canonicalizeForHash(value: unknown, seen = new WeakSet<object>()): unkn
     }
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(value).sort()) {
-      sorted[key] = canonicalizeForHash((value as Record<string, unknown>)[key], seen);
+      Object.defineProperty(sorted, key, {
+        value: canonicalizeForHash((value as Record<string, unknown>)[key], seen),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return sorted;
   } finally {

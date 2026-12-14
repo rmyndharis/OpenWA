@@ -1,11 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  addressbookContactId,
   applyChatListFilter,
   contactKey,
   filterChats,
   filterChannels,
+  findBlockedContactId,
   groupStatusesByContact,
+  isSavedChatContact,
   isUnsavedContact,
   matches,
   phoneContactId,
@@ -296,4 +299,51 @@ test('a phone typed in the digits of another script finds the chat titled by it'
   const found = (query: string) => filterChats(PHONE_ROWS, query).map(c => c.id);
   assert.deepEqual(found(native('5550006', 0x0660)), ['262813461250072@lid']);
   assert.deepEqual(found(native('5550006', 0xff10)), ['262813461250072@lid']);
+});
+
+test('a @lid chat carrying chat.phone resolves its addressbook contact id and saved status', () => {
+  const saved = savedContactKeySet([{ id: '15550006666@s.whatsapp.net', isMyContact: true }]);
+  const mappedLid = { id: '262813461250072@lid', phone: '+1 555-000-6666', kind: 'individual' };
+  const unmappedLid = { id: '262813461250073@lid', kind: 'individual' };
+
+  assert.equal(addressbookContactId(mappedLid), '15550006666@c.us');
+  assert.equal(addressbookContactId(unmappedLid), null);
+  assert.equal(addressbookContactId(unmappedLid, '+1 555 000 9999'), '15550009999@c.us');
+  assert.equal(addressbookContactId({ id: '628111@s.whatsapp.net' }), '628111@s.whatsapp.net');
+
+  assert.equal(isSavedChatContact(mappedLid, saved), true);
+  assert.equal(isUnsavedContact(mappedLid, saved), false);
+  assert.equal(isSavedChatContact(unmappedLid, saved), false);
+  assert.equal(isUnsavedContact(unmappedLid, saved), true);
+  assert.equal(isSavedChatContact(unmappedLid, saved, '+1 555-000-6666'), true);
+  assert.equal(isUnsavedContact(unmappedLid, saved, '+1 555-000-6666'), false);
+  assert.equal(isSavedChatContact(unmappedLid, saved, '+1 555-000-9999'), false);
+
+  const otherUnmappedLid = { id: '262813461250074@lid', kind: 'individual', unreadCount: 0 };
+  const unknownRows = applyChatListFilter(
+    [{ ...unmappedLid, unreadCount: 0 }, otherUnmappedLid],
+    'unknown',
+    saved,
+    c => (c.id === unmappedLid.id ? '+1 555-000-6666' : undefined),
+  );
+  assert.deepEqual(
+    unknownRows.map(c => c.id),
+    [otherUnmappedLid.id],
+  );
+
+  assert.equal(findBlockedContactId(mappedLid, ['15550006666@c.us']), '15550006666@c.us');
+  assert.equal(findBlockedContactId(mappedLid, ['15550006666:0@s.whatsapp.net']), '15550006666:0@s.whatsapp.net');
+  assert.equal(findBlockedContactId(mappedLid, ['262813461250072@lid']), '262813461250072@lid');
+  assert.equal(findBlockedContactId(mappedLid, ['262813461250072:0@lid']), '262813461250072:0@lid');
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@c.us']), null);
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@c.us'], '+1 555-000-6666'), '15550006666@c.us');
+  assert.equal(
+    findBlockedContactId(unmappedLid, ['15550006666:0@s.whatsapp.net'], '+1 555-000-6666'),
+    '15550006666:0@s.whatsapp.net',
+  );
+  // A @lid's numeric user part must never false-match a phone JID with the same digits, and vice versa.
+  assert.equal(findBlockedContactId(unmappedLid, ['262813461250073@c.us']), null);
+  assert.equal(findBlockedContactId(unmappedLid, ['15550006666@lid'], '+1 555-000-6666'), null);
+  assert.equal(findBlockedContactId({ id: '628111@s.whatsapp.net' }, ['628111@c.us']), '628111@c.us');
+  assert.equal(findBlockedContactId({ id: '628111@s.whatsapp.net' }, ['628111:0@c.us']), '628111:0@c.us');
 });

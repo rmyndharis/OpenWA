@@ -1453,4 +1453,46 @@ describe('ScopeBindingService.applyScopeBinding when the database cannot serve t
     ).resolves.toBeUndefined();
     expect(logWarn).toHaveBeenCalledTimes(1);
   });
+
+  it('awaits setPluginSessionConfigDurable and setPluginSessionsDurable when available on loader', async () => {
+    const order: string[] = [];
+    const plugin = { manifest: { id: 'chatwoot' }, activeSessions: ['*'] as string[] };
+    const setPluginSessionConfig = jest.fn();
+    const setPluginSessions = jest.fn();
+    const setPluginSessionConfigDurable = jest.fn(async () => {
+      await Promise.resolve();
+      order.push('sessionConfigDurable');
+      return plugin;
+    });
+    const setPluginSessionsDurable = jest.fn(async (_id: string, sessions: string[]) => {
+      await Promise.resolve();
+      plugin.activeSessions = sessions;
+      order.push('sessionsDurable');
+      return plugin;
+    });
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      setPluginSessionConfig,
+      setPluginSessions,
+      setPluginSessionConfigDurable,
+      setPluginSessionsDurable,
+    } as unknown as PluginLoaderService;
+    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const instances = {
+      releaseLeftTakeovers: jest.fn(() => {
+        order.push('releaseLeftTakeovers');
+        return Promise.resolve();
+      }),
+      list: jest.fn().mockResolvedValue([]),
+    } as unknown as PluginInstanceService;
+    const service = new ScopeBindingService(instances, loader, audit, quiet());
+
+    await service.applyScopeBinding('chatwoot', 'sess-1', { baseUrl: 'https://a.example' }, true);
+
+    expect(setPluginSessionConfigDurable).toHaveBeenCalledWith('chatwoot', 'sess-1', { baseUrl: 'https://a.example' });
+    expect(setPluginSessionsDurable).toHaveBeenCalledWith('chatwoot', ['sess-1']);
+    expect(setPluginSessionConfig).not.toHaveBeenCalled();
+    expect(setPluginSessions).not.toHaveBeenCalled();
+    expect(order).toEqual(['sessionConfigDurable', 'sessionsDurable', 'releaseLeftTakeovers']);
+  });
 });

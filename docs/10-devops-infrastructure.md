@@ -9,9 +9,12 @@
 
 ## 10.1 Infrastructure Overview
 
-OpenWA is a **single-process** application, so a deployment is exactly one app instance per
-session-data volume (`replicas: 1` — see §10.2). The repo has no staging/production environments and
-no auto-deploy: CI builds and publishes images, and pulling one onto a server is the operator's step.
+OpenWA defaults to a **single-replica** deployment (`replicas: 1` on SQLite) and supports opt-in
+multi-replica HA via a Kubernetes StatefulSet (one replica per PVC, backed by shared PostgreSQL for
+both `data` and `main`, Redis, and `SESSION_PROXY_SECRET`; see §10.2 and
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md)). The repo has no staging/production
+environments and no auto-deploy: CI builds and publishes images, and pulling one onto a server is
+the operator's step.
 
 ```mermaid
 flowchart TB
@@ -225,20 +228,19 @@ volumes:
 ```
 
 > [!IMPORTANT]
-> **Keep `replicas: 1`.** Session ownership gained claim/lease fencing (`nodeId` owner +
-> `leaseExpiresAt`), which, while the holder can reach the database, bounds any two-engine overlap on
-> one session to roughly one heartbeat interval instead of eliminating it — and docs/13 still says
-> DO NOT run its multi-replica examples yet: a holder cut off from the database keeps its engines for
-> the length of the outage, API keys and the audit log live in each node's own `main.sqlite` (a key
-> created, revoked or narrowed on one node is unchanged on the others), and WebSocket rate-limit
-> buckets, the unfenced liveness watchdog, bulk-batch state and MCP locality all remain per-process.
-> Follow [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for the full list and the design
-> sketch. What multi-node eventually buys is engine capacity, not shared engine state: live engine
-> handles live in exactly one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
-> and the hard requirements include a stable `NODE_ID` across restarts, NTP-synced clocks (lease skew
-> beyond the TTL minus one heartbeat, about 40s at defaults, wrongfully transfers a session; the zone each node runs in no longer matters, since
-> the Postgres data connection is pinned to UTC), sticky sessions, `TRUSTED_PROXIES` for forwarded
-> calls, Redis and Postgres.
+> **Keep `replicas: 1` for this single-volume Compose stack.** The example above mounts one local
+> `openwa-data` volume and leaves `MAIN_DATABASE_TYPE=sqlite` (the default), so scaling this stack
+> would share one local session directory across tasks and keep `main.sqlite` node-local. For
+> supported multi-replica HA, deploy the Kubernetes StatefulSet Helm chart below (`replicaCount > 1`)
+> with per-pod PVCs, shared PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+> `MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), shared `SESSION_PROXY_SECRET` and
+> `API_KEY_PEPPER`, stable `NODE_ID`/`NODE_URL`, and `TRUSTED_PROXIES` for forwarded calls. Live
+> engine handles remain in one process's `EngineRegistry` (`src/engine/engine-registry.service.ts`),
+> and PostgreSQL leases use the database clock (`clock_timestamp() AT TIME ZONE 'UTC'`), while
+> ordinary NTP sync keeps `SESSION_PROXY_SECRET` 30-second hop signatures aligned. See
+> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full details and remaining
+> pod-local limits (third-party `.zip` plugin bundles, per-process WebSocket rate-limit buckets,
+> engine watchdogs, bulk-batch drivers, and MCP locality).
 
 ### Helm Chart (Kubernetes)
 
@@ -249,14 +251,18 @@ helm install openwa ./charts/openwa \
   --set secretEnv.API_MASTER_KEY=$(openssl rand -base64 32)
 ```
 
-It renders a single-replica StatefulSet (`replicaCount: 1` — the same constraint as
-the compose warning above) with a PVC for `/app/data`, the compose hardening mirrored
-(read-only rootfs, dropped capabilities, writable `emptyDir` at `/tmp`), and optional
-Ingress / PodDisruptionBudget / ServiceMonitor. Configuration goes through free-form
-`env` and `secretEnv` maps — any variable from `.env.example` works; see
-`charts/openwa/README.md` and the inline comments in `charts/openwa/values.yaml`.
-The k8s manifests in [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are
-an illustrative design sketch; the chart is the authoritative artifact.
+It renders a StatefulSet defaulting to a single replica (`replicaCount: 1` on SQLite) with opt-in
+multi-replica HA (`replicaCount > 1` once shared PostgreSQL for both `data` and `main` via
+`env.DATABASE_TYPE=postgres` and `env.MAIN_DATABASE_TYPE=postgres`, Redis via
+`env.REDIS_ENABLED=true`, and `SESSION_PROXY_SECRET` are configured; the chart then injects
+Downward-API `POD_NAME`/`NODE_ID` and headless-Service `NODE_URL` automatically). Each pod gets a
+PVC for `/app/data`, the compose hardening mirrored (read-only rootfs, dropped capabilities,
+bounded writable `emptyDir` at `/tmp`), and optional Ingress / PodDisruptionBudget /
+ServiceMonitor. Configuration goes through free-form `env` and `secretEnv` maps (any variable from
+`.env.example` works; see `charts/openwa/README.md` and the inline comments in
+`charts/openwa/values.yaml`). The raw k8s manifests in
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are a reference for operators who do
+not use Helm; the chart is the authoritative artifact.
 
 ## 10.3 CI/CD Pipeline
 
@@ -321,10 +327,13 @@ flowchart TB
 
 ### Multi-Server Deployment
 
-> **Design sketch, not a supported topology.** OpenWA is single-process with in-memory engine state,
-> so the multi-`OpenWA` fan-out below would corrupt WhatsApp auth across replicas. It is retained only
-> as the target architecture once the remaining gaps listed in
-> [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) are closed. Deploy with `replicas: 1`.
+> **Opt-in multi-replica HA (single-replica default).** OpenWA defaults to `replicaCount: 1` on
+> SQLite. Running multiple `OpenWA` replicas is supported when every replica uses its own
+> persistent volume (such as a Kubernetes StatefulSet PVC), shares PostgreSQL for both `data` and
+> `main` (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`), enables Redis
+> (`REDIS_ENABLED=true`), and sets a shared `SESSION_PROXY_SECRET`, `API_KEY_PEPPER`, and per-node
+> `NODE_ID`/`NODE_URL`. See [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for full
+> prerequisites, session leasing, inter-node forwarding, and remaining pod-local limits.
 
 ```mermaid
 flowchart TB
@@ -552,10 +561,21 @@ RATE_LIMIT_MEDIUM_LIMIT=100
 // config/configuration.ts (shape abbreviated — see src/config/configuration.ts for the real file)
 export default () => ({
   port: parseInt(process.env.PORT || '2785', 10),
-  // Main boot DB: always SQLite (auth/audit)
+  // Main DB (auth/audit/plugins): SQLite by default; opt-in PostgreSQL via MAIN_DATABASE_TYPE=postgres for multi-replica HA
   database: {
-    type: 'sqlite',
+    type: process.env.MAIN_DATABASE_TYPE || 'sqlite',
+    // SQLite file path when MAIN_DATABASE_TYPE=sqlite
     database: process.env.MAIN_DATABASE_NAME || './data/main.sqlite',
+    // PostgreSQL settings when MAIN_DATABASE_TYPE=postgres (inherit DATABASE_* by default)
+    name:
+      process.env.MAIN_DATABASE_NAME ||
+      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME : undefined) ||
+      'openwa',
+    schema: process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA || 'public',
+    host: process.env.MAIN_DATABASE_HOST || process.env.DATABASE_HOST || 'localhost',
+    port: parseInt(process.env.MAIN_DATABASE_PORT || process.env.DATABASE_PORT || '5432', 10),
+    username: process.env.MAIN_DATABASE_USERNAME || process.env.DATABASE_USERNAME,
+    password: process.env.MAIN_DATABASE_PASSWORD || process.env.DATABASE_PASSWORD,
   },
   // Data DB: pluggable backend
   dataDatabase: {
@@ -1191,7 +1211,7 @@ and retention are the operator's to set up around the archive (see the
 ```mermaid
 flowchart TB
     subgraph Script["scripts/backup.sh (one run)"]
-        MAIN[(main.sqlite)] --> SNAP[sqlite3 .backup]
+        MAIN[(main.sqlite)] -. MAIN_DATABASE_TYPE=sqlite .-> SNAP[sqlite3 .backup]
         DATA[(data store)] --> SNAP
         DATA -. DATABASE_TYPE=postgres .-> DUMP[pg_dump]
         STATE["sessions/, baileys/, media/,<br/>plugin-packages/, plugin-state/,<br/>.env.generated, .api-key"] --> COPY[copy]
@@ -1221,10 +1241,14 @@ find ./backups -name 'openwa-backup-*.tar.gz' -mtime +30 -delete
 ### Backup Script
 
 Use the shipped [`scripts/backup.sh`](../scripts/backup.sh); do not maintain a second inline copy.
-It captures the always-SQLite `main.sqlite`, the configured data database, whatsapp-web.js session
-state (`SESSION_DATA_PATH`), Baileys auth state (`BAILEYS_AUTH_DIR`, default `./data/baileys`), local
-media, installed plugin packages, plugin registry/state, and generated secret/config files. See the
-authoritative [backup runbook](./11-operational-runbooks.md#runbook-database-backup).
+It captures `main.sqlite` via `sqlite3 .backup` when `MAIN_DATABASE_TYPE=sqlite` (omitted when
+`MAIN_DATABASE_TYPE=postgres`, where it is included in `pg_dump` when sharing PostgreSQL with
+`DATABASE_TYPE=postgres` or must be dumped separately when using a separate PostgreSQL
+host/database/schema or `DATABASE_TYPE=sqlite`), the configured data database, whatsapp-web.js
+session state (`SESSION_DATA_PATH`), Baileys auth state (`BAILEYS_AUTH_DIR`, default
+`./data/baileys`), local media, installed plugin packages, plugin registry/state, and generated
+secret/config files. See the authoritative
+[backup runbook](./11-operational-runbooks.md#runbook-database-backup).
 
 ### Recovery Procedure
 
@@ -1250,11 +1274,17 @@ Size up from your own monitoring.
 
 ### Horizontal Scaling
 
-**Not currently supported.** OpenWA is a single-process application with in-memory engine state, so
-multiple replicas against a shared session volume corrupt WhatsApp auth. Run exactly **one** API
-instance per session-data volume (`replicas: 1`). Session claims and leases ship; the rest of the design
-that would be required to scale out is documented — as a future design sketch, not a shipped feature —
-in [13 - Horizontal Scaling Guide](./13-horizontal-scaling.md).
+**Opt-in multi-replica HA (single-replica default).** OpenWA defaults to `replicaCount: 1` on
+SQLite. Multi-replica horizontal scaling is supported on a Kubernetes StatefulSet where each pod
+mounts its own PVC for `/app/data` (never mount a shared LocalAuth/Baileys volume across replicas)
+and every replica shares PostgreSQL for both `data` and `main` (`DATABASE_TYPE=postgres`,
+`MAIN_DATABASE_TYPE=postgres`), Redis (`REDIS_ENABLED=true`), `SESSION_PROXY_SECRET`, and
+`API_KEY_PEPPER`, with per-replica `NODE_ID` and `NODE_URL` (injected automatically by the Helm
+chart when `replicaCount > 1`). Live WhatsApp engines stay pinned to the owning replica via
+PostgreSQL session leases, while non-owner replicas forward session-scoped requests to the owner
+and fan out WebSocket events over Redis. See
+[13 - Horizontal Scaling Guide](./13-horizontal-scaling.md) for deployment manifests, prerequisites,
+and remaining pod-local limits.
 
 ---
 

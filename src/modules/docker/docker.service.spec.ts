@@ -1,5 +1,11 @@
 import Docker from 'dockerode';
-import { DockerService, prestartBuiltinDatabase } from './docker.service';
+import {
+  DockerService,
+  builtinPostgresNeeded,
+  datastoreInUse,
+  dialsBundledService,
+  prestartBuiltinDatabase,
+} from './docker.service';
 import { recordOsEnvKeys, recordPinnedEnvKeys } from '../../config/env-precedence';
 import { HOST_SPELLINGS } from '../../../test/fixtures/builtin-mode-cases';
 
@@ -244,6 +250,10 @@ describe('DockerService.onModuleInit', () => {
     'POSTGRES_BUILTIN',
     'MINIO_BUILTIN',
     'DATABASE_TYPE',
+    'DATABASE_PASSWORD',
+    'MAIN_DATABASE_TYPE',
+    'MAIN_DATABASE_HOST',
+    'MAIN_DATABASE_PASSWORD',
     'STORAGE_TYPE',
     'REDIS_ENABLED',
     'QUEUE_ENABLED',
@@ -390,6 +400,256 @@ describe('DockerService.onModuleInit', () => {
       expect(names.includes(container)).toBe(expected);
     });
   });
+
+  it.each<[string, Record<string, string>, boolean]>([
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=openwa-postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'openwa-postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main inheriting bundled DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main with unset hosts',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'external postgres data + bundled postgres main',
+      {
+        DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'external-pg.internal',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+      true,
+    ],
+    [
+      'sqlite data + postgres main targeting external host',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'external-pg.internal',
+        POSTGRES_BUILTIN: 'true',
+      },
+      false,
+    ],
+    [
+      'sqlite data + postgres main with POSTGRES_BUILTIN=false',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'false',
+      },
+      false,
+    ],
+  ])('bootstrapOrchestration matches prestartBuiltinDatabase for %s', async (_label, env, expected) => {
+    Object.assign(process.env, env);
+    if (env.DATABASE_HOST === 'external-pg.internal') {
+      recordPinnedEnvKeys({ DATABASE_HOST: env.DATABASE_HOST });
+    }
+    const docker = happyDocker();
+    DockerMock.mockImplementation(() => docker);
+    await new DockerService().onModuleInit();
+
+    const names = docker.createContainer.mock.calls.map(([spec]) => (spec as { name: string }).name);
+    expect(builtinPostgresNeeded(env)).toBe(expected);
+    expect(names.includes('openwa-postgres')).toBe(expected);
+  });
+});
+
+describe('DockerService.getContainerSpec (postgres split-DB password)', () => {
+  const ENV_KEYS = [
+    'DATABASE_TYPE',
+    'DATABASE_HOST',
+    'DATABASE_PASSWORD',
+    'MAIN_DATABASE_TYPE',
+    'MAIN_DATABASE_HOST',
+    'MAIN_DATABASE_PASSWORD',
+  ];
+  let savedEnv: Record<string, string | undefined> = {};
+
+  const getPostgresEnv = (): string[] => {
+    const service = new DockerService();
+    const spec = (
+      service as unknown as { getContainerSpec(profile: string): { env?: string[] } | null }
+    ).getContainerSpec('postgres');
+    return spec?.env ?? [];
+  };
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const k of ENV_KEYS) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    recordPinnedEnvKeys({});
+  });
+
+  afterEach(() => {
+    for (const k of ENV_KEYS) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+    recordPinnedEnvKeys({});
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD in sqlite-data + bundled-postgres-main mode', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'main-only-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=main-only-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD when sqlite-data + postgres-main leaves hosts unset', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'unset-host-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=unset-host-main-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('uses MAIN_DATABASE_PASSWORD in external-postgres-data + bundled-postgres-main mode without leaking external DATABASE_PASSWORD', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'external-pg.internal';
+    process.env.DATABASE_PASSWORD = 'external-data-secret';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'openwa-postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'bundled-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=bundled-main-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('falls back to DATABASE_PASSWORD then openwa in split-DB bundled-main mode when MAIN_DATABASE_PASSWORD is unset', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.DATABASE_PASSWORD = 'shared-fallback-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=shared-fallback-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+
+    delete process.env.DATABASE_PASSWORD;
+    expect(getPostgresEnv()).toEqual(['POSTGRES_USER=openwa', 'POSTGRES_PASSWORD=openwa', 'POSTGRES_DB=openwa']);
+  });
+
+  it('falls back to DATABASE_PASSWORD when MAIN_DATABASE_PASSWORD is whitespace-only in split-DB bundled-main mode', () => {
+    process.env.DATABASE_TYPE = 'sqlite';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = '   ';
+    process.env.DATABASE_PASSWORD = 'shared-fallback-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=shared-fallback-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+
+  it('keeps DATABASE_PASSWORD when data uses bundled postgres even if MAIN_DATABASE_PASSWORD is set', () => {
+    process.env.DATABASE_TYPE = 'postgres';
+    process.env.DATABASE_HOST = 'postgres';
+    process.env.DATABASE_PASSWORD = 'bundled-data-secret';
+    process.env.MAIN_DATABASE_TYPE = 'postgres';
+    process.env.MAIN_DATABASE_HOST = 'postgres';
+    process.env.MAIN_DATABASE_PASSWORD = 'different-main-secret';
+
+    expect(getPostgresEnv()).toEqual([
+      'POSTGRES_USER=openwa',
+      'POSTGRES_PASSWORD=bundled-data-secret',
+      'POSTGRES_DB=openwa',
+    ]);
+  });
+});
+
+describe('dialsBundledService and datastoreInUse (split-DB postgres main)', () => {
+  it('treats sqlite data + MAIN_DATABASE_TYPE=postgres on bundled host as using and dialing postgres', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    const read = (k: string) => env[k];
+    expect(datastoreInUse('postgres', read)).toBe(true);
+    expect(dialsBundledService('postgres', read)).toBe(true);
+  });
+
+  it('inherits DATABASE_HOST when MAIN_DATABASE_TYPE=postgres leaves MAIN_DATABASE_HOST blank', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'sqlite',
+      DATABASE_HOST: 'openwa-postgres',
+      MAIN_DATABASE_TYPE: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
+  });
+
+  it('returns false when both data and main point at external postgres hosts', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'rds-main.internal',
+    };
+    expect(datastoreInUse('postgres', k => env[k])).toBe(true);
+    expect(dialsBundledService('postgres', k => env[k])).toBe(false);
+  });
+
+  it('returns true when external postgres data runs beside bundled postgres main', () => {
+    const env: Record<string, string | undefined> = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-data.internal',
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'postgres',
+    };
+    expect(dialsBundledService('postgres', k => env[k])).toBe(true);
+  });
 });
 
 describe('prestartBuiltinDatabase', () => {
@@ -432,10 +692,90 @@ describe('prestartBuiltinDatabase', () => {
     ['an sqlite deployment', { DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'true' }],
     ['an external postgres', { DATABASE_TYPE: 'postgres', POSTGRES_BUILTIN: 'false' }],
     ['no built-in flag', { DATABASE_TYPE: 'postgres' }],
+    [
+      'sqlite data + postgres main targeting an external host',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'external-pg.internal',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main without built-in flag',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'false',
+      },
+    ],
   ])('does nothing for %s', async (_label, env) => {
     const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
     await prestartBuiltinDatabase(env, service);
     expect(service.startBuiltinDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main targeting bundled MAIN_DATABASE_HOST=openwa-postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_HOST: 'openwa-postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main inheriting bundled DATABASE_HOST=postgres',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        DATABASE_HOST: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+    [
+      'sqlite data + postgres main with unset hosts',
+      {
+        DATABASE_TYPE: 'sqlite',
+        MAIN_DATABASE_TYPE: 'postgres',
+        POSTGRES_BUILTIN: 'true',
+      },
+    ],
+  ])('starts built-in postgres for %s', async (_label, env) => {
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    await prestartBuiltinDatabase(env, service);
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts built-in postgres when DATABASE_HOST is pinned externally but MAIN_DATABASE_HOST targets bundled postgres', async () => {
+    recordPinnedEnvKeys({ DATABASE_HOST: 'external-pg.internal' });
+    const service = { startBuiltinDatabase: jest.fn().mockResolvedValue(undefined) };
+    try {
+      await prestartBuiltinDatabase(
+        {
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'external-pg.internal',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          POSTGRES_BUILTIN: 'true',
+        },
+        service,
+      );
+    } finally {
+      recordPinnedEnvKeys({});
+    }
+    expect(service.startBuiltinDatabase).toHaveBeenCalledTimes(1);
   });
 
   it.each([

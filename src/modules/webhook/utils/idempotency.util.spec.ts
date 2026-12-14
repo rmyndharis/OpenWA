@@ -394,6 +394,22 @@ describe('Idempotency Utils', () => {
       expect(a).not.toBe(c);
     });
 
+    it('preserves own __proto__ keys in hashed payloads so distinct values produce distinct keys', () => {
+      const a = JSON.parse('{"__proto__":{"role":"user"},"x":1}') as Record<string, unknown>;
+      const b = JSON.parse('{"__proto__":{"role":"admin"},"x":1}') as Record<string, unknown>;
+      const plain = { x: 1 };
+
+      const keyA = generateIdempotencyKey('custom.event', a);
+      const keyB = generateIdempotencyKey('custom.event', b);
+      const keyPlain = generateIdempotencyKey('custom.event', plain);
+
+      expect(keyA).not.toBe(keyB);
+      expect(keyA).not.toBe(keyPlain);
+      expect(keyB).not.toBe(keyPlain);
+      const aReordered = JSON.parse('{"x":1,"__proto__":{"role":"user"}}') as Record<string, unknown>;
+      expect(generateIdempotencyKey('custom.event', aReordered)).toBe(keyA);
+    });
+
     it('keys status.received by sessionId and statusId', () => {
       const key = generateIdempotencyKey('status.received', {
         sessionId: 'A',

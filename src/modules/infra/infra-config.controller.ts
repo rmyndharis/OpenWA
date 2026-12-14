@@ -25,10 +25,9 @@ import { ApiKeyRole } from '../auth/entities/api-key.entity';
 import { writeSecretFile } from '../../common/utils/secret-file';
 import { EngineFactory } from '../../engine/engine.factory';
 import {
-  BUNDLED_SERVICE_ENV,
   DockerService,
   MANAGED_DOCKER_PROFILES,
-  datastoreInUse,
+  dialsBundledService,
   hostPinnedElsewhere,
   namesBundledContainer,
 } from '../docker';
@@ -395,6 +394,9 @@ export class InfraConfigController {
         databasePassword: bootValue('DATABASE_PASSWORD'),
         postgresBuiltIn: bootValue('POSTGRES_BUILTIN'),
         databaseHost: bootValue('DATABASE_HOST'),
+        mainDatabaseType: bootValue('MAIN_DATABASE_TYPE'),
+        mainDatabaseHost: bootValue('MAIN_DATABASE_HOST'),
+        mainDatabasePassword: bootValue('MAIN_DATABASE_PASSWORD'),
         storageType: bootValue('STORAGE_TYPE'),
         // The same canonical-with-legacy fallback main.ts and storage.service apply.
         s3AccessKey: bootValue('S3_ACCESS_KEY_ID') || bootValue('S3_ACCESS_KEY'),
@@ -581,31 +583,34 @@ export class InfraConfigController {
   }
 
   private async restartWithProfiles(body?: RestartDto): Promise<RestartResult> {
-    // Never start a bundled service whose host the environment pins elsewhere: the pin outranks the saved file, so
-    // the next boot dials the pinned host and the container would run with nothing using it.
-    // A name given twice is one profile, so Docker acts on it once.
-    const requestedStart = [...new Set(body?.profiles || [])];
-    const pinnedElsewhere = requestedStart.filter(p => hostPinnedElsewhere(p));
-    const profiles = requestedStart.filter(p => !pinnedElsewhere.includes(p));
-    const starting = new Set(profiles);
-    if (pinnedElsewhere.length > 0) {
-      this.logger.warn('Not starting profiles whose host the environment pins elsewhere', { pinnedElsewhere });
-    }
     // Never stop a bundled service the NEXT boot still dials, whatever the page asked for: the restarted
     // app would point at a stopped container and fail to boot, with the dashboard that could undo it. The
     // host it dials is the one the environment pins (e.g. the documented manual built-in Postgres with
     // DATABASE_HOST=postgres in .env, which outranks the saved config), else the one in the saved file,
     // which already holds the save that precedes this restart. Any spelling that reaches the container counts (the
     // container name, another letter case). A host moved away from the bundled name still stops its container.
+    // For PostgreSQL this also checks MAIN_DATABASE_TYPE=postgres targeting the bundled host.
     let saved: Record<string, string> | undefined;
-    const dialsBundled = (profile: string): boolean => {
-      const bundled = BUNDLED_SERVICE_ENV[profile];
-      if (!bundled) return false;
-      const [key] = bundled;
-      const bootValue = this.bootValueReader((saved ??= readGeneratedEnv()));
-      // A host that still names the container keeps it only while the next boot uses that datastore.
-      return datastoreInUse(profile, bootValue) && namesBundledContainer(profile, bootValue(key));
-    };
+    const nextBoot = (key: string): string | undefined => this.bootValueReader((saved ??= readGeneratedEnv()))(key);
+    const dialsBundled = (profile: string): boolean => dialsBundledService(profile, nextBoot);
+    // Never start a bundled service whose host the environment pins elsewhere unless another connection
+    // (such as MAIN_DATABASE_TYPE=postgres) still dials that bundled container on the next boot.
+    // A name given twice is one profile, so Docker acts on it once.
+    const requestedStart = [...new Set(body?.profiles || [])];
+    const mainHost = process.env.MAIN_DATABASE_HOST?.trim();
+    const postgresMainPinnedElsewhere =
+      nextBoot('MAIN_DATABASE_TYPE') === 'postgres' &&
+      isEnvPinned('MAIN_DATABASE_HOST') &&
+      Boolean(mainHost) &&
+      !namesBundledContainer('postgres', mainHost);
+    const pinnedElsewhere = requestedStart.filter(
+      p => (hostPinnedElsewhere(p) || (p === 'postgres' && postgresMainPinnedElsewhere)) && !dialsBundled(p),
+    );
+    const profiles = requestedStart.filter(p => !pinnedElsewhere.includes(p));
+    const starting = new Set(profiles);
+    if (pinnedElsewhere.length > 0) {
+      this.logger.warn('Not starting profiles whose host the environment pins elsewhere', { pinnedElsewhere });
+    }
     const requestedRemoval = [...new Set(body?.profilesToRemove || [])];
     const keptRunning = requestedRemoval.filter(dialsBundled);
     const profilesToRemove = requestedRemoval.filter(p => !keptRunning.includes(p));
@@ -658,9 +663,7 @@ export class InfraConfigController {
         this.logger.log('Orchestration result', { orchestrationResult });
         // The next boot dials this built-in database: if it did not start, that boot fails, and so does every one after
         // it as the container restarts the app. Not when this server already runs on it: its container is up.
-        const runsOnBundled =
-          datastoreInUse('postgres', key => process.env[key]) &&
-          namesBundledContainer('postgres', process.env.DATABASE_HOST);
+        const runsOnBundled = dialsBundledService('postgres', key => process.env[key]);
         if (
           toStart.includes('postgres') &&
           dialsBundled('postgres') &&

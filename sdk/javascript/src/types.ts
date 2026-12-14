@@ -486,7 +486,9 @@ export interface DeleteMessageRequest {
 }
 
 /** Pin windows WhatsApp recognises, in seconds: 24h, 7d, 30d. */
+// BEGIN GENERATED: PinDurationSeconds
 export type PinDurationSeconds = 86400 | 604800 | 2592000;
+// END GENERATED: PinDurationSeconds
 
 export interface PinMessageRequest {
   chatId: Jid;
@@ -1425,6 +1427,14 @@ export interface StatusResult {
   expiresAt: string;
 }
 
+/**
+ * WhatsApp status font family: 0 (default), 1, 2, 6 (bold), 7, 8, 9, 10. whatsapp-web.js honors only
+ * 0 to 7 and posts 8, 9 and 10 in the default font.
+ */
+// BEGIN GENERATED: StatusFont
+export type StatusFont = 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;
+// END GENERATED: StatusFont
+
 export interface SendTextStatusRequest {
   text: string;
   /** Recipient JIDs. Required on the Baileys engine (absent/empty → 400); omit on whatsapp-web.js, which broadcasts instead. */
@@ -1435,7 +1445,7 @@ export interface SendTextStatusRequest {
    * WhatsApp status font family: 0 (default), 1, 2, 6 (bold), 7, 8, 9, 10. whatsapp-web.js honors only
    * 0 to 7 and posts 8, 9 and 10 in the default font.
    */
-  font?: 0 | 1 | 2 | 6 | 7 | 8 | 9 | 10;
+  font?: StatusFont;
 }
 
 /** Media payload for a status post: provide `url` OR `base64`. */

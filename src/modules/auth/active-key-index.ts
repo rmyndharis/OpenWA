@@ -31,6 +31,7 @@ export interface AuthIndexInvalidationPayload {
   reason: 'api_key' | 'browser_session';
   evictApiKeyId?: string;
   evictTokenHash?: string;
+  evictTokenHashes?: string[];
 }
 
 interface IndexedKey {
@@ -80,8 +81,6 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    this.refreshSoon();
-    await this.loading;
     const sharedMain = this.isSharedMainDb();
     if (sharedMain && this.cacheService?.isEnabled()) {
       this.unsubscribeRedis = this.cacheService.subscribe(
@@ -89,7 +88,12 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
         message => this.handleInvalidationMessage(message),
         () => this.refreshSoon(),
       );
+      await this.cacheService.awaitSubscribed?.(AUTH_INDEX_INVALIDATION_CHANNEL);
     }
+    if (this.destroyed) return;
+    this.refreshSoon();
+    await this.loading;
+    if (this.destroyed) return;
     const intervalMs = sharedMain ? SHARED_MAIN_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
     this.timer = setInterval(() => this.refreshSoon(), intervalMs);
     this.timer.unref();
@@ -130,7 +134,9 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     this.refreshSoon();
   }
 
-  private evictImmediate(payload: Pick<AuthIndexInvalidationPayload, 'evictApiKeyId' | 'evictTokenHash'>): void {
+  private evictImmediate(
+    payload: Pick<AuthIndexInvalidationPayload, 'evictApiKeyId' | 'evictTokenHash' | 'evictTokenHashes'>,
+  ): void {
     if (payload.evictApiKeyId) {
       const existing = this.keysById.get(payload.evictApiKeyId);
       if (existing) {
@@ -145,6 +151,13 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     }
     if (payload.evictTokenHash) {
       this.sessions.delete(payload.evictTokenHash);
+    }
+    if (Array.isArray(payload.evictTokenHashes)) {
+      for (const tokenHash of payload.evictTokenHashes) {
+        if (typeof tokenHash === 'string' && tokenHash) {
+          this.sessions.delete(tokenHash);
+        }
+      }
     }
   }
 

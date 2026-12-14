@@ -91,24 +91,35 @@ export class PluginUninstaller {
       throw new Error(`Cannot uninstall built-in plugin ${pluginId}`);
     }
 
-    // Stored before anything is removed, and refusing the uninstall when it cannot be: an entry the final delete
-    // fails to drop then holds nothing a reinstall of the id would inherit or a restart would enable again, and a
-    // removal that stops part-way leaves a package that boots disabled and unconfigured.
-    if (this.pluginStorage.clearOperatorSettingsDurable) {
-      await this.pluginStorage.clearOperatorSettingsDurable(pluginId, { mustPersist: true });
-    } else {
-      this.pluginStorage.clearOperatorSettings(pluginId, { mustPersist: true });
-    }
-
+    // Mark the loaded record as uninstalling before clearing persisted settings so concurrent
+    // config or session writes are refused throughout both async clearing and unload hooks.
+    const loaded = this.plugins.get(pluginId);
+    if (loaded) uninstalling.add(loaded);
     try {
-      return await this.removeEmptied(pluginId);
-    } catch (error) {
-      throw new PluginUninstallIncompleteError(error);
+      // Stored before anything is removed, and refusing the uninstall when it cannot be: an entry the final delete
+      // fails to drop then holds nothing a reinstall of the id would inherit or a restart would enable again, and a
+      // removal that stops part-way leaves a package that boots disabled and unconfigured.
+      if (this.pluginStorage.clearOperatorSettingsDurable) {
+        await this.pluginStorage.clearOperatorSettingsDurable(pluginId, { mustPersist: true });
+      } else {
+        this.pluginStorage.clearOperatorSettings(pluginId, { mustPersist: true });
+      }
+
+      try {
+        return await this.removeEmptied(pluginId, loaded);
+      } catch (error) {
+        throw new PluginUninstallIncompleteError(error);
+      }
+    } finally {
+      if (loaded) uninstalling.delete(loaded);
     }
   }
 
   /** The removal after the entry is stored emptied: from here on a failure has already erased the settings. */
-  private async removeEmptied(pluginId: string): Promise<{ registryEntryKept: boolean }> {
+  private async removeEmptied(
+    pluginId: string,
+    markedLoaded?: PluginInstance,
+  ): Promise<{ registryEntryKept: boolean }> {
     // Read the package location BEFORE unloading: unloadPlugin drops the runtime record that holds
     // it, and for a plugin loaded from the legacy directory the configured root is the wrong tree —
     // deleting there removes the ctx.storage directory and leaves the code, so the plugin comes
@@ -120,11 +131,12 @@ export class PluginUninstaller {
     // over the emptied entry meanwhile. Once the record is gone every such write is refused as not found.
     const loaded = this.plugins.get(pluginId);
     if (loaded) {
-      uninstalling.add(loaded);
+      const addedHere = loaded !== markedLoaded;
+      if (addedHere) uninstalling.add(loaded);
       try {
         await this.unload(pluginId);
       } finally {
-        uninstalling.delete(loaded);
+        if (addedHere) uninstalling.delete(loaded);
       }
     }
 

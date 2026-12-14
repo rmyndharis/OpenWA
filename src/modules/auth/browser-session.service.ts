@@ -68,7 +68,11 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
     }
   }
 
-  private notifyKeyIndex(opts?: { evictApiKeyId?: string; evictTokenHash?: string }): void {
+  private notifyKeyIndex(opts?: {
+    evictApiKeyId?: string;
+    evictTokenHash?: string;
+    evictTokenHashes?: string[];
+  }): void {
     if (typeof this.keyIndex?.invalidate === 'function') {
       this.keyIndex.invalidate({ reason: 'browser_session', ...opts });
     } else {
@@ -80,7 +84,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
     const nowMs = Math.max(Date.now(), this.lastIssuedAtMs + 1);
     this.lastIssuedAtMs = nowMs;
     const now = new Date(nowMs);
-    await this.enforceSessionCaps(apiKey.id, now);
+    const evictedTokenHashes = await this.enforceSessionCaps(apiKey.id, now);
 
     const token = randomBytes(32).toString('base64url');
     const tokenHash = hashBrowserSessionToken(token, process.env.API_KEY_PEPPER);
@@ -99,46 +103,70 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
       revokedAt: null,
     });
     // No implicit transaction: on SQLite's shared connection its rollback would undo other callers' writes.
-    const session = await this.sessionRepository.save(entity, { transaction: false });
-    this.notifyKeyIndex();
+    let session: BrowserSession;
+    try {
+      session = await this.sessionRepository.save(entity, { transaction: false });
+    } catch (error) {
+      if (evictedTokenHashes.length > 0) {
+        this.notifyKeyIndex({ evictTokenHashes: evictedTokenHashes });
+      }
+      throw error;
+    }
+    this.notifyKeyIndex(evictedTokenHashes.length > 0 ? { evictTokenHashes: evictedTokenHashes } : undefined);
     return { token, session, ttlMs };
   }
 
-  private async enforceSessionCaps(apiKeyId: string, now: Date): Promise<void> {
+  private async enforceSessionCaps(apiKeyId: string, now: Date): Promise<string[]> {
+    const evictedTokenHashes = new Set<string>();
     const activeForKey = await this.sessionRepository.find({
-      select: { id: true },
+      select: { id: true, tokenHash: true },
       where: { apiKeyId, revokedAt: IsNull(), expiresAt: MoreThan(now) },
       order: { createdAt: 'ASC', id: 'ASC' },
     });
     if (activeForKey.length >= this.maxSessionsPerKey) {
-      const toEvict = activeForKey.slice(0, activeForKey.length - this.maxSessionsPerKey + 1).map(row => row.id);
+      const victims = activeForKey.slice(0, activeForKey.length - this.maxSessionsPerKey + 1);
+      const toEvict = victims.map(row => row.id);
       await this.sessionRepository.update({ id: In(toEvict), revokedAt: IsNull() }, { revokedAt: now });
-      for (const id of toEvict) this.evictSessionSockets(id, 'revoked');
+      for (const victim of victims) {
+        if (victim.tokenHash) evictedTokenHashes.add(victim.tokenHash);
+        this.evictSessionSockets(victim.id, 'revoked');
+      }
     }
 
-    let activeGlobal = await this.sessionRepository.count({
-      where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
-    });
-    if (activeGlobal >= this.maxSessionsGlobal) {
-      await this.pruneExpired(now);
-      activeGlobal = await this.sessionRepository.count({
+    try {
+      let activeGlobal = await this.sessionRepository.count({
         where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
       });
       if (activeGlobal >= this.maxSessionsGlobal) {
-        const excess = activeGlobal - this.maxSessionsGlobal + 1;
-        const oldest = await this.sessionRepository.find({
-          select: { id: true },
+        await this.pruneExpired(now);
+        activeGlobal = await this.sessionRepository.count({
           where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
-          order: { createdAt: 'ASC', id: 'ASC' },
-          take: excess,
         });
-        if (oldest.length > 0) {
-          const ids = oldest.map(row => row.id);
-          await this.sessionRepository.update({ id: In(ids), revokedAt: IsNull() }, { revokedAt: now });
-          for (const id of ids) this.evictSessionSockets(id, 'revoked');
+        if (activeGlobal >= this.maxSessionsGlobal) {
+          const excess = activeGlobal - this.maxSessionsGlobal + 1;
+          const oldest = await this.sessionRepository.find({
+            select: { id: true, tokenHash: true },
+            where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
+            order: { createdAt: 'ASC', id: 'ASC' },
+            take: excess,
+          });
+          if (oldest.length > 0) {
+            const ids = oldest.map(row => row.id);
+            await this.sessionRepository.update({ id: In(ids), revokedAt: IsNull() }, { revokedAt: now });
+            for (const victim of oldest) {
+              if (victim.tokenHash) evictedTokenHashes.add(victim.tokenHash);
+              this.evictSessionSockets(victim.id, 'revoked');
+            }
+          }
         }
       }
+    } catch (error) {
+      if (evictedTokenHashes.size > 0) {
+        this.notifyKeyIndex({ evictTokenHashes: Array.from(evictedTokenHashes) });
+      }
+      throw error;
     }
+    return Array.from(evictedTokenHashes);
   }
 
   async validateSessionToken(

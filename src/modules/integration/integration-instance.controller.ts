@@ -290,7 +290,11 @@ export class IntegrationInstanceController {
           const back = teardown && sameSessions(rebind.from, teardown.to) ? teardown.from : rebind.from;
           // Unless something set it while the bind handed takeovers back: that is newer still.
           if (sameSessions(this.loader.getPlugin(pluginId)?.activeSessions, rebind.to)) {
-            this.loader.setPluginSessions(pluginId, back ?? ['*']);
+            if (this.loader.setPluginSessionsDurable) {
+              await this.loader.setPluginSessionsDurable(pluginId, back ?? ['*']);
+            } else {
+              this.loader.setPluginSessions(pluginId, back ?? ['*']);
+            }
           }
           return true;
         });

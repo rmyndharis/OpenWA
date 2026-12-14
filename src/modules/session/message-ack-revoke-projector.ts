@@ -83,6 +83,10 @@ export class MessageAckRevokeProjector {
     if (set.size === 0) this.ackReconcileTimers.delete(sessionId);
   }
 
+  private isOwnedLive(id: string, engine: IWhatsAppEngine): boolean {
+    return this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+  }
+
   /** Engine callback body for delivery/read acks, lifted out of initializeEngine. */
   handleMessageAck(
     id: string,
@@ -91,7 +95,7 @@ export class MessageAckRevokeProjector {
     status: DeliveryStatus,
     chatId?: string,
   ): void {
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     this.logger.debug(`Message ack: ${messageId} -> ${status}`, {
       sessionId: id,
       messageId,
@@ -159,7 +163,7 @@ export class MessageAckRevokeProjector {
           // affected:0 means the send's 2nd save (which writes waMessageId) most likely hasn't committed
           // yet, so the row isn't matchable. Each ack is one-shot (WhatsApp won't necessarily resend),
           // so retry ONCE after a short delay to close that race rather than leave it stuck at SENT.
-          if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+          if (!this.isOwnedLive(id, engine)) return;
           let set = this.ackReconcileTimers.get(id);
           if (!set) this.ackReconcileTimers.set(id, (set = new Set()));
           const entry = {
@@ -168,10 +172,10 @@ export class MessageAckRevokeProjector {
               const activeSet = this.ackReconcileTimers.get(id);
               activeSet?.delete(entry);
               if (activeSet?.size === 0) this.ackReconcileTimers.delete(id);
-              if (!this.engines.isLive(id, engine) || !nodeOwnsSession(this.ownership, id)) return;
+              if (!this.isOwnedLive(id, engine)) return;
               void retry()
                 .then(retried => {
-                  if (retried === 0) return keepForSend() ?? logNoop();
+                  if (retried === 0 && this.isOwnedLive(id, engine)) return keepForSend() ?? logNoop();
                 })
                 .catch(onAckError);
             }, ACK_RECONCILE_DELAY_MS),
@@ -228,25 +232,27 @@ export class MessageAckRevokeProjector {
       return;
     }
     this.mutationProjector.enqueueMessageMutation(id, messageId, async () => {
+      if (!this.isOwnedLive(id, engine)) return;
       let verdict: Awaited<ReturnType<MessageAckRevokeProjector['receiptVerdict']>>;
       try {
         verdict = await this.receiptVerdict(id, messageId, receiptChat, inFlight);
       } catch (error) {
         // The row could not be read: the receipt goes out, and its status is kept to be judged once the database answers.
-        if (!this.engines.isLive(id, engine)) return;
+        if (!this.isOwnedLive(id, engine)) return;
         announce();
         return keepAck(error);
       }
-      if (verdict === 'foreign' || !this.engines.isLive(id, engine)) return;
+      if (verdict === 'foreign' || !this.isOwnedLive(id, engine)) return;
       announce();
       if (!messageStatus) return;
       const target = messageStatus;
       // A row the verdict did not see is advanced by the retry, which judges it again once it is written, and for a
       // message still in flight by its insert, with the status parked above, which the insert judges by its chat too.
-      const judged = async (): Promise<number> =>
-        (await this.receiptVerdict(id, messageId, receiptChat, inFlight)) === 'stored'
-          ? this.advanceAck(id, messageId, target)
-          : 0;
+      const judged = async (): Promise<number> => {
+        const retryVerdict = await this.receiptVerdict(id, messageId, receiptChat, inFlight);
+        if (retryVerdict !== 'stored' || !this.isOwnedLive(id, engine)) return 0;
+        return this.advanceAck(id, messageId, target);
+      };
       await advance(
         verdict === 'stored' ? () => this.advanceAck(id, messageId, target) : () => Promise.resolve(0),
         judged,
@@ -306,7 +312,7 @@ export class MessageAckRevokeProjector {
    * webhook chatId filters scope it.
    */
   handleMessageReceipt(id: string, engine: IWhatsAppEngine, event: MessageReceiptEvent): void {
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     const payload = {
       id: event.messageId,
       messageId: event.messageId,
@@ -382,7 +388,7 @@ export class MessageAckRevokeProjector {
     message: RevokedMessage,
     actor?: { fromMe: boolean; participant?: string; admin?: boolean },
   ): void {
-    if (!this.engines.isLive(id, engine)) return;
+    if (!this.isOwnedLive(id, engine)) return;
     this.logger.debug(`Message revoked: ${message.id}`, {
       sessionId: id,
       messageId: message.id,
@@ -402,8 +408,9 @@ export class MessageAckRevokeProjector {
     const source: MutationSource | undefined = actor
       ? { kind: 'revoke', chatId: message.chatId, fromMe: actor.fromMe, author: actor.participant, admin: actor.admin }
       : undefined;
+    const isLive = (): boolean => this.isOwnedLive(id, engine);
     const apply = (): void => {
-      void this.recordRevoke(id, revokedWaMessageId, source, true);
+      void this.recordRevoke(id, revokedWaMessageId, source, true, isLive);
 
       // Notify consumers regardless of whether the row existed: webhook (message.revoked
       // is a declared event) + the real-time dashboard stream.
@@ -420,12 +427,13 @@ export class MessageAckRevokeProjector {
       return;
     }
     void this.turns.changeInFlight(id, revokedWaMessageId, source, (needsRow, inFlight) => {
+      if (!this.isOwnedLive(id, engine)) return;
       if (inFlight && !needsRow) {
         this.turns.holdRevoked(id, inFlight);
         inFlight.revokeAnnounced = true;
       }
       void this.mutationProjector.storedRowVerdict(id, revokedWaMessageId, source).then(verdict => {
-        if (!this.engines.isLive(id, engine)) return;
+        if (!this.isOwnedLive(id, engine)) return;
         if (verdict.reason || (needsRow && !verdict.exists)) {
           if (verdict.reason) {
             this.logger.warn('Dropping a revoke aimed at a message of another chat or sender', {
@@ -451,16 +459,23 @@ export class MessageAckRevokeProjector {
    * is taken back only if the revoke agrees with it, and the row is cleared only if the revoke is not
    * foreign to it. Without one, the revoke was judged by the caller (the engine's revoke event is).
    */
-  recordRevoke(sessionId: string, waMessageId: string, source?: MutationSource, announced = false): Promise<void> {
+  recordRevoke(
+    sessionId: string,
+    waMessageId: string,
+    source?: MutationSource,
+    announced = false,
+    isLive?: () => boolean,
+  ): Promise<void> {
     let stored: Promise<void> | undefined;
     const pending = this.turns.changeInFlight(sessionId, waMessageId, source, (needsRow, entry) => {
+      if (isLive && !isLive()) return;
       if (entry && !needsRow) {
         this.turns.holdRevoked(sessionId, entry);
         if (announced) entry.revokeAnnounced = true;
       }
       stored = new Promise(resolve =>
         this.mutationProjector.enqueueMessageMutation(sessionId, waMessageId, () =>
-          this.revokeRow(sessionId, waMessageId, true, source, announced).finally(resolve),
+          this.revokeRow(sessionId, waMessageId, true, source, announced, isLive).finally(resolve),
         ),
       );
     });
@@ -477,14 +492,18 @@ export class MessageAckRevokeProjector {
     notify = true,
     source?: MutationSource,
     announced = false,
+    isLive?: () => boolean,
   ): Promise<void> {
+    if (isLive && !isLive()) return;
     // An undefined condition is DROPPED from the where-clause, which would clear every row of the session.
     if (!waMessageId) return;
     const slot: RevokeSlot = { source, announced, notify };
     try {
-      await this.applyRevoke(sessionId, waMessageId, slot, true);
+      await this.applyRevoke(sessionId, waMessageId, slot, true, isLive);
+      if (isLive && !isLive()) return;
       await this.recoveryPark.settleParked(sessionId, waMessageId, { revoke: slot });
     } catch (err) {
+      if (isLive && !isLive()) return;
       await this.recoveryPark.parkChange(sessionId, waMessageId, { revoke: slot }, err);
     }
   }
@@ -522,7 +541,14 @@ export class MessageAckRevokeProjector {
    * the caller to keep the revoke and try again. `announce` says the engine is still live. Must run on the message's
    * chain.
    */
-  async applyRevoke(sessionId: string, waMessageId: string, slot: RevokeSlot, announce: boolean): Promise<void> {
+  async applyRevoke(
+    sessionId: string,
+    waMessageId: string,
+    slot: RevokeSlot,
+    announce: boolean,
+    isLive?: () => boolean,
+  ): Promise<void> {
+    if (isLive && !isLive()) return;
     const judgeBy = slot.judge ?? slot.source;
     // Its copies went in an earlier attempt, and it was kept since: a delivery or edit event of the message made
     // meanwhile still holds the content, and goes too once the row is cleared.
@@ -547,6 +573,7 @@ export class MessageAckRevokeProjector {
         : this.recoveryPark.rowPending(sessionId, waMessageId)
           ? { exists: false, reason: null, unread: true, error: new Error('The row of the message is not written yet') }
           : undefined;
+    if (isLive && !isLive()) return;
     if (verdict?.reason) return;
     if (verdict?.unread) {
       if (!slot.outboxSettled) {
@@ -560,9 +587,11 @@ export class MessageAckRevokeProjector {
       await this.revokeCopies(sessionId, waMessageId, slot, verdict);
       slot.outboxSettled = true;
     }
+    if (isLive && !isLive()) return;
     // A row stored under the id while the deliveries went (none was there to judge) is judged before it is cleared.
     if (verdict && !verdict.exists) {
       verdict = await judge();
+      if (isLive && !isLive()) return;
       if (verdict?.reason) return;
       if (verdict?.unread) throw unreadRowError(verdict);
     }
@@ -571,28 +600,33 @@ export class MessageAckRevokeProjector {
       (judgeBy || slot.own) && verdict
         ? await this.mutationProjector.writeTarget(sessionId, waMessageId, judgeBy!, verdict)
         : { sessionId, waMessageId };
+    if (isLive && !isLive()) return;
     if (!target) return;
     const clear = async (where: FindOptionsWhere<Message>) => {
       await warmFind(this.messageRepository, { where });
+      if (isLive && !isLive()) return undefined;
       const unrevoked = slot.unrevokedOnly ? { ...where, type: Not('revoked') } : where;
       return this.messageRepository.update(unrevoked, REVOKED_ROW_PATCH);
     };
     let result = await clear(target);
+    if (isLive && !isLive()) return;
     // A row stored since the last judge that the condition did not take is judged as a read judges it, and cleared by
     // its key: the condition cannot name a lid the lid store refuses only because its bound forgot a failed write of it.
     if (!result?.affected && judgeBy && verdict && !verdict.exists) {
       const stored = await judge();
+      if (isLive && !isLive()) return;
       if (stored?.unread) throw unreadRowError(stored);
       if (stored?.rowId && !stored.reason) {
         target = { id: stored.rowId };
         result = await clear(target);
       }
     }
+    if (isLive && !isLive()) return;
     if (keptSinceCopies) await this.revokeCopies(sessionId, waMessageId, slot, verdict);
     this.markedEdited.get(sessionId)?.delete(waMessageId);
     if (!result?.affected || !slot.notify || !announce) return;
     const row = await this.messageRepository.findOne({ where: target }).catch(() => null);
-    if (!row) return;
+    if (!row || (isLive && !isLive())) return;
     void this.hookManager
       .execute('message:persisted', { sessionId, message: row }, { sessionId, source: 'SessionService' })
       .catch(() => undefined);
