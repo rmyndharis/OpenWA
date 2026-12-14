@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-15
+
 ### Upgrade notes (behavior changes)
 
 - Sessions (HA): migration `AddSessionPairedNode1792700000000` adds nullable `pairedNodeId` and `pairedNodeUrl` columns to `sessions`; in HA deployments, `POST /api/sessions/:sessionId/start` returns `409 Conflict` (`SESSION_CREDENTIALS_ON_OTHER_NODE`) instead of silently re-pairing when stored credentials live on an unavailable peer pod unless `relink=true` is passed.
@@ -41,7 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
-- Update `i18next` to 27.2.12 and `lucide-react` to 1.90.0 in the dashboard bundle.
+- Update `i18next` to 27.2.12, `lucide-react` to 1.90.0, and `minimatch` to 11.0.13 in the dashboard bundle.
+- Update `protobufjs` to 7.6.6, `terser` to 5.51.4, `hono` to 4.13.27, and `@hono/node-server` to 2.1.12 in the server lockfile.
 
 ## [0.38.0] - 2026-12-14
 
