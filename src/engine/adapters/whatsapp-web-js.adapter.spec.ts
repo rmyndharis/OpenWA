@@ -6939,13 +6939,25 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
    */
   function pageServing(
     bytes: number,
-    page: { stage?: string; resolvedStage?: string; decrypt?: () => Promise<ArrayBuffer> } = {},
+    page: {
+      stage?: string;
+      resolvedStage?: string;
+      decrypt?: (opts: Record<string, unknown>) => Promise<ArrayBuffer>;
+      msg?: Record<string, unknown>;
+      getMsgMediaType?: (msg: Record<string, unknown>) => string;
+      mmsMediaTypesMissing?: boolean;
+    } = {},
   ): jest.Mock {
     const toBase64 = jest.fn((buffer: ArrayBuffer) => Promise.resolve(Buffer.from(buffer).toString('base64')));
     const pageMsg = {
+      type: 'video',
       mimetype: 'video/mp4',
       filename: 'clip.mp4',
-      mediaData: { mediaStage: page.stage ?? 'RESOLVED' },
+      ...page.msg,
+      mediaData: {
+        mediaStage: page.stage ?? 'RESOLVED',
+        ...((page.msg?.mediaData as Record<string, unknown> | undefined) ?? {}),
+      },
       downloadMedia: () => {
         pageMsg.mediaData.mediaStage = page.resolvedStage ?? 'RESOLVED';
         return Promise.resolve();
@@ -6953,15 +6965,21 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     };
     const decrypt = page.decrypt ?? (() => Promise.resolve(new ArrayBuffer(bytes)));
     g.window = {
-      require: (name: string) =>
-        name === 'WAWebCollections'
-          ? {
-              Msg: {
-                get: (id: string) => (id === 'M1' ? pageMsg : undefined),
-                getMessagesById: () => Promise.resolve({ messages: [] }),
-              },
-            }
-          : { downloadManager: { downloadAndMaybeDecrypt: decrypt } },
+      require: (name: string) => {
+        if (name === 'WAWebCollections') {
+          return {
+            Msg: {
+              get: (id: string) => (id === 'M1' ? pageMsg : undefined),
+              getMessagesById: () => Promise.resolve({ messages: [] }),
+            },
+          };
+        }
+        if (name === 'WAWebMmsMediaTypes') {
+          if (page.mmsMediaTypesMissing) throw new Error('Module WAWebMmsMediaTypes not found');
+          return page.getMsgMediaType ? { getMsgMediaType: page.getMsgMediaType } : {};
+        }
+        return { downloadManager: { downloadAndMaybeDecrypt: decrypt } };
+      },
       WWebJS: { arrayBufferToBase64Async: toBase64 },
     };
     return toBase64;
@@ -7078,7 +7096,15 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
   });
 
   // The rest of the page function is whatsapp-web.js's own download; these keep its outcomes intact.
-  type PageCase = { msgId?: string; stage?: string; resolvedStage?: string; decrypt?: () => Promise<ArrayBuffer> };
+  type PageCase = {
+    msgId?: string;
+    stage?: string;
+    resolvedStage?: string;
+    decrypt?: (opts: Record<string, unknown>) => Promise<ArrayBuffer>;
+    msg?: Record<string, unknown>;
+    getMsgMediaType?: (msg: Record<string, unknown>) => string;
+    mmsMediaTypesMissing?: boolean;
+  };
   const notFound = () => Promise.reject(Object.assign(new Error('gone'), { status: 404 }));
   it.each<[string, PageCase, null | undefined]>([
     ['a message the page does not hold', { msgId: 'M2' }, null],
@@ -7102,6 +7128,194 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       sizeBytes: 5,
       data: Buffer.alloc(5).toString('base64'),
     });
+  });
+
+  // #2312: WhatsApp Business `interactive` messages with a media header carry `msg.type === 'interactive'`,
+  // which WAWebWamMediaMetricUtils rejects with `webMediaType is invalid: interactive`. Ask WAWebMmsMediaTypes
+  // for the MMS media type (matching WAWebMediaDownloadMsg) and fall back cleanly when unavailable.
+  it.each<[string, Record<string, unknown>, string, string]>([
+    [
+      'interactive message with image header',
+      { type: 'interactive', mimetype: 'image/jpeg', filename: undefined, interactiveHeader: { mediaType: 'IMAGE' } },
+      'image',
+      'image/jpeg',
+    ],
+    [
+      'interactive message with video header',
+      { type: 'interactive', mimetype: 'video/mp4', filename: undefined, interactiveHeader: { mediaType: 'VIDEO' } },
+      'video',
+      'video/mp4',
+    ],
+    [
+      'interactive message with document header',
+      {
+        type: 'interactive',
+        mimetype: 'application/pdf',
+        filename: 'brochure.pdf',
+        interactiveHeader: { mediaType: 'DOCUMENT' },
+      },
+      'document',
+      'application/pdf',
+    ],
+    [
+      'interactive message with product header',
+      {
+        type: 'interactive',
+        mimetype: 'image/jpeg',
+        filename: undefined,
+        interactiveHeader: { mediaType: 'PRODUCT' },
+      },
+      'product',
+      'image/jpeg',
+    ],
+    [
+      'newsletter image message with staticUrl',
+      { type: 'image', mimetype: 'image/jpeg', filename: undefined, staticUrl: 'https://mmg.whatsapp.net/o1/v/t24/x' },
+      'newsletter-image',
+      'image/jpeg',
+    ],
+    ['gif video message', { type: 'video', mimetype: 'video/mp4', isGif: true }, 'gif', 'video/mp4'],
+  ])('passes WAWebMmsMediaTypes.getMsgMediaType for %s', async (_label, msgOverrides, expectedType, expectedMime) => {
+    const decrypt = jest.fn((opts: Record<string, unknown>) => {
+      if (opts.type === 'interactive') {
+        return Promise.reject(new Error('webMediaType is invalid: interactive'));
+      }
+      return Promise.resolve(new ArrayBuffer(4));
+    });
+    const getMsgMediaType = jest.fn(() => expectedType);
+    pageServing(4, { msg: msgOverrides, decrypt, getMsgMediaType });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toMatchObject({
+      mimetype: expectedMime,
+      sizeBytes: 4,
+      data: Buffer.alloc(4).toString('base64'),
+    });
+    expect(getMsgMediaType).toHaveBeenCalledTimes(1);
+    expect(decrypt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: expectedType,
+        mimetype: expectedMime,
+        ...(msgOverrides.staticUrl ? { staticUrl: msgOverrides.staticUrl } : {}),
+      }),
+    );
+  });
+
+  it('downloads inbound interactive image media end-to-end through capInboundMediaFor', async () => {
+    const decrypt = jest.fn((opts: Record<string, unknown>) => {
+      if (opts.type !== 'image') {
+        return Promise.reject(new Error(`webMediaType is invalid: ${String(opts.type)}`));
+      }
+      return Promise.resolve(new ArrayBuffer(6));
+    });
+    pageServing(6, {
+      msg: {
+        type: 'interactive',
+        mimetype: 'image/jpeg',
+        filename: undefined,
+        interactiveHeader: { mediaType: 'IMAGE' },
+      },
+      decrypt,
+      getMsgMediaType: () => 'image',
+    });
+    const interactiveMsg = {
+      id: { _serialized: 'M1' },
+      type: 'interactive',
+      hasMedia: true,
+      _data: { size: 6, mimetype: 'image/jpeg' },
+      ...onPage(runInPage),
+    };
+
+    await expect(cap(interactiveMsg)).resolves.toEqual({
+      mimetype: 'image/jpeg',
+      filename: undefined,
+      data: Buffer.alloc(6).toString('base64'),
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, string, { mmsMediaTypesMissing?: boolean; throws?: boolean }]>([
+    [
+      'consolidated mediaData.type when WAWebMmsMediaTypes is missing',
+      {
+        type: 'interactive',
+        mimetype: 'image/jpeg',
+        mediaData: { type: 'image' },
+      },
+      'image',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'interactiveHeader.mediaType over mimetype when getMsgMediaType throws (e.g. PNG sent as DOCUMENT)',
+      {
+        type: 'interactive',
+        mimetype: 'image/png',
+        mediaData: { type: 'interactive' },
+        interactiveHeader: { mediaType: 'DOCUMENT' },
+      },
+      'document',
+      { throws: true },
+    ],
+    [
+      'mimetype image/* when interactive header and mediaData.type are absent',
+      { type: 'interactive', mimetype: 'IMAGE/JPEG', mediaData: { type: 'unknown' } },
+      'image',
+      { throws: true },
+    ],
+    [
+      'mimetype video/* when interactive header is absent',
+      { type: 'interactive', mimetype: 'video/mp4' },
+      'video',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'mimetype audio/* when interactive header is absent',
+      { type: 'interactive', mimetype: 'audio/ogg; codecs=opus' },
+      'audio',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'mimetype non-AV fallback to document when interactive header is absent',
+      { type: 'interactive', mimetype: 'application/pdf' },
+      'document',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'native_flow fallback via mimetype when getMsgMediaType returns native_flow',
+      { type: 'native_flow', mimetype: 'image/jpeg' },
+      'image',
+      {},
+    ],
+    [
+      'instant_image fallback to image when WAWebMmsMediaTypes is missing',
+      { type: 'instant_image', mimetype: 'image/jpeg', mediaData: { type: 'instant_image' } },
+      'image',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'instant_video fallback to video when WAWebMmsMediaTypes is missing',
+      { type: 'instant_video', mimetype: 'video/mp4', mediaData: { type: 'instant_video' } },
+      'video',
+      { mmsMediaTypesMissing: true },
+    ],
+  ])('falls back to %s', async (_label, msgOverrides, expectedType, opts) => {
+    const decrypt = jest.fn(() => Promise.resolve(new ArrayBuffer(3)));
+    pageServing(3, {
+      msg: msgOverrides,
+      decrypt,
+      mmsMediaTypesMissing: opts.mmsMediaTypesMissing,
+      getMsgMediaType: opts.throws
+        ? () => {
+            throw new Error('msg is not a media msg: interactive');
+          }
+        : msgOverrides.type === 'native_flow'
+          ? () => 'native_flow'
+          : undefined,
+    });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toMatchObject({
+      sizeBytes: 3,
+      data: Buffer.alloc(3).toString('base64'),
+    });
+    expect(decrypt).toHaveBeenCalledWith(expect.objectContaining({ type: expectedType }));
   });
 
   // puppeteer rebuilds a page exception from its class name alone, and WhatsApp Web's classes are minified
@@ -7170,6 +7384,37 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     ['media whose resolve step fails', 3, { stage: 'INIT', resolvedStage: 'ERROR_MISSING' }, undefined],
     ['media still fetching after the resolve step', 3, { stage: 'INIT', resolvedStage: 'FETCHING' }, undefined],
     ['media the server no longer has', 3, { decrypt: notFound }, undefined],
+    [
+      'interactive message resolved via WAWebMmsMediaTypes',
+      3,
+      {
+        msg: {
+          type: 'interactive',
+          mimetype: 'image/jpeg',
+          filename: undefined,
+          interactiveHeader: { mediaType: 'IMAGE' },
+        },
+        getMsgMediaType: () => 'image',
+        decrypt: opts =>
+          opts.type === 'image'
+            ? Promise.resolve(new ArrayBuffer(3))
+            : Promise.reject(new Error(`webMediaType is invalid: ${String(opts.type)}`)),
+      },
+      { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
+    ],
+    [
+      'interactive message falling back via mimetype when WAWebMmsMediaTypes is absent',
+      3,
+      {
+        msg: { type: 'interactive', mimetype: 'image/jpeg', filename: undefined },
+        mmsMediaTypesMissing: true,
+        decrypt: opts =>
+          opts.type === 'image'
+            ? Promise.resolve(new ArrayBuffer(3))
+            : Promise.reject(new Error(`webMediaType is invalid: ${String(opts.type)}`)),
+      },
+      { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
+    ],
   ])('reaches nothing outside the page when it runs there: %s', async (_case, bytes, page, expected) => {
     pageServing(bytes, page);
 
