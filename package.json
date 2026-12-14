@@ -97,7 +97,7 @@
     "dockerode": "^5.0.1",
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "helmet": "^8.3.0",
+    "helmet": "^9.0.0",
     "https-proxy-agent": "^9.1.0",
     "ioredis": "^6.1.1",
     "pg": "^8.23.1",
