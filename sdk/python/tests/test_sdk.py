@@ -415,6 +415,42 @@ class TestClientCore:
         assert "Bad Gateway" in str(caught.value)
         assert "None" not in str(caught.value)
 
+    def test_non_envelope_json_error_bodies_render_as_compact_json(self):
+        # Readiness 503 returns {status, details} with no NestJS statusCode/message envelope.
+        readiness = OpenWAApiError.from_response(
+            503,
+            '{"status":"error","details":{"mainDatabase":{"status":"down"}}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '"mainDatabase":{"status":"down"}' in str(readiness)
+        assert "'mainDatabase'" not in str(readiness)
+
+        array_err = OpenWAApiError.from_response(
+            400,
+            '[{"field":"chatId","error":"invalid"}]',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert '{"field":"chatId","error":"invalid"}' in str(array_err)
+        assert "'field'" not in str(array_err)
+
+        mixed_err = OpenWAApiError.from_response(
+            400,
+            '{"statusCode":400,"message":["bad",{"detail":"x"}]}',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert 'bad, {"detail":"x"}' in str(mixed_err)
+
+        no_message_env = OpenWAApiError.from_response(
+            503,
+            '{"statusCode":503,"details":{"db":"down"}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '{"statusCode":503,"details":{"db":"down"}}' in str(no_message_env)
+
     def test_an_httpx_timeout_or_a_tuple_is_taken_as_given(self):
         # The published 0.5.1 handed `timeout` straight to httpx, which takes both.
         per_operation = httpx.Timeout(10.0, connect=2.0)

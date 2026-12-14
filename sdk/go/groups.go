@@ -111,7 +111,7 @@ func (s *GroupsService) DemoteParticipants(ctx context.Context, sessionID, group
 
 func (s *GroupsService) participants(ctx context.Context, method, sessionID, groupID, suffix string, participants []string) (*ParticipantsResult, error) {
 	var out ParticipantsResult
-	body := map[string][]string{"participants": participants}
+	body := ParticipantsRequest{Participants: participants}
 	err := s.client.do(ctx, method, s.base(sessionID)+"/"+pathEscape(groupID)+suffix, nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -122,7 +122,7 @@ func (s *GroupsService) participants(ctx context.Context, method, sessionID, gro
 // SetSubject updates the group subject (name).
 func (s *GroupsService) SetSubject(ctx context.Context, sessionID, groupID, subject string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"subject": subject}
+	body := GroupSubjectRequest{Subject: subject}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/subject", nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -133,7 +133,7 @@ func (s *GroupsService) SetSubject(ctx context.Context, sessionID, groupID, subj
 // SetDescription updates the group description.
 func (s *GroupsService) SetDescription(ctx context.Context, sessionID, groupID, description string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"description": description}
+	body := GroupDescriptionRequest{Description: description}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/description", nil, body, &out)
 	if err != nil {
 		return nil, err
@@ -146,7 +146,7 @@ func (s *GroupsService) SetDescription(ctx context.Context, sessionID, groupID, 
 // WhatsApp; it cannot be read back.
 func (s *GroupsService) SetMemberLabel(ctx context.Context, sessionID, groupID, label string) (*SuccessResult, error) {
 	var out SuccessResult
-	body := map[string]string{"label": label}
+	body := GroupMemberLabelRequest{Label: label}
 	err := s.client.do(ctx, "PUT", s.base(sessionID)+"/"+pathEscape(groupID)+"/member-label", nil, body, &out)
 	if err != nil {
 		return nil, err

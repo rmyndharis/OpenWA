@@ -162,9 +162,9 @@ then gets a `409` `IDEMPOTENCY_OUTCOME_UNKNOWN` instead of a second message, whi
 an unkeyed POST, including every status post (which takes no key), comes back after
 one attempt as an `*APIError` matching `ErrServiceUnavailable`. A 429 whose body has `code: "SEND_PACING_LIMITED"` is
 never retried, whatever the method: its delay is the body's `retryAfterSeconds`, which can be
-hours. Backoff is exponential, `Retry-After` is honored, and request bodies are safely rewound
+hours. Backoff is exponential with equal jitter, `Retry-After` is honored, and request bodies are safely rewound
 on each attempt. A 503 can be WhatsApp throttling a Baileys send, and the default backoff (three
-retries from 200ms) replays a keyed one within about a second and a half; for sends raise `BaseDelay` or lower
+retries from 1s, capped at 10s) spreads keyed retries across several seconds; for sustained throttles raise `BaseDelay` or lower
 `MaxRetries`, or retry the throttled send yourself later.
 
 ```go

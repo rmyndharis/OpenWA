@@ -1,7 +1,11 @@
 package openwa
 
 import (
+	"context"
+	"io"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,4 +58,66 @@ func TestRetryPolicyBackoffOverflowAndClamp(t *testing.T) {
 			t.Fatalf("max jitter = %v, want 399.999999ms", got)
 		}
 	})
+}
+
+func TestDefaultRetryPolicy503BackoffUsesElevatedBaseAndJitter(t *testing.T) {
+	p := DefaultRetryPolicy()
+	if p.BaseDelay < time.Second {
+		t.Fatalf("DefaultRetryPolicy().BaseDelay = %v, want >= 1s", p.BaseDelay)
+	}
+	if p.MaxDelay < 10*time.Second {
+		t.Fatalf("DefaultRetryPolicy().MaxDelay = %v, want >= 10s", p.MaxDelay)
+	}
+
+	// Verify 503 retries through retryMiddlewareWithSleep without real wall-clock waiting.
+	var delays []time.Duration
+	sleepFn := func(ctx context.Context, d time.Duration) error {
+		delays = append(delays, d)
+		return ctx.Err()
+	}
+	attempts := 0
+	base := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		attempts++
+		status := http.StatusServiceUnavailable
+		body := `{"statusCode":503,"message":"WhatsApp throttled (code 429)"}`
+		if attempts == 4 {
+			status = http.StatusOK
+			body = `{"messageId":"m1"}`
+		}
+		return &http.Response{
+			StatusCode: status,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Request:    req,
+		}, nil
+	})
+	rt := retryMiddlewareWithSleep(p, nopLogger{}, sleepFn)(base)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.example.com/api/sessions/s1/messages/send-text", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	req.Header.Set("Idempotency-Key", "k-503")
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(`{}`)), nil }
+
+	resp, err := rt.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("RoundTrip: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || attempts != 4 {
+		t.Fatalf("status=%d attempts=%d, want 200 after 4 attempts", resp.StatusCode, attempts)
+	}
+	if len(delays) != 3 {
+		t.Fatalf("recorded %d delays, want 3: %v", len(delays), delays)
+	}
+	bounds := [][2]time.Duration{
+		{500 * time.Millisecond, time.Second},
+		{time.Second, 2 * time.Second},
+		{2 * time.Second, 4 * time.Second},
+	}
+	for i, b := range bounds {
+		if delays[i] < b[0] || delays[i] > b[1] {
+			t.Errorf("delay[%d] = %v, want in [%v, %v]", i, delays[i], b[0], b[1])
+		}
+	}
 }
