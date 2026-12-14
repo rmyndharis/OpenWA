@@ -185,7 +185,7 @@ jobs:
     # connects. Mirrors the test-postgres job's service pattern; the image pin matches docker-compose.yml.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -234,10 +234,10 @@ jobs:
   test-postgres:
     name: Test (PostgreSQL migrations)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
         env:
           POSTGRES_USER: openwa
           POSTGRES_PASSWORD: openwa
@@ -252,6 +252,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -260,6 +269,28 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+
+      - name: Ensure PostgreSQL client tools (pg_dump and psql)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! command -v pg_dump >/dev/null || ! command -v psql >/dev/null; then
+            sudo apt-get update -o Acquire::Retries=3
+            sudo apt-get install -y -o Acquire::Retries=3 --no-install-recommends postgresql-client
+          fi
+          pg_dump --version
+          psql --version
+
+      # Pre-install uuid-ossp into public so no per-test schema created by TypeORM synchronize can
+      # own or drop the extension while other suites run against the same database.
+      - name: Pre-install uuid-ossp extension in public schema
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: openwa
+          PGPASSWORD: openwa
+          PGDATABASE: openwa
+        run: psql -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;'
 
       - name: Install dependencies
         env:
@@ -270,7 +301,7 @@ jobs:
         run: npm run build
 
       # Applies the full data-migration chain to a real Postgres and asserts every generated-uuid PK
-      # has a DB DEFAULT — the dialect gap SQLite-only tests can't see.
+      # has a DB DEFAULT: the dialect gap SQLite-only tests cannot see.
       - name: Migrate + uuid-default smoke against PostgreSQL
         run: npm run test:pg-smoke
         env:
@@ -281,34 +312,11 @@ jobs:
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
 
-      # Runtime-proves BuiltInFtsProvider on Postgres (websearch_to_tsquery + ts_headline against the
-      # STORED body_ts tsvector), the boot-migration advisory lock (two concurrent migrators on one
-      # database), that a paged message list has a total order (Postgres sorts a tie group
-      # differently between two statements, so an unstable order drops rows from a page walk), and
-      # that the data entities can build their own schema (raw SQL the ORM passes through verbatim,
-      # such as a partial index predicate, only case-folds on a real server), that the UTC pin
-      # holds across a backup round trip, a retention window and a local-midnight count, that webhook
-      # failure recovery and media metadata updates hold on the real server, that a send
-      # idempotency key is claimed by a unique-violation insert, that a replace-all import runs (its
-      # idempotency-key trim casts a varchar session id against a uuid), and that a schema-scoped backup
-      # of a schema another role owns loads into an empty database. The PostgreSQL-specific suites
-      # self-skip unless DATABASE_TYPE=postgres. Session lifetime, two-node delete, failed takeover start, lid mapping
-      # ownership, chat-media retention marker, message edit re-emission, foreign-chat receipt, the claim
-      # of an API send delivered to another chat, API-send sender, own-sender search, the lid mapping report-source migration, merged-ack status and the
-      # two adapters' lid mapping writes run against SQLite in the default test job and against the
-      # postgres:16 service here. test-lane-partition.spec.ts fails when a spec that switches on
-      # DATABASE_TYPE is missing from the run line below.
-      #
-      # TZ is deliberately NOT UTC: the pin's whole job is to make a `timestamp` column mean the same
-      # instant on a host that runs in another zone, and on a UTC runner every assertion about it
-      # would pass for the wrong reason (the UTC-pin spec fails outright rather than pass vacuously).
+      # Runs every PostgreSQL-only and dialect-switched spec from the shared list in
+      # scripts/run-pg-specs.mjs (verified by test-lane-partition.spec.ts). TZ is deliberately NOT
+      # UTC so the UTC-pin spec validates real timezone override behavior.
       - name: Postgres specs (every PostgreSQL-only and dialect-switched spec)
-        # --runInBand: the specs issue DDL against the one shared service database, and jest's
-        # default file-parallelism races their catalog writes (pg_type duplicate-key). The lock
-        # spec's own two-migrator race is in-file (Promise.all) and unaffected by runInBand. The
-        # synchronize spec additionally CREATEs and DROPs a scratch database of its own, which is
-        # only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts
+        run: node scripts/run-pg-specs.mjs
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -317,6 +325,22 @@ jobs:
           DATABASE_USERNAME: openwa
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
+
+      # Spawns two real compiled OpenWA processes sharing PostgreSQL (main + data) and Redis,
+      # verifying boot readiness, cross-replica key revocation (REST 401 + WebSocket eviction),
+      # and bidirectional inter-node request forwarding.
+      - name: Two-node PostgreSQL + Redis HA smoke
+        run: node scripts/ha-ci-smoke.mjs
+        env:
+          DATABASE_HOST: localhost
+          DATABASE_PORT: '5432'
+          DATABASE_USERNAME: openwa
+          DATABASE_PASSWORD: openwa
+          DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
 
   dashboard:
     name: Dashboard
@@ -421,16 +445,16 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: helm lint
-        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 lint /charts/openwa
+        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b lint /charts/openwa
 
       # Two value sets: the defaults an operator gets, and every optional resource switched on, so a
       # template that only breaks under a toggle cannot pass unnoticed.
       - name: helm template
         run: |
           mkdir -p rendered
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa > rendered/default.yaml
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa \
             --set ingress.enabled=true \
             --set podDisruptionBudget.enabled=true \
@@ -440,7 +464,7 @@ jobs:
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.
       - name: Validate rendered manifests
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0 \
+          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml
 
       # The three steps above all ask whether the chart renders into schema-valid YAML. This one asks
@@ -450,8 +474,13 @@ jobs:
       - name: Check chart behaviour
         run: npm run check:chart
 
+      - name: Validate Docker Compose manifests
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.dev.yml config --quiet
+
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
   build:
     name: Build
@@ -533,13 +562,45 @@ jobs:
           tags: |
             type=sha,prefix=
 
-      # The registry wants a lower-case name and the repository's name is not. The metadata step has
-      # already written the name that way into the tag, so the image is whatever precedes its colon.
+      # Derive the lowercase GHCR image name directly from github.repository rather than slicing
+      # metadata-action output, matching release.yml so multi-line tag output can never break it.
       - name: Name the image
         id: image
         env:
-          TAG: ${{ steps.meta.outputs.tags }}
-        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
+          REPO: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Read package version for release metadata check
+        id: pkg
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
+      # Exercises release.yml's multi-line semver metadata-action tag rules on every PR so
+      # multi-line tag outputs and lowercase image name handling are verified before tag time.
+      - name: Verify release metadata rules
+        id: release_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: |
+            ghcr.io/${{ github.repository }}
+            docker.io/rmyndharis/openwa
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.pkg.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.pkg.outputs.version }},enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+
+      - name: Verify release image name and multi-line tags
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TAGS: ${{ steps.release_meta.outputs.tags }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9._/-]+$ ]] || { echo "::error::invalid lowercase image name: $IMAGE"; exit 1; }
+          printf '%s\n' "$TAGS" | grep -Fxq "${IMAGE}:${VERSION}" || { echo "::error::expected ${IMAGE}:${VERSION} in release metadata tags"; exit 1; }
+          tag_count="$(printf '%s\n' "$TAGS" | grep -c .)"
+          [ "$tag_count" -ge 2 ] || { echo "::error::expected multi-line release metadata tags, got $tag_count"; exit 1; }
 
       - name: Build and optionally push by digest
         id: build
@@ -654,6 +715,7 @@ jobs:
       # whose commit has been superseded leaves the branch tag to the newer run.
       - name: Tag the image, and move the branch tag when it is still the branch head
         env:
+          REPO: ${{ github.repository }}
           SHA_TAG: ${{ steps.meta.outputs.tags }}
           DIGEST_AMD64: ${{ needs.docker.outputs.digest_amd64 }}
           DIGEST_ARM64: ${{ needs.docker.outputs.digest_arm64 }}
@@ -662,7 +724,7 @@ jobs:
           for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build reported no image digest"; exit 1; }
           done
-          image="${SHA_TAG%:*}"
+          image="ghcr.io/${REPO,,}"
           sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
           archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
           [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }

@@ -3,6 +3,10 @@
 # (env.REDIS_ENABLED=true), and SESSION_PROXY_SECRET (via secretEnv.SESSION_PROXY_SECRET
 # or existingSecret). When replicaCount > 1 the chart automatically injects Downward-API
 # NODE_ID and headless-Service NODE_URL unless explicitly overridden in env.
+# Per-pod credential affinity: session auth files stay on each StatefulSet pod's own PVC
+# (/app/data/sessions), so sessions remain pinned to the pod that paired them. Cross-pod
+# start/delete requests forward while the pairing pod is alive; when the pairing pod is down,
+# another pod refuses blind QR takeover unless the caller explicitly requests relink=true.
 # Third-party .zip plugin code bundles remain pod-local and must be deployed or mounted
 # identically across replicas. See docs/13-horizontal-scaling.md.
 replicaCount: 1
@@ -29,6 +33,8 @@ imagePullSecrets: []
 # NODE_ENV=production makes the app send the CSP upgrade-insecure-requests directive;
 # behind an ingress without TLS set CSP_UPGRADE_INSECURE_REQUESTS: "false" here, or the
 # dashboard renders blank over http.
+# AUTO_START_SESSIONS defaults to "false": linked sessions remain disconnected after a pod
+# restart until started via API or opted in with AUTO_START_SESSIONS: "true".
 env:
   NODE_ENV: production
   LOG_LEVEL: info
