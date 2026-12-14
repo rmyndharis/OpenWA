@@ -561,7 +561,6 @@ describe('EngineFactory', () => {
       const { useAtomicMultiFileAuthState } =
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         require('./adapters/baileys-auth-store') as typeof import('./adapters/baileys-auth-store');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const realBaileys = jest.requireActual<typeof import('@whiskeysockets/baileys')>('@whiskeysockets/baileys');
       const { factory } = buildBothDirFactory('baileys');
       const baileysDir = baileysAuthDir(path.join(tmpRoot, 'baileys'), SESSION_ID);
