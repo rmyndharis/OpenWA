@@ -44,7 +44,11 @@ describe('a drop with reconnect disabled', () => {
     const lifecycle = new SessionEngineLifecycle(
       repository as never,
       {} as never,
-      { create: jest.fn(() => engine), purgeSessionData: jest.fn() } as never,
+      {
+        create: jest.fn(() => engine),
+        purgeSessionData: jest.fn(),
+        hasAuthCredentials: jest.fn().mockReturnValue(true),
+      } as never,
       new EngineRegistry(),
       { clear: jest.fn() } as never,
       {} as never,

@@ -167,6 +167,7 @@ describe('A session deleted on one node while a peer shares the database', () =>
               return engine;
             }),
             purgeSessionData: purge,
+            hasAuthCredentials: jest.fn().mockReturnValue(true),
           },
         },
         EngineRegistry,
@@ -4598,6 +4599,7 @@ describe('requests for one session that overlap on a single node', () => {
         return engine;
       }),
       purgeSessionData: jest.fn(() => (options.holdPurge ? purge.promise : Promise.resolve())),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
     const config = {
       get: (key: string, fallback?: unknown) =>

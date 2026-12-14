@@ -75,7 +75,11 @@ function fixture() {
   const lifecycle = new SessionEngineLifecycle(
     repository as never,
     dataSource as never,
-    { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) } as never,
+    {
+      create: jest.fn(() => engine),
+      purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
+    } as never,
     new EngineRegistry(),
     {} as never,
     {} as never,

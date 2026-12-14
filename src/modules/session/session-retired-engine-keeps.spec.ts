@@ -124,6 +124,7 @@ describe('a store write a Baileys engine hands on once the session retired it', 
         return engine;
       }),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
     const lifecycle = new SessionEngineLifecycle(
       sessions,

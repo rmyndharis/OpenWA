@@ -283,4 +283,138 @@ describe('engine data-path callbacks are fenced by ownership', () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(maybeAutoRejectCall).not.toHaveBeenCalled();
   });
+
+  describe('history, event response, poll vote, group event, call outcome, and presence ownership gates', () => {
+    const buildDataPath = (owns: boolean) => {
+      const engine = { destroy: jest.fn() } as unknown as IWhatsAppEngine;
+      const messages = {
+        persistHistoryMessages: jest.fn().mockResolvedValue(undefined),
+      };
+      const leafEvents = {
+        dispatchGroupEvent: jest.fn(),
+        maybeAutoRejectCall: jest.fn(),
+      };
+      const eventsGateway = {
+        emitEventResponse: jest.fn(),
+        emitPollVote: jest.fn(),
+        emitCallAccepted: jest.fn(),
+        emitCallRejected: jest.fn(),
+        emitCallMissed: jest.fn(),
+        emitPresenceUpdate: jest.fn(),
+      };
+      const webhookService = { dispatch: jest.fn().mockResolvedValue(undefined) };
+      const presence = { record: jest.fn().mockReturnValue(true) };
+      const host = {
+        isLiveEngine: () => true,
+        ownsSession: () => owns,
+        messages,
+        leafEvents,
+        eventsGateway,
+        webhookService,
+        presence,
+      } as unknown as SessionEngineWiringHost;
+      const cb = new SessionEngineEventWiring({ logger: createLogger('test') }).buildCallbacks(
+        'sess-1',
+        engine,
+        'sess-1-name',
+        host,
+      );
+      return { cb, engine, messages, leafEvents, eventsGateway, webhookService, presence };
+    };
+
+    const triggerAll = (cb: ReturnType<SessionEngineEventWiring['buildCallbacks']>): void => {
+      void cb.onHistoryMessages?.([{ id: 'h1', chatId: '6281@c.us' } as never]);
+      cb.onEventResponse?.({
+        eventMessageId: 'evt-1',
+        chatId: '120363000@g.us',
+        senderId: '6281@c.us',
+        response: 'going',
+        timestamp: 100,
+      } as never);
+      cb.onPollVote?.({
+        pollMessageId: 'poll-1',
+        chatId: '120363000@g.us',
+        voter: '6281@c.us',
+        selectedOptions: ['Yes'],
+        timestamp: 101,
+      } as never);
+      cb.onGroupEvent?.({
+        kind: 'join',
+        groupId: '120363000@g.us',
+        participants: ['6281@c.us'],
+        timestamp: 102,
+      } as never);
+      cb.onCallOutcome?.({
+        callId: 'call-acc',
+        from: '6281@c.us',
+        isVideo: false,
+        isGroup: false,
+        outcome: 'accepted',
+        timestamp: 103,
+      });
+      cb.onCallOutcome?.({
+        callId: 'call-rej',
+        from: '6281@c.us',
+        isVideo: false,
+        isGroup: false,
+        outcome: 'rejected',
+        timestamp: 104,
+      });
+      cb.onCallOutcome?.({
+        callId: 'call-miss',
+        from: '6281@c.us',
+        isVideo: true,
+        isGroup: false,
+        outcome: 'missed',
+        timestamp: 105,
+      });
+      cb.onPresenceUpdate?.({
+        chatId: '6281@c.us',
+        participantId: '6281@c.us',
+        state: 'composing',
+        timestamp: 106,
+      } as never);
+    };
+
+    it('drops history, event response, poll vote, group event, call outcomes, and presence when ownership is lost', () => {
+      const { cb, messages, leafEvents, eventsGateway, webhookService, presence } = buildDataPath(false);
+
+      triggerAll(cb);
+
+      expect(messages.persistHistoryMessages).not.toHaveBeenCalled();
+      expect(eventsGateway.emitEventResponse).not.toHaveBeenCalled();
+      expect(eventsGateway.emitPollVote).not.toHaveBeenCalled();
+      expect(leafEvents.dispatchGroupEvent).not.toHaveBeenCalled();
+      expect(eventsGateway.emitCallAccepted).not.toHaveBeenCalled();
+      expect(eventsGateway.emitCallRejected).not.toHaveBeenCalled();
+      expect(eventsGateway.emitCallMissed).not.toHaveBeenCalled();
+      expect(presence.record).not.toHaveBeenCalled();
+      expect(eventsGateway.emitPresenceUpdate).not.toHaveBeenCalled();
+      expect(webhookService.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('forwards history, event response, poll vote, group event, call outcomes, and presence while ownership is held', () => {
+      const { cb, messages, leafEvents, eventsGateway, webhookService, presence } = buildDataPath(true);
+
+      triggerAll(cb);
+
+      expect(messages.persistHistoryMessages).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitEventResponse).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitPollVote).toHaveBeenCalledTimes(1);
+      expect(leafEvents.dispatchGroupEvent).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitCallAccepted).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitCallRejected).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitCallMissed).toHaveBeenCalledTimes(1);
+      expect(presence.record).toHaveBeenCalledTimes(1);
+      expect(eventsGateway.emitPresenceUpdate).toHaveBeenCalledTimes(1);
+      expect(webhookService.dispatch.mock.calls.map((c: unknown[]) => c[1])).toEqual([
+        'event.response',
+        'poll.vote',
+        'call.accepted',
+        'call.rejected',
+        'call.missed',
+        'presence.update',
+      ]);
+    });
+  });
 });

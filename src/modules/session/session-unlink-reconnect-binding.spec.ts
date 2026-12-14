@@ -52,7 +52,11 @@ function fixture({ holdInitOf }: { holdInitOf?: number } = {}) {
       logout: jest.fn().mockResolvedValue(undefined),
     };
   };
-  const factory = { create: jest.fn(makeEngine), purgeSessionData: jest.fn().mockResolvedValue(undefined) };
+  const factory = {
+    create: jest.fn(makeEngine),
+    purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
+  };
   const state = { attachTo: <T>(value: T): T => value, clear: jest.fn(), set: jest.fn(), get: jest.fn() };
   const restrictions = { ...state, clearIfDisprovedByReady: jest.fn() };
   const presence = { clear: jest.fn(), getOwnIntent: jest.fn() };

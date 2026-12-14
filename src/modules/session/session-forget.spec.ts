@@ -349,7 +349,10 @@ describe('what a session whose row is gone leaves in memory', () => {
       const lifecycle = new SessionEngineLifecycle(
         sessions,
         dataSource,
-        { purgeSessionData: jest.fn().mockResolvedValue(undefined) } as never,
+        {
+          purgeSessionData: jest.fn().mockResolvedValue(undefined),
+          hasAuthCredentials: jest.fn().mockReturnValue(true),
+        } as never,
         registry,
         { clear: jest.fn(), start: jest.fn(), stop: jest.fn() } as never,
         projector,

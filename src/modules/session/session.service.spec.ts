@@ -140,6 +140,8 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
     claimedAt: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     nodeUrl: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -292,6 +294,7 @@ describe('SessionService', () => {
     engineFactory = {
       create: jest.fn().mockReturnValue(mockEngine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
 
     eventsGateway = {
@@ -1987,6 +1990,8 @@ describe('SessionService', () => {
       nodeId: string;
       claim: jest.Mock;
       release: jest.Mock;
+      owns: jest.Mock;
+      captureClaim: jest.Mock;
       isHeldByOtherNode: jest.Mock;
       stopExpiredForeignClaim: jest.Mock;
     };
@@ -1998,6 +2003,8 @@ describe('SessionService', () => {
         nodeId: 'node-a',
         claim: jest.fn().mockResolvedValue(claimResult),
         release: jest.fn().mockResolvedValue(undefined),
+        owns: jest.fn().mockReturnValue(claimResult),
+        captureClaim: jest.fn(() => () => true),
         // No live peer holds it unless a test says so — the single-node answer.
         isHeldByOtherNode: jest.fn().mockResolvedValue(false),
         stopExpiredForeignClaim: jest.fn().mockResolvedValue(false),
@@ -2717,7 +2724,14 @@ describe('SessionService', () => {
 
       await expect(service.delete('sess-uuid-1')).resolves.toBeUndefined();
 
-      expect(ownership.release).toHaveBeenCalledWith('sess-uuid-1');
+      expect(ownership.release).toHaveBeenCalledWith(
+        'sess-uuid-1',
+        expect.any(Function),
+        expect.objectContaining({
+          inUse: expect.any(Function) as unknown,
+          settle: expect.any(Function) as unknown,
+        }),
+      );
     });
 
     // A delete refused before its teardown (a credential teardown still pending for the name) leaves the
@@ -2730,7 +2744,14 @@ describe('SessionService', () => {
       await expect(service.delete('sess-uuid-1')).rejects.toThrow(ConflictException);
 
       expect(ownership.claim).toHaveBeenCalledWith('sess-uuid-1', expect.any(Function));
-      expect(ownership.release).not.toHaveBeenCalled();
+      expect(ownership.release).toHaveBeenCalledTimes(1);
+      const [, ownsClaim, checks] = ownership.release.mock.calls[0] as [
+        string,
+        () => boolean,
+        { inUse: () => boolean },
+      ];
+      expect(typeof ownsClaim).toBe('function');
+      expect(checks.inUse()).toBe(true);
     });
 
     it('forceKill() hands the claim back after the kill', async () => {
@@ -11994,6 +12015,8 @@ describe('SessionService', () => {
         nodeId: 'node-a',
         claim: jest.fn().mockResolvedValue(true),
         release: jest.fn().mockResolvedValue(undefined),
+        owns: jest.fn().mockReturnValue(true),
+        captureClaim: jest.fn(() => () => true),
         isHeldByOtherNode: jest.fn().mockResolvedValue(false),
         stopExpiredForeignClaim: jest.fn().mockResolvedValue(false),
         ...over,
@@ -12882,6 +12905,8 @@ describe('SessionService', () => {
         claimableWhere: jest.fn().mockReturnValue([{}]),
         claim: jest.fn().mockResolvedValue(true),
         release: jest.fn().mockResolvedValue(undefined),
+        owns: jest.fn().mockReturnValue(true),
+        captureClaim: jest.fn(() => () => true),
         isHeldByOtherNode: jest.fn().mockResolvedValue(false),
         stopExpiredForeignClaim: jest.fn().mockResolvedValue(false),
         onLeaseLoss: jest.fn(),

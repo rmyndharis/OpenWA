@@ -28,7 +28,7 @@ function fixture() {
   const lifecycle = new SessionEngineLifecycle(
     repository as never,
     { options: { type: 'better-sqlite3' } } as never,
-    { create: jest.fn(), purgeSessionData: jest.fn() } as never,
+    { create: jest.fn(), purgeSessionData: jest.fn(), hasAuthCredentials: jest.fn().mockReturnValue(true) } as never,
     registry,
     { clear: jest.fn() } as never,
     messages as never,

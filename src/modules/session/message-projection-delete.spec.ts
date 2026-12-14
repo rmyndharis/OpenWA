@@ -123,7 +123,10 @@ describe('Message projection during session deletion', () => {
     const store = { clear: jest.fn(), attachTo: (row: Session) => row };
     controls = new SessionEngineControls({
       sessionRepository: sessions,
-      engineFactory: { purgeSessionData: jest.fn().mockResolvedValue(undefined) },
+      engineFactory: {
+        purgeSessionData: jest.fn().mockResolvedValue(undefined),
+        hasAuthCredentials: jest.fn().mockReturnValue(true),
+      },
       engines,
       sessionErrors: store,
       sessionRestrictions: store,

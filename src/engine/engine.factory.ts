@@ -153,6 +153,37 @@ export class EngineFactory implements OnModuleInit {
   }
 
   /**
+   * True when this node's local auth volume holds persisted WhatsApp credentials for `sessionId`
+   * under the active engine. Called before `create()` (which pre-creates empty directories) so a
+   * peer pod on a per-pod volume does not mistake an absent or empty directory for a linkable
+   * session and hijack it into QR pairing.
+   */
+  hasAuthCredentials(sessionId: string): boolean {
+    if (!isSafeSessionName(sessionId)) return false;
+    if (this.engineType === 'baileys') {
+      const dir = this.baileysAuthDir(sessionId);
+      if (!this.authDirExists(dir)) return false;
+      try {
+        const stat = fs.statSync(path.join(dir, 'creds.json'));
+        return stat.isFile() && stat.size > 0;
+      } catch {
+        return false;
+      }
+    }
+    if (this.engineType === 'whatsapp-web.js') {
+      const dir = this.wwjsAuthDir(sessionId);
+      if (!this.authDirExists(dir)) return false;
+      try {
+        return fs.readdirSync(dir).length > 0;
+      } catch {
+        return false;
+      }
+    }
+    // Custom out-of-tree engine plugins manage their own credential storage.
+    return true;
+  }
+
+  /**
    * Remove a session's persistent on-disk auth/store directories so deleting a session fully purges
    * its footprint. The dir is keyed by session ID — the same key {@link create} uses
    * (`path.join(authDir, id)` for baileys, `session-${id}` under sessionDataPath for

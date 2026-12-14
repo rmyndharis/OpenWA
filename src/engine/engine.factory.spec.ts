@@ -612,4 +612,98 @@ describe('EngineFactory', () => {
       }
     });
   });
+
+  describe('hasAuthCredentials', () => {
+    const noPluginLoader = () => ({ getPlugin: jest.fn() }) as unknown as PluginLoaderService;
+    let tmpRoot: string;
+
+    beforeEach(() => {
+      tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'engine-has-creds-'));
+    });
+
+    afterEach(() => {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    });
+
+    const buildCredsFactory = (engineType: string) => {
+      const sessionDataPath = path.join(tmpRoot, 'sessions');
+      const authDir = path.join(tmpRoot, 'baileys');
+      const factory = new EngineFactory(
+        buildConfigService({
+          'engine.type': engineType,
+          'engine.sessionDataPath': sessionDataPath,
+          'engine.baileys.authDir': authDir,
+        }),
+        noPluginLoader(),
+        buildMessageStore(),
+        buildLidStore(),
+        buildChatStateStore(),
+      );
+      return {
+        factory,
+        wwjsDir: wwjsAuthDir(sessionDataPath, SESSION_ID),
+        baileysDir: baileysAuthDir(authDir, SESSION_ID),
+      };
+    };
+
+    it('returns false for an unsafe session key', () => {
+      const { factory } = buildCredsFactory('baileys');
+      expect(factory.hasAuthCredentials('../escape')).toBe(false);
+      expect(factory.hasAuthCredentials('a/b')).toBe(false);
+    });
+
+    it('baileys: returns false when the directory is absent, empty, or creds.json is empty/non-file', () => {
+      const { factory, baileysDir } = buildCredsFactory('baileys');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      fs.mkdirSync(baileysDir, { recursive: true });
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      fs.writeFileSync(path.join(baileysDir, 'creds.json'), '');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      fs.rmSync(path.join(baileysDir, 'creds.json'));
+      fs.mkdirSync(path.join(baileysDir, 'creds.json'));
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+    });
+
+    it('baileys: returns true when creds.json is a non-empty file (including via symlink)', () => {
+      const { factory, baileysDir } = buildCredsFactory('baileys');
+      fs.mkdirSync(baileysDir, { recursive: true });
+      fs.writeFileSync(path.join(baileysDir, 'creds.json'), '{"me":{"id":"628111"}}');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
+
+      const linkedTarget = path.join(tmpRoot, 'linked-volume', 'sess-link');
+      fs.mkdirSync(linkedTarget, { recursive: true });
+      fs.writeFileSync(path.join(linkedTarget, 'creds.json'), '{"me":{"id":"628222"}}');
+      fs.symlinkSync(linkedTarget, baileysAuthDir(path.join(tmpRoot, 'baileys'), 'sess-link'));
+      expect(factory.hasAuthCredentials('sess-link')).toBe(true);
+    });
+
+    it('whatsapp-web.js: returns false when directory is absent or empty, true when populated', () => {
+      const { factory, wwjsDir } = buildCredsFactory('whatsapp-web.js');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      fs.mkdirSync(wwjsDir, { recursive: true });
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      fs.mkdirSync(path.join(wwjsDir, 'Default'), { recursive: true });
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
+    });
+
+    it('does not cross-match auth dirs differing only in case', () => {
+      const { factory } = buildCredsFactory('baileys');
+      const lower = baileysAuthDir(path.join(tmpRoot, 'baileys'), 'alice');
+      fs.mkdirSync(lower, { recursive: true });
+      fs.writeFileSync(path.join(lower, 'creds.json'), '{"me":{"id":"628111"}}');
+
+      expect(factory.hasAuthCredentials('alice')).toBe(true);
+      expect(factory.hasAuthCredentials('Alice')).toBe(false);
+    });
+
+    it('returns true for custom out-of-tree engine plugins whose credential layout is plugin-managed', () => {
+      const { factory } = buildCredsFactory('custom-cloud-engine');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
+    });
+  });
 });

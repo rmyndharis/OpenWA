@@ -47,6 +47,7 @@ function node(nodeId: string, db: DataSource, failLaunch: boolean) {
       return runningEngine();
     }),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
   const errors = new SessionErrorStore();
   const restrictions = new SessionRestrictionStore();

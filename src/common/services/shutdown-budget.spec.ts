@@ -1,5 +1,5 @@
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { readdirSync, readFileSync } from 'fs';
+import { join, relative } from 'path';
 import * as yaml from 'js-yaml';
 import { CACHE_QUIT_TIMEOUT_MS } from '../cache/cache.service';
 import { THROTTLER_REDIS_QUIT_TIMEOUT_MS } from '../throttler/redis-throttler.storage';
@@ -15,6 +15,7 @@ import { ENGINE_TEARDOWN_TIMEOUT_MS } from '../../modules/session/session-lifecy
 import { AUTOSTART_SHUTDOWN_WAIT_MS } from '../../modules/session/session.service';
 import { PARKED_CHANGES_SHUTDOWN_PASS_MS } from '../../modules/session/message-projector.service';
 import { BULK_SHUTDOWN_DRAIN_MS } from '../../modules/message/bulk-message.service';
+import * as shutdownBudget from './shutdown-budget';
 import {
   DEFAULT_SHUTDOWN_DELAY_MS,
   DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS,
@@ -27,43 +28,147 @@ import {
   shutdownTeardownLimitMs,
 } from './shutdown-budget';
 
+type BudgetTier = 'base' | 'plugin' | 'clustered';
+
+interface BudgetStage {
+  name: string;
+  tier: BudgetTier;
+  capMs: number;
+}
+
+function listProductionTsFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...listProductionTsFiles(full));
+    } else if (entry.name.endsWith('.ts') && !entry.name.endsWith('.spec.ts') && !entry.name.endsWith('.d.ts')) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+/** Parse the documented stage rows and summary totals from shutdown-budget.ts. */
+function parseBudgetDoc(source: string): {
+  rows: Array<{ name: string; capMs: number }>;
+  baseMs: number;
+  withPluginsMs: number;
+  clusteredMs: number;
+} {
+  const tableMatch = /\*\s+stage\s+cap\s+applies when\n([\s\S]*?)\n\s*\*\n\s*\* Base/.exec(source);
+  if (!tableMatch) throw new Error('Could not find shutdown stage table in shutdown-budget.ts');
+  const rows = tableMatch[1].split('\n').map(line => {
+    const rowMatch = /^\s*\*\s+(.+?)\s+(\d+)\s+s\s{2,}/.exec(line);
+    if (!rowMatch) throw new Error(`Could not parse shutdown stage row: ${line}`);
+    return { name: rowMatch[1].trim(), capMs: Number(rowMatch[2]) * 1000 };
+  });
+  const baseMatch =
+    /Base \(single replica, no plugins\):[^=]+=\s*(\d+)\s*s\.\s*With a plugin enabled:\s*(\d+)\s*s\./.exec(source);
+  const clusteredMatch = /Clustered \(QUEUE \+ REDIS \+ plugins\):\s*(\d+)\s*s/.exec(source);
+  if (!baseMatch || !clusteredMatch) {
+    throw new Error('Could not parse Base/WithPlugins/Clustered summary lines in shutdown-budget.ts');
+  }
+  return {
+    rows,
+    baseMs: Number(baseMatch[1]) * 1000,
+    withPluginsMs: Number(baseMatch[2]) * 1000,
+    clusteredMs: Number(clusteredMatch[1]) * 1000,
+  };
+}
+
 /**
  * The bounded teardown stages, summed in Nest destroy order, must fit the shipped kill deadline. The
- * figures come from the constants the stages use, so raising one without raising the deadline (and the
- * table in shutdown-budget.ts) fails here. A new bounded stage has to be added to the sums below.
+ * totals are derived dynamically from the stage table and imported constants so adding, renaming, or
+ * raising a stage fails immediately instead of drifting silently.
  */
 describe('shutdown time budget', () => {
   const MIN_RESERVE_MS = 5_000;
   const root = join(__dirname, '../../..');
+  const budgetSource = readFileSync(join(__dirname, 'shutdown-budget.ts'), 'utf8');
   // Each queue is its own BullModule.registerQueue module, and Nest closes modules one after the other.
   const QUEUE_COUNT = Object.keys(QUEUE_NAMES).length;
-  const base =
-    DEFAULT_SHUTDOWN_DELAY_MS +
-    INGRESS_SHUTDOWN_WAIT_MS +
-    ENGINE_TEARDOWN_TIMEOUT_MS +
-    PARKED_CHANGES_SHUTDOWN_PASS_MS +
-    AUTOSTART_SHUTDOWN_WAIT_MS +
-    BULK_SHUTDOWN_DRAIN_MS +
-    SHUTDOWN_MAINTENANCE_WAIT_MS * 4 +
-    STORAGE_FALLBACK_SHUTDOWN_WAIT_MS +
-    DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS +
-    ApiKeyUsageTracker.SHUTDOWN_FLUSH_TIMEOUT_MS +
-    SQLITE_READER_CLOSE_WAIT_MS;
-  const withPlugins = base + PLUGIN_SHUTDOWN_WAIT_MS;
-  const clustered =
-    withPlugins +
-    MAX_WORKER_CLOSE_WAIT_MS +
-    QUEUE_CLOSE_TIMEOUT_MS * QUEUE_COUNT +
-    THROTTLER_REDIS_QUIT_TIMEOUT_MS +
-    CACHE_QUIT_TIMEOUT_MS +
-    WS_REDIS_QUIT_TIMEOUT_MS +
-    WS_REDIS_QUIT_TIMEOUT_MS;
+  const SEQUENTIAL_MAINTENANCE_CALLERS = [
+    'src/modules/chat-media/chat-media-archive.service.ts',
+    'src/modules/search/providers/builtin-fts.provider.ts',
+    'src/modules/status-store/status-store.service.ts',
+    'src/modules/webhook/webhook-outbox.service.ts',
+  ].sort();
+  // Runs in parallel inside IntegrationModule under INGRESS_SHUTDOWN_WAIT_MS.
+  const PARALLEL_MAINTENANCE_CALLERS = ['src/modules/integration/integration-retention.service.ts'];
 
-  it('sums to the documented totals', () => {
-    expect([base, withPlugins, clustered]).toEqual([45_000, 55_000, 77_000]);
+  const STAGES: readonly BudgetStage[] = [
+    { name: 'SHUTDOWN_DELAY_MS drain', tier: 'base', capMs: DEFAULT_SHUTDOWN_DELAY_MS },
+    { name: 'ingress module drains (prune 1s || 5s)', tier: 'base', capMs: INGRESS_SHUTDOWN_WAIT_MS },
+    { name: 'engine teardown', tier: 'base', capMs: ENGINE_TEARDOWN_TIMEOUT_MS },
+    { name: 'kept rows and changes pass', tier: 'base', capMs: PARKED_CHANGES_SHUTDOWN_PASS_MS },
+    { name: 'auto-start wait', tier: 'base', capMs: AUTOSTART_SHUTDOWN_WAIT_MS },
+    { name: 'bulk batch drain', tier: 'base', capMs: BULK_SHUTDOWN_DRAIN_MS },
+    {
+      name: `maintenance prune/index waits (${SEQUENTIAL_MAINTENANCE_CALLERS.length} x 1s)`,
+      tier: 'base',
+      capMs: SHUTDOWN_MAINTENANCE_WAIT_MS * SEQUENTIAL_MAINTENANCE_CALLERS.length,
+    },
+    { name: 'storage fallback sync drain', tier: 'base', capMs: STORAGE_FALLBACK_SHUTDOWN_WAIT_MS },
+    { name: 'throttler Redis quit', tier: 'clustered', capMs: THROTTLER_REDIS_QUIT_TIMEOUT_MS },
+    { name: 'webhook module drains (prune 1s || 5s)', tier: 'base', capMs: DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS },
+    { name: 'queue worker close', tier: 'clustered', capMs: MAX_WORKER_CLOSE_WAIT_MS },
+    { name: 'producer queue close', tier: 'clustered', capMs: QUEUE_CLOSE_TIMEOUT_MS * QUEUE_COUNT },
+    { name: 'API-key usage flush', tier: 'base', capMs: ApiKeyUsageTracker.SHUTDOWN_FLUSH_TIMEOUT_MS },
+    { name: 'cache Redis quit', tier: 'clustered', capMs: CACHE_QUIT_TIMEOUT_MS },
+    { name: 'plugin phase (disable + pending enable)', tier: 'plugin', capMs: PLUGIN_SHUTDOWN_WAIT_MS },
+    { name: 'WS restricted presence destroy', tier: 'clustered', capMs: WS_REDIS_QUIT_TIMEOUT_MS },
+    { name: 'WebSocket adapter Redis quit', tier: 'clustered', capMs: WS_REDIS_QUIT_TIMEOUT_MS },
+    { name: 'SQLite reader threads close', tier: 'base', capMs: SQLITE_READER_CLOSE_WAIT_MS },
+    { name: 'HTTP close', tier: 'base', capMs: 0 },
+  ];
+
+  const sumTiers = (...tiers: BudgetTier[]): number =>
+    STAGES.filter(stage => tiers.includes(stage.tier)).reduce((sum, stage) => sum + stage.capMs, 0);
+
+  const base = sumTiers('base');
+  const withPlugins = sumTiers('base', 'plugin');
+  const clustered = sumTiers('base', 'plugin', 'clustered');
+
+  it('derives base, plugin, and clustered sums that match every row and total in shutdown-budget.ts', () => {
+    const doc = parseBudgetDoc(budgetSource);
+    expect(doc.rows).toEqual(STAGES.map(({ name, capMs }) => ({ name, capMs })));
+    expect(base).toBe(doc.baseMs);
+    expect(withPlugins).toBe(doc.withPluginsMs);
+    expect(clustered).toBe(doc.clusteredMs);
     expect(WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS).toBeLessThanOrEqual(DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS);
     // The integration retention prune waits beside the ingress reconciler and redrive, in the same module.
     expect(SHUTDOWN_MAINTENANCE_WAIT_MS).toBeLessThanOrEqual(INGRESS_SHUTDOWN_WAIT_MS);
+  });
+
+  it('accounts for every numeric export in shutdown-budget.ts so a new wait constant cannot drift silently', () => {
+    const exportedNumericConstants = Object.entries(shutdownBudget)
+      .filter(([, value]) => typeof value === 'number')
+      .map(([name]) => name)
+      .sort();
+    expect(exportedNumericConstants).toEqual(
+      [
+        'DEFAULT_SHUTDOWN_DELAY_MS',
+        'DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS',
+        'MAX_TIMER_MS',
+        'SHUTDOWN_KILL_DEADLINE_MS',
+        'SHUTDOWN_KILL_MARGIN_MS',
+        'SHUTDOWN_MAINTENANCE_WAIT_MS',
+        'SHUTDOWN_TEARDOWN_LIMIT_MS',
+        'SQLITE_READER_CLOSE_WAIT_MS',
+        'STORAGE_FALLBACK_SHUTDOWN_WAIT_MS',
+        'WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS',
+      ].sort(),
+    );
+  });
+
+  it('accounts for every production caller of SHUTDOWN_MAINTENANCE_WAIT_MS', () => {
+    const callers = listProductionTsFiles(join(root, 'src'))
+      .map(file => relative(root, file).replace(/\\/g, '/'))
+      .filter(rel => rel !== 'src/common/services/shutdown-budget.ts')
+      .filter(rel => /\bSHUTDOWN_MAINTENANCE_WAIT_MS\b/.test(readFileSync(join(root, rel), 'utf8')))
+      .sort();
+    expect(callers).toEqual([...SEQUENTIAL_MAINTENANCE_CALLERS, ...PARALLEL_MAINTENANCE_CALLERS].sort());
   });
 
   it('registers one queue module per queue name, so the queue stage is counted per queue', () => {
