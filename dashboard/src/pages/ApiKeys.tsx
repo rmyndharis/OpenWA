@@ -629,18 +629,25 @@ export function ApiKeys() {
       columnHelper.columns([
         columnHelper.accessor('name', {
           header: () => t('apiKeys.columns.name'),
-          cell: info => <span className="name-cell">{info.getValue()}</span>,
+          cell: info => (
+            <span className="name-cell" title={info.getValue()}>
+              {info.getValue()}
+            </span>
+          ),
         }),
         columnHelper.accessor('keyPrefix', {
           id: 'key',
           header: () => t('apiKeys.columns.key'),
           // The list carries only the prefix: the full key exists once, in the post-creation modal.
-          cell: info => (
-            <span className="key-cell">
-              {/* The bootstrap key seeded from API_MASTER_KEY carries a marker, not a prefix: nothing to mask. */}
-              <code>{info.getValue() === MASTER_KEY_PREFIX ? info.getValue() : `${info.getValue()}****`}</code>
-            </span>
-          ),
+          cell: info => {
+            const label = info.getValue() === MASTER_KEY_PREFIX ? info.getValue() : `${info.getValue()}****`;
+            return (
+              <span className="key-cell">
+                {/* The bootstrap key seeded from API_MASTER_KEY carries a marker, not a prefix: nothing to mask. */}
+                <code title={label}>{label}</code>
+              </span>
+            );
+          },
         }),
         columnHelper.accessor('role', {
           header: () => t('apiKeys.columns.role'),
@@ -660,9 +667,18 @@ export function ApiKeys() {
               return <span className="sessions-cell all">{t('apiKeys.sessions.all')}</span>;
             }
             if (names.length <= 2) {
-              return <span className="sessions-cell">{names.join(', ')}</span>;
+              const joined = names.join(', ');
+              return (
+                <span className="sessions-cell" title={joined}>
+                  {joined}
+                </span>
+              );
             }
-            return <span className="sessions-cell">{t('apiKeys.sessions.restricted', { count: names.length })}</span>;
+            return (
+              <span className="sessions-cell" title={names.join(', ')}>
+                {t('apiKeys.sessions.restricted', { count: names.length })}
+              </span>
+            );
           },
         }),
         columnHelper.display({
@@ -694,11 +710,12 @@ export function ApiKeys() {
             }
             if (expiresAt) {
               const date = new Date(expiresAt).toLocaleString();
+              const label = isExpired(expiresAt)
+                ? t('apiKeys.restrictions.expired', { date })
+                : t('apiKeys.restrictions.expires', { date });
               badges.push(
-                <span key="expiry" className={`restriction-badge ${isExpired(expiresAt) ? 'expired' : ''}`}>
-                  {isExpired(expiresAt)
-                    ? t('apiKeys.restrictions.expired', { date })
-                    : t('apiKeys.restrictions.expires', { date })}
+                <span key="expiry" className={`restriction-badge ${isExpired(expiresAt) ? 'expired' : ''}`} title={label}>
+                  {label}
                 </span>,
               );
             }
@@ -1063,7 +1080,7 @@ export function ApiKeys() {
                 {table.getHeaderGroups().map(headerGroup => (
                   <tr key={headerGroup.id} className="table-row header">
                     {headerGroup.headers.map(header => (
-                      <th key={header.id}>
+                      <th key={header.id} className={`col-${header.column.id}`}>
                         {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
                       </th>
                     ))}
@@ -1074,7 +1091,9 @@ export function ApiKeys() {
                 {table.getRowModel().rows.map(row => (
                   <tr key={row.id} className="table-row">
                     {row.getVisibleCells().map(cell => (
-                      <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>
+                      <td key={cell.id} className={`col-${cell.column.id}`}>
+                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      </td>
                     ))}
                   </tr>
                 ))}
