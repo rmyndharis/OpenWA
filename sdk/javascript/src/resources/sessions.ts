@@ -30,6 +30,15 @@ export interface ListSessionsQuery {
   name?: string;
 }
 
+/** Options for {@link SessionsResource.start}. */
+export interface StartSessionOptions {
+  /**
+   * Set true to start fresh QR pairing on this node when stored credentials belong to another
+   * node and are unavailable locally.
+   */
+  relink?: boolean;
+}
+
 export class SessionsResource {
   constructor(private readonly client: OpenWAClient) {}
 
@@ -95,8 +104,12 @@ export class SessionsResource {
   }
 
   /** Start a session and initialize the WhatsApp connection. */
-  start(id: string): Promise<SessionResponse> {
-    return this.client.request<SessionResponse>({ method: 'POST', path: `/api/sessions/${encodeSegment(id)}/start` });
+  start(id: string, options?: StartSessionOptions): Promise<SessionResponse> {
+    return this.client.request<SessionResponse>({
+      method: 'POST',
+      path: `/api/sessions/${encodeSegment(id)}/start`,
+      query: options,
+    });
   }
 
   /**

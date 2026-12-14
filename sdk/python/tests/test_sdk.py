@@ -928,7 +928,11 @@ class TestSessions:
         client.sessions.create({"name": "n"})
         assert backend.calls[-1].body == {"name": "n"}
         client.sessions.start("s1")
-        assert "/sessions/s1/start" in backend.calls[-1].url
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start"
+        client.sessions.start("s1", relink=True)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=true"
+        client.sessions.start("s1", relink=False)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=false"
         # The mock answers any path under the generic /api/sessions prefix, so only the URL proves
         # stop did not land on logout (which unlinks the device).
         client.sessions.stop("s1")

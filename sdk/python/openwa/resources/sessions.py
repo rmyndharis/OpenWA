@@ -85,9 +85,17 @@ class SessionsResource:
         """Remove a session."""
         self._http.request("DELETE", f"/api/sessions/{quote_segment(session_id)}")
 
-    def start(self, session_id: str) -> SessionResponse:
-        """Connect a session (triggers QR / pairing)."""
-        return self._http.request("POST", f"/api/sessions/{quote_segment(session_id)}/start")
+    def start(self, session_id: str, *, relink: bool | None = None) -> SessionResponse:
+        """Connect a session (triggers QR / pairing).
+
+        Pass ``relink=True`` to start fresh QR pairing on this node when stored credentials
+        belong to another node and are unavailable locally.
+        """
+        return self._http.request(
+            "POST",
+            f"/api/sessions/{quote_segment(session_id)}/start",
+            query={"relink": relink},
+        )
 
     def stop(self, session_id: str) -> SessionResponse:
         """Disconnect a session gracefully.

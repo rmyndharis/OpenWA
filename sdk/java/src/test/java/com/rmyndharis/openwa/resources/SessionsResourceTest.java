@@ -52,6 +52,22 @@ class SessionsResourceTest {
     }
 
     @Test
+    void startForwardsOptionalRelinkQuery() {
+        tx.respond(200, "{\"id\":\"s\",\"name\":\"n\",\"status\":\"initializing\"}");
+        client.sessions.start("s", true);
+        assertEquals("http://h/api/sessions/s/start?relink=true", tx.lastRequest().url());
+        assertEquals(HttpMethod.POST, tx.lastRequest().method());
+
+        tx.respond(200, "{\"id\":\"s\",\"name\":\"n\",\"status\":\"initializing\"}");
+        client.sessions.start("s", false);
+        assertEquals("http://h/api/sessions/s/start?relink=false", tx.lastRequest().url());
+
+        tx.respond(200, "{\"id\":\"s\",\"name\":\"n\",\"status\":\"initializing\"}");
+        client.sessions.start("s", null);
+        assertEquals("http://h/api/sessions/s/start", tx.lastRequest().url());
+    }
+
+    @Test
     void logoutHitsLogoutPath() {
         tx.respond(200, "{\"id\":\"s\",\"name\":\"n\",\"status\":\"disconnected\"}");
         client.sessions.logout("s");
