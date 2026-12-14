@@ -276,7 +276,16 @@ export function applyDatabaseSection(
   } else {
     // Switching to sqlite: drop stale postgres connection keys.
     // A SQLite name is its file path; only the PostgreSQL name belongs to the mode being left.
-    if (existing.DATABASE_TYPE === 'postgres') staleKeys.add('DATABASE_NAME');
+    // Before dropping DATABASE_NAME, preserve it under MAIN_DATABASE_NAME when PostgreSQL main
+    // inherited it without an explicit MAIN_DATABASE_NAME override so main does not silently fall
+    // back to the default "openwa" database after DATABASE_TYPE becomes sqlite.
+    if (existing.DATABASE_TYPE === 'postgres') {
+      const inheritedMainDbName = existing.DATABASE_NAME?.trim();
+      if (mainUsesPostgres && !nextBootValue('MAIN_DATABASE_NAME', existing)?.trim() && inheritedMainDbName) {
+        updates.MAIN_DATABASE_NAME = inheritedMainDbName;
+      }
+      staleKeys.add('DATABASE_NAME');
+    }
     // When MAIN_DATABASE_TYPE=postgres, the main connection inherits DATABASE_* keys that have no
     // non-blank MAIN_DATABASE_* override, and always inherits pool size and SSL settings. Keep any
     // inherited key so switching the data DB to SQLite does not break main DB boot validation or TLS.

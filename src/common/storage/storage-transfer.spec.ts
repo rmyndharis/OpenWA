@@ -958,3 +958,69 @@ describe('streaming tar transfer avoids large heap buffering', () => {
     }
   });
 });
+
+describe('importFromStream directory entries', () => {
+  const buildTarHeader = (name: string, typeflag: string, size: number): Buffer => {
+    const header = Buffer.alloc(512, 0);
+    header.write(name, 0, 100, 'utf8');
+    header.write('0000755\0', 100, 8, 'ascii');
+    header.write('0000000\0', 108, 8, 'ascii');
+    header.write('0000000\0', 116, 8, 'ascii');
+    header.write(`${size.toString(8).padStart(11, '0')}\0`, 124, 12, 'ascii');
+    header.write('00000000000\0', 136, 12, 'ascii');
+    header.fill(0x20, 148, 156); // checksum field filled with spaces before computing checksum
+    header.write(typeflag, 156, 1, 'ascii');
+    header.write('ustar\0', 257, 6, 'ascii');
+    header.write('00', 263, 2, 'ascii');
+    let checksum = 0;
+    for (let i = 0; i < 512; i++) checksum += header[i];
+    header.write(`${checksum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+    return header;
+  };
+
+  it('skips a size-0 directory entry and imports subsequent regular files', async () => {
+    const pack = tar.pack();
+    pack.entry({ name: 'nested/', type: 'directory', size: 0 });
+    pack.entry({ name: 'nested/ok.txt', type: 'file' }, Buffer.from('hello'));
+    pack.finalize();
+
+    const written = new Map<string, Buffer>();
+    const result = await importFromStream(
+      pack.pipe(createGzip()),
+      (name, data) => {
+        written.set(name, data);
+        return Promise.resolve();
+      },
+      makeLogger() as never,
+    );
+
+    expect(result).toEqual({ imported: 1, failed: 0 });
+    expect(written.get('nested/ok.txt')?.toString('utf8')).toBe('hello');
+  });
+
+  it('rejects a crafted directory entry with non-zero size cleanly without hanging', async () => {
+    const dirHeader = buildTarHeader('bad-dir/', '5', 5);
+    const payloadBlock = Buffer.alloc(512, 0);
+    payloadBlock.write('hello', 0, 'utf8');
+    const trailer = Buffer.alloc(1024, 0);
+    const gzipped = gzipSync(Buffer.concat([dirHeader, payloadBlock, trailer]));
+
+    let timer: NodeJS.Timeout | undefined;
+    const outcome = await Promise.race([
+      importFromStream(Readable.from([gzipped]), () => Promise.resolve(), makeLogger() as never).then(
+        result => ({ kind: 'resolved' as const, result }),
+        (error: unknown) => ({ kind: 'rejected' as const, error }),
+      ),
+      new Promise<{ kind: 'hung' }>(resolve => {
+        timer = setTimeout(() => resolve({ kind: 'hung' }), 1_500);
+        timer.unref();
+      }),
+    ]).finally(() => clearTimeout(timer));
+
+    expect(outcome.kind).toBe('rejected');
+    if (outcome.kind === 'rejected') {
+      expect(outcome.error).toBeInstanceOf(Error);
+      expect((outcome.error as Error).message).toMatch(/directory entry "bad-dir\/" declares non-zero size \(5\)/);
+    }
+  });
+});

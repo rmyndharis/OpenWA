@@ -16,6 +16,7 @@ import {
 } from './browser-session.util';
 import { createLogger } from '../../common/services/logger.service';
 import { EventsGateway } from '../events/events.gateway';
+import { isSharedMainDatabase } from '../../database/main-connection';
 
 const PRUNE_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes
 const REVOKED_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -90,7 +91,7 @@ export class BrowserSessionService implements OnApplicationBootstrap, OnModuleDe
   }
 
   private isPostgresMainDb(): boolean {
-    return this.sessionRepository.manager?.connection?.options?.type === 'postgres';
+    return isSharedMainDatabase(this.sessionRepository);
   }
 
   private runSerializedCreate<T>(fn: () => Promise<T>): Promise<T> {

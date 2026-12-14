@@ -23,7 +23,11 @@
 # so a "successful" backup silently lost every API key and all audit history.
 #
 # Usage:
-#   ./scripts/backup.sh
+#   ./scripts/backup.sh [--allow-partial]
+# Options:
+#   --allow-partial   permit creating a partial archive when MAIN_DATABASE_TYPE=postgres targets
+#                     a separate PostgreSQL host/port/database/schema or DATABASE_TYPE is not postgres
+#                     (also enabled via OPENWA_BACKUP_ALLOW_PARTIAL=1)
 # Environment:
 #   MAIN_DATABASE_NAME  auth/audit SQLite file (default: <data dir>/main.sqlite)
 #   DATABASE_NAME       data-store SQLite file (default: <data dir>/openwa.sqlite; sqlite only)
@@ -80,6 +84,27 @@ set -euo pipefail
 # The archive now contains bootstrap credentials and generated database secrets. Never inherit a
 # permissive operator umask for newly-created backup artifacts.
 umask 077
+
+ALLOW_PARTIAL=0
+if [ "${OPENWA_BACKUP_ALLOW_PARTIAL:-}" = "1" ] || [ "${OPENWA_BACKUP_ALLOW_PARTIAL:-}" = "true" ]; then
+  ALLOW_PARTIAL=1
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --allow-partial)
+      ALLOW_PARTIAL=1
+      ;;
+    -h | --help)
+      echo "Usage: $0 [--allow-partial]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $arg" >&2
+      echo "Usage: $0 [--allow-partial]" >&2
+      exit 1
+      ;;
+  esac
+done
 
 # OPENWA_DATA_DIR and BACKUP_DIR steer the script itself and are never written to an env file, so
 # they stay environment-only. Everything below them is application configuration and must be read
@@ -409,12 +434,24 @@ if [ "$MAIN_DATABASE_TYPE" = "postgres" ]; then
       MAIN_PG_SEPARATE=1
     fi
     if [ "$MAIN_PG_SEPARATE" -eq 1 ]; then
-      log "WARN: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; skipping main.sqlite, dump the main PostgreSQL target separately"
+      if [ "$ALLOW_PARTIAL" -eq 1 ]; then
+        log "WARN: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; skipping main.sqlite because partial backups are allowed, dump the main PostgreSQL target separately"
+      else
+        log "ERROR: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; this archive would omit auth/audit/plugin main state"
+        log "       dump the main PostgreSQL target separately, or re-run with --allow-partial (or OPENWA_BACKUP_ALLOW_PARTIAL=1) to create a partial archive"
+        exit 1
+      fi
     else
       log "Auth/audit/plugin main store shares PostgreSQL with the data store (MAIN_DATABASE_TYPE=postgres); captured by pg_dump, skipping main.sqlite"
     fi
   else
-    log "WARN: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; skipping main.sqlite, dump the main PostgreSQL database separately"
+    if [ "$ALLOW_PARTIAL" -eq 1 ]; then
+      log "WARN: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; skipping main.sqlite because partial backups are allowed, dump the main PostgreSQL database separately"
+    else
+      log "ERROR: MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=$DATABASE_TYPE; this archive would omit auth/audit/plugin main state"
+      log "       dump the main PostgreSQL database separately, or re-run with --allow-partial (or OPENWA_BACKUP_ALLOW_PARTIAL=1) to create a partial archive"
+      exit 1
+    fi
   fi
 else
   REQUIRED_MEMBERS+=("./main.sqlite")

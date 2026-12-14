@@ -1,0 +1,524 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import type { DataSourceOptions } from 'typeorm';
+import { DEFAULT_DATA_DIR } from '../config/configuration';
+import { postgresSchemaError } from '../config/env.validation';
+import { isSafeStorageKey } from '../common/utils/path-safety';
+import { loadCliEnv } from './load-cli-env';
+import { createMainDataSource, POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
+import { postgresUtcExtra } from './postgres-utc';
+
+interface SqliteStatement {
+  all(...params: unknown[]): unknown[];
+  get(...params: unknown[]): unknown;
+  iterate(...params: unknown[]): IterableIterator<unknown>;
+}
+
+interface SqliteDatabase {
+  prepare(sql: string): SqliteStatement;
+  close(): void;
+}
+
+type BetterSqlite3Constructor = new (
+  filename: string,
+  options?: { readonly?: boolean; fileMustExist?: boolean; timeout?: number },
+) => SqliteDatabase;
+
+export interface TableMigrationCount {
+  read: number;
+  inserted: number;
+  skipped: number;
+}
+
+export interface MainMigrationCounts {
+  apiKeys: TableMigrationCount;
+  auditLogs: TableMigrationCount;
+  pluginRegistry: TableMigrationCount;
+  pluginKv: TableMigrationCount;
+}
+
+export interface PostgresQueryTarget {
+  query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
+}
+
+export interface MigrateMainSqliteToPostgresOptions {
+  /** Path to the source SQLite main database (default: MAIN_SQLITE_PATH or ./data/main.sqlite). */
+  sqlitePath?: string;
+  /** Root directory containing `plugins/registry.json` and `plugins/<id>/key-*.json` (default: PLUGIN_STATE_DIR or ./data). */
+  dataDir?: string;
+  /** Target PostgreSQL query executor (DataSource or QueryRunner). */
+  target: PostgresQueryTarget;
+  /** Informational output callback (defaults to console.log). */
+  log?: (message: string) => void;
+  /** Warning output callback (defaults to console.warn). */
+  warn?: (message: string) => void;
+}
+
+const ENCODED_KEY_PREFIX = 'key-';
+
+function openSqliteReadonly(filePath: string): SqliteDatabase {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const BetterSqlite3 = require('better-sqlite3') as BetterSqlite3Constructor;
+  return new BetterSqlite3(filePath, { readonly: true, fileMustExist: true });
+}
+
+function encodeStorageKey(key: string): string {
+  return (
+    ENCODED_KEY_PREFIX +
+    Buffer.from(key, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+  );
+}
+
+function decodeStorageFileName(stem: string): string | null {
+  if (!stem.startsWith(ENCODED_KEY_PREFIX)) return null;
+  const encoded = stem.slice(ENCODED_KEY_PREFIX.length);
+  const padded = encoded.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (encoded.length % 4)) % 4);
+  try {
+    const decoded = Buffer.from(padded, 'base64').toString('utf8');
+    return encodeStorageKey(decoded) === stem ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a SQLite `datetime` string (`YYYY-MM-DD HH:MM:SS[.SSS]`, stored in UTC without a zone)
+ * or an ISO timestamp into a UTC Date without shifting by the host timezone.
+ */
+export function parseSqliteUtcTimestamp(raw: unknown): Date | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null;
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(trimmed)
+      ? `${trimmed.replace(' ', 'T')}Z`
+      : trimmed;
+    const parsed = new Date(normalized);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+  return null;
+}
+
+/** Resolve the local SQLite main file path checked during PostgreSQL migration and boot warnings. */
+export function resolveLocalMainSqlitePath(env: NodeJS.ProcessEnv = process.env): string {
+  return env.MAIN_SQLITE_PATH?.trim() || path.join(DEFAULT_DATA_DIR, 'main.sqlite');
+}
+
+/**
+ * Inspect a local SQLite `main.sqlite` file read-only to check whether it holds existing API keys.
+ * Returns `null` when the file does not exist or is zero bytes, a key count when `api_keys` is
+ * readable, or `undefined` when a non-empty file exists on disk but could not be inspected.
+ */
+export function inspectLocalMainSqliteApiKeys(filePath: string): { exists: boolean; keyCount?: number } {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return { exists: false };
+  }
+  if (!stat.isFile() || stat.size === 0) {
+    return { exists: false };
+  }
+  let db: SqliteDatabase | undefined;
+  try {
+    db = openSqliteReadonly(filePath);
+    const hasTable = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'api_keys'`).get();
+    if (!hasTable) {
+      return { exists: true, keyCount: 0 };
+    }
+    const row = db.prepare(`SELECT COUNT(*) AS count FROM "api_keys"`).get() as { count?: number | string } | undefined;
+    return { exists: true, keyCount: Number(row?.count ?? 0) };
+  } catch {
+    return { exists: true, keyCount: undefined };
+  } finally {
+    db?.close();
+  }
+}
+
+function sqliteHasTable(db: SqliteDatabase, tableName: string): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(tableName));
+}
+
+function sqliteColumnSet(db: SqliteDatabase, tableName: string): Set<string> {
+  const rows = db.prepare(`PRAGMA table_info("${tableName}")`).all() as Array<{ name: string }>;
+  return new Set(rows.map(r => r.name));
+}
+
+function wasInserted(result: unknown): boolean {
+  if (!Array.isArray(result)) return false;
+  if (result.length === 2 && Array.isArray(result[0]) && typeof result[1] === 'number') {
+    return result[0].length > 0;
+  }
+  return result.length > 0;
+}
+
+function parseSqliteBoolean(raw: unknown): boolean {
+  return raw === true || raw === 1 || raw === '1' || raw === 'true';
+}
+
+function recordOutcome(counter: TableMigrationCount, inserted: boolean): void {
+  counter.read++;
+  if (inserted) counter.inserted++;
+  else counter.skipped++;
+}
+
+/**
+ * Idempotently copy existing main-connection state from a local SQLite `main.sqlite` and local
+ * plugin files (`<dataDir>/plugins/registry.json` and `<dataDir>/plugins/<id>/key-*.json`) into
+ * PostgreSQL using `ON CONFLICT DO NOTHING`. Preserves API key hashes and plugin config secrets
+ * verbatim (requires keeping the same `API_KEY_PEPPER`).
+ */
+export async function migrateMainSqliteToPostgres(
+  options: MigrateMainSqliteToPostgresOptions,
+): Promise<MainMigrationCounts> {
+  const sqlitePath = options.sqlitePath ?? resolveLocalMainSqlitePath();
+  const dataDir = options.dataDir ?? (process.env.PLUGIN_STATE_DIR?.trim() || DEFAULT_DATA_DIR);
+  const log = options.log ?? ((msg: string) => console.log(`[migrate-main] ${msg}`));
+  const warn = options.warn ?? ((msg: string) => console.warn(`[migrate-main] WARN: ${msg}`));
+  const { target } = options;
+
+  const counts: MainMigrationCounts = {
+    apiKeys: { read: 0, inserted: 0, skipped: 0 },
+    auditLogs: { read: 0, inserted: 0, skipped: 0 },
+    pluginRegistry: { read: 0, inserted: 0, skipped: 0 },
+    pluginKv: { read: 0, inserted: 0, skipped: 0 },
+  };
+
+  if (fs.existsSync(sqlitePath)) {
+    const db = openSqliteReadonly(sqlitePath);
+    try {
+      if (sqliteHasTable(db, 'api_keys')) {
+        const cols = sqliteColumnSet(db, 'api_keys');
+        const hasAllowedChats = cols.has('allowedChats');
+        const hasDeniedPermissions = cols.has('deniedPermissions');
+        const rows = db.prepare(`SELECT * FROM "api_keys"`).iterate() as IterableIterator<Record<string, unknown>>;
+        for (const row of rows) {
+          const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? createdAt;
+          const result = await target.query(
+            `INSERT INTO "api_keys" (
+               "id", "name", "keyHash", "keyPrefix", "role",
+               "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions",
+               "isActive", "expiresAt", "lastUsedAt", "usageCount", "createdAt", "updatedAt"
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT DO NOTHING
+             RETURNING "id"`,
+            [
+              row.id,
+              row.name,
+              row.keyHash,
+              row.keyPrefix,
+              row.role ?? 'operator',
+              row.allowedIps ?? null,
+              row.allowedSessions ?? null,
+              hasAllowedChats ? (row.allowedChats ?? null) : null,
+              hasDeniedPermissions ? (row.deniedPermissions ?? null) : null,
+              parseSqliteBoolean(row.isActive),
+              parseSqliteUtcTimestamp(row.expiresAt),
+              parseSqliteUtcTimestamp(row.lastUsedAt),
+              Number(row.usageCount ?? 0),
+              createdAt,
+              updatedAt,
+            ],
+          );
+          recordOutcome(counts.apiKeys, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'audit_logs')) {
+        const rows = db.prepare(`SELECT * FROM "audit_logs"`).iterate() as IterableIterator<Record<string, unknown>>;
+        for (const row of rows) {
+          const createdAt = parseSqliteUtcTimestamp(row.createdAt) ?? new Date();
+          const result = await target.query(
+            `INSERT INTO "audit_logs" (
+               "id", "action", "severity", "apiKeyId", "apiKeyName",
+               "sessionId", "sessionName", "ipAddress", "userAgent",
+               "method", "path", "statusCode", "metadata", "errorMessage", "createdAt"
+             )
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             ON CONFLICT ("id") DO NOTHING
+             RETURNING "id"`,
+            [
+              row.id,
+              row.action,
+              row.severity ?? 'info',
+              row.apiKeyId ?? null,
+              row.apiKeyName ?? null,
+              row.sessionId ?? null,
+              row.sessionName ?? null,
+              row.ipAddress ?? null,
+              row.userAgent ?? null,
+              row.method ?? null,
+              row.path ?? null,
+              row.statusCode ?? null,
+              row.metadata ?? null,
+              row.errorMessage ?? null,
+              createdAt,
+            ],
+          );
+          recordOutcome(counts.auditLogs, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'plugin_registry')) {
+        const rows = db
+          .prepare(`SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"`)
+          .iterate() as IterableIterator<{
+          pluginId: string;
+          entryJson: string;
+          updatedAt: unknown;
+        }>;
+        for (const row of rows) {
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
+          const result = await target.query(
+            `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+             VALUES ($1, $2, $3)
+             ON CONFLICT ("pluginId") DO NOTHING
+             RETURNING "pluginId"`,
+            [row.pluginId, row.entryJson, updatedAt],
+          );
+          recordOutcome(counts.pluginRegistry, wasInserted(result));
+        }
+      }
+
+      if (sqliteHasTable(db, 'plugin_kv')) {
+        const rows = db
+          .prepare(`SELECT "pluginId", "storageKey", "valueJson", "byteSize", "updatedAt" FROM "plugin_kv"`)
+          .iterate() as IterableIterator<{
+          pluginId: string;
+          storageKey: string;
+          valueJson: string;
+          byteSize: number | string;
+          updatedAt: unknown;
+        }>;
+        for (const row of rows) {
+          const updatedAt = parseSqliteUtcTimestamp(row.updatedAt) ?? new Date();
+          const byteSize = Number(row.byteSize ?? Buffer.byteLength(row.valueJson, 'utf8'));
+          const result = await target.query(
+            `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT ("pluginId", "storageKey") DO NOTHING
+             RETURNING "storageKey"`,
+            [row.pluginId, row.storageKey, row.valueJson, byteSize, updatedAt],
+          );
+          recordOutcome(counts.pluginKv, wasInserted(result));
+        }
+      }
+    } finally {
+      db.close();
+    }
+  } else {
+    warn(`Source SQLite main database not found at ${sqlitePath}; skipping SQLite tables.`);
+  }
+
+  const pluginsDir = path.join(dataDir, 'plugins');
+  const registryPath = path.join(pluginsDir, 'registry.json');
+  if (fs.existsSync(registryPath)) {
+    try {
+      const stat = fs.lstatSync(registryPath);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        const raw = fs.readFileSync(registryPath, 'utf8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          warn(`Skipping ${registryPath}: expected a JSON array`);
+        } else {
+          for (const entry of parsed as Array<Record<string, unknown>>) {
+            if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || entry.id.length === 0) {
+              continue;
+            }
+            const updatedAt = parseSqliteUtcTimestamp(entry.updatedAt) ?? stat.mtime;
+            const result = await target.query(
+              `INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt")
+               VALUES ($1, $2, $3)
+               ON CONFLICT ("pluginId") DO NOTHING
+               RETURNING "pluginId"`,
+              [entry.id, JSON.stringify(entry), updatedAt],
+            );
+            recordOutcome(counts.pluginRegistry, wasInserted(result));
+          }
+        }
+      }
+    } catch (error) {
+      warn(`Could not read ${registryPath}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  if (fs.existsSync(pluginsDir)) {
+    let pluginEntries: fs.Dirent[] = [];
+    try {
+      const dirStat = fs.lstatSync(pluginsDir);
+      if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
+        pluginEntries = fs.readdirSync(pluginsDir, { withFileTypes: true });
+      }
+    } catch (error) {
+      warn(`Could not read ${pluginsDir}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
+    for (const dirent of pluginEntries) {
+      if (!dirent.isDirectory() || dirent.isSymbolicLink() || dirent.name.startsWith('.')) continue;
+      const pluginId = dirent.name;
+      const pluginDir = path.join(pluginsDir, pluginId);
+      let files: string[];
+      try {
+        files = fs.readdirSync(pluginDir);
+      } catch (error) {
+        warn(
+          `Could not read plugin state directory ${pluginDir}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        continue;
+      }
+      for (const file of files) {
+        if (!file.startsWith(ENCODED_KEY_PREFIX) || !file.endsWith('.json') || file.includes('.tmp.')) continue;
+        const filePath = path.join(pluginDir, file);
+        let fileStat: fs.Stats;
+        try {
+          fileStat = fs.lstatSync(filePath);
+        } catch {
+          continue;
+        }
+        if (!fileStat.isFile() || fileStat.isSymbolicLink()) continue;
+        const stem = file.slice(0, -'.json'.length);
+        const storageKey = decodeStorageFileName(stem);
+        if (storageKey === null || !isSafeStorageKey(storageKey)) continue;
+
+        let rawJson: string;
+        try {
+          rawJson = fs.readFileSync(filePath, 'utf8');
+          JSON.parse(rawJson);
+        } catch (error) {
+          warn(
+            `Invalid JSON in plugin KV file ${filePath} (key "${storageKey}"): ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          continue;
+        }
+        const byteSize = Buffer.byteLength(rawJson, 'utf8');
+        const result = await target.query(
+          `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5)
+           ON CONFLICT ("pluginId", "storageKey") DO NOTHING
+           RETURNING "storageKey"`,
+          [pluginId, storageKey, rawJson, byteSize, fileStat.mtime],
+        );
+        recordOutcome(counts.pluginKv, wasInserted(result));
+      }
+    }
+  }
+
+  log(
+    `Migration summary: ` +
+      `api_keys (read=${counts.apiKeys.read}, inserted=${counts.apiKeys.inserted}, skipped=${counts.apiKeys.skipped}), ` +
+      `audit_logs (read=${counts.auditLogs.read}, inserted=${counts.auditLogs.inserted}, skipped=${counts.auditLogs.skipped}), ` +
+      `plugin_registry (read=${counts.pluginRegistry.read}, inserted=${counts.pluginRegistry.inserted}, skipped=${counts.pluginRegistry.skipped}), ` +
+      `plugin_kv (read=${counts.pluginKv.read}, inserted=${counts.pluginKv.inserted}, skipped=${counts.pluginKv.skipped})`,
+  );
+  log('Preserved existing API key hashes and plugin config values; keep the same API_KEY_PEPPER on PostgreSQL.');
+
+  return counts;
+}
+
+function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOptions {
+  const schema = env.MAIN_DATABASE_SCHEMA?.trim() || env.POSTGRES_SCHEMA?.trim() || 'public';
+  const schemaEnvName = env.MAIN_DATABASE_SCHEMA?.trim() ? 'MAIN_DATABASE_SCHEMA' : 'POSTGRES_SCHEMA';
+  const schemaErr = postgresSchemaError(schema, schemaEnvName);
+  if (schemaErr) throw new Error(schemaErr);
+
+  const useCustomSearchPath = schema !== 'public';
+  const connectionTimeoutMillis = parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10);
+  const database =
+    env.MAIN_DATABASE_NAME?.trim() ||
+    (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
+    'openwa';
+  const sourceGlob = (...segments: string[]): string => path.join(__dirname, ...segments).replace(/\\/g, '/');
+
+  return {
+    type: 'postgres',
+    schema,
+    host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
+    port: parseInt(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT?.trim() || '5432', 10),
+    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim(),
+    password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
+    database,
+    entities: [
+      sourceGlob('..', 'modules', 'auth', '**', '*.entity{.ts,.js}'),
+      sourceGlob('..', 'modules', 'audit', '**', '*.entity{.ts,.js}'),
+      sourceGlob('..', 'core', 'plugins', '**', '*.entity{.ts,.js}'),
+    ],
+    migrations: [sourceGlob('migrations-main', '*{.ts,.js}')],
+    migrationsTableName: POSTGRES_MAIN_MIGRATIONS_TABLE,
+    synchronize: false,
+    logging: env.DATABASE_LOGGING === 'true',
+    ssl:
+      env.DATABASE_SSL === 'true'
+        ? {
+            rejectUnauthorized: env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
+          }
+        : false,
+    extra: {
+      ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
+      max: parseInt(env.DATABASE_POOL_SIZE || '10', 10),
+      idleTimeoutMillis: parseInt(env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
+      connectionTimeoutMillis,
+    },
+  };
+}
+
+function parseCliArgs(argv: string[]): { sqlitePath?: string; dataDir?: string; help: boolean } {
+  let sqlitePath: string | undefined;
+  let dataDir: string | undefined;
+  let help = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      help = true;
+    } else if (arg === '--sqlite' && argv[i + 1]) {
+      sqlitePath = argv[++i];
+    } else if (arg === '--data-dir' && argv[i + 1]) {
+      dataDir = argv[++i];
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${arg}`);
+    }
+  }
+  return { sqlitePath, dataDir, help };
+}
+
+async function runCli(): Promise<void> {
+  loadCliEnv();
+  const { sqlitePath, dataDir, help } = parseCliArgs(process.argv.slice(2));
+  if (help) {
+    console.log(
+      'Usage: node dist/database/migrate-main-sqlite-to-postgres.js [--sqlite <path>] [--data-dir <path>]\n' +
+        'Migrates api_keys, audit_logs, plugin_registry, and plugin KV files from SQLite/local files to PostgreSQL main.',
+    );
+    return;
+  }
+  if ((process.env.MAIN_DATABASE_TYPE || 'sqlite').trim() !== 'postgres') {
+    throw new Error('MAIN_DATABASE_TYPE must be set to "postgres" before running migrate-main-sqlite-to-postgres');
+  }
+  const pgOptions = buildPostgresMainOptionsFromEnv(process.env);
+  const ds = await createMainDataSource(pgOptions);
+  try {
+    await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: ds,
+    });
+  } finally {
+    await ds.destroy();
+  }
+}
+
+if (require.main === module) {
+  runCli().catch((error: unknown) => {
+    console.error(`[migrate-main] ERROR: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}

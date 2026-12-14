@@ -283,4 +283,97 @@ describe('RecoveryJournal', () => {
     journal.close();
     journal.close();
   });
+
+  it('preserves the on-disk journal and live state when the boot rewrite fails with ENOSPC', () => {
+    const first = new RecoveryJournal(path);
+    first.put('change', 'a', { n: 1 });
+    first.put('dispatch', 'b', { n: 2 });
+    first.close();
+
+    writeSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+
+    const loaded = new RecoveryJournal(path);
+    expect(readFileSync(path, 'utf8').length).toBeGreaterThan(0);
+    expect(loaded.has('change', 'a')).toBe(true);
+    expect(loaded.has('dispatch', 'b')).toBe(true);
+    expect(loaded.take('change')).toEqual([['a', { n: 1 }]]);
+    expect(loaded.take('dispatch')).toEqual([['b', { n: 2 }]]);
+    expect(actions(warn)).toContain('recovery_journal_load_rewrite_failed');
+    expect(actions(error)).not.toContain('recovery_journal_write_failed');
+
+    // Re-putting an unchanged restored record should hit the populated digest cache and skip writing.
+    writeSync.mockClear();
+    expect(loaded.put('change', 'a', { n: 1 })).toBe(true);
+    expect(writeSync).not.toHaveBeenCalled();
+    loaded.close();
+
+    // A subsequent boot must still restore every record from the intact file.
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([['a', { n: 1 }]]);
+    expect(next.take('dispatch')).toEqual([['b', { n: 2 }]]);
+    next.close();
+  });
+
+  it('preserves the on-disk journal when the boot rewrite fails with EACCES in a read-only directory', () => {
+    const first = new RecoveryJournal(path);
+    first.put('change', 'a', { n: 1 });
+    first.put('copy', 'b', { n: 2 });
+    first.close();
+
+    const nestedDir = join(dir, 'nested');
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+    if (isRoot) {
+      openSync.mockImplementationOnce(() => {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      });
+    } else {
+      fs.chmodSync(nestedDir, 0o500);
+    }
+
+    try {
+      const loaded = new RecoveryJournal(path);
+      expect(readFileSync(path, 'utf8').length).toBeGreaterThan(0);
+      expect(loaded.has('change', 'a')).toBe(true);
+      expect(loaded.has('copy', 'b')).toBe(true);
+      expect(loaded.take('change')).toEqual([['a', { n: 1 }]]);
+      expect(loaded.take('copy')).toEqual([['b', { n: 2 }]]);
+      expect(actions(warn)).toContain('recovery_journal_load_rewrite_failed');
+      expect(actions(error)).not.toContain('recovery_journal_write_failed');
+      loaded.close();
+    } finally {
+      if (!isRoot) {
+        fs.chmodSync(nestedDir, 0o700);
+      }
+    }
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([['a', { n: 1 }]]);
+    expect(next.take('copy')).toEqual([['b', { n: 2 }]]);
+    next.close();
+  });
+
+  it('prepends a newline on the next append after a failed boot rewrite over a torn last line', () => {
+    const first = new RecoveryJournal(path);
+    first.put('change', 'a', { n: 1 });
+    first.close();
+    fs.appendFileSync(path, '{"l":"change","k":"torn","v":{"n');
+
+    writeSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    });
+
+    const loaded = new RecoveryJournal(path);
+    expect(loaded.has('change', 'a')).toBe(true);
+    expect(loaded.put('change', 'c', { n: 3 })).toBe(true);
+    loaded.close();
+
+    const next = new RecoveryJournal(path);
+    expect(next.take('change')).toEqual([
+      ['a', { n: 1 }],
+      ['c', { n: 3 }],
+    ]);
+    next.close();
+  });
 });

@@ -1,4 +1,14 @@
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, chmodSync, writeSync } from 'node:fs';
+import {
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  chmodSync,
+  unlinkSync,
+  writeSync,
+} from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
 import { createLogger } from '../services/logger.service';
@@ -70,6 +80,8 @@ export class RecoveryJournal {
   private readonly snapshots = new Map<JournalLane, () => Iterable<[string, unknown]>>();
   // Set when the file could not be emptied after a failed write: it may hold an older state, so nothing is added to it.
   private stale = false;
+  // Set when a boot rewrite failed on a file that may end in a torn line without a trailing newline.
+  private needsLeadingNewline = false;
   private readonly warning = { at: -Infinity, held: 0 };
 
   constructor(readonly path: string = resolveRecoveryJournalPath()) {
@@ -215,7 +227,21 @@ export class RecoveryJournal {
     }
     for (const [lane, count] of unknown) this.noteUnclaimed(lane, count);
     // Only what is kept, so a torn last line cannot run into the first line written after it.
-    this.rewrite(kept);
+    try {
+      this.writeSnapshot(kept);
+    } catch (error) {
+      // Leave the existing file intact when boot compaction fails (for example ENOSPC or a read-only
+      // directory) so restored records stay durable on disk instead of being truncated.
+      this.setLive(kept, text.length);
+      this.needsLeadingNewline = text.length > 0 && !text.endsWith('\n');
+      this.stale = false;
+      this.logger.warn('Could not rewrite the recovery journal on load; keeping existing file intact', {
+        path: this.path,
+        error: error instanceof Error ? error.message : String(error),
+        records: kept.length,
+        action: 'recovery_journal_load_rewrite_failed',
+      });
+    }
     if (kept.length) {
       this.logger.warn('Restoring what the last process kept, from the recovery journal', {
         path: this.path,
@@ -235,13 +261,29 @@ export class RecoveryJournal {
     this.rewrite(lines);
   }
 
-  private rewrite(lines: JournalLine[]): void {
+  private setLive(lines: JournalLine[], fileBytes: number): void {
+    this.live.clear();
+    this.digests.clear();
+    this.liveBytes = 0;
+    for (const line of lines) {
+      const serialized = `${JSON.stringify(line)}\n`;
+      const id = `${line.l}\u0000${line.k}`;
+      this.live.set(id, serialized.length);
+      this.digests.set(id, createHash('sha256').update(serialized).digest('base64'));
+      this.liveBytes += serialized.length;
+    }
+    this.fileBytes = fileBytes;
+  }
+
+  private writeSnapshot(lines: JournalLine[]): void {
     const text = lines.map(line => `${JSON.stringify(line)}\n`).join('');
     const temp = `${this.path}.tmp`;
+    this.close();
+    mkdirSync(dirname(this.path), { recursive: true });
+    let createdTemp = false;
     try {
-      this.close();
-      mkdirSync(dirname(this.path), { recursive: true });
       const fd = openSync(temp, 'w', 0o600);
+      createdTemp = true;
       try {
         writeSync(fd, text);
         fsyncSync(fd);
@@ -249,21 +291,29 @@ export class RecoveryJournal {
         closeSync(fd);
       }
       renameSync(temp, this.path);
+      createdTemp = false;
       this.syncDirectory();
     } catch (error) {
-      this.fail(error);
-      return;
+      if (createdTemp) {
+        try {
+          unlinkSync(temp);
+        } catch {
+          // Best-effort cleanup of a partial temp file.
+        }
+      }
+      throw error;
     }
-    this.live.clear();
-    this.digests.clear();
-    this.liveBytes = 0;
-    for (const line of lines) {
-      const size = JSON.stringify(line).length + 1;
-      this.live.set(`${line.l}\u0000${line.k}`, size);
-      this.liveBytes += size;
-    }
-    this.fileBytes = text.length;
+    this.setLive(lines, text.length);
+    this.needsLeadingNewline = false;
     this.stale = false;
+  }
+
+  private rewrite(lines: JournalLine[]): void {
+    try {
+      this.writeSnapshot(lines);
+    } catch (error) {
+      this.fail(error);
+    }
   }
 
   private syncDirectory(): void {
@@ -286,9 +336,11 @@ export class RecoveryJournal {
         this.fd = openSync(this.path, 'a', 0o600);
         chmodSync(this.path, 0o600);
       }
-      writeSync(this.fd, line);
+      const payload = this.needsLeadingNewline ? `\n${line}` : line;
+      writeSync(this.fd, payload);
       fsyncSync(this.fd);
-      this.fileBytes += line.length;
+      this.needsLeadingNewline = false;
+      this.fileBytes += payload.length;
       return true;
     } catch (error) {
       this.fail(error);
@@ -316,6 +368,7 @@ export class RecoveryJournal {
       return false;
     }
     this.fileBytes = 0;
+    this.needsLeadingNewline = false;
     this.stale = false;
     return true;
   }

@@ -123,11 +123,14 @@
 #       the path the app reads (default, environment, ./.env), and leaves it in place otherwise; a journal path from the
 #       archive's .env.generated outside the data dir is refused
 #   (bd) MAIN_DATABASE_TYPE=postgres skips main.sqlite in backup (preserving the DATABASE_URL non-read contract for
-#       DATABASE_NAME), warns only on an actually separate PostgreSQL target (not on MAIN_DATABASE_SCHEMA with
+#       DATABASE_NAME), exits non-zero on an actually separate PostgreSQL target (or sqlite data DB) unless
+#       --allow-partial or OPENWA_BACKUP_ALLOW_PARTIAL=1 is set (not on MAIN_DATABASE_SCHEMA with
 #       default POSTGRES_SCHEMA=public), and restore refuses archives carrying ./main.sqlite while accepting archives
 #       without it
 #   (be) online sqlite3 .backup handles staging paths (TMPDIR) containing spaces, single quotes, and double quotes
 #       (skipped without sqlite3)
+#   (bf) restore.sh stages SQLite replacements through .restore-tmp + atomic mv and prints the safety snapshot path
+#       from its ERR trap when apply fails mid-way
 #
 # Usage: ./scripts/smoke-test-backup-restore.sh
 # Requires: bash, tar, node (restore.sh path resolution). sqlite3 is optional (see (c) and (k)).
@@ -3644,31 +3647,57 @@ if grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_URL" || ! grep -qF 'shar
   fail "(bd) shared DATABASE_URL backup emitted unexpected main-store log: $OUT_BD_URL"
 fi
 
-# DATABASE_URL + MAIN_DATABASE_HOST override still skips DATABASE_NAME and warns about a separate target.
+# DATABASE_URL + MAIN_DATABASE_HOST override refuses by default and succeeds with --allow-partial.
+set +e
+OUT_BD_URL_SEP_FAIL="$(cd "$BD/url-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_URL='postgres://openwa@db.example.invalid:5432/openwa' \
+  MAIN_DATABASE_HOST=other-pg.example.invalid \
+  BACKUP_DIR="$BD/out-url-sep-fail" "$BACKUP" 2>&1)"
+RC_BD_URL_SEP_FAIL=$?
+set -e
+if [ "$RC_BD_URL_SEP_FAIL" -eq 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_URL_SEP_FAIL" ||
+  ! grep -qF -- '--allow-partial' <<<"$OUT_BD_URL_SEP_FAIL" ||
+  [ -n "$(ls -A "$BD/out-url-sep-fail" 2>/dev/null || true)" ]; then
+  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_HOST did not fail non-zero without --allow-partial (rc $RC_BD_URL_SEP_FAIL): $OUT_BD_URL_SEP_FAIL"
+fi
+
 set +e
 OUT_BD_URL_SEP="$(cd "$BD/url-src" && PATH="$BD/bin:$PATH" \
   DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
   DATABASE_URL='postgres://openwa@db.example.invalid:5432/openwa' \
   MAIN_DATABASE_HOST=other-pg.example.invalid \
-  BACKUP_DIR="$BD/out-url-sep" "$BACKUP" 2>&1)"
+  BACKUP_DIR="$BD/out-url-sep" "$BACKUP" --allow-partial 2>&1)"
 RC_BD_URL_SEP=$?
 set -e
 if [ "$RC_BD_URL_SEP" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_URL_SEP"; then
-  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_HOST did not warn on separate target (rc $RC_BD_URL_SEP): $OUT_BD_URL_SEP"
+  fail "(bd) DATABASE_URL backup with MAIN_DATABASE_HOST failed with --allow-partial (rc $RC_BD_URL_SEP): $OUT_BD_URL_SEP"
 fi
 
-# (b) Without DATABASE_URL: differing MAIN_DATABASE_HOST emits the separate-target warning, while
-# MAIN_DATABASE_SCHEMA=auth with default POSTGRES_SCHEMA=public does NOT emit a false warning (and
-# a non-public POSTGRES_SCHEMA with a differing MAIN_DATABASE_SCHEMA DOES warn).
+# (b) Without DATABASE_URL: differing MAIN_DATABASE_HOST refuses by default and succeeds with
+# OPENWA_BACKUP_ALLOW_PARTIAL=1, while MAIN_DATABASE_SCHEMA=auth with default POSTGRES_SCHEMA=public
+# still succeeds without --allow-partial (and non-public POSTGRES_SCHEMA with differing MAIN_DATABASE_SCHEMA refuses).
+set +e
+OUT_BD_HOST_FAIL="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_HOST=pg-data.internal MAIN_DATABASE_HOST=pg-main.internal \
+  BACKUP_DIR="$BD/out-host-fail" "$BACKUP" 2>&1)"
+RC_BD_HOST_FAIL=$?
+set -e
+if [ "$RC_BD_HOST_FAIL" -eq 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_HOST_FAIL"; then
+  fail "(bd) differing MAIN_DATABASE_HOST did not fail non-zero without opt-in (rc $RC_BD_HOST_FAIL): $OUT_BD_HOST_FAIL"
+fi
+
 set +e
 OUT_BD_HOST="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
   DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
   DATABASE_HOST=pg-data.internal MAIN_DATABASE_HOST=pg-main.internal \
+  OPENWA_BACKUP_ALLOW_PARTIAL=1 \
   BACKUP_DIR="$BD/out-host" "$BACKUP" 2>&1)"
 RC_BD_HOST=$?
 set -e
 if [ "$RC_BD_HOST" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_HOST"; then
-  fail "(bd) differing MAIN_DATABASE_HOST did not emit separate-target warning (rc $RC_BD_HOST): $OUT_BD_HOST"
+  fail "(bd) differing MAIN_DATABASE_HOST did not succeed with OPENWA_BACKUP_ALLOW_PARTIAL=1 (rc $RC_BD_HOST): $OUT_BD_HOST"
 fi
 
 set +e
@@ -3684,14 +3713,47 @@ if [ "$RC_BD_PUB_SCHEMA" -ne 0 ] || grep -qF 'targets a separate PostgreSQL' <<<
 fi
 
 set +e
+OUT_BD_CUSTOM_SCHEMA_FAIL="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
+  DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
+  DATABASE_HOST=pg-shared.internal POSTGRES_SCHEMA=app_data MAIN_DATABASE_SCHEMA=auth \
+  BACKUP_DIR="$BD/out-schema-custom-fail" "$BACKUP" 2>&1)"
+RC_BD_CUSTOM_SCHEMA_FAIL=$?
+set -e
+if [ "$RC_BD_CUSTOM_SCHEMA_FAIL" -eq 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_CUSTOM_SCHEMA_FAIL"; then
+  fail "(bd) MAIN_DATABASE_SCHEMA=auth with POSTGRES_SCHEMA=app_data did not fail non-zero without opt-in (rc $RC_BD_CUSTOM_SCHEMA_FAIL): $OUT_BD_CUSTOM_SCHEMA_FAIL"
+fi
+
+set +e
 OUT_BD_CUSTOM_SCHEMA="$(cd "$BD/host-src" && PATH="$BD/bin:$PATH" \
   DATABASE_TYPE=postgres MAIN_DATABASE_TYPE=postgres \
   DATABASE_HOST=pg-shared.internal POSTGRES_SCHEMA=app_data MAIN_DATABASE_SCHEMA=auth \
-  BACKUP_DIR="$BD/out-schema-custom" "$BACKUP" 2>&1)"
+  BACKUP_DIR="$BD/out-schema-custom" "$BACKUP" --allow-partial 2>&1)"
 RC_BD_CUSTOM_SCHEMA=$?
 set -e
 if [ "$RC_BD_CUSTOM_SCHEMA" -ne 0 ] || ! grep -qF 'targets a separate PostgreSQL' <<<"$OUT_BD_CUSTOM_SCHEMA"; then
-  fail "(bd) MAIN_DATABASE_SCHEMA=auth with POSTGRES_SCHEMA=app_data did not warn on separate target (rc $RC_BD_CUSTOM_SCHEMA): $OUT_BD_CUSTOM_SCHEMA"
+  fail "(bd) MAIN_DATABASE_SCHEMA=auth with POSTGRES_SCHEMA=app_data failed with --allow-partial (rc $RC_BD_CUSTOM_SCHEMA): $OUT_BD_CUSTOM_SCHEMA"
+fi
+
+# MAIN_DATABASE_TYPE=postgres with SQLite data store refuses by default and succeeds with --allow-partial.
+make_fixture "$BD/host-src/data/openwa.sqlite" "bd-sqlite-data"
+set +e
+OUT_BD_SPLIT_FAIL="$(cd "$BD/host-src" && \
+  DATABASE_TYPE=sqlite MAIN_DATABASE_TYPE=postgres \
+  BACKUP_DIR="$BD/out-split-fail" "$BACKUP" 2>&1)"
+RC_BD_SPLIT_FAIL=$?
+set -e
+if [ "$RC_BD_SPLIT_FAIL" -eq 0 ] || ! grep -qF 'MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=sqlite' <<<"$OUT_BD_SPLIT_FAIL"; then
+  fail "(bd) MAIN_DATABASE_TYPE=postgres with DATABASE_TYPE=sqlite did not fail non-zero without opt-in (rc $RC_BD_SPLIT_FAIL): $OUT_BD_SPLIT_FAIL"
+fi
+
+set +e
+OUT_BD_SPLIT_OK="$(cd "$BD/host-src" && \
+  DATABASE_TYPE=sqlite MAIN_DATABASE_TYPE=postgres \
+  BACKUP_DIR="$BD/out-split-ok" "$BACKUP" --allow-partial 2>&1)"
+RC_BD_SPLIT_OK=$?
+set -e
+if [ "$RC_BD_SPLIT_OK" -ne 0 ] || ! grep -qF 'MAIN_DATABASE_TYPE=postgres while DATABASE_TYPE=sqlite' <<<"$OUT_BD_SPLIT_OK"; then
+  fail "(bd) MAIN_DATABASE_TYPE=postgres with DATABASE_TYPE=sqlite failed with --allow-partial (rc $RC_BD_SPLIT_OK): $OUT_BD_SPLIT_OK"
 fi
 
 # (c) restore.sh under MAIN_DATABASE_TYPE=postgres refuses an archive containing ./main.sqlite
@@ -3747,6 +3809,58 @@ if [ "$HAS_SQLITE3" -eq 1 ]; then
 else
   echo "SKIP: (be) sqlite3 not found on this host, skipping quoted-path .backup test"
 fi
+
+echo ""
+echo "==> (bf) restore.sh stages SQLite writes via .restore-tmp + mv and prints safety snapshot path on apply failure"
+BF="$WORK/bf"
+mkdir -p "$BF/src/data" "$BF/dst/data" "$BF/bin"
+make_fixture "$BF/src/data/main.sqlite" "bf-archive-main"
+make_fixture "$BF/src/data/openwa.sqlite" "bf-archive-data"
+(
+  cd "$BF/src"
+  BACKUP_DIR="$BF/out" "$BACKUP" >/dev/null
+)
+ARCHIVE_BF="$(ls "$BF"/out/openwa-backup-*.tar.gz)"
+make_fixture "$BF/dst/data/main.sqlite" "bf-live-main"
+make_fixture "$BF/dst/data/openwa.sqlite" "bf-live-data"
+REAL_CP="$(command -v cp)"
+cat >"$BF/bin/cp" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+  case "\$arg" in
+    *openwa.sqlite.restore-tmp)
+      echo "simulated disk full on openwa.sqlite.restore-tmp" >&2
+      exit 1
+      ;;
+  esac
+done
+exec "$REAL_CP" "\$@"
+EOF
+chmod +x "$BF/bin/cp"
+set +e
+OUT_BF="$(cd "$BF/dst" && PATH="$BF/bin:$PATH" "$RESTORE" "$ARCHIVE_BF" --force 2>&1)"
+RC_BF=$?
+set -e
+if [ "$RC_BF" -eq 0 ]; then
+  fail "(bf) restore succeeded despite simulated failure writing openwa.sqlite.restore-tmp: $OUT_BF"
+fi
+if ! grep -qF 'pre-restore data dir snapshot is preserved at:' <<<"$OUT_BF"; then
+  fail "(bf) restore ERR trap did not print the safety snapshot path on mid-apply failure: $OUT_BF"
+fi
+if [ -e "$BF/dst/data/openwa.sqlite.restore-tmp" ] || [ -e "$BF/dst/data/main.sqlite.restore-tmp" ]; then
+  fail "(bf) leftover .restore-tmp file was not cleaned up"
+fi
+if [ "$(db_fingerprint "$BF/dst/data/openwa.sqlite")" != "bf-live-data" ]; then
+  fail "(bf) openwa.sqlite was overwritten before its temp copy completed"
+fi
+SAFETY_BF="$(ls -d "$BF"/dst/data.pre-restore-*)"
+if [ "$(db_fingerprint "$SAFETY_BF/main.sqlite")" != "bf-live-main" ]; then
+  fail "(bf) safety snapshot did not preserve the pre-restore main.sqlite"
+fi
+if ! grep -qF "$SAFETY_BF" <<<"$OUT_BF" && ! grep -qF "$(basename "$SAFETY_BF")" <<<"$OUT_BF"; then
+  fail "(bf) ERR trap output did not name the safety snapshot ($SAFETY_BF): $OUT_BF"
+fi
+pass "(bf) restore.sh uses atomic .restore-tmp + mv and reports the safety snapshot path on apply failure"
 
 echo ""
 echo "All smoke tests passed!"

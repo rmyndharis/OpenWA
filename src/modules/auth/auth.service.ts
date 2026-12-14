@@ -29,6 +29,11 @@ import { normalizeChatAllowList } from '../../common/security/chat-scope';
 import { EventsGateway, type ApiKeyEvictionReason } from '../events/events.gateway';
 import { BrowserSessionService } from './browser-session.service';
 import { isSwaggerEnabled } from '../../config/bootstrap-security';
+import { isSharedMainDatabase } from '../../database/main-connection';
+import {
+  inspectLocalMainSqliteApiKeys,
+  resolveLocalMainSqlitePath,
+} from '../../database/migrate-main-sqlite-to-postgres';
 
 /**
  * A 401 that names no stored key: the credential was missing or matched no row. Producing one costs
@@ -137,7 +142,25 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
   ) {}
 
   private isPostgres(): boolean {
-    return this.apiKeyRepository.manager?.connection?.options?.type === 'postgres';
+    return isSharedMainDatabase(this.apiKeyRepository);
+  }
+
+  private warnIfLocalSqliteMainExists(): void {
+    const sqlitePath = resolveLocalMainSqlitePath();
+    const inspected = inspectLocalMainSqliteApiKeys(sqlitePath);
+    if (!inspected.exists || inspected.keyCount === 0) return;
+    const countDetail = inspected.keyCount !== undefined ? ` containing ${inspected.keyCount} API key(s)` : '';
+    this.logger.warn(
+      `PostgreSQL main database has no API keys while local SQLite file ${sqlitePath} exists${countDetail}. ` +
+        'Existing SQLite API keys, audit logs, and plugin state are not carried over automatically; ' +
+        'run `node --run migrate:main-to-postgres:prod` (or `node dist/database/migrate-main-sqlite-to-postgres.js`) ' +
+        'with the same API_KEY_PEPPER to migrate them.',
+      {
+        path: sqlitePath,
+        ...(inspected.keyCount !== undefined ? { sqliteKeyCount: inspected.keyCount } : {}),
+        action: 'main_sqlite_not_migrated_to_postgres',
+      },
+    );
   }
 
   private notifyKeyIndex(evictApiKeyId?: string): void {
@@ -163,6 +186,7 @@ export class AuthService implements OnModuleInit, OnApplicationBootstrap, OnModu
         const repo = manager.getRepository(ApiKey);
         const existingCount = await repo.count();
         if (existingCount > 0) return null;
+        this.warnIfLocalSqliteMainExists();
         const seedKey = resolveSeedApiKey();
         const fromMasterKey = seedKey === configuredMasterKey();
         const apiKey = repo.create({

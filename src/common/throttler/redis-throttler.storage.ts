@@ -62,7 +62,7 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
   private readonly logger = createLogger('RedisThrottlerStorage');
 
   /** Checks that fell back to local storage since Redis last answered: only the first one of an outage is logged. */
-  private failedOpen = 0;
+  private fallbackChecks = 0;
 
   /** Bounded per-process fixed-window counters used while Redis is unreachable. */
   private readonly localFallback = new Map<string, LocalFallbackEntry>();
@@ -141,9 +141,9 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
         number,
         number,
       ];
-      if (this.failedOpen > 0) {
-        this.logger.log(`Redis throttler storage answered again after ${this.failedOpen} fallback checks`);
-        this.failedOpen = 0;
+      if (this.fallbackChecks > 0) {
+        this.logger.log(`Redis throttler storage answered again after ${this.fallbackChecks} fallback checks`);
+        this.fallbackChecks = 0;
         this.localFallback.clear();
       }
       const isBlocked = hits > limit;
@@ -155,7 +155,7 @@ export class RedisThrottlerStorage implements ThrottlerStorage, OnModuleDestroy 
       };
     } catch (error) {
       // Every guarded request checks three throttlers, so a line per failure flooded the log for a whole outage.
-      if (this.failedOpen++ === 0) {
+      if (this.fallbackChecks++ === 0) {
         this.logger.warn(
           'Redis throttler storage failed; falling back to per-process rate limiting until it answers again',
           {

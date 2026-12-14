@@ -25,8 +25,6 @@ export interface ProxyDispatcherOptions {
    * ignored: pinning through such a proxy is not expressible in the protocol.
    */
   pinnedAddresses?: string[];
-  /** Optional cancellation signal to abort pending SOCKS connection attempts. */
-  signal?: AbortSignal;
 }
 
 /**
@@ -133,11 +131,7 @@ async function connectThroughSocks(
  * socket is handed to undici's own connector for the TLS upgrade: the request options pass through
  * untouched, so SNI and certificate validation still use the destination hostname, not the proxy's.
  */
-function socksConnector(
-  proxyUrl: URL,
-  pinnedAddresses?: string[],
-  dispatcherSignal?: AbortSignal,
-): buildConnector.connector {
+function socksConnector(proxyUrl: URL, pinnedAddresses?: string[], signal?: AbortSignal): buildConnector.connector {
   const type = proxyUrl.protocol === 'socks4:' ? 4 : 5;
   // SOCKS4 has no authentication: `socks` sends the user id in the connect request and drops the
   // password. Credentials are decoded here because URL keeps them percent-encoded.
@@ -153,12 +147,6 @@ function socksConnector(
   const upgradeTls = buildConnector({});
 
   return (options, callback) => {
-    const requestSignal = (options as { signal?: AbortSignal }).signal;
-    const signal =
-      dispatcherSignal && requestSignal
-        ? AbortSignal.any([dispatcherSignal, requestSignal])
-        : (dispatcherSignal ?? requestSignal);
-
     // undici's connect callback is a plain callback, not a promise resolver, and it is answered from
     // inside open(): a throw raised after that (by the callback itself, or by the TLS upgrade) would
     // otherwise answer it a second time, with an error, on an already-connected client.
@@ -224,19 +212,10 @@ export function createProxyDispatcher(proxyUrl: string, options: ProxyDispatcher
   }
   if (url.protocol === 'socks4:' || url.protocol === 'socks5:') {
     const cancel = new AbortController();
-    const onExternalAbort = (): void => cancel.abort(options.signal!.reason);
-    if (options.signal) {
-      if (options.signal.aborted) {
-        cancel.abort(options.signal.reason);
-      } else {
-        options.signal.addEventListener('abort', onExternalAbort, { once: true });
-      }
-    }
     const agent = new Agent({ connect: socksConnector(url, options.pinnedAddresses, cancel.signal) });
     if (typeof agent.destroy === 'function') {
       const origDestroy = agent.destroy.bind(agent);
       agent.destroy = (...args: Parameters<Agent['destroy']>) => {
-        options.signal?.removeEventListener('abort', onExternalAbort);
         cancel.abort(new Error('Proxy dispatcher destroyed'));
         return origDestroy(...args);
       };

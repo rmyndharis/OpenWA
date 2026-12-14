@@ -465,7 +465,7 @@ describe('BuiltInFtsProvider (sqlite)', () => {
     expect(newTerm.hits.map(h => h.body)).toContain('goodbye updated');
   });
 
-  it('rebuilds a corrupted messages_fts index inside ensureSqliteIndex when triggers already match', async () => {
+  it('rebuilds a corrupted messages_fts index inside ensureSqliteIndex when triggers already match after gap repair', async () => {
     // Establish matching triggers first so triggersMatch is true on the next ensureSqliteIndex run.
     await provider.onModuleInit();
     await expect(provider.search({ q: 'hello' })).resolves.toMatchObject({ total: 2 });
@@ -480,9 +480,12 @@ describe('BuiltInFtsProvider (sqlite)', () => {
     const querySpy = jest
       .spyOn(ds, 'query')
       .mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        if (/AS missing/.test(sql)) {
+          return [{ missing: 1 }];
+        }
         const result: unknown = await origQuery(sql, params);
         // Inject corruption right after the trigger-definition query (so repairSqliteMessageFts already passed
-        // and ensureSqliteIndex's own triggersMatch && integrity-check sees triggersMatch=true, indexHealthy=false).
+        // and ensureSqliteIndex's post-gap triggersMatch && integrity-check sees triggersMatch=true, indexHealthy=false).
         if (!injectedCorruption && /SELECT name, sql FROM sqlite_master WHERE type = 'trigger'/.test(sql)) {
           injectedCorruption = true;
           await origQuery(`INSERT INTO messages_fts(messages_fts, rowid, body) VALUES ('delete', ?, ?)`, [rowid, body]);
@@ -505,6 +508,69 @@ describe('BuiltInFtsProvider (sqlite)', () => {
       querySpy.mockRestore();
     }
   });
+
+  it('skips the redundant second integrity-check on a healthy messages_fts boot when gap repair inserts no rows', async () => {
+    await provider.onModuleInit();
+
+    const origQuery = ds.query.bind(ds);
+    const integrityChecks: string[] = [];
+    const querySpy = jest
+      .spyOn(ds, 'query')
+      .mockImplementation(async (sql: string, params?: Parameters<DataSource['query']>[1]) => {
+        if (/VALUES\s*\('integrity-check',\s*1\)/i.test(sql)) {
+          integrityChecks.push(sql);
+        }
+        return origQuery(sql, params);
+      });
+
+    try {
+      const secondBoot = new BuiltInFtsProvider(ds);
+      await secondBoot.onModuleInit();
+
+      expect(integrityChecks).toHaveLength(1);
+    } finally {
+      querySpy.mockRestore();
+    }
+  });
+
+  it.each(['SQLITE_IOERR', 'SQLITE_BUSY', 'SQLITE_NOMEM'] as const)(
+    'rethrows %s from the integrity-check without triggering a full rebuild',
+    async errorCode => {
+      await provider.onModuleInit();
+      const runner = ds.createQueryRunner();
+      const origRunnerQuery = runner.query.bind(runner);
+      let integrityCount = 0;
+      const rebuildQueries: string[] = [];
+      const runnerQuerySpy = jest
+        .spyOn(runner, 'query')
+        .mockImplementation(async (sql: string, params?: Parameters<typeof origRunnerQuery>[1]) => {
+          if (/AS missing/.test(sql)) {
+            return [{ missing: 1 }];
+          }
+          if (/VALUES\s*\('rebuild'\)/i.test(sql)) {
+            rebuildQueries.push(sql);
+          }
+          if (/VALUES\s*\('integrity-check',\s*1\)/i.test(sql)) {
+            integrityCount += 1;
+            if (integrityCount === 2) {
+              throw Object.assign(new Error(`simulated ${errorCode}`), { driverError: { code: errorCode } });
+            }
+          }
+          const result: unknown = await origRunnerQuery(sql, params);
+          return result;
+        });
+
+      try {
+        const nextBoot = new BuiltInFtsProvider(ds);
+        await nextBoot.onModuleInit();
+
+        expect(integrityCount).toBe(2);
+        expect(rebuildQueries).toEqual([]);
+      } finally {
+        runnerQuerySpy.mockRestore();
+      }
+    },
+  );
 
   describe('cooperative shutdown during trigram index build', () => {
     const containsOn = new ConfigService({ search: { containsEnabled: true } });
