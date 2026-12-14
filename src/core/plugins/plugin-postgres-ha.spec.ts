@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { DataSource } from 'typeorm';
 import type { CacheService } from '../../common/cache/cache.service';
+import { LoggerService } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
 import { PluginKvEntity } from './entities/plugin-kv.entity';
 import { PluginRegistryEntity } from './entities/plugin-registry.entity';
@@ -3121,5 +3122,92 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     expect(pg.registryRows.has('after-destroy-set')).toBe(false);
     expect(pg.registryRows.has('after-destroy-delete')).toBe(true);
     expect(cache.published).toEqual([]);
+  });
+
+  it('converges dropped Redis publishes via periodic fallback resync without notifying unchanged entries, and clears timer on destroy', async () => {
+    jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    const warnSpy = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+    try {
+      const pg = createFakePostgresMainDataSource();
+      const cacheA = createFakeCacheService();
+      const cacheB = createFakeCacheService();
+      const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+
+      pg.registryRows.set('stable-plugin', {
+        pluginId: 'stable-plugin',
+        entryJson: JSON.stringify(makeEntry('stable-plugin', { config: { token: 'same' } })),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+      pg.registryRows.set('rotated-plugin', {
+        pluginId: 'rotated-plugin',
+        entryJson: JSON.stringify(makeEntry('rotated-plugin', { config: { token: 'old-secret' } })),
+        updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+      });
+
+      const storageA = new PluginStorageService(cfg, pg.dataSource, cacheA.cacheService);
+      const storageB = new PluginStorageService(cfg, pg.dataSource, cacheB.cacheService);
+      await storageA.onModuleInit();
+      await storageB.onModuleInit();
+
+      const notifiedB: Array<string | undefined> = [];
+      storageB.onRemoteRegistryChange(id => notifiedB.push(id));
+
+      // Simulate a dropped Redis publish on Replica A (publish returns false; peer B never hears pub/sub).
+      (cacheA.cacheService.publish as jest.Mock).mockResolvedValueOnce(false);
+      await storageA.setPluginConfigDurable('rotated-plugin', { token: 'rotated-secret' }, { mustPersist: true });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('publish'),
+        expect.objectContaining({ pluginId: 'rotated-plugin', action: 'registry_invalidation_publish_failed' }),
+      );
+      expect(storageB.getPluginEntry('rotated-plugin')?.config).toEqual({ token: 'old-secret' });
+      expect(notifiedB).toEqual([]);
+
+      // Also verify a rejected Redis publish logs a warning without throwing.
+      warnSpy.mockClear();
+      (cacheA.cacheService.publish as jest.Mock).mockRejectedValueOnce(new Error('redis down'));
+      await storageA.setPluginConfigDurable('rotated-plugin', { token: 'rotated-secret-2' }, { mustPersist: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('redis down'),
+        expect.objectContaining({ pluginId: 'rotated-plugin', action: 'registry_invalidation_publish_failed' }),
+      );
+
+      // Tick the periodic fallback resync timer (15s): peer B converges and notifies ONLY rotated-plugin.
+      await jest.advanceTimersByTimeAsync(15_000);
+      await storageB.flushRegistryWrites();
+
+      expect(storageB.getPluginEntry('rotated-plugin')?.config).toEqual({ token: 'rotated-secret-2' });
+      expect(notifiedB).toEqual(['rotated-plugin']);
+
+      // Another tick with no changes must NOT fire spurious notifications.
+      notifiedB.length = 0;
+      await jest.advanceTimersByTimeAsync(15_000);
+      await storageB.flushRegistryWrites();
+      expect(notifiedB).toEqual([]);
+
+      // Version change and remote removal both notify only the affected plugin.
+      pg.registryRows.set('stable-plugin', {
+        pluginId: 'stable-plugin',
+        entryJson: JSON.stringify(makeEntry('stable-plugin', { version: '2.0.0', config: { token: 'same' } })),
+        updatedAt: new Date('2026-02-01T00:00:00.000Z'),
+      });
+      await jest.advanceTimersByTimeAsync(15_000);
+      await storageB.flushRegistryWrites();
+      expect(notifiedB).toEqual(['stable-plugin']);
+
+      // After onModuleDestroy, the timer is cleared and advancing time runs no further DB queries.
+      storageA.onModuleDestroy();
+      storageB.onModuleDestroy();
+      const queriesAfterDestroy = pg.query.mock.calls.length;
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(pg.query.mock.calls.length).toBe(queriesAfterDestroy);
+    } finally {
+      warnSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

@@ -18,6 +18,9 @@ export const PLUGIN_REGISTRY_INVALIDATION_CHANNEL = 'openwa:plugin-registry:chan
 /** Namespace key for per-plugin Postgres transaction advisory locks during quota-checked KV writes. */
 const POSTGRES_PLUGIN_KV_LOCK_NAMESPACE = 0x4f574b; // 'OWK'
 
+/** Fallback polling cadence for PostgreSQL plugin_registry resync when a Redis publish drops. */
+const DEFAULT_POSTGRES_REGISTRY_RESYNC_INTERVAL_MS = 15_000;
+
 /** Unique-per-write counter so concurrent writes to the same key don't collide on the temp file. */
 let tmpWriteSeq = 0;
 
@@ -253,6 +256,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private readonly dataDir: string;
   private readonly registryPath: string;
   private readonly maxPluginStorageBytes: number;
+  private readonly registryResyncIntervalMs: number;
   private readonly instanceId = randomUUID();
   /** Bytes in each plugin's encoded key files, once a write or delete has seeded it. See assertStorageQuota. */
   private readonly storageUsage = new Map<string, number>();
@@ -267,6 +271,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   >();
   private readonly remoteRegistryListeners = new Set<(pluginId?: string) => void>();
   private unsubscribeRedis: (() => void) | null = null;
+  private resyncTimer: ReturnType<typeof setInterval> | null = null;
+  private periodicResyncInFlight = false;
   private hydrationPromise: Promise<void> | null = null;
   private hydrated = false;
   private destroyed = false;
@@ -283,6 +289,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     this.registryPath = path.join(this.dataDir, 'plugins', 'registry.json');
     this.maxPluginStorageBytes =
       this.configService.get<number>('plugins.storageMaxBytes') ?? DEFAULT_MAX_PLUGIN_STORAGE_BYTES;
+    const configuredResyncMs = this.configService.get<number>('plugins.registryResyncIntervalMs');
+    this.registryResyncIntervalMs =
+      typeof configuredResyncMs === 'number' && Number.isFinite(configuredResyncMs) && configuredResyncMs > 0
+        ? configuredResyncMs
+        : DEFAULT_POSTGRES_REGISTRY_RESYNC_INTERVAL_MS;
     if (!this.isPostgresBacked()) {
       this.loadRegistry();
       this.hydrated = true;
@@ -336,6 +347,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         await this.hydrateRegistryFromPostgres();
         if (this.destroyed) return;
         this.hydrated = true;
+        this.startPeriodicResyncTimer();
       });
     }
     return this.hydrationPromise;
@@ -347,8 +359,33 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   onModuleDestroy(): void {
     this.destroyed = true;
+    if (this.resyncTimer) {
+      clearInterval(this.resyncTimer);
+      this.resyncTimer = null;
+    }
     this.unsubscribeRedis?.();
     this.unsubscribeRedis = null;
+  }
+
+  private startPeriodicResyncTimer(): void {
+    if (this.destroyed || !this.isPostgresBacked() || this.resyncTimer) return;
+    this.resyncTimer = setInterval(() => this.triggerPeriodicResync(), this.registryResyncIntervalMs);
+    this.resyncTimer.unref?.();
+  }
+
+  private triggerPeriodicResync(): void {
+    if (this.destroyed || !this.isPostgresBacked() || this.periodicResyncInFlight) return;
+    this.periodicResyncInFlight = true;
+    void this.reloadRegistryFromDb(undefined, { notifyChanged: true })
+      .catch(error => {
+        this.logger.warn(
+          `Periodic plugin registry resync failed: ${error instanceof Error ? error.message : String(error)}`,
+          { action: 'registry_periodic_resync_failed' },
+        );
+      })
+      .finally(() => {
+        this.periodicResyncInFlight = false;
+      });
   }
 
   /** Register a listener invoked when a remote replica invalidates one or all plugin registry entries. */
@@ -440,10 +477,35 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Reload one or all plugin registry entries from PostgreSQL into the local cache (serialized with writes). */
-  async reloadRegistryFromDb(pluginId?: string): Promise<void> {
+  /**
+   * Reload one or all plugin registry entries from PostgreSQL into the local cache (serialized with writes).
+   * When `notifyChanged` is true, diffs the fetched snapshot against the previous cache inside the
+   * serialized queue and notifies remote listeners only for entries that were added, removed, or
+   * changed in runtime state, config, or version.
+   */
+  async reloadRegistryFromDb(pluginId?: string, opts?: { notifyChanged?: boolean }): Promise<void> {
     if (!this.isPostgresBacked() || !this.mainDataSource) return;
-    await this.enqueueRegistryOp(() => this.fetchRegistryFromDb(pluginId));
+    await this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
+      const previous = opts?.notifyChanged ? new Map(this.registry) : undefined;
+      await this.fetchRegistryFromDb(pluginId);
+      if (this.destroyed || !previous) return;
+      const ids = pluginId ? [pluginId] : Array.from(new Set([...previous.keys(), ...this.registry.keys()]));
+      for (const id of ids) {
+        if (this.hasPeriodicSyncDelta(previous.get(id), this.registry.get(id))) {
+          this.notifyRemoteListeners(id);
+        }
+      }
+    });
+  }
+
+  private hasPeriodicSyncDelta(
+    before: PluginRegistryEntry | undefined,
+    after: PluginRegistryEntry | undefined,
+  ): boolean {
+    if (!before && !after) return false;
+    if (!before || !after) return true;
+    return before.version !== after.version || this.hasRuntimeRegistryDelta(before, after);
   }
 
   private async fetchRegistryFromDb(pluginId?: string): Promise<void> {
@@ -507,7 +569,23 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private publishRegistryInvalidation(pluginId?: string): void {
     if (!this.isPostgresBacked() || !this.cacheService?.isEnabled()) return;
     const payload = JSON.stringify({ origin: this.instanceId, pluginId });
-    void this.cacheService.publish(PLUGIN_REGISTRY_INVALIDATION_CHANNEL, payload);
+    const warnFailure = (reason?: unknown): void => {
+      const detail = reason !== undefined ? `: ${reason instanceof Error ? reason.message : String(reason)}` : '';
+      this.logger.warn(
+        `Failed to publish plugin registry invalidation to Redis${detail}; peer replicas will converge on periodic refresh`,
+        { pluginId, action: 'registry_invalidation_publish_failed' },
+      );
+    };
+    try {
+      void Promise.resolve(this.cacheService.publish(PLUGIN_REGISTRY_INVALIDATION_CHANNEL, payload)).then(
+        published => {
+          if (published === false) warnFailure();
+        },
+        error => warnFailure(error),
+      );
+    } catch (error) {
+      warnFailure(error);
+    }
   }
 
   private enqueueRegistryOp<T>(fn: () => Promise<T>): Promise<T> {
