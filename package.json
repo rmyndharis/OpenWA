@@ -70,7 +70,7 @@
     "migration:show:main:prod": "typeorm migration:show -d dist/database/data-source-main.js"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@bull-board/api": "^9.14.0",
     "@bull-board/express": "^9.14.0",
     "@bull-board/nestjs": "^9.14.0",
