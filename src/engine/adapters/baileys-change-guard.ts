@@ -349,14 +349,15 @@ export class BaileysChangeGuard {
   watchOutcome(key: WAMessageKey, receipt: void | InboundReceipt, generation: number): void {
     const id = key.id;
     if (!id || !receipt?.settled) return;
+    const clears = this.host.accountClears?.();
     // The session holds no entry for a status post, so it judges no change aimed at one: only a message
     // it holds can stand in for the stored copy there.
     const release =
       key.remoteJid === 'status@broadcast' || generation !== this.storeGeneration ? undefined : this.holdOutcome(id);
     void Promise.resolve(receipt.settled)
       .then(result =>
-        result?.conflict === true && generation === this.storeGeneration
-          ? this.dropConflictingCopy(key, id)
+        result?.conflict === true && generation === this.storeGeneration && clears === this.host.accountClears?.()
+          ? this.dropConflictingCopy(key, id, clears)
           : undefined,
       )
       .catch((err: unknown) =>
@@ -406,7 +407,11 @@ export class BaileysChangeGuard {
    * read when the delete runs, behind every write of the id queued before it. Settles once the delete
    * has run, so the id stays held until then; never rejects.
    */
-  private async dropConflictingCopy(key: WAMessageKey, id: string): Promise<void> {
+  private async dropConflictingCopy(
+    key: WAMessageKey,
+    id: string,
+    clears = this.host.accountClears?.(),
+  ): Promise<void> {
     this.host.logger.warn('Dropping the stored copy of a message that reuses the id of another message', {
       msgId: id,
       remoteJid: key.remoteJid,
@@ -415,7 +420,8 @@ export class BaileysChangeGuard {
       await this.host.removeStoredMessage(id, stored => sameDelivery(stored.key, key));
     } catch (err) {
       // Kept rather than lost: the wrong copy would judge the real message's changes, and be quoted or forwarded as it.
-      if (isDatabaseUnavailable(err) && this.host.keepStoredChange) {
+      // Not for one an unlink overtook, which goes with the account.
+      if (isDatabaseUnavailable(err) && clears === this.host.accountClears?.() && this.host.keepStoredChange) {
         this.host.logger.warn('Keeping the removal of a conflicting stored copy, to run it once the store answers', {
           msgId: id,
           action: 'baileys_copy_change_kept',

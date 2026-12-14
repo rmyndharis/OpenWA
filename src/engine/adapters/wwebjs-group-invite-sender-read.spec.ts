@@ -3,6 +3,7 @@ import { readInviteSenderInPage } from './wwebjs-groups';
 import { PAGE_RELOADING_MESSAGE } from './wwebjs-lifecycle';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
+import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 
 /**
@@ -38,11 +39,44 @@ describe('the question about the invitation sender before an add', () => {
     return { adapter, addParticipants };
   };
 
-  it('answers 503 when it outruns the protocol timeout, and never starts the add', async () => {
+  it('answers EngineNotSentError (503) when it outruns the protocol timeout, and never starts the add', async () => {
     const { adapter, addParticipants } = adapterAsking(() => Promise.reject(timeout));
 
-    await expect(adapter.addParticipants(GROUP, ['628111@c.us'])).rejects.toBeInstanceOf(EngineTransportError);
+    const error: unknown = await adapter.addParticipants(GROUP, ['628111@c.us']).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(EngineNotSentError);
+    expect(error).toBeInstanceOf(EngineTransportError);
+    expect(provesNothingSent(error)).toBe(true);
     expect(addParticipants).not.toHaveBeenCalled();
+  });
+
+  it('answers EngineNotSentError when readInviteSenderInPage or requireGroupChat hits a dead page or timeout', async () => {
+    const deadPage = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
+
+    // Dead page during readInviteSenderInPage.
+    const { adapter: inviteAdapter, addParticipants: inviteAdd } = adapterAsking(() => Promise.reject(deadPage));
+    const inviteError: unknown = await inviteAdapter.addParticipants(GROUP, ['628111@c.us']).catch((e: unknown) => e);
+    expect(inviteError).toBeInstanceOf(EngineNotSentError);
+    expect(provesNothingSent(inviteError)).toBe(true);
+    expect(inviteAdd).not.toHaveBeenCalled();
+
+    // Dead page and protocol timeout during requireGroupChat (getChatById).
+    for (const lookupFailure of [timeout, deadPage]) {
+      const addParticipants = jest.fn();
+      const adapter = new WhatsAppWebJsAdapter({ sessionId: 's', sessionDataPath: './data/sessions', puppeteer: {} });
+      (adapter as unknown as { status: EngineStatus }).status = EngineStatus.READY;
+      (adapter as unknown as { client: unknown }).client = {
+        info: {},
+        getChatById: jest.fn().mockRejectedValue(lookupFailure),
+        pupPage: { evaluate: jest.fn() },
+      };
+
+      const error: unknown = await adapter.addParticipants(GROUP, ['628111@c.us']).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(EngineNotSentError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(addParticipants).not.toHaveBeenCalled();
+    }
   });
 
   it('answers 409 when the page navigated under it, and never starts the add', async () => {
