@@ -1389,7 +1389,7 @@ test('isRenderableMessage: drops empty unknown rows and keeps rows ChatThread dr
   );
 });
 
-test('mergeChatMessages and mapEngineHistoryMessage suppress hdCopyOf duplicate photos', () => {
+test('mergeChatMessages suppresses hdCopyOf duplicate photos', () => {
   const standard = db({
     id: 'db-std',
     waMessageId: 'wamid.std',
@@ -1404,14 +1404,17 @@ test('mergeChatMessages and mapEngineHistoryMessage suppress hdCopyOf duplicate 
     body: 'sunset',
     metadata: { hdCopyOf: 'wamid.std', media: { mimetype: 'image/jpeg', data: 'HD' } },
   });
-  const hdHist = mapEngineHistoryMessage({ ...hist({ id: 'wamid.hd-hist', type: 'image' }), hdCopyOf: 'wamid.std' });
-  assert.equal(hdHist.metadata?.hdCopyOf, 'wamid.std');
+  const hdExtra = {
+    ...mapEngineHistoryMessage(hist({ id: 'wamid.hd-extra', type: 'image' })),
+    metadata: { hdCopyOf: 'wamid.std' },
+  };
 
-  const merged = mergeChatMessages([standard, hdDb], [hdHist]);
+  const merged = mergeChatMessages([standard, hdDb], [hdExtra]);
   assert.deepEqual(
     merged.map(m => m.waMessageId),
     ['wamid.std'],
   );
+  assert.equal(liveMessageMetadata({ hdCopyOf: 'wamid.std' })?.hdCopyOf, 'wamid.std');
 });
 
 test('getMediaSrc downgrades active and non-allowlisted MIME types to application/octet-stream', () => {

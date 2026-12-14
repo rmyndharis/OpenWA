@@ -35,7 +35,6 @@ export function mapEngineHistoryMessage(h: EngineHistoryMessage): ChatMessageVie
       if (h.quotedMessage) metadata.quotedMessage = h.quotedMessage;
       if (h.call) metadata.call = h.call;
       if (h.poll) metadata.poll = h.poll;
-      if (h.hdCopyOf) metadata.hdCopyOf = h.hdCopyOf;
       return Object.keys(metadata).length > 0 ? metadata : undefined;
     })(),
   };

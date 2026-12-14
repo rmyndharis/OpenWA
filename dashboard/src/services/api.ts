@@ -491,7 +491,6 @@ export interface EngineHistoryMessage {
     sizeBytes?: number;
   };
   poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
-  hdCopyOf?: string;
   quotedMessage?: { id: string; body: string };
   location?: { latitude: number; longitude: number; description?: string; address?: string; url?: string };
   /** Present on `order` messages only: the placed cart, plus the single-order token for its items. */
