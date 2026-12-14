@@ -70,7 +70,7 @@
     "migration:show:main:prod": "typeorm migration:show -d dist/database/data-source-main.js"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1185.0",
+    "@aws-sdk/client-s3": "^3.1188.0",
     "@bull-board/api": "^9.14.0",
     "@bull-board/express": "^9.14.0",
     "@bull-board/nestjs": "^9.14.0",
@@ -91,7 +91,7 @@
     "adm-zip": "^0.6.1",
     "audio-decode": "^2.2.3",
     "better-sqlite3": "^13.2.0",
-    "bullmq": "^6.7.12",
+    "bullmq": "^6.7.13",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "dockerode": "^5.0.1",
@@ -131,7 +131,7 @@
     "@types/tar-stream": "^3.1.4",
     "concurrently": "^10.1.0",
     "eslint": "^10.16.0",
-    "eslint-config-prettier": "^10.1.9",
+    "eslint-config-prettier": "^10.2.0",
     "eslint-plugin-prettier": "^5.5.7",
     "globals": "^17.15.0",
     "jest": "^30.5.2",
@@ -141,7 +141,7 @@
     "ts-node": "^10.9.2",
     "tsconfig-paths": "^4.2.0",
     "typescript": "~6.0.3",
-    "typescript-eslint": "^8.74.0"
+    "typescript-eslint": "^8.75.0"
   },
   "overrides": {
     "shell-quote": "^1.11.0",
