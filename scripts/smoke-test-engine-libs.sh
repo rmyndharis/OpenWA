@@ -42,10 +42,11 @@ import('@whiskeysockets/baileys')
   .catch(error => { console.error('FAIL:', error); process.exit(1); });
 "
 
-# A platform other than the Docker daemon's own runs under QEMU user emulation (arm64 on the amd64
-# release runner), where a full browser launch is slow and unreliable. There the probe executes the
-# browser binary instead, which still fails on a missing shared library or a binary built for the
-# wrong architecture. The daemon's own platform gets the full launch.
+# A platform other than the Docker daemon's own runs under user-mode emulation (for example during
+# a local cross-platform smoke check; CI and release build and smoke both amd64 and arm64 natively),
+# where a full browser launch is slow and unreliable. There the probe executes the browser binary
+# instead, which still fails on a missing shared library or a binary built for the wrong
+# architecture. The daemon's own platform gets the full launch.
 NATIVE="linux/$(docker version --format '{{.Server.Arch}}')"
 if [ -n "${OPENWA_SMOKE_PLATFORM:-}" ] && [ "$OPENWA_SMOKE_PLATFORM" != "$NATIVE" ]; then
   echo "==> [$LABEL] Loading whatsapp-web.js and running the image's browser binary (emulated, no launch)..."

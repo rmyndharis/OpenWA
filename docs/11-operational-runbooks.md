@@ -863,8 +863,11 @@ User-managed files outside that list (for example the project-level `.env`) must
 #   - main.sqlite   - auth (API keys), audit log, and plugin state
 #                     (when MAIN_DATABASE_TYPE=sqlite, default: MAIN_DATABASE_NAME / ./data/main.sqlite;
 #                     omitted when MAIN_DATABASE_TYPE=postgres, where it is captured by pg_dump when
-#                     sharing PostgreSQL with DATABASE_TYPE=postgres, or must be dumped separately when
-#                     targeting a separate PostgreSQL host/database/schema or when DATABASE_TYPE=sqlite)
+#                     sharing the same PostgreSQL host/port/database/schema as DATABASE_TYPE=postgres.
+#                     When MAIN_DATABASE_TYPE=postgres targets a separate host/port/database/schema or
+#                     DATABASE_TYPE is sqlite, scripts/backup.sh exits non-zero rather than silently
+#                     creating an archive without main state; dump the main PostgreSQL target separately,
+#                     or pass --allow-partial / OPENWA_BACKUP_ALLOW_PARTIAL=1 to opt into a partial archive)
 #   - openwa.sqlite — user data                      (DATABASE_NAME, default ./data/openwa.sqlite;
 #                                                     or a pg_dump when DATABASE_TYPE=postgres; a
 #                                                     POSTGRES_SCHEMA other than public is dumped
@@ -1070,7 +1073,10 @@ while `DATABASE_TYPE` is `postgres`: restore it into a SQLite install, then move
 [14.3](./14-migration-guide.md#143-database-migration-sqlite--postgresql) shows. It also restores
 whatsapp-web.js/Baileys auth state, local media, plugins, and generated secret/config files, all as the
 archive holds them, so restore only archives you made. It snapshots the
-current data dir first so a bad restore can be undone. When it replaces the SQLite data store or stages
+current data dir first so a bad restore can be undone. SQLite targets are staged to a sibling
+`.restore-tmp` file and atomically renamed into place so an interrupted copy cannot leave a partial
+database, and an `ERR` trap during apply reports the non-zero exit along with the pre-restore safety
+snapshot directory if an apply step fails part-way. When it replaces the SQLite data store or stages
 `database.sql`, it moves the recovery journal (`RECOVERY_JOURNAL_PATH`, default `./data/recovery-journal.jsonl`)
 aside to `recovery-journal.jsonl.pre-restore-<ts>` beside it and prints where: what the stopped app kept to
 retry or to hand to plugins belongs to the data store it replaced, and the restored app starts without it. Read
@@ -1193,6 +1199,7 @@ curl -s -X POST -H "X-API-Key: <an-existing-key>" http://localhost:2785/api/auth
 >     runAsUser: 997
 >     runAsGroup: 997
 >     fsGroup: 997
+>     fsGroupChangePolicy: OnRootMismatch
 >     seccompProfile: { type: RuntimeDefault }
 >   containers:
 >     - name: restore
@@ -1263,6 +1270,48 @@ curl -H "X-API-Key: $API_KEY" \
 curl -H "X-API-Key: $API_KEY" \
   "http://localhost:2785/api/sessions/{sessionId}/messages?limit=1"
 ```
+
+---
+
+### Runbook: Migrate Main Database (SQLite to PostgreSQL)
+
+**Trigger:** Moving an existing SQLite `main.sqlite` deployment onto `MAIN_DATABASE_TYPE=postgres` (for example before enabling multi-replica HA).
+
+**Impact:** Downtime during the cutover window; existing API keys, audit logs, plugin registry entries, and per-plugin KV data stay intact when `API_KEY_PEPPER` is preserved.
+
+**Prerequisites:**
+
+- Backup of `main.sqlite` and `<dataDir>/plugins/`
+- Reachable PostgreSQL database for `main` (`MAIN_DATABASE_TYPE=postgres` plus `MAIN_DATABASE_*` or inherited `DATABASE_*` connection variables)
+- The same `API_KEY_PEPPER` value configured for the PostgreSQL environment (changing or dropping the pepper invalidates every migrated API key hash)
+
+**Steps:**
+
+1. Stop the OpenWA instance so `main.sqlite` and local plugin files are quiescent.
+2. Run the idempotent migration helper (`ON CONFLICT DO NOTHING` on every table; safe to re-run):
+
+```bash
+# Source install (TypeScript CLI)
+MAIN_DATABASE_TYPE=postgres npm run migrate:main-to-postgres
+
+# Container image / production build (no ts-node or npm required)
+docker compose run --rm --no-deps -e MAIN_DATABASE_TYPE=postgres openwa-api \
+  node --run migrate:main-to-postgres:prod
+
+# Direct compiled invocation with explicit paths
+node dist/database/migrate-main-sqlite-to-postgres.js \
+  --sqlite /app/data/main.sqlite \
+  --data-dir /app/data
+```
+
+Flags and path overrides:
+
+- `--sqlite <path>` overrides the source SQLite path (defaults to `MAIN_SQLITE_PATH`, then `./data/main.sqlite`).
+- `--data-dir <path>` overrides the root holding `plugins/registry.json` and `plugins/<id>/key-*.json` (defaults to `PLUGIN_STATE_DIR`, then `./data`).
+- Re-running the helper skips already-present rows cleanly (`inserted=0, skipped=N`) and prints per-table counts for `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv`.
+- Keep the exact same `API_KEY_PEPPER` value when switching to PostgreSQL so migrated key hashes continue authenticating.
+
+3. Start OpenWA with `MAIN_DATABASE_TYPE=postgres` (and matching `API_KEY_PEPPER`), then verify an existing API key with `POST /api/auth/validate`.
 
 ---
 

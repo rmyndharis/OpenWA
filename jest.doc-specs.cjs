@@ -25,6 +25,7 @@ module.exports = [
   'src/common/docs-roadmap-released-range.spec.ts',
   'src/common/docs-rollback-deleted-chats.spec.ts',
   'src/common/docs-sdk-rate-limit.spec.ts',
+  'src/common/docs-webhook-retention.spec.ts',
   'src/common/openapi/contract-types-integer-request-fields.spec.ts',
   'src/common/openapi/docs-06-chat-id-wording.spec.ts',
   'src/common/openapi/docs-06-contract.spec.ts',

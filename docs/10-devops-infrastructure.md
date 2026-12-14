@@ -306,7 +306,20 @@ the pending Dependabot digest refresh, or refresh both FROM lines by hand. A fou
 `chrome-drift`, compares the amd64 Chrome for Testing pin in the `Dockerfile` against the Chrome for
 Testing Stable channel and fails once a newer Stable build has been live (from its `Last-Modified`
 header) for 7 or more days, or for 3 or more days with the pin last changed 28 or more days ago
-(falling back to a 7-day pin-age grace if the header cannot be read).
+(falling back to a 7-day pin-age grace if the header cannot be read). `chrome-drift` also checks the
+arm64 `EXPECTED_ARM64_CHROMIUM_MAJOR` pin in the `Dockerfile` against Debian
+`bookworm-security/main/binary-arm64/Packages.xz`, failing when upstream moves to a new Chromium major
+and warning if the Debian mirror or index cannot be read.
+
+`.github/workflows/release.yml` supports `workflow_dispatch` with `dry_run: true` (the default;
+`dry_run: false` is rejected on manual dispatch) to rehearse the full gate suite, multi-arch image build,
+boot smoke, vulnerability scan, and tag resolution on a staging tag without promoting mutable tags or
+publishing a GitHub Release. On real tag pushes, `promote` re-checks each live registry channel
+immediately before moving `latest` or an `X.Y` minor tag so re-running a failed job after a newer release
+cannot regress a channel backwards using cached `release-tags` output.
+
+`.github/workflows/codeql.yml` runs CodeQL static analysis on pushes and pull requests to `main` (and
+weekly on Thursdays at 04:00 UTC) across `javascript-typescript`, `go`, `python`, and `java-kotlin`.
 
 ## 10.4 Deployment Architecture
 
@@ -489,6 +502,11 @@ LOG_FORMAT=json
 
 # Session
 # SESSION_DATA_PATH=./data/sessions
+# Auto-start previously authenticated sessions on boot. Defaults to false in runtime, docker-compose.yml,
+# and the Helm chart (docker-compose.dev.yml defaults unset to true for local development convenience).
+# Set true on a single-instance production install so crash-restarts reconnect linked sessions; in HA
+# multi-replica clusters, auto-start only starts sessions whose credentials live on the local pod.
+# AUTO_START_SESSIONS=false
 
 # Puppeteer (for whatsapp-web.js)
 # Path to a system Chromium/Chrome binary. Leave unset to use the bundled browser; the Docker image sets its own.
@@ -1048,6 +1066,7 @@ export class MetricsService {
 | `openwa_session_reconnect_attempts_total`    | counter   | —                                   | Reconnect attempts scheduled across all sessions since process start                                                                                                                               |
 | `openwa_session_reconnect_loop_alerts_total` | counter   | —                                   | Reconnect-loop alerts emitted since process start                                                                                                                                                  |
 | `openwa_sessions_restricted`                 | gauge     | —                                   | Sessions whose account WhatsApp is currently restricting; a passkey request counts until `ready`, a delete or a restart                                                                            |
+| `openwa_inbound_media_downloads_total`       | counter   | `outcome`                           | Inbound media download outcomes since process start (`ok`, `omitted_cap`, `omitted_error`, `omitted_timeout`)                                                                                      |
 | `openwa_send_pacing_refusals_total`          | counter   | `reason`                            | Sends refused by the pacing governor since process start                                                                                                                                           |
 | `http_requests_total`                        | counter   | `method`, `route`, `status`         | API (`/api`) requests by method, route and status, refusals and preflights included (`(unmatched)`); `499` if the client left during handling, `408`/`503` for a dropped body; Bull Board excluded |
 | `http_request_duration_seconds`              | histogram | `method`, `route`                   | HTTP request duration (`_bucket` / `_sum` / `_count`)                                                                                                                                              |
@@ -1081,8 +1100,10 @@ the governor has refused something. `openwa_queue_jobs` appears only with `QUEUE
 queue whose counts cannot be read within 2 s is left out of that scrape. For these, `absent()` is the
 correct alerting primitive.
 
-Two rows need care when aggregating. `openwa_queue_jobs` is read from the shared Redis, so every node
-reports the same cluster-wide value: aggregate it with `max`, not `sum`. The event-loop delay window
+Several rows need care when aggregating across replicas. `openwa_queue_jobs` is read from shared Redis,
+and the database-derived stats gauges (`openwa_sessions_total`, `openwa_sessions_active`,
+`openwa_sessions`, `openwa_messages_total`, `openwa_messages_failed_total`) are read from the shared data
+database, so every replica reports the same cluster-wide values: aggregate them with `max`, not `sum`. The event-loop delay window
 runs from the previous uncached render (renders are cached for 5 s), so with several scrapers it is
 shared between them, and scrapes that arrive while a render is running share that render. `openwa_unhandled_rejections_total{kind="page_context_lost"}` counts the expected
 Puppeteer rejections a page navigation or an engine teardown leaves without an owner; alert on

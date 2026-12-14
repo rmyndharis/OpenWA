@@ -265,35 +265,46 @@ found where it was saved, or replaced. Try these in order. If every key stopped 
    docker compose run --rm --no-deps openwa-api node -e "$GEN"  # compose deployment
    ```
 
-   Find the row and write the new hash and prefix into it. The main database is
-   `MAIN_DATABASE_NAME`, `data/main.sqlite` by default; on the compose deployment run `sqlite3` as
-   `docker compose run --rm --no-deps openwa-api sqlite3 /app/data/main.sqlite "..."`:
+   Find the row and write the new hash and prefix into it. On SQLite (the default), the main
+   database is `MAIN_DATABASE_NAME` (`data/main.sqlite` by default); on the compose deployment run
+   `sqlite3` as `docker compose run --rm --no-deps openwa-api sqlite3 /app/data/main.sqlite "..."`:
 
    ```bash
-   sqlite3 data/main.sqlite "SELECT id, name, keyPrefix, isActive, expiresAt FROM api_keys WHERE role = 'admin'"
-   sqlite3 data/main.sqlite "UPDATE api_keys SET keyHash = '<hash>', keyPrefix = '<prefix>', isActive = 1, expiresAt = NULL, allowedIps = NULL, allowedSessions = NULL, allowedChats = NULL WHERE id = '<id>'"
+   sqlite3 data/main.sqlite "SELECT id, name, keyPrefix, isActive, expiresAt, deniedPermissions FROM api_keys WHERE role = 'admin'"
+   sqlite3 data/main.sqlite "UPDATE api_keys SET keyHash = '<hash>', keyPrefix = '<prefix>', isActive = 1, expiresAt = NULL, allowedIps = NULL, allowedSessions = NULL, allowedChats = NULL, deniedPermissions = NULL WHERE id = '<id>'"
+   ```
+
+   When `MAIN_DATABASE_TYPE=postgres`, take a `pg_dump` backup first and run the same statements
+   with `psql` against your PostgreSQL main database (quoting camelCase identifiers and schema-qualifying
+   `"api_keys"` when `MAIN_DATABASE_SCHEMA` / `POSTGRES_SCHEMA` is not `public`):
+
+   ```bash
+   psql "$MAIN_DATABASE_URL" -c "SELECT id, name, \"keyPrefix\", \"isActive\", \"expiresAt\", \"deniedPermissions\" FROM \"api_keys\" WHERE role = 'admin'"
+   psql "$MAIN_DATABASE_URL" -c "UPDATE \"api_keys\" SET \"keyHash\" = '<hash>', \"keyPrefix\" = '<prefix>', \"isActive\" = true, \"expiresAt\" = NULL, \"allowedIps\" = NULL, \"allowedSessions\" = NULL, \"allowedChats\" = NULL, \"deniedPermissions\" = NULL WHERE id = '<id>'"
    ```
 
    On the Helm chart (release `openwa`), run the generator in the running pod before stopping it,
    since only that pod has the release's Secret and so its `API_KEY_PEPPER`:
-   `kubectl exec openwa-0 -- node -e "$GEN"`. Then scale the StatefulSet to 0, start the
+   `kubectl exec openwa-0 -- node -e "$GEN"`. For SQLite `main`, scale the StatefulSet to 0, start the
    `openwa-restore` helper pod on the release's data PVC as
    [11 - Runbook: Restore from Backup](./11-operational-runbooks.md#runbook-restore-from-backup)
    does, copy the database aside and run both `sqlite3` commands there with
    `kubectl exec openwa-restore --` against `/app/data/main.sqlite`, then delete the pod and scale
-   back to 1.
+   back to 1. For PostgreSQL `main`, scale the StatefulSet to 0, run the `psql` `SELECT` and `UPDATE`
+   commands above against the shared PostgreSQL main database, and scale back up.
 
    Start the instance and use the new key. The update also clears the row's revoked state, expiry,
-   and IP, session and chat restrictions, so it can manage keys again; narrow it afterwards through
-   the API if it carried any. The old key no longer authenticates.
+   IP, session, chat, and `deniedPermissions` restrictions, so it can manage keys again; narrow it
+   afterwards through the API if it carried any. The old key no longer authenticates.
 
 4. **Reset the key table.** When no row is worth keeping, empty `api_keys` as the pepper recovery in
    §4.4 describes: the next boot seeds a new ADMIN key (from `API_MASTER_KEY` when set), prints a
    generated one once and never an `API_MASTER_KEY`, and writes either to the key file. Every other
    key must then be re-issued.
 
-Keys live in each node's own main database ([13 - Horizontal Scaling](./13-horizontal-scaling.md)),
-so on a multi-node deployment the recovery applies only to the node it ran on.
+With `MAIN_DATABASE_TYPE=sqlite`, keys live in each node's own main database, so recovery applies only
+to the node it ran on. With `MAIN_DATABASE_TYPE=postgres` ([13 - Horizontal Scaling](./13-horizontal-scaling.md)),
+every replica shares one `api_keys` table, so updating or resetting that table applies cluster-wide.
 
 ## 4.3 IP Whitelisting
 
@@ -395,7 +406,7 @@ OpenWA serves plain HTTP on its port; terminate **TLS at your reverse proxy / lo
 
 **Hardening you can apply today:** set `API_KEY_PEPPER`; restrict the data volume and database to the app's user; and encrypt at the infrastructure layer (LUKS / cloud-provider encrypted volumes / an encrypted managed Postgres) rather than relying on application-level field encryption, which is not implemented. On a host other users can log in to (a source install, not the image or the chart, whose `/tmp` stays inside the container), also run the gateway with `TMPDIR` set to a directory only its user can enter: the engine libraries stage the media of an upload in the system temporary directory for the length of that upload, as files created with the process umask, which other users can read under the common `022`.
 
-**Setting or changing `API_KEY_PEPPER` on an existing install invalidates every key, the admin key included.** No stored hash matches any more, minting a key needs a valid ADMIN key, and a key is seeded only into an empty `api_keys` table, so nothing can be re-issued through the API. Set the pepper before first boot. On a running install: stop the instance, set the pepper, empty the table in the main database (the `MAIN_DATABASE_NAME` path, `data/main.sqlite` by default; on a source install `sqlite3 data/main.sqlite "DELETE FROM api_keys"`, on the compose deployment `docker compose run --rm --no-deps openwa-api sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`), start the instance, take the new ADMIN key from `data/.api-key`, or from the startup banner when the gateway generated it (or set `API_MASTER_KEY` beforehand to choose it; it is never printed), then re-issue the other keys. On the Helm chart, empty the table while the StatefulSet is at 0 from the `openwa-restore` helper pod of [11 - Runbook: Restore from Backup](./11-operational-runbooks.md#runbook-restore-from-backup) (`kubectl exec openwa-restore -- sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`), delete the pod, and only then set the pepper in the release's Secret (`secretEnv.API_KEY_PEPPER`, or the `existingSecret`) and scale back to 1; a `helm upgrade` that sets the pepper also scales back to `replicaCount`. Read the new key with `kubectl exec openwa-0 -- cat /app/data/.api-key`.
+**Setting or changing `API_KEY_PEPPER` on an existing install invalidates every key, the admin key included.** No stored hash matches any more, minting a key needs a valid ADMIN key, and a key is seeded only into an empty `api_keys` table, so nothing can be re-issued through the API. Set the pepper before first boot. On a running install: stop all instances, set the same pepper on every replica, empty `api_keys` in the main database (on SQLite, the `MAIN_DATABASE_NAME` path, `data/main.sqlite` by default: source install `sqlite3 data/main.sqlite "DELETE FROM api_keys"`, compose `docker compose run --rm --no-deps openwa-api sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`; on PostgreSQL when `MAIN_DATABASE_TYPE=postgres`: `psql "$MAIN_DATABASE_URL" -c 'DELETE FROM "api_keys"'`, schema-qualifying `"api_keys"` when `MAIN_DATABASE_SCHEMA` / `POSTGRES_SCHEMA` is not `public`), start the instance(s), take the new ADMIN key from `data/.api-key` on the seeding node or from its startup banner when generated (or set `API_MASTER_KEY` beforehand to choose it; it is never printed), then re-issue the other keys. On the Helm chart with SQLite `main`, empty the table while the StatefulSet is at 0 from the `openwa-restore` helper pod of [11 - Runbook: Restore from Backup](./11-operational-runbooks.md#runbook-restore-from-backup) (`kubectl exec openwa-restore -- sqlite3 /app/data/main.sqlite "DELETE FROM api_keys"`), delete the pod, and only then set the pepper in the release's Secret (`secretEnv.API_KEY_PEPPER`, or the `existingSecret`) and scale back to 1; with PostgreSQL `main`, scale the StatefulSet to 0, run `psql "$MAIN_DATABASE_URL" -c 'DELETE FROM "api_keys"'`, update the shared `API_KEY_PEPPER` in the release's Secret, and scale back up; a `helm upgrade` that sets the pepper also scales back to `replicaCount`. Read the new key with `kubectl exec openwa-0 -- cat /app/data/.api-key` (or from the seeding pod's startup log in HA).
 
 ## 4.5 Input Validation
 
@@ -621,13 +632,13 @@ function verifySignature(payload: string, signature: string | undefined, secret:
 A single inbound event is delivered to **every** matching webhook of the session, and media arrives
 from unauthenticated WhatsApp senders — so the copy amplification is bounded at four points:
 
-| Bound                         | Knob                                      | Default                            | Behavior                                                                                                                                                                             |
-| ----------------------------- | ----------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Webhooks per session          | `WEBHOOK_MAX_PER_SESSION`                 | 16 (`0` = unlimited)               | Creating a NEW webhook at/over the cap is rejected with `400`; existing webhooks are grandfathered                                                                                   |
-| Autoreply rules per session   | `AUTOMATION_MAX_PER_SESSION`              | 32 (`0` = unlimited)               | Creating a NEW rule at/over the cap is rejected with `400`; existing rules are grandfathered. Every inbound message is evaluated against every rule of its session                   |
-| Inline media in payloads      | `WEBHOOK_MEDIA_INLINE_MAX_BYTES`          | 1 MiB (`0` = never inline)         | Larger media is replaced once, before per-webhook cloning and WebSocket broadcast, with `media: { mimetype, filename?, omitted: true, sizeBytes }`                                   |
-| Serialized body size          | `WEBHOOK_MAX_PAYLOAD_BYTES`               | 1 MiB                              | Over-budget bodies shed any remaining inline media (marker form) and are re-checked; still over budget → recorded as undelivered, never sent/queued                                  |
-| Failed-job retention in Redis | queue `removeOnComplete` / `removeOnFail` | 1h/1000 completed, 24h/5000 failed | Finished jobs auto-evict; payloads were already media-shed before enqueue, so retained jobs stay small. The durable record of a lost delivery is the `webhook_delivery_failures` row |
+| Bound                         | Knob                                      | Default                              | Behavior                                                                                                                                                                             |
+| ----------------------------- | ----------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Webhooks per session          | `WEBHOOK_MAX_PER_SESSION`                 | 16 (`0` = unlimited)                 | Creating a NEW webhook at/over the cap is rejected with `400`; existing webhooks are grandfathered                                                                                   |
+| Autoreply rules per session   | `AUTOMATION_MAX_PER_SESSION`              | 32 (`0` = unlimited)                 | Creating a NEW rule at/over the cap is rejected with `400`; existing rules are grandfathered. Every inbound message is evaluated against every rule of its session                   |
+| Inline media in payloads      | `WEBHOOK_MEDIA_INLINE_MAX_BYTES`          | 1 MiB (`0` = never inline)           | Larger media is replaced once, before per-webhook cloning and WebSocket broadcast, with `media: { mimetype, filename?, omitted: true, sizeBytes }`                                   |
+| Serialized body size          | `WEBHOOK_MAX_PAYLOAD_BYTES`               | 1 MiB                                | Over-budget bodies shed any remaining inline media (marker form) and are re-checked; still over budget → recorded as undelivered, never sent/queued                                  |
+| Failed-job retention in Redis | queue `removeOnComplete` / `removeOnFail` | 1h/10,000 completed, 24h/5000 failed | Finished jobs auto-evict; payloads were already media-shed before enqueue, so retained jobs stay small. The durable record of a lost delivery is the `webhook_delivery_failures` row |
 
 Each webhook still receives its own copy of the event data — a `webhook:before` hook may mutate
 `payload.data` in place and must not bleed into sibling deliveries — but the copy is taken after
@@ -792,16 +803,16 @@ flowchart TB
 
 ### Secrets Inventory
 
-| Secret                                                                       | Storage                                                                                                                                                           | Rotation guidance                                                  |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Database credentials                                                         | Environment variable                                                                                                                                              | 90 days                                                            |
-| Redis password                                                               | Environment variable                                                                                                                                              | 90 days                                                            |
-| API master key (`API_MASTER_KEY`)                                            | Environment variable (first-boot seed only)                                                                                                                       | Not via the env var; see the note below                            |
-| API key pepper (`API_KEY_PEPPER`)                                            | Environment variable                                                                                                                                              | Rotating it invalidates all existing key hashes (recovery in §4.4) |
-| Webhook secrets and custom headers (`webhooks.secret`, `headers`)            | Database: **plaintext** (custom headers may carry receiver credentials); not in the webhook read DTOs, and omitted from `GET /api/infra/export-data` webhook rows | Per webhook                                                        |
-| Bootstrap admin key file (`data/.api-key`, or `BOOTSTRAP_KEY_FILE`)          | File system: raw ADMIN key in **plaintext**, `0600`; removed when that key is revoked or deleted                                                                  | Delete it once the key is stored elsewhere                         |
-| Plugin instance secrets (`plugin_instances.secret`, `verifyToken`, `config`) | Database: **plaintext**; `secret`, `verifyToken` and secret-marked config are masked on API reads, but `GET /api/infra/export-data` includes them verbatim        | Per instance (regenerate-secret)                                   |
-| Session auth state                                                           | File system (data volume) — **not encrypted**                                                                                                                     | Never (tied to the WA session)                                     |
+| Secret                                                                       | Storage                                                                                                                                                                                                                    | Rotation guidance                                                  |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Database credentials                                                         | Environment variable                                                                                                                                                                                                       | 90 days                                                            |
+| Redis password                                                               | Environment variable                                                                                                                                                                                                       | 90 days                                                            |
+| API master key (`API_MASTER_KEY`)                                            | Environment variable (first-boot seed only)                                                                                                                                                                                | Not via the env var; see the note below                            |
+| API key pepper (`API_KEY_PEPPER`)                                            | Environment variable                                                                                                                                                                                                       | Rotating it invalidates all existing key hashes (recovery in §4.4) |
+| Webhook secrets and custom headers (`webhooks.secret`, `headers`)            | Database: **plaintext** (custom headers may carry receiver credentials); not in the webhook read DTOs, and omitted from `GET /api/infra/export-data` webhook rows                                                          | Per webhook                                                        |
+| Bootstrap admin key file (`data/.api-key`, or `BOOTSTRAP_KEY_FILE`)          | File system: raw ADMIN key in **plaintext**, `0600`; removed when that key is revoked or deleted                                                                                                                           | Delete it once the key is stored elsewhere                         |
+| Plugin instance secrets (`plugin_instances.secret`, `verifyToken`, `config`) | Database: **plaintext**; `secret`, `verifyToken` and secret-marked config are masked on API reads and omitted from `GET /api/infra/export-data` unless `?includePluginSecrets=true` is passed, which exports them verbatim | Per instance (regenerate-secret)                                   |
+| Session auth state                                                           | File system (data volume) — **not encrypted**                                                                                                                                                                              | Never (tied to the WA session)                                     |
 
 > `API_MASTER_KEY` only seeds the first ADMIN key, and is read only while the key table is empty. Changing it later has no effect: the new value never authenticates and the seeded key stays valid. A value that is set must still be at least 32 characters and not a known default on every production boot, or the boot refuses to start; unset it after rotating. Rotate by minting a new ADMIN key with `POST /api/auth/api-keys` and revoking the seeded `Default Admin Key`.
 

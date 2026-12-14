@@ -1,6 +1,6 @@
 # OpenWA Go SDK
 
-This document describes SDK 0.18.0. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `Messages.SendAlbum` requires OpenWA 0.34.0 or later. `AuthValidateResponse.DeniedPermissions` from `Auth.Validate` requires OpenWA 0.33.0 or later. Idempotency keys on `Messages.ClickButton` require OpenWA 0.32.0 or later, and `SessionStatsOverview.MemoryUsage` is `*MemoryUsage` (nil when omitted) starting in OpenWA 0.32.0. `ChatSummary.Phone` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `Messages.Receipts` requires OpenWA 0.28.0 or later. `Contacts.Lid` requires OpenWA 0.27.1 or later. `Groups.SetMemberLabel`, `SearchQuery.Match`, `CustomLinkPreview.ThumbnailURL` and `CustomLinkPreview.ThumbnailBase64` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
+This document describes SDK 0.18.0. The optional `StartSessionOptions.Relink` option on `Sessions.Start` requires a gateway release after OpenWA 0.38.0. The `chat.update` webhook event name requires OpenWA 0.37.0 or later. `Messages.SendAlbum` requires OpenWA 0.34.0 or later. `AuthValidateResponse.DeniedPermissions` from `Auth.Validate` requires OpenWA 0.33.0 or later. Idempotency keys on `Messages.ClickButton` require OpenWA 0.32.0 or later, and `SessionStatsOverview.MemoryUsage` is `*MemoryUsage` (nil when omitted) starting in OpenWA 0.32.0. `ChatSummary.Phone` requires OpenWA 0.31.0 or later. The `linkPreview` key of a session's config requires OpenWA 0.30.3 or later. `Messages.Receipts` requires OpenWA 0.28.0 or later. `Contacts.Lid` requires OpenWA 0.27.1 or later. `Groups.SetMemberLabel`, `SearchQuery.Match`, `CustomLinkPreview.ThumbnailURL` and `CustomLinkPreview.ThumbnailBase64` require OpenWA 0.27.0 or later. Send idempotency, webhook failure redrive, message-window filters, poll choices, last-message types, and the `event.response` webhook event name require OpenWA 0.25.0 or later. The `message.receipt` and `poll.vote` webhook event names require OpenWA 0.26.0 or later.
 
 Idiomatic Go client for the [OpenWA](https://github.com/rmyndharis/OpenWA) WhatsApp
 API Gateway. Stdlib-only (no dependencies), context-first, with typed errors and
@@ -307,7 +307,10 @@ Cutting a release:
 1. Bump `DefaultUserAgent` in `options.go` (it carries the SDK version and is
    sent on every request, so it drifts silently if only the tag moves).
 2. Land that on `main`.
-3. Tag that commit `sdk/go/v<version>` and push the tag.
+3. If this release targets a new gateway version, push the server tag `vX.Y.Z`
+   alone first and wait for `release.yml` (`verify-published`) to pass. Then tag
+   the commit `sdk/go/v<version>` and push that tag in its own
+   `git push origin sdk/go/v<version>` command.
 
 > **A published version is immutable.** Once the module proxy has served
 > `sdk/go/vX.Y.Z` it caches it permanently — deleting or moving the tag does not

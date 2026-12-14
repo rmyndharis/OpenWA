@@ -19,11 +19,21 @@
 > peers immediately (with a 10 s fallback refresh and full resync on Redis reconnect), and
 > `EventsGateway` broadcasts immediate cross-replica WebSocket evictions over `openwa:ws:evict`
 > (with a reconnect sweep and the 1-minute `sweepApiKeyAuthorization` sweep as fallback). Plugin
-> registry mutations (`plugin_registry`) broadcast over `openwa:plugin-registry:changed` and
-> per-plugin `ctx.storage` KV lives in `plugin_kv` with transactional quota enforcement. When
-> `MAIN_DATABASE_TYPE=postgres`, dashboard cookie requests (`openwa_session`) are forwarded across
-> replicas to the session owner (forwarding only the `openwa_session` cookie and `X-Requested-With`
-> CSRF header). Existing single-node PostgreSQL installs keep `MAIN_DATABASE_TYPE=sqlite` by default.
+> registry mutations (`plugin_registry`) serialize cross-replica updates with PostgreSQL
+> `SELECT ... FOR UPDATE` row locks, broadcast over `openwa:plugin-registry:changed`, and run a
+> periodic 15-second resync fallback (`plugins.registryResyncIntervalMs`, default `15000` ms) so
+> replicas converge even if a Redis notification was dropped; per-plugin `ctx.storage` KV lives in
+> `plugin_kv` with transactional quota enforcement. At boot, `PluginLoaderService` and
+> `EngineFactory` await `PluginStorageService` hydration before scanning packages or registering
+> built-in engines so a one-time legacy `registry.json` import finishes before built-in engine rows
+> are written. When `MAIN_DATABASE_TYPE=postgres`, dashboard cookie requests (`openwa_session`) are
+> forwarded across replicas to the session owner (forwarding only the `openwa_session` cookie and
+> `X-Requested-With` CSRF header). Existing single-node PostgreSQL installs keep
+> `MAIN_DATABASE_TYPE=sqlite` by default; when migrating an existing SQLite `main.sqlite` install onto
+> `MAIN_DATABASE_TYPE=postgres`, run `npm run migrate:main-to-postgres` (or
+> `node --run migrate:main-to-postgres:prod` in the container image) first so existing API keys,
+> audit logs, plugin registry entries, and plugin KV are copied idempotently with `API_KEY_PEPPER`
+> preserved.
 >
 > **What now exists.** Sessions carry an owner (`nodeId`) and a renewed lease
 > (`leaseExpiresAt`). A process claims a session before starting its engine and refuses
@@ -72,12 +82,26 @@
 > are still sending. A data import likewise reports the sessions it could not reconcile
 > because another node is running them.
 >
-> **Failover now completes on its own.** A periodic takeover sweep (default every 30s,
-> `SESSION_TAKEOVER_SWEEP_MS`) adopts sessions whose holder's lease lapsed — a crashed peer, or a recreated
-> container whose new identity boots before its old lease expires. Only authenticated
+> **Credential-aware placement and failover on per-pod volumes.** Each StatefulSet replica owns its
+> own `ReadWriteOnce` auth volume (`sessions/`, `baileys/`), so WhatsApp credentials live on the pod
+> where the session was paired. When a linked session reaches `READY`, OpenWA records `pairedNodeId`
+> and `pairedNodeUrl` on the `sessions` row (cleared on logout or terminal unlink). Boot auto-start
+> and the periodic takeover sweep (default every 30s, `SESSION_TAKEOVER_SWEEP_MS`) check local
+> credentials before adopting a linked session and skip sessions whose credentials are not present on
+> the local volume instead of hijacking them into `qr_ready` on a peer pod. When `POST /api/sessions/:sessionId/start`
+> or `DELETE /api/sessions/:sessionId` lands on a non-owner while the session is stopped or unowned,
+> OpenWA forwards the request to `pairedNodeUrl` if reachable. If the paired pod is unavailable (or
+> credentials belong to another node), `POST /start` refuses with `409 Conflict`
+> (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) rather than silently dropping the link; pass explicit
+> `POST /api/sessions/:sessionId/start?relink=true` to intentionally start fresh QR re-pairing on a
+> replacement pod.
+>
+> **Takeover sweep and stale-claim recovery.** The periodic takeover sweep adopts eligible lapsed
+> sessions that hold local credentials (for example on a pod recreated against the same PVC or a
+> shared-auth setup). Only authenticated
 > sessions in a running-or-should-be state are adopted; mid-pairing and operator-`failed`
 > ones are left alone, and a cleanly stopped session releases its claim so it is never
-> "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume — the dead
+> "lapsed". Adopting a session fails its stuck in-flight batches (no auto-resume, because the dead
 > node's already-sent messages are unknowable), and so does an explicit `POST /start` or `POST /stop`
 > of a session whose holder's lease lapsed. The sweep's adoption is gated by the same
 > `AUTO_START_SESSIONS` flag as boot auto-start; the sweep itself is not, and runs on every node,
@@ -312,13 +336,18 @@
 >
 > - **Third-party `.zip` plugin code bundles are pod-local.** With `MAIN_DATABASE_TYPE=postgres`,
 >   plugin registry entries (`plugin_registry`: operator enablement, base config, session activation,
->   per-session overrides) and plugin `ctx.storage` KV (`plugin_kv`) are shared in PostgreSQL and
->   converged live across peers via Redis pub/sub (`openwa:plugin-registry:changed`): config,
->   session activation, enable/disable (`enabledByOperator`), and remote uninstall removals reconcile
->   on peer replicas without write loops. However, extracted third-party `.zip` plugin packages under
+>   per-session overrides) and plugin `ctx.storage` KV (`plugin_kv`) are shared in PostgreSQL. Boot
+>   hydration awaits `PluginStorageService` before scanning packages or registering built-in engines
+>   so a first-boot `registry.json` import lands intact; mutations serialize cross-replica updates
+>   with `SELECT ... FOR UPDATE`, broadcast over Redis pub/sub (`openwa:plugin-registry:changed`), and
+>   converge via a periodic 15-second resync fallback (`plugins.registryResyncIntervalMs`). Remote
+>   uninstall reconciliation unloads the runtime and cleans up the uninstalled plugin's package
+>   directory on peer pods as well. However, newly uploaded third-party `.zip` plugin packages under
 >   `PLUGINS_DIR` remain on each pod's filesystem: bake custom plugins into your image or mount an
 >   identical read-only plugin bundle across all replicas rather than uploading a `.zip` to only one
->   pod.
+>   pod. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
+>   plugin registry entries, and plugin KV are migrated idempotently.
 > - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
 >   and reconnect timers, in-flight `BulkMessageService` batch drivers (a takeover fails an interrupted
 >   batch rather than resuming it), and MCP/agent tool invocations remain process-local. A key

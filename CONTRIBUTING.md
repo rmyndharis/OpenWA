@@ -37,36 +37,43 @@ generic validation errors, JSON logs).
 
 ## Before opening a pull request
 
-Please make sure these pass locally:
+Please make sure these CI gates pass locally:
 
 Backend:
 
 ```bash
-npm run build               # NestJS build (tsc)
-npx tsc --noEmit            # also type-checks specs, which the build excludes
-npm test                    # unit tests (Jest)
-npm run test:docs           # docs-sync specs, a separate lane `npm test` does not run
 npm run lint                # ESLint
-npm run format              # Prettier (CI runs `format:check`)
+npx tsc --noEmit            # full-program type-check (including specs, which `nest build` excludes)
+npm run format:check        # Prettier (`npm run format` to fix)
+npm run build               # NestJS build
+npm run test:cov            # unit tests with coverage thresholds (`npm test` skips coverage floors)
+npm run test:docs           # docs-sync and repo-contract specs (separate lane from `npm test`)
+npm run test:scripts        # script and patcher unit tests (`node --test`)
+npm run openapi:check       # verifies openapi.json matches controllers/DTOs
+npm run check:versions && npm run check:dockerignore
+npm run check:sdk-routes && npm run check:sdk-coverage && npm run check:sdk-events && npm run check:sdk-docs
+npm run check:contract-shapes && npm run check:sdk-types
 ```
 
 Dashboard, where CI runs each of these as its own step:
 
 ```bash
 cd dashboard
-npm run lint && npm run format:check && npm run typecheck
-npm run i18n:check && npm run build && npm run test:unit
+npm run format:check && npm run lint && npm run typecheck
+npm run i18n:check && npm run test:cov && npm run build
 ```
 
-If you changed a DTO, a route, or an `@ApiResponse`, also run `npm run openapi:export` and
-commit the snapshot, then `npm run openapi:check` and `npm run check:contract-shapes`. The
-hand-written SDK types are compared against the schemas and will fail CI by field name. A new
-route also needs a method in each of the five SDKs and a row in `docs/18-sdk-design.md`, or an
-entry in the unexposed list of `sdk/README.md`, which `npm run check:sdk-routes`,
-`check:sdk-coverage`, `check:sdk-events` and `check:sdk-docs` verify, as CI's lint job does
-with `npm run check:versions`. A new query parameter must be sent by every SDK, by at least one
-of its calls to the route, or listed in `scripts/sdk-query-parameter-gaps.json`;
-`check:sdk-coverage` checks that too.
+If you changed a DTO, a route, or an `@ApiResponse`, run `npm run openapi:export` and commit the
+updated `openapi.json` (and `npm run sdk:generate-types` if wire schemas changed), then re-run
+`npm run openapi:check`, `npm run check:contract-shapes`, and `npm run check:sdk-types`. The
+hand-written SDK types are compared against the OpenAPI schemas and will fail CI by field name. A
+new route also needs a method in each of the five SDKs and a row in `docs/18-sdk-design.md`, or an
+entry in the unexposed list of `sdk/README.md`, verified by `check:sdk-routes`,
+`check:sdk-coverage`, `check:sdk-events`, and `check:sdk-docs`. A new query parameter must be sent
+by every SDK in at least one call to the route, or listed in `scripts/sdk-query-parameter-gaps.json`.
+If you touched `src/engine/` or Baileys patches, also run `npm run test:engine-real` after
+`npm run build`; if you touched shell scripts or `charts/openwa`, run `shellcheck` /
+`./scripts/smoke-test-backup-restore.sh` or `npm run check:chart` and `docker compose config --quiet`.
 
 - Add or update tests for behavior changes. Backend specs are colocated as `*.spec.ts`
   and run under Jest; dashboard tests are colocated as `*.test.ts` and run under

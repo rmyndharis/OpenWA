@@ -514,7 +514,10 @@ changes naming that chat too (see [14 - Migration Guide](./14-migration-guide.md
 
 On a **pre-action** event it is a veto, because the action has not been taken yet: `false` on
 `message:sending` blocks the send (the caller gets a `400`), and on `webhook:before` it cancels that one
-delivery.
+delivery. By default, a throwing, timing-out, or crashing hook handler fails open (`continue: true`)
+for backward compatibility; set `HOOK_PRE_EGRESS_FAIL_CLOSED=true` when policy/DLP hooks must fail
+closed so any pre-egress hook error, timeout, or worker crash aborts the outbound send (`400`) or
+cancels the webhook delivery.
 
 A bulk send (`POST /api/sessions/:sessionId/messages/send-bulk`) runs `message:sending` once per item,
 and fires `message:failed` for an item that fails for any reason other than a plugin block or a pacing
@@ -928,7 +931,11 @@ Two further checks apply on top of the permission:
   that resolves to an https URL, taken across the base config, every per-session override **and** the config
   of every enabled integration instance of the plugin. A host
   admitted only through `allowConfigHosts` is therefore allowed while absent from `net.allow`. The request
-  always passes through the SSRF guard (which blocks internal IPs even for an allowlisted host).
+  always passes through the SSRF guard (which blocks internal IPs even for an allowlisted host) and is
+  bounded by a fair-share cap of **8** concurrent fetches per plugin within a global cap of **16**.
+- **Storage serialization.** `ctx.storage.set` serializes plain JSON-serializable values host-side as
+  compact JSON, rejecting binary payloads (`TypedArray`, `Buffer`, `ArrayBuffer`, `SharedArrayBuffer`,
+  `DataView`) and enforcing `PLUGIN_STORAGE_MAX_BYTES` before `JSON.stringify` runs.
 
 ### Sandboxed execution
 
@@ -936,12 +943,15 @@ User-installed plugins (anything loaded from the plugins directory) run in a Nod
 **no `vm2`**. First-party built-ins (the engine adapters) run in-process. The loader routes by trust
 tier automatically. Key properties:
 
-- Each worker has a heap cap (`maxOldGenerationSizeMb`, default **256 MB**) — an OOM terminates the
+- Each worker has a heap cap (`maxOldGenerationSizeMb`, default **256 MB**): an OOM terminates the
   worker, not the host.
 - A sandboxed hook handler has a **5 s** time budget (`SANDBOX_HOOK_TIMEOUT_MS`, fixed, not a setting); on timeout the host
-  resolves `{ continue: true }` (fail-open), so each sandboxed subscriber delays the hook chain by at most
+  resolves `{ continue: true }` (fail-open) by default, so each sandboxed subscriber delays the hook chain by at most
   5 s per event, but for a chat clear's deletions, which wait for room while the plugin's handlers keep
-  returning (docs/30). The same fail-open value drains in-flight hooks if the worker crashes. The timeout is
+  returning (docs/30). The same fail-open value drains in-flight hooks if the worker crashes. Setting
+  `HOOK_PRE_EGRESS_FAIL_CLOSED=true` overrides this on pre-egress hooks (`message:sending` and
+  `webhook:before`) so timeouts, throws, and worker crashes fail closed (blocking the send or cancelling
+  the webhook delivery). The timeout is
   logged at most once per event per minute and shows as the last hook error in plugin health.
 - A sandboxed **webhook** handler (`ctx.registerWebhook`) has a **5 s** inline budget (`INGRESS_DISPATCH_TIMEOUT_MS`, fixed, not a setting), which is the budget of every dispatch without the queue, replays included. Queued dispatch gets `SIMULATE_TYPING_MAX_MS` plus 5 s, capped at 25 s (10 s by default). The host
   cannot cancel a handler that overruns it: the delivery is retried while the first run still lands, so a handler must key

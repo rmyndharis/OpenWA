@@ -79,13 +79,15 @@ sequenceDiagram
 
 ## 3.2 Pluggable Architecture Philosophy
 
-OpenWA is designed with a **Pluggable Architecture** that allows infrastructure components to be swapped without changing application code. This enables flexible deployments ranging from minimal single-session bots to larger single-node, multi-session installs.
+OpenWA is designed with a **Pluggable Architecture** that allows infrastructure components to be swapped without changing application code. This enables flexible deployments ranging from minimal single-session bots to multi-replica HA clusters.
 
 > **Note (stateful engine ownership & multi-replica HA):** the live WhatsApp engine layer is stateful
 > and held in-process (an in-memory `Map` in `EngineRegistry`), so each session runs on one owning
-> replica at a time. Multi-replica deployments pin sessions via database leases, proxy requests to
-> the owning replica over internal HTTP/WS (`SESSION_PROXY_SECRET`), and share state through
-> PostgreSQL (`DATABASE_TYPE=postgres` and `MAIN_DATABASE_TYPE=postgres`) plus Redis pub/sub.
+> replica at a time. Multi-replica deployments pin sessions via database leases, forward session-scoped
+> HTTP requests to the owning replica over internal HTTP (`SESSION_PROXY_SECRET`), fan out WebSocket
+> events and cross-replica WebSocket evictions through Redis (`@socket.io/redis-adapter` and
+> `openwa:ws:evict`), and share state through PostgreSQL (`DATABASE_TYPE=postgres` and
+> `MAIN_DATABASE_TYPE=postgres`) plus Redis pub/sub.
 > See [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ### Design Philosophy
@@ -1644,9 +1646,10 @@ uncommented key in `.env` pins its value over the one the dashboard saves (see t
 # REDIS_PORT=6379
 ```
 
-> OpenWA runs as a single API instance per session-data volume; there is no cluster-mode flag.
-> "Enterprise" here describes vertical headroom (RAM, Postgres, S3, Redis), not multi-replica
-> horizontal scaling — see the single-instance note in §3.2.
+> The resource profiles above describe vertical headroom (RAM, PostgreSQL, S3, Redis) for one API
+> instance per session-data volume. For multi-replica HA deployments with PostgreSQL (`DATABASE_TYPE=postgres`
+> and `MAIN_DATABASE_TYPE=postgres`), Redis, and `SESSION_PROXY_SECRET`, see the HA note in §3.2 and
+> [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ### Choosing a Profile
 
@@ -1655,11 +1658,11 @@ OpenWA does not auto-detect a profile at runtime; pick one by available resource
 | Available RAM | Suggested profile | Backends                                          |
 | ------------- | ----------------- | ------------------------------------------------- |
 | < ~1 GB       | Minimal           | SQLite + Local Storage, Redis disabled (no cache) |
-| ~1–4 GB       | Standard          | PostgreSQL + Local Storage + Redis                |
+| ~1-4 GB       | Standard          | PostgreSQL + Local Storage + Redis                |
 | > ~4 GB       | Enterprise        | PostgreSQL + S3/MinIO + Redis                     |
 
-All profiles still run as a single API instance per session-data volume (see §3.2). Enterprise here
-means more vertical headroom and external backends, not multi-replica clustering.
+Each profile above sizes a single API instance per session-data volume; for multi-replica HA clustering,
+see §3.2 and [13 - Horizontal Scaling](13-horizontal-scaling.md).
 
 ---
 

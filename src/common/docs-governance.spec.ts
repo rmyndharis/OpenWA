@@ -441,7 +441,7 @@ describe('governance docs match the repository', () => {
     expect(read('src/modules/integration/redrive.service.ts')).toMatch(/direction: 'inbound'/);
     expect(read('src/core/plugins/plugins.module.ts')).toMatch(/@Global\(\)/);
     expect(read('src/core/plugins/plugin-loader.service.ts')).toMatch(
-      /onModuleInit\(\): void \{\s*this\.scanner\.scanAtBoot\(\)/,
+      /async onModuleInit\(\): Promise<void> \{[\s\S]*?this\.scanner\.scanAtBoot\(\)/,
     );
     const table = '- **`integration_delivery_failures`**';
     const fabric = flat(read('docs/25-integration-fabric.md'));
