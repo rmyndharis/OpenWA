@@ -3954,7 +3954,7 @@ describe('Baileys chat deletions of a phone two lids hold', () => {
     await fake.remember(SID, PHONE, { archived: true });
     const lidStore: LidMappingStore = {
       getCached: lid => (lid === '39900313300001' || lid === '39900313300002' ? '15550100001' : undefined),
-      resolveLid: () => null,
+      resolveLid: jid => (jid === LA || jid === LB ? '15550100001' : null),
       lidsForPhone: phone => (phone === '15550100001' ? ['39900313300001', '39900313300002'] : []),
       findPhoneForLid: jid => Promise.resolve(jid === LA || jid === LB ? '15550100001' : null),
       findLidsForPhone: phone => Promise.resolve(phone === '15550100001' ? ['39900313300001', '39900313300002'] : []),

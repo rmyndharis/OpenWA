@@ -543,6 +543,8 @@ export class BaileysSessionStore {
   private readonly lastShown: LruMap<string, ShownMessage>;
   private messageOrder = 0;
   private readonly lidToPn: LruMap<string, string>;
+  /** Display-only lid->pn pairs learned from unconfirmed sources; excluded from chat state routing and twins. */
+  private readonly displayLidToPn: LruMap<string, string>;
   /** The lid keys {@link lidToPn} maps to each phone (digits), kept with it: read for each message, without a walk. */
   private readonly lidsOfPhone = new Map<string, Set<string>>();
   /**
@@ -642,6 +644,7 @@ export class BaileysSessionStore {
     this.lastInbound = new LruMap(maxEntries);
     this.lastShown = new LruMap(maxEntries);
     this.lidToPn = new LruMap(maxEntries, undefined, (lid, pn) => this.unindexLid(lid, pn));
+    this.displayLidToPn = new LruMap(maxEntries);
     // Double-keyed (raw + neutral JID per chat), so it needs two slots per chat to cover the same span.
     this.ephemeralByChat = new LruMap(maxEntries * 2);
     this.timerSetAt = new LruMap(maxEntries * 2);
@@ -691,8 +694,9 @@ export class BaileysSessionStore {
       const phone = merged.phoneNumber ?? (merged.id.endsWith('@s.whatsapp.net') ? merged.id : undefined);
       const lid = merged.lid ?? (parseWaId(merged.id).kind === 'lid' ? merged.id : undefined);
       if (lid && phone && (r.lid !== undefined || r.phoneNumber !== undefined)) {
-        this.mapLid(lid, phone);
-        this.persistLidMapping(lid, phone, r.phoneNumber !== undefined || kind === 'user');
+        const reported = r.phoneNumber !== undefined || kind === 'user';
+        this.mapLid(lid, phone, reported);
+        this.persistLidMapping(lid, phone, reported);
       }
     }
   }
@@ -1441,7 +1445,7 @@ export class BaileysSessionStore {
       ids.map(async (id): Promise<string[]> => {
         const parsed = parseWaId(id);
         try {
-          if (parsed.kind === 'lid' && !this.resolvePhone(id)) {
+          if (parsed.kind === 'lid' && !this.resolveConfirmedPhone(id)) {
             const phone = await this.lidStore?.findPhoneForLid?.(id);
             if (phone && !this.mapsManyLids(userPart(phone))) return [`${userPart(phone)}@s.whatsapp.net`];
           } else if (parsed.kind === 'user' && !this.chatTwins(id, lidIndex).some(k => parseWaId(k).kind === 'lid')) {
@@ -2160,14 +2164,19 @@ export class BaileysSessionStore {
   addLidMappings(mappings: { lid?: string; pn?: string }[] = [], isReported = true): void {
     for (const m of mappings) {
       if (m.lid && m.pn) {
-        this.mapLid(m.lid, m.pn);
+        this.mapLid(m.lid, m.pn, isReported);
         this.persistLidMapping(m.lid, m.pn, isReported);
       }
     }
   }
 
-  /** Map a lid key to its phone in {@link lidToPn}, and in {@link lidsOfPhone} with it. */
-  private mapLid(lid: string, pn: string): void {
+  /** Map a lid key to its phone in {@link lidToPn} (confirmed) or {@link displayLidToPn} (unreported display-only). */
+  private mapLid(lid: string, pn: string, isReported = true): void {
+    if (!isReported) {
+      if (!this.lidToPn.has(lid)) this.displayLidToPn.set(lid, pn);
+      return;
+    }
+    this.displayLidToPn.delete(lid);
     const before = this.lidToPn.get(lid);
     if (before !== undefined) this.unindexLid(lid, before);
     this.lidToPn.set(lid, pn);
@@ -2408,7 +2417,7 @@ export class BaileysSessionStore {
     const twins = [jid, this.toEngineJid(jid)];
     if (parsed.kind === 'lid') {
       twins.push(`${parsed.userPart}@lid`);
-      const phone = this.resolvePhone(jid);
+      const phone = this.resolveConfirmedPhone(jid);
       if (phone) twins.push(`${phone}@s.whatsapp.net`);
     } else if (parsed.kind === 'user') {
       const mapped = lidIndex ? lidIndex.get(parsed.userPart) : this.lidsOfPhone.get(parsed.userPart);
@@ -2795,6 +2804,30 @@ export class BaileysSessionStore {
     return typeof exp === 'number' && exp > 0 ? exp : undefined;
   }
 
+  /**
+   * Resolve a JID's phone digits using only reported/confirmed pairs (symmetric with `lidStore.lidsForPhone`),
+   * so unreported display-only cache entries never misdirect chat twins, chat state, or deletion marks.
+   */
+  private resolveConfirmedPhone(id: string): string | null {
+    const parsed = parseWaId(id);
+    if (parsed.kind === 'user') {
+      return parsed.userPart;
+    }
+    if (parsed.kind === 'lid') {
+      const lidJid = `${parsed.userPart}@lid`;
+      const pn = this.lidToPn.get(lidJid) ?? this.lidToPn.get(id);
+      if (pn) {
+        return userPart(pn);
+      }
+      const contactPhone = (this.contacts.get(lidJid) ?? this.contacts.get(id))?.phoneNumber;
+      if (contactPhone) {
+        return userPart(contactPhone);
+      }
+      return this.lidStore?.resolveLid(lidJid) ?? null;
+    }
+    return null;
+  }
+
   resolvePhone(id: string): string | null {
     const parsed = parseWaId(id);
     // A user id (@c.us / @s.whatsapp.net) already carries the phone as its user-part. The @c.us case
@@ -2805,7 +2838,11 @@ export class BaileysSessionStore {
     if (parsed.kind === 'lid') {
       // Look up by the device-stripped lid; mappings/contacts are keyed without a :device suffix.
       const lidJid = `${parsed.userPart}@lid`;
-      const pn = this.lidToPn.get(lidJid) ?? this.lidToPn.get(id);
+      const pn =
+        this.lidToPn.get(lidJid) ??
+        this.lidToPn.get(id) ??
+        this.displayLidToPn.get(lidJid) ??
+        this.displayLidToPn.get(id);
       if (pn) {
         return userPart(pn);
       }
@@ -3156,7 +3193,7 @@ export class BaileysSessionStore {
   private stateKeyOf(id: string): { key: string; shared?: string } {
     const parsed = parseWaId(id);
     if (parsed.kind !== 'lid') return { key: this.toEngineJid(id) };
-    const phone = this.resolvePhone(id);
+    const phone = this.resolveConfirmedPhone(id);
     if (!phone) return { key: `${parsed.userPart}@lid` };
     return this.mapsManyLids(phone)
       ? { key: `${parsed.userPart}@lid`, shared: `${phone}@s.whatsapp.net` }
