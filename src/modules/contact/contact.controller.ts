@@ -1,4 +1,16 @@
-import { Body, Controller, Get, Post, Put, Delete, Param, Query, HttpCode, HttpStatus } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Post,
+  Put,
+  Delete,
+  Param,
+  Query,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery } from '@nestjs/swagger';
 import { ContactService } from './contact.service';
 import { Capability, ChatScoped, CurrentApiKey, RequireRole } from '../auth/decorators/auth.decorators';
@@ -88,6 +100,9 @@ export class ContactController {
   @ApiResponse({ status: 409, description: ENGINE_NOT_READY_409 })
   // NOTE: declared BEFORE @Get(':contactId') so the literal segment wins over the param route.
   async getProfilePictures(@Param('sessionId') sessionId: string, @Query('ids') ids?: string) {
+    if (ids !== undefined && (typeof ids !== 'string' || ids.includes('\0'))) {
+      throw new BadRequestException('ids must be a single comma-separated string without NUL bytes');
+    }
     const list = (ids ?? '')
       .split(',')
       .map(s => s.trim())

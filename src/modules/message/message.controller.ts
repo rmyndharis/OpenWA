@@ -1,4 +1,16 @@
-import { Controller, Post, Get, Param, Body, Query, Res, HttpCode, HttpStatus, StreamableFile } from '@nestjs/common';
+import {
+  BadRequestException,
+  Controller,
+  Post,
+  Get,
+  Param,
+  Body,
+  Query,
+  Res,
+  HttpCode,
+  HttpStatus,
+  StreamableFile,
+} from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiQuery, ApiBody } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { retryAfterWhenBusy, storedFileAttachment } from '../../common/storage/storage-transfer';
@@ -206,6 +218,15 @@ export class MessageController {
     @Query('type') type?: string,
     @Query('messageId') messageId?: string,
   ) {
+    if (chatId !== undefined && (typeof chatId !== 'string' || chatId.includes('\0'))) {
+      throw new BadRequestException('chatId must be a single string without NUL bytes');
+    }
+    if (from !== undefined && (typeof from !== 'string' || from.includes('\0'))) {
+      throw new BadRequestException('from must be a single string without NUL bytes');
+    }
+    if (after !== undefined && (typeof after !== 'string' || after.includes('\0'))) {
+      throw new BadRequestException('after must be a single string without NUL bytes');
+    }
     this.chatScope.requireChat(apiKey, chatId);
     return this.messageService.getMessages(sessionId, {
       ...parseMessageWindow({ since, until, direction, orderBy, type, messageId }),

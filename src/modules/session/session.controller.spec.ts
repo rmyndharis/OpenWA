@@ -990,3 +990,21 @@ describe('SessionController.getPresence() OpenAPI response', () => {
     expect(responses['200'].schema?.nullable).toBe(true);
   });
 });
+
+describe('SessionController.findAll() name filter validation', () => {
+  it('rejects empty, repeated, non-string, or NUL name values with 400', async () => {
+    const findAll = jest.fn().mockResolvedValue([]);
+    const controller = new SessionControllerClass(
+      { findAll } as unknown as SessionService,
+      {} as AuditService,
+      new ChatScopeService(),
+    );
+
+    for (const bad of ['', ['a', 'b'], { nested: 'a' }, 'bad\0name']) {
+      await expect(controller.findAll(undefined, undefined, undefined, bad as unknown as string)).rejects.toThrow(
+        BadRequestException,
+      );
+    }
+    expect(findAll).not.toHaveBeenCalled();
+  });
+});

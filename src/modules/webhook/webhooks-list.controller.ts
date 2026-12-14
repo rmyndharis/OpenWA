@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { WebhookService } from './webhook.service';
 import { WebhookRedriveResult, WebhookRedriveService, emptyWebhookRedriveResult } from './webhook-redrive.service';
@@ -52,6 +52,9 @@ export class WebhooksListController {
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ): Promise<Array<WebhookDeliveryFailure & { replayable: boolean }>> {
+    if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.includes('\0'))) {
+      throw new BadRequestException('sessionId must be a single string without NUL bytes');
+    }
     // Scope to the calling key's allowedSessions so a session-restricted ADMIN key cannot read another
     // session's failed-delivery URLs/errors via the `sessionId` query param (which bypasses the guard).
     return this.webhookService.listDeliveryFailures(

@@ -287,6 +287,9 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
     opts: ListOptions & { sessionId?: string } = {},
     allowedSessions?: string[] | null,
   ): Promise<Array<WebhookDeliveryFailure & { replayable: boolean }>> {
+    if (opts.sessionId !== undefined && (typeof opts.sessionId !== 'string' || opts.sessionId.includes('\0'))) {
+      throw new BadRequestException('sessionId must be a single string without NUL bytes');
+    }
     const { limit, offset } = resolveListWindow(opts.limit, opts.offset);
     const sessionScope = resolveSessionScope(allowedSessions, opts.sessionId);
     if (sessionScope !== null && sessionScope.length === 0) return []; // requested session outside the key's scope

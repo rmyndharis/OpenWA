@@ -92,6 +92,7 @@ export class SearchQueryDto {
 
   @ApiPropertyOptional({ description: 'Message type filter (compared against stored messages.type)' })
   @IsOptional()
+  @ToStrictString()
   @IsString()
   @NoNulCharacter()
   // `MessageType` is a string-literal union type alias, not a runtime enum, so @IsEnum can't validate

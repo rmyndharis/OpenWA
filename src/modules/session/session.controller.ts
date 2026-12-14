@@ -179,9 +179,9 @@ export class SessionController {
     @Query('offset') offset?: string,
     @Query('name') name?: string | string[],
   ): Promise<SessionResponseDto[]> {
-    // ?name=a&name=b arrives as an array and ?name= as ''; neither names one session, and silently
-    // dropping the filter would hand back every session instead.
-    if (Array.isArray(name) || name === '') {
+    // ?name=a&name=b arrives as an array, ?name[foo]=bar as an object, and ?name= as ''; none names
+    // one session, and silently dropping the filter would hand back every session instead.
+    if (name !== undefined && (typeof name !== 'string' || name === '' || name.includes('\0'))) {
       throw new BadRequestException('name must be a single non-empty value');
     }
     // Scope to the key's allowedSessions so a session-restricted key cannot enumerate every
