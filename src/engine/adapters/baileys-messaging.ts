@@ -545,6 +545,45 @@ interface RenamedRecipient {
   to?: string;
 }
 
+const FORWARD_MESSAGE_WRAPPERS = [
+  'ephemeralMessage',
+  'viewOnceMessage',
+  'viewOnceMessageV2',
+  'viewOnceMessageV2Extension',
+  'documentWithCaptionMessage',
+  'editedMessage',
+  'associatedChildMessage',
+  'groupStatusMessage',
+  'groupStatusMessageV2',
+] as const;
+
+/**
+ * Strip `messageContextInfo` (which holds album `messageAssociation` and original `messageSecret`)
+ * from a copy of `message` at top level and inside standard protobuf wrappers, without mutating the
+ * stored original. Returns `message` unchanged when no `messageContextInfo` is present.
+ */
+function stripMessageContextInfo(message: WAMessage['message'], depth = 0): WAMessage['message'] {
+  if (!message || typeof message !== 'object' || depth >= 5) return message;
+  const record = message as Record<string, unknown>;
+  let changed = 'messageContextInfo' in record;
+  let copy: Record<string, unknown> | undefined;
+  for (const wrapper of FORWARD_MESSAGE_WRAPPERS) {
+    const wrapped = record[wrapper] as { message?: WAMessage['message'] } | null | undefined;
+    if (wrapped && typeof wrapped === 'object' && wrapped.message) {
+      const cleaned = stripMessageContextInfo(wrapped.message, depth + 1);
+      if (cleaned !== wrapped.message) {
+        changed = true;
+        copy ??= { ...record };
+        copy[wrapper] = { ...wrapped, message: cleaned };
+      }
+    }
+  }
+  if (!changed) return message;
+  const out = copy ?? { ...record };
+  delete out.messageContextInfo;
+  return out as WAMessage['message'];
+}
+
 export class BaileysMessaging {
   // Positive-only LRU + TTL cache of canonical phone digits -> neutral JID for outbound sends.
   private readonly numberIdCache = new Map<string, { numberId: string; storedAt: number }>();
@@ -1217,11 +1256,13 @@ export class BaileysMessaging {
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
     this.ensureReadyToSend();
     const socket = this.sock();
-    const forward = await this.requireStored(messageId);
+    const stored = await this.requireStored(messageId);
     // fromChatId was accepted and then ignored, so a message id from ANY chat forwarded successfully
     // while whatsapp-web.js answered 404 for the same request (it fetches from the named chat and
     // fails when the id is not in it). Same check the star and react paths already apply.
-    await this.assertStoredInChat(forward, fromChatId, messageId, socket);
+    await this.assertStoredInChat(stored, fromChatId, messageId, socket);
+    const cleanedMessage = stripMessageContextInfo(stored.message);
+    const forward = cleanedMessage === stored.message ? stored : { ...stored, message: cleanedMessage };
     return this.sendContent(toChatId, { forward }, undefined, socket);
   }
 

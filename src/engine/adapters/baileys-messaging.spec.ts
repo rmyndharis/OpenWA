@@ -764,3 +764,76 @@ describe('BaileysMessaging.changeStored accountClears unlink fence', () => {
     expect(keepStoredChange).not.toHaveBeenCalled();
   });
 });
+
+describe('BaileysMessaging.forwardMessage strips messageContextInfo', () => {
+  it('strips top-level messageContextInfo (album association and messageSecret) without mutating the stored message', async () => {
+    const sock = makeFakeSock();
+    const albumPhoto = {
+      key: { id: 'ALBUM-IMG-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        messageContextInfo: {
+          messageSecret: Buffer.alloc(32, 7),
+          messageAssociation: {
+            associationType: 1,
+            parentMessageKey: { id: 'ALBUM-HEADER-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+          },
+        },
+        imageMessage: { caption: 'photo 1', mimetype: 'image/jpeg' },
+      },
+    } as unknown as WAMessage;
+
+    const host: BaileysMessagingHost = {
+      ...makeHost(() => sock),
+      getStoredMessage: () => Promise.resolve(albumPhoto),
+    };
+    const messaging = new BaileysMessaging(host);
+
+    await messaging.forwardMessage('628111@c.us', '628222@c.us', 'ALBUM-IMG-1');
+
+    const [, payload] = sock.sendMessage.mock.calls[0] as [string, { forward: WAMessage }];
+    expect(payload.forward).not.toBe(albumPhoto);
+    expect(payload.forward.message).toEqual({ imageMessage: { caption: 'photo 1', mimetype: 'image/jpeg' } });
+    expect('messageContextInfo' in (payload.forward.message ?? {})).toBe(false);
+    // Stored copy remains intact with its original association and secret.
+    expect(albumPhoto.message?.messageContextInfo?.messageAssociation?.parentMessageKey?.id).toBe('ALBUM-HEADER-1');
+    expect(albumPhoto.message?.messageContextInfo?.messageSecret).toEqual(Buffer.alloc(32, 7));
+  });
+
+  it('strips nested messageContextInfo inside an ephemeralMessage wrapper without mutating the stored message', async () => {
+    const sock = makeFakeSock();
+    const wrappedAlbumPhoto = {
+      key: { id: 'ALBUM-EPH-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        ephemeralMessage: {
+          message: {
+            imageMessage: { caption: 'disappearing album photo', mimetype: 'image/jpeg' },
+            messageContextInfo: {
+              messageSecret: Buffer.alloc(32, 9),
+              messageAssociation: { associationType: 1, parentMessageKey: { id: 'ALBUM-HEADER-2' } },
+            },
+          },
+        },
+        messageContextInfo: { messageSecret: Buffer.alloc(32, 8) },
+      },
+    } as unknown as WAMessage;
+
+    const host: BaileysMessagingHost = {
+      ...makeHost(() => sock),
+      getStoredMessage: () => Promise.resolve(wrappedAlbumPhoto),
+    };
+    const messaging = new BaileysMessaging(host);
+
+    await messaging.forwardMessage('628111@c.us', '628222@c.us', 'ALBUM-EPH-1');
+
+    const [, payload] = sock.sendMessage.mock.calls[0] as [string, { forward: WAMessage }];
+    expect('messageContextInfo' in (payload.forward.message ?? {})).toBe(false);
+    const inner = payload.forward.message?.ephemeralMessage?.message ?? {};
+    expect('messageContextInfo' in inner).toBe(false);
+    expect(inner.imageMessage).toEqual({ caption: 'disappearing album photo', mimetype: 'image/jpeg' });
+    // Original stored object is untouched at both levels.
+    expect(wrappedAlbumPhoto.message?.messageContextInfo).toBeDefined();
+    expect(wrappedAlbumPhoto.message?.ephemeralMessage?.message?.messageContextInfo).toBeDefined();
+  });
+});
