@@ -3008,4 +3008,103 @@ describe('MessageSendService fallback media save beside concurrent writes on SQL
       await ds.destroy();
     }
   });
+
+  it('rerunSentWrite selects echoOf so an already-marked echo-twin row suppresses message:persisted and media archiving', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [Session, Message],
+      synchronize: true,
+    }).initialize();
+    try {
+      await ds.getRepository(Session).save({ id: 'sess-1', name: 'sess-1', status: SessionStatus.READY, config: {} });
+      const repo = ds.getRepository(Message);
+
+      // Doomed echo-twin row (already SENT with echoOf set; neither PENDING nor FAILED update will match it).
+      const twin = await repo.save({
+        sessionId: 'sess-1',
+        chatId: '621@c.us',
+        from: 'me@c.us',
+        to: '621@c.us',
+        body: 'caption',
+        type: 'image',
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        echoOf: 'wa-echo-1',
+        metadata: { media: { mimetype: 'image/png', data: 'QUJD' } },
+      });
+
+      // Normal already-SENT row (echoOf is null; should still emit message:persisted and archive media).
+      const normal = await repo.save({
+        sessionId: 'sess-1',
+        waMessageId: 'wa-normal-1',
+        chatId: '621@c.us',
+        from: 'me@c.us',
+        to: '621@c.us',
+        body: 'caption',
+        type: 'image',
+        direction: MessageDirection.OUTGOING,
+        status: MessageStatus.SENT,
+        echoOf: null,
+        metadata: { media: { mimetype: 'image/png', data: 'QUJD' } },
+      });
+
+      const execute = jest.fn().mockResolvedValue({ continue: true, data: {} });
+      const archive = jest.fn().mockResolvedValue(undefined);
+      const svc = new MessageSendService(
+        repo,
+        { findOne: jest.fn().mockResolvedValue({ phone: '621' }) } as never,
+        new EngineRegistry(),
+        { execute } as never,
+        {} as never,
+        inertPacing(),
+        { get: (k: string, d?: unknown) => (k === 'chatMedia.archiveOutbound' ? true : d) } as never,
+        { archive } as never,
+      );
+
+      await expect(
+        svc.rerunSentWrite(
+          {
+            kind: 'update',
+            sessionId: 'sess-1',
+            rowId: twin.id,
+            result: { id: 'wa-echo-1', timestamp: 1_700_000_000 },
+            changed: {},
+          },
+          Date.now(),
+        ),
+      ).resolves.toBe(true);
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(archive).not.toHaveBeenCalled();
+
+      await expect(
+        svc.rerunSentWrite(
+          {
+            kind: 'update',
+            sessionId: 'sess-1',
+            rowId: normal.id,
+            result: { id: 'wa-normal-1', timestamp: 1_700_000_000 },
+            changed: {},
+          },
+          Date.now(),
+        ),
+      ).resolves.toBe(true);
+
+      expect(execute).toHaveBeenCalledTimes(1);
+      const [hookEvent, hookData, hookCtx] = execute.mock.calls[0] as [
+        string,
+        { sessionId: string; message: Record<string, unknown> },
+        { sessionId: string; source: string },
+      ];
+      expect(hookEvent).toBe('message:persisted');
+      expect(hookData.sessionId).toBe('sess-1');
+      expect(hookData.message.id).toBe(normal.id);
+      expect(hookData.message).not.toHaveProperty('echoOf');
+      expect(hookCtx).toEqual({ sessionId: 'sess-1', source: 'MessageService' });
+      expect(archive).toHaveBeenCalledTimes(1);
+    } finally {
+      await ds.destroy();
+    }
+  });
 });

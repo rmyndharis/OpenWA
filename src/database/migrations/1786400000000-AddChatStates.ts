@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `chat_states`, the persisted per-session mute/archive/pin table on the `data` connection.
@@ -28,6 +29,6 @@ export class AddChatStates1786400000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE IF EXISTS "chat_states"`);
+    await dropTableIfExists(queryRunner, 'chat_states');
   }
 }

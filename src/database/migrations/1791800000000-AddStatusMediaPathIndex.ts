@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Partial index on `status_updates.mediaPath`, backing the status orphan sweep's per-chunk
@@ -27,6 +28,6 @@ export class AddStatusMediaPathIndex1791800000000 implements MigrationInterface 
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_status_updates_mediaPath"`);
+    await dropIndexIfExists(queryRunner, 'IDX_status_updates_mediaPath');
   }
 }

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates the `templates` table backing server-side text message templates
@@ -33,7 +34,7 @@ export class AddTemplates1779840000000 implements MigrationInterface {
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where this migration was
     // recorded via the up() hasTable early-return and the named index was never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_templates_sessionId"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "templates"`);
+    await dropIndexIfExists(queryRunner, 'IDX_templates_sessionId');
+    await dropTableIfExists(queryRunner, 'templates');
   }
 }

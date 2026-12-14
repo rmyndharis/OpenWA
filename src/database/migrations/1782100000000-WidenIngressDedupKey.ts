@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Widen the inbound ingress dedup key from (instanceId, providerDeliveryId) to
@@ -13,14 +14,14 @@ import { MigrationInterface, QueryRunner } from 'typeorm';
  */
 export class WidenIngressDedupKey1782100000000 implements MigrationInterface {
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_ingress_events_instance_delivery"`);
+    await dropIndexIfExists(queryRunner, 'UQ_ingress_events_instance_delivery');
     await queryRunner.query(
       `CREATE UNIQUE INDEX "UQ_ingress_events_instance_delivery" ON "ingress_events" ("pluginId", "instanceId", "providerDeliveryId")`,
     );
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_ingress_events_instance_delivery"`);
+    await dropIndexIfExists(queryRunner, 'UQ_ingress_events_instance_delivery');
     await queryRunner.query(
       `CREATE UNIQUE INDEX "UQ_ingress_events_instance_delivery" ON "ingress_events" ("instanceId", "providerDeliveryId")`,
     );

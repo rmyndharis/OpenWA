@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 export class AddIntegrationFabric1781900000000 implements MigrationInterface {
   name = 'AddIntegrationFabric1781900000000';
@@ -67,15 +68,15 @@ export class AddIntegrationFabric1781900000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_integration_delivery_failures_instance"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_ingress_events_createdAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_ingress_events_instance_delivery"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_conversation_mappings_reverse"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_conversation_mappings_forward"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_plugin_instances_plugin_instance"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "integration_delivery_failures"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "ingress_events"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "conversation_mappings"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "plugin_instances"`);
+    await dropIndexIfExists(queryRunner, 'IDX_integration_delivery_failures_instance');
+    await dropIndexIfExists(queryRunner, 'IDX_ingress_events_createdAt');
+    await dropIndexIfExists(queryRunner, 'UQ_ingress_events_instance_delivery');
+    await dropIndexIfExists(queryRunner, 'UQ_conversation_mappings_reverse');
+    await dropIndexIfExists(queryRunner, 'UQ_conversation_mappings_forward');
+    await dropIndexIfExists(queryRunner, 'UQ_plugin_instances_plugin_instance');
+    await dropTableIfExists(queryRunner, 'integration_delivery_failures');
+    await dropTableIfExists(queryRunner, 'ingress_events');
+    await dropTableIfExists(queryRunner, 'conversation_mappings');
+    await dropTableIfExists(queryRunner, 'plugin_instances');
   }
 }

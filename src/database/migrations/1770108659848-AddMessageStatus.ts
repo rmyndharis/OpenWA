@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 export class AddMessageStatus1770108659848 implements MigrationInterface {
   name = 'AddMessageStatus1770108659848';
@@ -107,13 +108,13 @@ export class AddMessageStatus1770108659848 implements MigrationInterface {
   }
 
   private async downPostgres(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE "message_batches"`);
-    await queryRunner.query(`DROP INDEX "IDX_399833392126349ef0b04b9bed"`);
-    await queryRunner.query(`DROP INDEX "IDX_36bc604c820bb9adc4c75cd411"`);
-    await queryRunner.query(`DROP INDEX "IDX_befd307485dbf0559d17e4a4d2"`);
-    await queryRunner.query(`DROP INDEX "IDX_066163c46cda7e8187f96bc87a"`);
-    await queryRunner.query(`DROP TABLE "messages"`);
-    await queryRunner.query(`DROP TABLE "webhooks"`);
-    await queryRunner.query(`DROP TABLE "sessions"`);
+    await dropTableIfExists(queryRunner, 'message_batches');
+    await dropIndexIfExists(queryRunner, 'IDX_399833392126349ef0b04b9bed');
+    await dropIndexIfExists(queryRunner, 'IDX_36bc604c820bb9adc4c75cd411');
+    await dropIndexIfExists(queryRunner, 'IDX_befd307485dbf0559d17e4a4d2');
+    await dropIndexIfExists(queryRunner, 'IDX_066163c46cda7e8187f96bc87a');
+    await dropTableIfExists(queryRunner, 'messages');
+    await dropTableIfExists(queryRunner, 'webhooks');
+    await dropTableIfExists(queryRunner, 'sessions');
   }
 }

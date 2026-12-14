@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 const TABLE_INDEXES: ReadonlyArray<{
   table: string;
@@ -64,7 +65,7 @@ export class AddHighVolumeQueryIndexes1791900000000 implements MigrationInterfac
   public async down(queryRunner: QueryRunner): Promise<void> {
     for (const { indexes } of TABLE_INDEXES) {
       for (const [name] of indexes) {
-        await queryRunner.query(`DROP INDEX IF EXISTS "${name}"`);
+        await dropIndexIfExists(queryRunner, name);
       }
     }
   }

@@ -1,5 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 import { ensurePostgresUuidGenerator } from '../pgcrypto-search-path';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates the `browser_sessions` table on the main (auth/audit) connection so dashboard
@@ -46,9 +47,9 @@ export class CreateBrowserSessions1792000000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_browser_sessions_expiresAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_browser_sessions_apiKeyId"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_browser_sessions_tokenHash"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "browser_sessions"`);
+    await dropIndexIfExists(queryRunner, 'IDX_browser_sessions_expiresAt');
+    await dropIndexIfExists(queryRunner, 'IDX_browser_sessions_apiKeyId');
+    await dropIndexIfExists(queryRunner, 'UQ_browser_sessions_tokenHash');
+    await dropTableIfExists(queryRunner, 'browser_sessions');
   }
 }
