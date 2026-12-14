@@ -86,7 +86,7 @@ class OpenWAApiError(OpenWAError):
                 m
                 if isinstance(m, str)
                 else json.dumps(m, separators=(",", ":"))
-                if isinstance(m, (dict, list, bool))
+                if isinstance(m, (dict, list, bool)) or m is None
                 else str(m)
                 for m in raw_message
             )

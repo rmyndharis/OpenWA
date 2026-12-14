@@ -437,11 +437,12 @@ class TestClientCore:
 
         mixed_err = OpenWAApiError.from_response(
             400,
-            '{"statusCode":400,"message":["bad",{"detail":"x"}]}',
+            '{"statusCode":400,"message":["bad",{"detail":"x"},null]}',
             "POST /api/sessions/s1/messages/send-text",
             reason="Bad Request",
         )
-        assert 'bad, {"detail":"x"}' in str(mixed_err)
+        assert 'bad, {"detail":"x"}, null' in str(mixed_err)
+        assert "None" not in str(mixed_err)
 
         no_message_env = OpenWAApiError.from_response(
             503,

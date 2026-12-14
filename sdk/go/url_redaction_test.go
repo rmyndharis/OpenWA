@@ -116,6 +116,60 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("non-2xx API error strips query string and fragment from Context", func(t *testing.T) {
+		rt := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"statusCode":400,"message":"bad request"}`)),
+				Request:    req,
+			}, nil
+		})
+		c, err := New("https://api.example.com", "k", WithTransport(rt))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		err = c.Do(context.Background(), "GET", "/api/sessions?token=topsecret#frag", nil, nil, nil)
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) {
+			t.Fatalf("expected *APIError, got %v", err)
+		}
+		for _, leak := range []string{"topsecret", "frag"} {
+			if strings.Contains(apiErr.Context, leak) || strings.Contains(apiErr.Error(), leak) {
+				t.Errorf("APIError leaked %q: context=%q err=%q", leak, apiErr.Context, apiErr.Error())
+			}
+		}
+		if apiErr.Context != "GET /api/sessions" {
+			t.Errorf("APIError.Context = %q, want %q", apiErr.Context, "GET /api/sessions")
+		}
+	})
+
+	t.Run("nested url.Error with clean outer URL still redacts inner url.Error", func(t *testing.T) {
+		inner := &url.Error{
+			Op:  "Get",
+			URL: "https://proxyuser:proxypass@upstream.example.com/inner?token=nestedsecret#frag",
+			Err: sentinel,
+		}
+		outer := &url.Error{
+			Op:  "Get",
+			URL: "https://api.example.com/api/sessions",
+			Err: inner,
+		}
+		sanitized := sanitizeURLError(outer)
+		if !errors.Is(sanitized, sentinel) {
+			t.Fatalf("expected sentinel error preserved, got %v", sanitized)
+		}
+		msg := sanitized.Error()
+		for _, leak := range []string{"nestedsecret", "proxyuser", "proxypass", "frag"} {
+			if strings.Contains(msg, leak) {
+				t.Errorf("nested sanitized error leaked %q: %s", leak, msg)
+			}
+		}
+		if !strings.Contains(msg, "https://upstream.example.com/inner") {
+			t.Errorf("expected redacted inner URL in %q", msg)
+		}
+	})
 }
 
 func TestGroupTypedRequestStructsAndWirePayloads(t *testing.T) {

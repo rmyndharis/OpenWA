@@ -110,8 +110,9 @@ func sanitizePath(path string) string {
 	return path
 }
 
-// sanitizeURLError replaces any embedded *url.Error URL with its redacted form
-// while preserving error unwrapping (errors.Is / errors.As) and timeout checks.
+// sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
+// with its redacted form while preserving error unwrapping (errors.Is / errors.As)
+// and timeout checks.
 func sanitizeURLError(err error) error {
 	if err == nil {
 		return nil
@@ -121,18 +122,15 @@ func sanitizeURLError(err error) error {
 		return err
 	}
 	cleanURL := redactRawURL(ue.URL)
-	if cleanURL == ue.URL {
+	cleanInner := sanitizeURLError(ue.Err)
+	if cleanURL == ue.URL && cleanInner == ue.Err {
 		return err
 	}
-	sanitized := &url.Error{
+	return &url.Error{
 		Op:  ue.Op,
 		URL: cleanURL,
-		Err: sanitizeURLError(ue.Err),
+		Err: cleanInner,
 	}
-	if err == ue {
-		return sanitized
-	}
-	return sanitized
 }
 
 // loggingMiddleware logs one record per attempt at debug level, and errors at

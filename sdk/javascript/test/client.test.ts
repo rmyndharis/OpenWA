@@ -343,13 +343,13 @@ describe('OpenWAClient', () => {
     expect(arrayErr.message).not.toContain('[object Object]');
 
     const mixedErr = await OpenWAApiError.fromResponse(
-      new Response(JSON.stringify({ statusCode: 400, message: ['bad', { detail: 'x' }] }), {
+      new Response(JSON.stringify({ statusCode: 400, message: ['bad', { detail: 'x' }, null] }), {
         status: 400,
         statusText: 'Bad Request',
       }),
       'POST /api/sessions/s1/messages/send-text',
     );
-    expect(mixedErr.message).toContain('bad, {"detail":"x"}');
+    expect(mixedErr.message).toContain('bad, {"detail":"x"}, null');
     expect(mixedErr.message).not.toContain('[object Object]');
 
     const noMessageEnv = await OpenWAApiError.fromResponse(
