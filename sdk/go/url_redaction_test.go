@@ -170,6 +170,45 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			t.Errorf("expected redacted inner URL in %q", msg)
 		}
 	})
+
+	t.Run("non-comparable error value type inside url.Error does not panic", func(t *testing.T) {
+		// Ensure the value type implements error without a pointer receiver.
+		var _ error = nonComparableSliceError{}
+
+		cleanOuter := &url.Error{
+			Op:  "Get",
+			URL: "https://api.example.com/api/sessions",
+			Err: nonComparableSliceError{tags: []string{"a", "b"}},
+		}
+		sanitizedClean := sanitizeURLError(cleanOuter)
+		if sanitizedClean == nil || !strings.Contains(sanitizedClean.Error(), "non-comparable: a,b") {
+			t.Fatalf("unexpected clean sanitized error: %v", sanitizedClean)
+		}
+
+		dirtyOuter := &url.Error{
+			Op:  "Get",
+			URL: "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret",
+			Err: nonComparableSliceError{tags: []string{"c"}},
+		}
+		sanitizedDirty := sanitizeURLError(dirtyOuter)
+		msg := sanitizedDirty.Error()
+		for _, leak := range []string{"topsecret", "proxyuser", "proxypass"} {
+			if strings.Contains(msg, leak) {
+				t.Errorf("sanitized non-comparable error leaked %q: %s", leak, msg)
+			}
+		}
+		if !strings.Contains(msg, "non-comparable: c") {
+			t.Errorf("expected wrapped non-comparable error message in %q", msg)
+		}
+	})
+}
+
+type nonComparableSliceError struct {
+	tags []string
+}
+
+func (e nonComparableSliceError) Error() string {
+	return "non-comparable: " + strings.Join(e.tags, ",")
 }
 
 func TestGroupTypedRequestStructsAndWirePayloads(t *testing.T) {

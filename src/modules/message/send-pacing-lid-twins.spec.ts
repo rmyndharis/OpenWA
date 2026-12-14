@@ -543,9 +543,14 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
       };
 
       recorded = [];
-      const chats = await started.startedChatsToday(sessionId, new Date('2026-08-03T00:00:00.000Z'));
-      const sqls = recorded;
-      recorded = null;
+      let chats: string[];
+      let sqls: string[];
+      try {
+        chats = await started.startedChatsToday(sessionId, new Date('2026-08-03T00:00:00.000Z'));
+        sqls = recorded;
+      } finally {
+        recorded = null;
+      }
 
       expect(chats.sort()).toEqual(['628501@c.us', '628504@c.us']);
       expect(sqls).toHaveLength(1);
