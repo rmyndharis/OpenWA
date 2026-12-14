@@ -6,22 +6,6 @@
         "operationId": "AuditController_findAll",
         "parameters": [
           {
-            "name": "sessionId",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "apiKeyId",
-            "required": false,
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
             "name": "limit",
             "required": false,
             "in": "query",
@@ -35,6 +19,22 @@
             "in": "query",
             "schema": {
               "type": "integer"
+            }
+          },
+          {
+            "name": "apiKeyId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sessionId",
+            "required": false,
+            "in": "query",
+            "schema": {
+              "type": "string"
             }
           },
           {
@@ -126,7 +126,7 @@
             }
           },
           "400": {
-            "description": "action or severity is repeated or not one of the listed values",
+            "description": "A query filter is malformed, repeated, or not one of the listed values",
             "content": {
               "application/json": {
                 "schema": {

@@ -23,8 +23,8 @@ export class AuditController {
     enum: AuditSeverity,
     description: '`error` is reserved: nothing writes it, so that filter returns no rows.',
   })
-  @ApiQuery({ name: 'sessionId', required: false })
-  @ApiQuery({ name: 'apiKeyId', required: false })
+  @ApiQuery({ name: 'sessionId', required: false, type: String })
+  @ApiQuery({ name: 'apiKeyId', required: false, type: String })
   @ApiQuery({ name: 'limit', required: false, type: 'integer' })
   @ApiQuery({ name: 'offset', required: false, type: 'integer' })
   @ApiResponse({ status: 200, description: 'Paginated list of audit logs', type: AuditListResponseDto })
