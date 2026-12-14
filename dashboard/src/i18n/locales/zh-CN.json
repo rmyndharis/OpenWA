@@ -208,7 +208,9 @@
       "clickButton": "点击按钮失败",
       "fileTooLarge": "文件过大（最大 18 MB）",
       "searchHitSessionNotReady": "此消息所属的会话未连接",
-      "searchHitChatNotListed": "在列表中找不到此消息所属的聊天"
+      "searchHitChatNotListed": "在列表中找不到此消息所属的聊天",
+      "sendUncertainTitle": "消息发送结果不确定",
+      "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"
     },
     "loadMessagesError": "无法加载消息。请检查服务器日志。",
     "messageStatus": {
@@ -1079,7 +1081,9 @@
       "progress": "已发送 {{sent}}/{{total}} · {{failed}} 失败 · {{pending}} 待发送",
       "cancel": "取消批次",
       "cancelling": "取消中..."
-    }
+    },
+    "uncertainLabel": "结果不确定",
+    "sendUncertain": "发送结果不确定。重新发送前请先检查聊天记录。"
   },
   "numberChecker": {
     "subtitle": "静默验证电话号码是否拥有有效的 WhatsApp 账号，无需发送任何消息",

@@ -208,7 +208,9 @@
       "clickButton": "Failed to click button",
       "fileTooLarge": "File is too large (max 18 MB)",
       "searchHitSessionNotReady": "The session of this message is not connected",
-      "searchHitChatNotListed": "The chat of this message could not be found in the list"
+      "searchHitChatNotListed": "The chat of this message could not be found in the list",
+      "sendUncertainTitle": "Message outcome uncertain",
+      "sendUncertain": "Outcome uncertain. Check the chat before resending."
     },
     "loadMessagesError": "Couldn't load messages. Check the server logs.",
     "messageStatus": {
@@ -1079,7 +1081,9 @@
       "progress": "Sent {{sent}} of {{total}} · {{failed}} failed · {{pending}} pending",
       "cancel": "Cancel Batch",
       "cancelling": "Cancelling..."
-    }
+    },
+    "uncertainLabel": "Outcome Uncertain",
+    "sendUncertain": "Outcome uncertain. Check the chat before resending."
   },
   "numberChecker": {
     "subtitle": "Verify if phone numbers have active WhatsApp accounts silently without sending messages",

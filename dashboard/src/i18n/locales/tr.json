@@ -208,7 +208,9 @@
       "clickButton": "Düğmeye tıklanamadı",
       "fileTooLarge": "Dosya çok büyük (maks 18 MB)",
       "searchHitSessionNotReady": "Bu mesajın oturumu bağlı değil",
-      "searchHitChatNotListed": "Bu mesajın sohbeti listede bulunamadı"
+      "searchHitChatNotListed": "Bu mesajın sohbeti listede bulunamadı",
+      "sendUncertainTitle": "Mesaj sonucu belirsiz",
+      "sendUncertain": "Sonuç belirsiz. Tekrar göndermeden önce sohbeti kontrol edin."
     },
     "loadMessagesError": "Mesajlar yüklenemedi. Sunucu kayıtlarını kontrol edin.",
     "messageStatus": {
@@ -1079,7 +1081,9 @@
       "progress": "{{total}} içerisinden {{sent}} gönderildi · {{failed}} başarısız · {{pending}} beklemede",
       "cancel": "Toplu İşlemi İptal Et",
       "cancelling": "İptal ediliyor..."
-    }
+    },
+    "uncertainLabel": "Sonuç Belirsiz",
+    "sendUncertain": "Sonuç belirsiz. Tekrar göndermeden önce sohbeti kontrol edin."
   },
   "numberChecker": {
     "subtitle": "Telefon numaralarının aktif bir WhatsApp hesabı olup olmadığını mesaj göndermeden sessizce kontrol edin",

@@ -208,7 +208,9 @@
       "clickButton": "Schaltfläche konnte nicht angeklickt werden",
       "fileTooLarge": "Die Datei ist zu groß (max. 18 MB)",
       "searchHitSessionNotReady": "Die Sitzung dieser Nachricht ist nicht verbunden",
-      "searchHitChatNotListed": "Der Chat dieser Nachricht wurde in der Liste nicht gefunden"
+      "searchHitChatNotListed": "Der Chat dieser Nachricht wurde in der Liste nicht gefunden",
+      "sendUncertainTitle": "Zustellstatus unklar",
+      "sendUncertain": "Ergebnis unklar. Prüfe den Chat, bevor du erneut sendest."
     },
     "loadMessagesError": "Nachrichten konnten nicht geladen werden. Prüfe die Serverprotokolle.",
     "messageStatus": {
@@ -1079,7 +1081,9 @@
       "progress": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{pending}} ausstehend",
       "cancel": "Batch abbrechen",
       "cancelling": "Wird abgebrochen..."
-    }
+    },
+    "uncertainLabel": "Ergebnis unklar",
+    "sendUncertain": "Ergebnis unklar. Prüfe den Chat, bevor du erneut sendest."
   },
   "numberChecker": {
     "subtitle": "Unbemerkt prüfen, ob Telefonnummern ein aktives WhatsApp-Konto haben, ohne Nachrichten zu senden",

@@ -796,3 +796,43 @@ test('authApi.deleteSession enforces its timeout and authApi.createSession bound
   const delRes = await delPromise;
   assert.deepEqual(delRes, { ok: false });
 });
+
+test('keyed messageApi sends attach Idempotency-Key when supplied and omit it otherwise', async () => {
+  const { messageApi } = await import('./api.ts');
+  const seen: Array<{ path: string; key: string | null }> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).replace(/^.*\/api/, '');
+    const headers = new Headers(init?.headers);
+    seen.push({ path, key: headers.get('Idempotency-Key') });
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'm1', timestamp: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  await messageApi.sendText('s1', '100@c.us', 'hi', 'idem-1');
+  await messageApi.sendText('s1', '100@c.us', 'hi');
+  await messageApi.reply('s1', { chatId: '100@c.us', quotedMessageId: 'q1', text: 're' }, 'idem-2');
+  await messageApi.sendMedia('s1', '100@c.us', 'image', { url: 'https://example.com/a.jpg' }, 'idem-3');
+  await messageApi.sendLocation('s1', { chatId: '100@c.us', latitude: 1, longitude: 2 }, 'idem-4');
+  await messageApi.sendContact('s1', { chatId: '100@c.us', contactName: 'A', contactNumber: '123' }, 'idem-5');
+  await messageApi.sendSticker('s1', '100@c.us', { url: 'https://example.com/s.webp' }, 'idem-6');
+  await messageApi.sendPoll('s1', { chatId: '100@c.us', name: 'Q', options: ['a', 'b'] }, 'idem-7');
+  await messageApi.forward('s1', { fromChatId: '1@c.us', toChatId: '2@c.us', messageId: 'm0' }, 'idem-8');
+  await messageApi.clickButton('s1', { chatId: '100@c.us', messageId: 'm0', buttonId: 'b1' }, 'idem-9');
+
+  assert.deepEqual(seen, [
+    { path: '/sessions/s1/messages/send-text', key: 'idem-1' },
+    { path: '/sessions/s1/messages/send-text', key: null },
+    { path: '/sessions/s1/messages/reply', key: 'idem-2' },
+    { path: '/sessions/s1/messages/send-image', key: 'idem-3' },
+    { path: '/sessions/s1/messages/send-location', key: 'idem-4' },
+    { path: '/sessions/s1/messages/send-contact', key: 'idem-5' },
+    { path: '/sessions/s1/messages/send-sticker', key: 'idem-6' },
+    { path: '/sessions/s1/messages/send-poll', key: 'idem-7' },
+    { path: '/sessions/s1/messages/forward', key: 'idem-8' },
+    { path: '/sessions/s1/messages/click-button', key: 'idem-9' },
+  ]);
+});

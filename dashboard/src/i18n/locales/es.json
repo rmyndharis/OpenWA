@@ -213,7 +213,9 @@
       "clickButton": "Error al pulsar el botón",
       "fileTooLarge": "El archivo es demasiado grande (máx. 18 MB)",
       "searchHitSessionNotReady": "La sesión de este mensaje no está conectada",
-      "searchHitChatNotListed": "No se encontró el chat de este mensaje en la lista"
+      "searchHitChatNotListed": "No se encontró el chat de este mensaje en la lista",
+      "sendUncertainTitle": "Resultado del mensaje incierto",
+      "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."
     },
     "loadMessagesError": "No se pudieron cargar los mensajes. Revisa los registros del servidor.",
     "messageStatus": {
@@ -1035,7 +1037,9 @@
       "progress": "Enviados {{sent}} de {{total}} · {{failed}} fallidos · {{pending}} pendientes",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando..."
-    }
+    },
+    "uncertainLabel": "Resultado incierto",
+    "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."
   },
   "templates": {
     "title": "Plantillas",

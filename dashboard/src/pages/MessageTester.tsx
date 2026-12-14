@@ -33,6 +33,7 @@ import { groupLabel, isGatewayRefusal, planGroupSend } from '../utils/groupSelec
 import { normalizePhoneDigits } from '../utils/phone';
 import { sendSequentially } from '../utils/sendSequentially';
 import { keepsSameKey } from '../utils/authLifecycle';
+import { isUncertainSendOutcome, mintIdempotencyKey } from '../utils/composerSend';
 import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
 
@@ -47,6 +48,8 @@ interface ApiResponse {
   // request was made (the recipient pre-check below short-circuits) — the panel then shows the
   // outcome without a code rather than inventing one.
   status?: number;
+  /** True when 503/408/504 or client timeout left delivery unconfirmed. */
+  uncertain?: boolean;
   groups?: {
     sent: number;
     total: number;
@@ -232,6 +235,61 @@ export function MessageTester() {
   // Reset on every mount: StrictMode runs mount, unmount, mount.
   const unmountedRef = useRef(false);
   const sendGenerationRef = useRef(0);
+  const sendFingerprint = useMemo(
+    () =>
+      JSON.stringify([
+        session,
+        recipientType,
+        recipient,
+        selectedGroups,
+        messageType,
+        content,
+        mediaUrl,
+        mediaFile
+          ? [mediaFile.filename, mediaFile.mimetype, mediaFile.base64.length, mediaFile.base64.slice(0, 32)]
+          : null,
+        latitude,
+        longitude,
+        locationDescription,
+        locationAddress,
+        contactName,
+        contactNumber,
+        pollQuestion,
+        pollOptions,
+        allowMultipleAnswers,
+        forwardFrom,
+        forwardTo,
+        forwardMessageId,
+      ]),
+    [
+      session,
+      recipientType,
+      recipient,
+      selectedGroups,
+      messageType,
+      content,
+      mediaUrl,
+      mediaFile,
+      latitude,
+      longitude,
+      locationDescription,
+      locationAddress,
+      contactName,
+      contactNumber,
+      pollQuestion,
+      pollOptions,
+      allowMultipleAnswers,
+      forwardFrom,
+      forwardTo,
+      forwardMessageId,
+    ],
+  );
+  const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
+  useEffect(() => {
+    retrySendKeyRef.current = null;
+    retryGroupKeysRef.current = null;
+  }, [sendFingerprint]);
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -573,11 +631,11 @@ export function MessageTester() {
         return;
       }
 
-      const sendTo = async (target: string): Promise<MessageResponse> => {
+      const sendTo = async (target: string, idempotencyKey: string): Promise<MessageResponse> => {
         assertCurrent();
         switch (messageType) {
           case 'text':
-            return messageApi.sendText(session, target, content);
+            return messageApi.sendText(session, target, content, idempotencyKey);
           case 'image':
           case 'video':
           case 'audio':
@@ -589,35 +647,47 @@ export function MessageTester() {
               : { url: mediaUrl.trim() };
             if ((messageType === 'image' || messageType === 'video') && content) payload.caption = content;
             if (messageType === 'document' && content) payload.filename = content;
-            return messageApi.sendMedia(session, target, messageType, payload);
+            return messageApi.sendMedia(session, target, messageType, payload, idempotencyKey);
           }
           case 'sticker': {
             const payload: SendMediaPayload = mediaFile
               ? { base64: mediaFile.base64, mimetype: mediaFile.mimetype }
               : { url: mediaUrl.trim() };
-            return messageApi.sendSticker(session, target, payload);
+            return messageApi.sendSticker(session, target, payload, idempotencyKey);
           }
           case 'location':
-            return messageApi.sendLocation(session, {
-              chatId: target,
-              latitude: lat,
-              longitude: lng,
-              ...(locationDescription.trim() ? { description: locationDescription.trim() } : {}),
-              ...(locationAddress.trim() ? { address: locationAddress.trim() } : {}),
-            });
+            return messageApi.sendLocation(
+              session,
+              {
+                chatId: target,
+                latitude: lat,
+                longitude: lng,
+                ...(locationDescription.trim() ? { description: locationDescription.trim() } : {}),
+                ...(locationAddress.trim() ? { address: locationAddress.trim() } : {}),
+              },
+              idempotencyKey,
+            );
           case 'contact':
-            return messageApi.sendContact(session, {
-              chatId: target,
-              contactName: contactName.trim(),
-              contactNumber: contactNumber.trim(),
-            });
+            return messageApi.sendContact(
+              session,
+              {
+                chatId: target,
+                contactName: contactName.trim(),
+                contactNumber: contactNumber.trim(),
+              },
+              idempotencyKey,
+            );
           case 'poll':
-            return messageApi.sendPoll(session, {
-              chatId: target,
-              name: pollQuestion.trim(),
-              options: pollOptionsFilled,
-              ...(allowMultipleAnswers ? { allowMultipleAnswers: true } : {}),
-            });
+            return messageApi.sendPoll(
+              session,
+              {
+                chatId: target,
+                name: pollQuestion.trim(),
+                options: pollOptionsFilled,
+                ...(allowMultipleAnswers ? { allowMultipleAnswers: true } : {}),
+              },
+              idempotencyKey,
+            );
           case 'forward': {
             // toChatId passes through as-is when it is a full chat ID; a bare number is resolved
             // through the same check-number flow as the main recipient.
@@ -630,12 +700,16 @@ export function MessageTester() {
               if (!resolvedTo.exists || !resolvedTo.whatsappId) throw new Error(t('messageTester.notOnWhatsApp'));
               toChatId = resolvedTo.whatsappId;
             }
-            return messageApi.forward(session, {
-              // An empty fromChatId defaults to the current (already resolved) recipient.
-              fromChatId: forwardFrom.trim() || target,
-              toChatId,
-              messageId: forwardMessageId.trim(),
-            });
+            return messageApi.forward(
+              session,
+              {
+                // An empty fromChatId defaults to the current (already resolved) recipient.
+                fromChatId: forwardFrom.trim() || target,
+                toChatId,
+                messageId: forwardMessageId.trim(),
+              },
+              idempotencyKey,
+            );
           }
           default:
             throw new Error(`Unsupported message type: ${messageType}`);
@@ -644,11 +718,45 @@ export function MessageTester() {
 
       const plan = recipientType === 'group' ? planGroupSend(selectedGroups, messageType) : null;
       if (plan?.mode === 'sequential') {
-        await sendToGroups(plan.chatIds, sendTo, isCurrent);
+        const prevGroupKeys =
+          retryGroupKeysRef.current?.fingerprint === sendFingerprint
+            ? retryGroupKeysRef.current.keys
+            : new Map<string, string>();
+        const failedGroupKeys = new Map<string, string>();
+        retryGroupKeysRef.current = null;
+        await sendToGroups(
+          plan.chatIds,
+          async target => {
+            const key = prevGroupKeys.get(target) ?? mintIdempotencyKey();
+            try {
+              return await sendTo(target, key);
+            } catch (err) {
+              failedGroupKeys.set(target, key);
+              throw err;
+            }
+          },
+          isCurrent,
+        );
+        if (isCurrent() && failedGroupKeys.size > 0) {
+          retryGroupKeysRef.current = { fingerprint: sendFingerprint, keys: failedGroupKeys };
+        }
         return;
       }
 
-      const result = await sendTo(chatId);
+      const idempotencyKey =
+        retrySendKeyRef.current?.fingerprint === sendFingerprint
+          ? retrySendKeyRef.current.key
+          : mintIdempotencyKey();
+      retrySendKeyRef.current = null;
+      let result: MessageResponse;
+      try {
+        result = await sendTo(chatId, idempotencyKey);
+      } catch (err) {
+        if (isCurrent()) {
+          retrySendKeyRef.current = { fingerprint: sendFingerprint, key: idempotencyKey };
+        }
+        throw err;
+      }
       assertCurrent();
 
       setResponse({
@@ -663,6 +771,7 @@ export function MessageTester() {
         timestamp: new Date().toISOString(),
         error: err instanceof Error ? err.message : t('messageTester.sendFailed'),
         status: err instanceof Error ? (err as Error & { status?: number }).status : undefined,
+        uncertain: isUncertainSendOutcome(err) || undefined,
       });
     } finally {
       if (!unmountedRef.current && generation === sendGenerationRef.current) setIsLoading(false);
@@ -1253,11 +1362,18 @@ export function MessageTester() {
 
           {response ? (
             <>
-              <div className={`response-status ${response.success ? 'success' : 'error'}`}>
+              <div
+                className={`response-status ${response.success ? 'success' : response.uncertain ? 'warning' : 'error'}`}
+              >
                 {response.success ? (
                   <>
                     <CheckCircle size={20} />
                     <span>{t('messageTester.successLabel')}</span>
+                  </>
+                ) : response.uncertain ? (
+                  <>
+                    <AlertCircle size={20} />
+                    <span>{t('messageTester.uncertainLabel')}</span>
                   </>
                 ) : (
                   <>
@@ -1271,6 +1387,12 @@ export function MessageTester() {
                     selectors like `.detail-value.mono`, which a bare span never matches. */}
                 {response.status !== undefined && <code>HTTP {response.status}</code>}
               </div>
+
+              {response.uncertain && (
+                <div className="response-uncertain-note" role="alert">
+                  {t('messageTester.sendUncertain')}
+                </div>
+              )}
 
               <div className="response-details">
                 <div className="detail-row">

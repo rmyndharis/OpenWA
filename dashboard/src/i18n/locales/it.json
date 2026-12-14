@@ -213,7 +213,9 @@
       "clickButton": "Impossibile cliccare il pulsante",
       "fileTooLarge": "Il file è troppo grande (max 18 MB)",
       "searchHitSessionNotReady": "La sessione di questo messaggio non è connessa",
-      "searchHitChatNotListed": "Impossibile trovare la chat di questo messaggio nell'elenco"
+      "searchHitChatNotListed": "Impossibile trovare la chat di questo messaggio nell'elenco",
+      "sendUncertainTitle": "Esito del messaggio incerto",
+      "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."
     },
     "loadMessagesError": "Impossibile caricare i messaggi. Controlla i log del server.",
     "messageStatus": {
@@ -1085,7 +1087,9 @@
       "progress": "Inviati {{sent}} di {{total}} · {{failed}} non riusciti · {{pending}} in attesa",
       "cancel": "Annulla batch",
       "cancelling": "Annullamento..."
-    }
+    },
+    "uncertainLabel": "Esito incerto",
+    "sendUncertain": "Esito incerto. Controlla la chat prima di inviare di nuovo."
   },
   "numberChecker": {
     "subtitle": "Verifica in modo silenzioso se i numeri di telefono hanno un account WhatsApp attivo, senza inviare messaggi",

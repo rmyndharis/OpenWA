@@ -1535,10 +1535,14 @@ export const auditApi = {
 // Message API
 // =============================================================================
 
+const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
+  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+
 export const messageApi = {
-  sendText: (sessionId: string, chatId: string, text: string) =>
+  sendText: (sessionId: string, chatId: string, text: string, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-text`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, text }),
     }),
   sendMedia: (
@@ -1546,35 +1550,42 @@ export const messageApi = {
     chatId: string,
     mediaType: 'image' | 'video' | 'audio' | 'document',
     payload: SendMediaPayload,
+    idempotencyKey?: string,
   ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-${enc(mediaType)}`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
     }),
-  sendLocation: (sessionId: string, data: SendLocationPayload) =>
+  sendLocation: (sessionId: string, data: SendLocationPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-location`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  sendContact: (sessionId: string, data: SendContactPayload) =>
+  sendContact: (sessionId: string, data: SendContactPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-contact`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Stickers take the same media body as the other send-* endpoints (base64 XOR url + mimetype).
-  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload) =>
+  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-sticker`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
     }),
-  sendPoll: (sessionId: string, data: SendPollPayload) =>
+  sendPoll: (sessionId: string, data: SendPollPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-poll`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  forward: (sessionId: string, data: ForwardMessagePayload) =>
+  forward: (sessionId: string, data: ForwardMessagePayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/forward`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Async batch: returns 202 immediately; poll getBatchStatus until a terminal status.
@@ -1589,18 +1600,24 @@ export const messageApi = {
     request<BatchCancelResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}/cancel`, {
       method: 'POST',
     }),
-  reply: (sessionId: string, data: { chatId: string; quotedMessageId: string; text: string }) =>
+  reply: (sessionId: string, data: { chatId: string; quotedMessageId: string; text: string }, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/reply`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   /**
    * Tap a choice on an inbound business button/list prompt (Baileys only).
    * `messageId` is the prompt's WhatsApp id; `buttonId` is `buttons[].id`.
    */
-  clickButton: (sessionId: string, data: { chatId: string; messageId: string; buttonId: string; text?: string }) =>
+  clickButton: (
+    sessionId: string,
+    data: { chatId: string; messageId: string; buttonId: string; text?: string },
+    idempotencyKey?: string,
+  ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/click-button`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   react: (sessionId: string, data: { chatId: string; messageId: string; emoji: string }) =>

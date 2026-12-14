@@ -219,7 +219,9 @@
       "clickButton": "לחיצה על הכפתור נכשלה",
       "fileTooLarge": "הקובץ גדול מדי (מקסימום 18 MB)",
       "searchHitSessionNotReady": "ה-Session של הודעה זו אינו מחובר",
-      "searchHitChatNotListed": "לא ניתן למצוא את השיחה של הודעה זו ברשימה"
+      "searchHitChatNotListed": "לא ניתן למצוא את השיחה של הודעה זו ברשימה",
+      "sendUncertainTitle": "תוצאת השליחה אינה ודאית",
+      "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."
     },
     "loadMessagesError": "לא ניתן לטעון את ההודעות. בדקו את יומני השרת.",
     "messageStatus": {
@@ -1092,7 +1094,9 @@
       "progress": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{pending}} ממתינים",
       "cancel": "ביטול אצווה",
       "cancelling": "מבטל..."
-    }
+    },
+    "uncertainLabel": "תוצאה לא ודאית",
+    "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."
   },
   "numberChecker": {
     "subtitle": "בדיקה שקטה אם למספרי טלפון יש חשבונות WhatsApp פעילים, ללא שליחת הודעות",

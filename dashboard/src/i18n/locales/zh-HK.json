@@ -208,7 +208,9 @@
       "clickButton": "點擊按鈕失敗",
       "fileTooLarge": "檔案過大（最大 18 MB）",
       "searchHitSessionNotReady": "此訊息所屬的工作階段未連線",
-      "searchHitChatNotListed": "在清單中找不到此訊息所屬的聊天"
+      "searchHitChatNotListed": "在清單中找不到此訊息所屬的聊天",
+      "sendUncertainTitle": "訊息傳送結果不確定",
+      "sendUncertain": "傳送結果不確定。重新傳送前請先檢查對話記錄。"
     },
     "loadMessagesError": "無法載入訊息。請檢查伺服器日誌。",
     "messageStatus": {
@@ -1079,7 +1081,9 @@
       "progress": "已發送 {{sent}}/{{total}} · {{failed}} 失敗 · {{pending}} 待發送",
       "cancel": "取消批次",
       "cancelling": "取消中..."
-    }
+    },
+    "uncertainLabel": "結果不確定",
+    "sendUncertain": "傳送結果不確定。重新傳送前請先檢查對話記錄。"
   },
   "numberChecker": {
     "subtitle": "靜默驗證電話號碼是否擁有有效的 WhatsApp 帳戶，無需傳送任何訊息",

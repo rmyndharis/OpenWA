@@ -229,7 +229,9 @@
       "clickButton": "فشل النقر على الزر",
       "fileTooLarge": "الملف كبير جدًا (الحد الأقصى 18 ميغابايت)",
       "searchHitSessionNotReady": "جلسة هذه الرسالة غير متصلة",
-      "searchHitChatNotListed": "تعذّر العثور على محادثة هذه الرسالة في القائمة"
+      "searchHitChatNotListed": "تعذّر العثور على محادثة هذه الرسالة في القائمة",
+      "sendUncertainTitle": "نتيجة الرسالة غير مؤكدة",
+      "sendUncertain": "النتيجة غير مؤكدة. تحقق من الدردشة قبل إعادة الإرسال."
     },
     "loadMessagesError": "تعذّر تحميل الرسائل. تحقّق من سجلّات الخادم.",
     "messageStatus": {
@@ -1104,7 +1106,9 @@
       "progress": "تم إرسال {{sent}} من {{total}} · {{failed}} فشلت · {{pending}} قيد الانتظار",
       "cancel": "إلغاء الدفعة",
       "cancelling": "جارٍ الإلغاء..."
-    }
+    },
+    "uncertainLabel": "النتيجة غير مؤكدة",
+    "sendUncertain": "النتيجة غير مؤكدة. تحقق من الدردشة قبل إعادة الإرسال."
   },
   "numberChecker": {
     "subtitle": "تحقق بصمت مما إذا كانت أرقام الهاتف مرتبطة بحسابات WhatsApp نشطة، دون إرسال أي رسالة",

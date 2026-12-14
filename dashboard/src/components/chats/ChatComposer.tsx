@@ -19,7 +19,13 @@ import { Loader2, Plus, Send, Smile, X } from 'lucide-react';
 import { messageApi, type Chat, type MessageType } from '../../services/api';
 import { type ChatMessageView } from '../../utils/chatMessages';
 import { chatTitle } from '../../utils/formatPhone';
-import { buildMediaSendPayload, buildOptimisticMetadata, quotedIdOf } from '../../utils/composerSend';
+import {
+  buildMediaSendPayload,
+  buildOptimisticMetadata,
+  isUncertainSendOutcome,
+  mintIdempotencyKey,
+  quotedIdOf,
+} from '../../utils/composerSend';
 import { messagesQueryKey, useChatMessagesActions, upsertCachedMessage } from '../../hooks/useChatMessages';
 import { useTemplatesQuery } from '../../hooks/queries';
 import { useDeniedPermissions, useRole } from '../../hooks/useRole';
@@ -80,9 +86,16 @@ export interface StagedAttachment {
   filename: string;
 }
 
+/** Retry key retained for a restored draft so resending unchanged text deduplicates at the gateway. */
+export interface PendingRetryKey {
+  text: string;
+  quotedMessageId?: string;
+  key: string;
+}
+
 /** Imperative handle for restoring a refused send's text without lifting live keystroke state to the page. */
 export interface ChatComposerHandle {
-  restoreDraftIfEmpty: (threadKey: string, text: string) => boolean;
+  restoreDraftIfEmpty: (threadKey: string, text: string, idempotencyKey?: string, quotedMessageId?: string) => boolean;
 }
 
 interface ChatComposerProps {
@@ -96,7 +109,13 @@ interface ChatComposerProps {
   /** A send was confirmed: the placeholder `tempId` is now the thread row keyed `key` (its waMessageId ?? id). */
   onSendConfirmed?: (tempId: string, key: string) => void;
   /** A send was refused: `text` is what it took from the field of the thread (`sessionId`, `chatId`) it was typed in. */
-  onSendFailed?: (sessionId: string, chatId: string, text: string) => void;
+  onSendFailed?: (
+    sessionId: string,
+    chatId: string,
+    text: string,
+    idempotencyKey?: string,
+    quotedMessageId?: string,
+  ) => void;
   /** Optional controlled input pair (used in unit tests). When omitted, drafts live locally backed by `draftsRef`. */
   messageInput?: string;
   setMessageInput?: Dispatch<SetStateAction<string>>;
@@ -104,6 +123,8 @@ interface ChatComposerProps {
   initialDraft?: string;
   /** Shared per-thread draft map owned by the page so drafts survive room close/reopen without re-rendering the page on keystrokes. */
   draftsRef?: RefObject<Map<string, string>>;
+  /** Shared per-thread retry key map so restored drafts keep their Idempotency-Key across room switches. */
+  retryKeysRef?: RefObject<Map<string, PendingRetryKey>>;
   /** Imperative handle allowing the page to restore a refused send's text when the active field is empty. */
   composerHandleRef?: RefObject<ChatComposerHandle | null>;
   attachment: StagedAttachment | null;
@@ -130,6 +151,7 @@ function ChatComposer({
   setMessageInput: controlledSetInput,
   initialDraft,
   draftsRef,
+  retryKeysRef,
   composerHandleRef,
   attachment,
   setAttachment,
@@ -138,9 +160,11 @@ function ChatComposer({
 }: ChatComposerProps) {
   const { t } = useTranslation();
   const { canWrite } = useRole();
-  const { error: showErrorToast } = useToast();
+  const { error: showErrorToast, warning: showWarningToast } = useToast();
   const { appendMessage, updateMessage } = useChatMessagesActions();
   const queryClient = useQueryClient();
+  const localRetryKeysRef = useRef(new Map<string, PendingRetryKey>());
+  const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
 
   const [sendingByThread, setSendingByThread] = useState<Record<string, number>>({});
   const activeThreadKey = selectedSessionId && activeChat?.id ? `${selectedSessionId}\u0000${activeChat.id}` : '';
@@ -190,26 +214,36 @@ function ChatComposer({
 
   const setMessageInput = useCallback<Dispatch<SetStateAction<string>>>(
     value => {
+      const threadKey = activeThreadKeyRef.current;
+      // Editing or clearing a draft invalidates any saved retry Idempotency-Key for that thread.
+      if (threadKey) activeRetryKeysRef.current.delete(threadKey);
       if (controlled) {
         controlledSetInput(value);
         return;
       }
-      const threadKey = activeThreadKeyRef.current;
       const next = typeof value === 'function' ? value(currentInputRef.current) : value;
       currentInputRef.current = next;
       writeDraft(threadKey, next);
       setDraftState(prev => (prev.threadKey === threadKey && prev.text === next ? prev : { threadKey, text: next }));
     },
-    [controlled, controlledSetInput, writeDraft],
+    [activeRetryKeysRef, controlled, controlledSetInput, writeDraft],
   );
 
   useImperativeHandle(
     composerHandleRef,
     () => ({
-      restoreDraftIfEmpty(threadKey: string, text: string): boolean {
+      restoreDraftIfEmpty(
+        threadKey: string,
+        text: string,
+        idempotencyKey?: string,
+        quotedMessageId?: string,
+      ): boolean {
         if (activeThreadKeyRef.current !== threadKey) return false;
         if (currentInputRef.current !== '') return false;
         currentInputRef.current = text;
+        if (idempotencyKey) {
+          activeRetryKeysRef.current.set(threadKey, { text, quotedMessageId, key: idempotencyKey });
+        }
         if (controlled) {
           controlledSetInput(text);
         } else {
@@ -219,7 +253,7 @@ function ChatComposer({
         return true;
       },
     }),
-    [controlled, controlledSetInput, writeDraft],
+    [activeRetryKeysRef, controlled, controlledSetInput, writeDraft],
   );
   // "[Image]" for a non-text message; an unexpected type still reads as itself rather than a raw key.
   // An `unknown` one quotes as "[Message]" on purpose: here it is a message, not a type category
@@ -508,8 +542,21 @@ function ChatComposer({
     if (pressRef.current !== 'touch' && field?.form?.contains(document.activeElement)) field.focus();
 
     // Text that cannot travel with an audio file stays in the input to be sent as its own message.
-    if (!attachmentIsAudio) setMessageInput('');
     const threadKey = activeThreadKey;
+    const currentAttachment = attachment;
+    const currentReplyingTo = replyingTo;
+    const currentQuotedId = quotedIdOf(currentReplyingTo);
+    const savedRetry = activeRetryKeysRef.current.get(threadKey);
+    const idempotencyKey =
+      savedRetry &&
+      !currentAttachment &&
+      savedRetry.text === messageInput &&
+      savedRetry.quotedMessageId === currentQuotedId
+        ? savedRetry.key
+        : mintIdempotencyKey();
+    activeRetryKeysRef.current.delete(threadKey);
+
+    if (!attachmentIsAudio) setMessageInput('');
     setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
 
     const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
@@ -521,25 +568,23 @@ function ChatComposer({
       chatId: activeChat.id,
       from: 'me',
       to: activeChat.id,
-      body: !attachment
+      body: !currentAttachment
         ? textToSend
-        : attachment.mimetype.startsWith('image/') || attachment.mimetype.startsWith('video/')
+        : currentAttachment.mimetype.startsWith('image/') || currentAttachment.mimetype.startsWith('video/')
           ? textToSend
-          : attachment.mimetype.startsWith('audio/')
-            ? attachment.filename
-            : textToSend || attachment.filename,
-      type: attachment ? messageTypeFromMime(attachment.mimetype) : 'text',
+          : currentAttachment.mimetype.startsWith('audio/')
+            ? currentAttachment.filename
+            : textToSend || currentAttachment.filename,
+      type: currentAttachment ? messageTypeFromMime(currentAttachment.mimetype) : 'text',
       direction: 'outgoing',
       status: 'pending',
       createdAt: new Date().toISOString(),
-      metadata: buildOptimisticMetadata(attachment, replyingTo, typeLabel),
+      metadata: buildOptimisticMetadata(currentAttachment, currentReplyingTo, typeLabel),
     };
 
     appendMessage(selectedSessionId, activeChat.id, tempMessage);
     onMessageAppended('outgoing');
 
-    const currentAttachment = attachment;
-    const currentReplyingTo = replyingTo;
     // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
     // silently dropped by text sent in the meantime.
     if (currentAttachment) handleRemoveAttachment();
@@ -562,16 +607,23 @@ function ChatComposer({
           activeChat.id,
           mediaType,
           buildMediaSendPayload(currentAttachment, mediaType !== 'audio' ? textToSend : undefined, currentReplyingTo),
+          idempotencyKey,
         );
       } else if (currentReplyingTo) {
-        result = await messageApi.reply(selectedSessionId, {
-          chatId: activeChat.id,
-          quotedMessageId: quotedIdOf(currentReplyingTo)!,
-          text: textToSend,
-        });
+        result = await messageApi.reply(
+          selectedSessionId,
+          {
+            chatId: activeChat.id,
+            quotedMessageId: currentQuotedId!,
+            text: textToSend,
+          },
+          idempotencyKey,
+        );
       } else {
-        result = await messageApi.sendText(selectedSessionId, activeChat.id, textToSend);
+        result = await messageApi.sendText(selectedSessionId, activeChat.id, textToSend, idempotencyKey);
       }
+
+      activeRetryKeysRef.current.delete(threadKey);
 
       // Race guard: the realtime `message.sent` echo can arrive before this response and already
       // append the message by its real WA id (the dedup at receive time misses because the
@@ -602,14 +654,25 @@ function ChatComposer({
       const sentAt = Math.floor(Date.now() / 1000);
       onSent(selectedSessionId, activeChat.id, snippet, sentAt);
     } catch (err) {
-      showErrorToast(t('chats.errors.send'), err instanceof Error ? err.message : undefined);
+      if (isUncertainSendOutcome(err)) {
+        showWarningToast(t('chats.errors.sendUncertainTitle'), t('chats.errors.sendUncertain'));
+      } else {
+        showErrorToast(t('chats.errors.send'), err instanceof Error ? err.message : undefined);
+      }
       updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
       // The field was emptied as Send was pressed (text next to audio was left in it).
       if (textToSend && !attachmentIsAudio) {
         if (closedAtSend && activeThreadKeyRef.current === threadKey && currentInputRef.current === '') {
           setSlashClosedFor(messageInput);
         }
-        onSendFailed?.(selectedSessionId, activeChat.id, messageInput);
+        if (!composerHandleRef && onSendFailed && activeThreadKeyRef.current === threadKey && currentInputRef.current === '') {
+          activeRetryKeysRef.current.set(threadKey, {
+            text: messageInput,
+            quotedMessageId: currentQuotedId,
+            key: idempotencyKey,
+          });
+        }
+        onSendFailed?.(selectedSessionId, activeChat.id, messageInput, idempotencyKey, currentQuotedId);
       }
     } finally {
       setSendingByThread(prev => {
