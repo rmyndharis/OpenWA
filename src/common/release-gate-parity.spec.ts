@@ -974,6 +974,18 @@ describe('both paths exercise the real engine libraries', () => {
     expect(steps[boot].env?.PLATFORM).toBe('linux/${{ matrix.arch }}');
   });
 
+  it('release.yml docker-build resolves a single-line lowercase image name without parsing multiline metadata tags', () => {
+    type Step = { id?: string; name?: string; run?: string; env?: Record<string, string> };
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
+      jobs?: Record<string, { steps?: Step[] }>;
+    };
+    const step = (workflow.jobs?.['docker-build']?.steps ?? []).find(s => s.id === 'image');
+    expect(step).toBeDefined();
+    expect(step?.env?.REPO).toBe('${{ github.repository }}');
+    expect(step?.env?.TAG).toBeUndefined();
+    expect(executableLinesConservative(step?.run ?? '')).toBe('echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"');
+  });
+
   /**
    * Runs scripts/smoke-test-engine-libs.sh against a stub `docker` that records every call. What follows the
    * image name is what the container would run: a `find` runs on the host inside a synthetic /app (and
