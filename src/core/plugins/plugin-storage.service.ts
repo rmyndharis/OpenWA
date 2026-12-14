@@ -267,6 +267,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   >();
   private readonly remoteRegistryListeners = new Set<(pluginId?: string) => void>();
   private unsubscribeRedis: (() => void) | null = null;
+  private hydrationPromise: Promise<void> | null = null;
+  private hydrated = false;
   private destroyed = false;
   private registry: Map<string, PluginRegistryEntry> = new Map();
 
@@ -283,6 +285,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       this.configService.get<number>('plugins.storageMaxBytes') ?? DEFAULT_MAX_PLUGIN_STORAGE_BYTES;
     if (!this.isPostgresBacked()) {
       this.loadRegistry();
+      this.hydrated = true;
     }
   }
 
@@ -291,36 +294,55 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     return this.mainDataSource?.options?.type === 'postgres';
   }
 
-  async onModuleInit(): Promise<void> {
-    if (!this.isPostgresBacked()) return;
-    if (this.cacheService?.isEnabled()) {
-      this.unsubscribeRedis = this.cacheService.subscribe(
-        PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
-        raw => this.handleRemoteRegistryMessage(raw),
-        () => {
-          if (this.destroyed) return;
-          void this.enqueueRegistryOp(async () => {
-            if (this.destroyed) return;
-            await this.fetchRegistryFromDb();
-            if (this.destroyed) return;
-            this.notifyRemoteListeners();
-          }).catch(error => {
-            this.logger.warn(
-              `Failed to resync plugin registry after Redis reconnect: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-              { action: 'registry_reconnect_resync_failed' },
-            );
-          });
-        },
-      );
-      await this.cacheService.awaitSubscribed?.(PLUGIN_REGISTRY_INVALIDATION_CHANNEL);
+  /** Whether the initial registry hydration has completed (always true on SQLite). */
+  isHydrated(): boolean {
+    return this.hydrated;
+  }
+
+  /**
+   * Ensure PostgreSQL `plugin_registry` hydration and Redis invalidation subscription have run.
+   * Memoized and idempotent so any module's `onModuleInit` can await hydration regardless of
+   * NestJS module initialization order. Resolves immediately when not PostgreSQL-backed.
+   */
+  whenHydrated(): Promise<void> {
+    if (!this.isPostgresBacked()) return Promise.resolve();
+    if (!this.hydrationPromise) {
+      this.hydrationPromise = this.enqueueRegistryOp(async () => {
+        if (this.destroyed) return;
+        if (this.cacheService?.isEnabled()) {
+          this.unsubscribeRedis = this.cacheService.subscribe(
+            PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+            raw => this.handleRemoteRegistryMessage(raw),
+            () => {
+              if (this.destroyed) return;
+              void this.enqueueRegistryOp(async () => {
+                if (this.destroyed) return;
+                await this.fetchRegistryFromDb();
+                if (this.destroyed) return;
+                this.notifyRemoteListeners();
+              }).catch(error => {
+                this.logger.warn(
+                  `Failed to resync plugin registry after Redis reconnect: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`,
+                  { action: 'registry_reconnect_resync_failed' },
+                );
+              });
+            },
+          );
+          await this.cacheService.awaitSubscribed?.(PLUGIN_REGISTRY_INVALIDATION_CHANNEL);
+        }
+        if (this.destroyed) return;
+        await this.hydrateRegistryFromPostgres();
+        if (this.destroyed) return;
+        this.hydrated = true;
+      });
     }
-    if (this.destroyed) return;
-    await this.enqueueRegistryOp(async () => {
-      if (this.destroyed) return;
-      await this.hydrateRegistryFromPostgres();
-    });
+    return this.hydrationPromise;
+  }
+
+  async onModuleInit(): Promise<void> {
+    await this.whenHydrated();
   }
 
   onModuleDestroy(): void {
