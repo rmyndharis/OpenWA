@@ -11,6 +11,10 @@ import {
 } from '../../common/metrics/session-reconnect-metrics';
 import { setRestrictedSessionCount } from '../../common/metrics/session-restriction-metrics';
 import { getUnhandledRejections, incrementUnhandledRejections } from '../../common/metrics/process-error-metrics';
+import {
+  getInboundMediaDownloads,
+  incrementInboundMediaDownload,
+} from '../../engine/adapters/wwebjs-inbound-media-metrics';
 
 describe('MetricsService', () => {
   const overview: OverviewStats = {
@@ -281,6 +285,25 @@ describe('MetricsService runtime series', () => {
     expect(text).toContain('# TYPE openwa_unhandled_rejections_total counter');
     expect(sample(text, 'openwa_unhandled_rejections_total{kind="other"}')).toBe(before.other + 1);
     expect(sample(text, 'openwa_unhandled_rejections_total{kind="page_context_lost"}')).toBe(before.page_context_lost);
+  });
+
+  it('counts inbound media download outcomes by outcome label', async () => {
+    const before = getInboundMediaDownloads();
+    incrementInboundMediaDownload('ok');
+    incrementInboundMediaDownload('omitted_cap');
+    incrementInboundMediaDownload('omitted_error');
+    incrementInboundMediaDownload('omitted_timeout');
+    const text = await make().render();
+
+    expect(text).toContain('# TYPE openwa_inbound_media_downloads_total counter');
+    expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="ok"}')).toBe(before.ok + 1);
+    expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="omitted_cap"}')).toBe(before.omitted_cap + 1);
+    expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="omitted_error"}')).toBe(
+      before.omitted_error + 1,
+    );
+    expect(sample(text, 'openwa_inbound_media_downloads_total{outcome="omitted_timeout"}')).toBe(
+      before.omitted_timeout + 1,
+    );
   });
 
   it('reports job counts per queue and state', async () => {

@@ -456,12 +456,20 @@ export class WwebjsLifecycle {
       const puppeteerArgs = withPinnedBrowserLocale(validatedArgs);
       // Configured args that name the feature have chosen a backend. Appended after validation: the allowlist
       // takes plain feature names only.
-      if (
-        !puppeteerArgs.some(arg => arg.includes('IdbSqlite')) &&
-        !holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))
-      ) {
+      let idbBackend: 'custom_args' | 'legacy_sqlite' | 'leveldb_stage';
+      if (puppeteerArgs.some(arg => arg.includes('IdbSqlite'))) {
+        idbBackend = 'custom_args';
+      } else if (holdsSqliteIdbStore(wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId))) {
+        idbBackend = 'legacy_sqlite';
+      } else {
+        idbBackend = 'leveldb_stage';
         puppeteerArgs.push(NEW_PROFILE_IDB_BACKEND_ARG);
       }
+      this.host.logger.log(`Using IndexedDB backend: ${idbBackend}`, {
+        sessionId: this.host.config.sessionId,
+        action: 'idb_backend_selected',
+        backend: idbBackend,
+      });
 
       // Add proxy configuration if provided. A stored proxy that does not parse to a supported scheme
       // fails the session, as on Baileys (#859): launching without it would send the session's traffic
@@ -981,6 +989,7 @@ export class WwebjsLifecycle {
     // WhatsApp Web's own connection state. It can leave CONNECTED and come back with the session status unmoved, and
     // nothing else records it: next to a late message, these lines tell a dropped connection from a held page (#2174).
     this.client.on('change_state', state => {
+      if (this.client !== source) return;
       this.host.logger.log(`WhatsApp Web connection state: ${state}`, {
         sessionId: this.host.config.sessionId,
         action: 'wa_state_changed',
@@ -1401,9 +1410,6 @@ export class WwebjsLifecycle {
     if (this.client === client) {
       this.client = null;
     }
-    this.host.clearReadyReconcile();
-    this.host.clearOnboardingWatcher();
-    this.clearNavigationReinjectWindow();
   }
 
   async disconnect(): Promise<void> {

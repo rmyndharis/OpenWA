@@ -35,7 +35,7 @@ describe('WwebjsMessaging resolvedSendIds LRU cap', () => {
     await new Promise<void>(resolve => setImmediate(resolve));
 
     const internal = messaging as unknown as {
-      resolvedSendIds: Map<string, string>;
+      resolvedSendIds: Map<string, unknown>;
       unreportedLids: Set<string>;
     };
     expect(internal.resolvedSendIds.size).toBe(RESOLVED_SEND_IDS_MAX);
@@ -57,6 +57,85 @@ describe('WwebjsMessaging resolvedSendIds LRU cap', () => {
     // Resolving chat(1) again must re-probe getNumberId since it was evicted.
     await messaging.resolveSendId(chat(1));
     expect(getNumberId).toHaveBeenCalledTimes(RESOLVED_SEND_IDS_MAX + 2);
+  });
+});
+
+describe('WwebjsMessaging resolvedSendIds 15-minute TTL', () => {
+  const TTL_MS = 15 * 60_000;
+  const PHONE = '628123456789@c.us';
+  const OLD_LID = '111111111111@lid';
+  const NEW_LID = '222222222222@lid';
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const makeMessaging = (getNumberId: jest.Mock) =>
+    new WwebjsMessaging({
+      config: { sessionId: 's1' },
+      getNumberId,
+      logger,
+    } as unknown as WwebjsEngineHost);
+
+  it('reuses a fresh cached entry without re-probing and re-probes once 15 minutes pass', async () => {
+    const start = 1_700_000_000_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const getNumberId = jest.fn().mockResolvedValueOnce(OLD_LID).mockResolvedValueOnce(NEW_LID);
+    const messaging = makeMessaging(getNumberId);
+
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(OLD_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(1);
+
+    // Still within 15 minutes: cache hit, no lookup, and hitting the cache does not slide the TTL window.
+    now.mockReturnValue(start + TTL_MS - 1);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(OLD_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(1);
+
+    // At 15 minutes from initial resolution: expired, re-probes and stores the new LID.
+    now.mockReturnValue(start + TTL_MS);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(NEW_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(2);
+
+    // Fresh window starts from the re-probe timestamp.
+    now.mockReturnValue(start + TTL_MS + TTL_MS - 1);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(NEW_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(2);
+  });
+
+  it('falls back to the previously cached id when re-probing an expired entry fails transiently', async () => {
+    const start = 1_700_000_000_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const getNumberId = jest
+      .fn()
+      .mockResolvedValueOnce(OLD_LID)
+      .mockRejectedValueOnce(new Error('page busy'))
+      .mockResolvedValueOnce(NEW_LID);
+    const messaging = makeMessaging(getNumberId);
+
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(OLD_LID);
+
+    // Expired entry whose probe throws transiently falls back to the cached LID.
+    now.mockReturnValue(start + TTL_MS);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(OLD_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(2);
+
+    // Because the transient probe failed, the next call re-probes and picks up the new LID.
+    now.mockReturnValue(start + TTL_MS + 1000);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(NEW_LID);
+    expect(getNumberId).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops the expired entry when re-probing returns null', async () => {
+    const start = 1_700_000_000_000;
+    const now = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const getNumberId = jest.fn().mockResolvedValueOnce(OLD_LID).mockResolvedValueOnce(null);
+    const messaging = makeMessaging(getNumberId);
+
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(OLD_LID);
+
+    now.mockReturnValue(start + TTL_MS);
+    await expect(messaging.resolveSendId(PHONE)).resolves.toBe(PHONE);
+    expect(getNumberId).toHaveBeenCalledTimes(2);
   });
 });
 

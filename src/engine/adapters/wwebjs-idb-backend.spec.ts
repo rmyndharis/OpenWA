@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { Client } from 'whatsapp-web.js';
+import { LoggerService } from '../../common/services/logger.service';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { NEW_PROFILE_IDB_BACKEND_ARG } from './wwebjs-lifecycle';
 import { __resetWebVersionCache } from '../wa-web-version';
@@ -82,6 +83,33 @@ describe('whatsapp-web.js IndexedDB backend', () => {
 
     expect(args).toContain(configured);
     expect(args).not.toContain(NEW_PROFILE_IDB_BACKEND_ARG);
+  });
+
+  it.each<[string, string[] | undefined, ((profileDir: string) => void) | undefined, string]>([
+    ['new profile', undefined, undefined, 'leveldb_stage'],
+    ['existing LevelDB profile', undefined, store('https_web.whatsapp.com_0.indexeddb.leveldb'), 'leveldb_stage'],
+    ['existing SQLite profile', undefined, store('https_web.whatsapp.com_0'), 'legacy_sqlite'],
+    ['custom IdbSqlite args', ['--no-sandbox', '--disable-features=IdbSqliteOnDiskRollout'], undefined, 'custom_args'],
+  ])('logs the selected IndexedDB backend once on session start for %s', async (_label, args, prepare, expected) => {
+    const logSpy = jest.spyOn(LoggerService.prototype, 'log').mockImplementation(() => undefined);
+    try {
+      await launchArgs(args, prepare);
+      const idbLogs = logSpy.mock.calls.filter(
+        ([, ctx]) => (ctx as { action?: string } | undefined)?.action === 'idb_backend_selected',
+      );
+      expect(idbLogs).toEqual([
+        [
+          expect.stringContaining(expected),
+          {
+            sessionId: 'sess-idb-backend',
+            action: 'idb_backend_selected',
+            backend: expected,
+          },
+        ],
+      ]);
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('is merged by Puppeteer into the one feature list the browser reads', () => {

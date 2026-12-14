@@ -315,6 +315,110 @@ describe('the chat and group lists read the page walk', () => {
     ]);
   });
 
+  it('getGroups skips left groups and keeps groups whose participants are not loaded', async () => {
+    const joinedMember = {
+      id: { _serialized: '120369@g.us' },
+      formattedTitle: 'Member Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628000@c.us' }, isAdmin: false },
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+        ],
+      },
+    };
+    const leftEmpty = {
+      id: { _serialized: '120365@g.us' },
+      formattedTitle: 'Left Empty',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const leftWithoutSelf = {
+      id: { _serialized: '120366@g.us' },
+      formattedTitle: 'Left Roster',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: { _serialized: '628222@c.us' }, isAdmin: false },
+        ],
+      },
+    };
+    const unloadedNoMeta = {
+      id: { _serialized: '120367@g.us' },
+      formattedTitle: 'Unloaded No Meta',
+      isGroup: true,
+    };
+    const unloadedNoParticipants = {
+      id: { _serialized: '120368@g.us' },
+      formattedTitle: 'Unloaded No Roster',
+      isGroup: true,
+      groupMetadata: { parentGroup: { _serialized: '120999@g.us' } },
+    };
+    const { host } = makeHost([
+      personal,
+      group,
+      joinedMember,
+      leftEmpty,
+      leftWithoutSelf,
+      unloadedNoMeta,
+      unloadedNoParticipants,
+    ]);
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120363@g.us', name: 'Team', participantsCount: 2, isAdmin: true, linkedParentJID: '120999@g.us' },
+      { id: '120369@g.us', name: 'Member Group', participantsCount: 2, isAdmin: false, linkedParentJID: null },
+      {
+        id: '120367@g.us',
+        name: 'Unloaded No Meta',
+        participantsCount: undefined,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120368@g.us',
+        name: 'Unloaded No Roster',
+        participantsCount: undefined,
+        isAdmin: undefined,
+        linkedParentJID: '120999@g.us',
+      },
+    ]);
+  });
+
+  it('getGroups keeps non-empty groups when client.info has no self id while still skipping empty rosters', async () => {
+    const emptyLeft = {
+      id: { _serialized: '120370@g.us' },
+      formattedTitle: 'Left Empty',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const active = {
+      id: { _serialized: '120371@g.us' },
+      formattedTitle: 'Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '628111@c.us' }, isAdmin: true }],
+      },
+    };
+    const evaluate = jest.fn().mockResolvedValue([emptyLeft, active]);
+    const client = { info: {}, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120371@g.us', name: 'Active Group', participantsCount: 1, isAdmin: false, linkedParentJID: null },
+    ]);
+  });
+
   it('getGroups and getChats list a group the page walk served from local metadata', async () => {
     // Drive the real in-page walk, then hand its output to the delegates as page.evaluate would.
     const failing = {

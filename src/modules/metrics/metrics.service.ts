@@ -27,6 +27,7 @@ import { getRestrictedSessionCount } from '../../common/metrics/session-restrict
 import { getSendPacingRefusals } from '../../common/metrics/send-pacing-metrics';
 import { renderHttpRequestMetrics } from '../../common/metrics/request-metrics';
 import { getUnhandledRejections } from '../../common/metrics/process-error-metrics';
+import { getInboundMediaDownloads } from '../../engine/adapters/wwebjs-inbound-media-metrics';
 import { createLogger } from '../../common/services/logger.service';
 
 /**
@@ -265,6 +266,16 @@ export class MetricsService implements OnModuleDestroy {
     lines.push('# HELP openwa_sessions_restricted Sessions whose account WhatsApp is currently restricting.');
     lines.push('# TYPE openwa_sessions_restricted gauge');
     lines.push(`openwa_sessions_restricted ${getRestrictedSessionCount()}`);
+
+    const mediaDownloads = getInboundMediaDownloads();
+    lines.push(
+      '# HELP openwa_inbound_media_downloads_total Inbound media download outcomes recorded since process start.',
+    );
+    lines.push('# TYPE openwa_inbound_media_downloads_total counter');
+    lines.push(`openwa_inbound_media_downloads_total{outcome="ok"} ${mediaDownloads.ok}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_cap"} ${mediaDownloads.omitted_cap}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_error"} ${mediaDownloads.omitted_error}`);
+    lines.push(`openwa_inbound_media_downloads_total{outcome="omitted_timeout"} ${mediaDownloads.omitted_timeout}`);
 
     // Emitted only once a refusal has actually happened, like the HTTP series: a family that appears
     // at its first occurrence is easier to alert on than one pinned at zero for every reason.
