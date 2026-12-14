@@ -243,7 +243,7 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
     // password (the image fails fast on an empty one). The orchestrated built-in path instead
     // provisions the fixed credential the production boot guard exempts for the built-in,
     // internal-host deployment (see the getContainerSpec docblock).
-    expect(env.POSTGRES_USER).toBe('${DATABASE_USERNAME:-openwa}');
+    expect(env.POSTGRES_USER).toBe('${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}');
     expect(env.POSTGRES_DB).toBe('${DATABASE_NAME:-openwa}');
     expect(env.POSTGRES_PASSWORD).toBe('${DATABASE_PASSWORD:-${MAIN_DATABASE_PASSWORD:-}}');
   });
@@ -286,7 +286,9 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
     const composeTest = compose.services.postgres.healthcheck!.test;
     // Compose interpolates the manual-path user default; the built-in user is always openwa.
     expect(cfg.Healthcheck!.Test[0]).toBe(composeTest[0]);
-    expect(cfg.Healthcheck!.Test[1]).toBe(composeTest[1].replace('${DATABASE_USERNAME:-openwa}', 'openwa'));
+    expect(cfg.Healthcheck!.Test[1]).toBe(
+      composeTest[1].replace('${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}', 'openwa'),
+    );
   });
 
   it('postgres: publishes no host ports, like compose', async () => {

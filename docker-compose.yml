@@ -482,7 +482,8 @@ services:
     mem_limit: 1g
     pids_limit: 256
     environment:
-      POSTGRES_USER: ${DATABASE_USERNAME:-openwa}
+      # Falls back to MAIN_DATABASE_USERNAME for split-DB setups where only the main DB uses Postgres.
+      POSTGRES_USER: ${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}
       # No committed default secret. Empty unless the operator sets it; the postgres
       # image refuses to initialize with an empty password (clear fail-fast), and the app's
       # production boot guard rejects empty/placeholder secrets before startup.
@@ -507,7 +508,7 @@ services:
       # on an already-initialized volume (see the note in scripts/postgres-init-schema.sh).
       - ./scripts/postgres-init-schema.sh:/docker-entrypoint-initdb.d/01-create-schema.sh:ro
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-openwa}']
+      test: ['CMD-SHELL', 'pg_isready -U ${DATABASE_USERNAME:-${MAIN_DATABASE_USERNAME:-openwa}}']
       interval: 5s
       timeout: 3s
       retries: 5
