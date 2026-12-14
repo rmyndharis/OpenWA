@@ -2044,6 +2044,68 @@ describe('WebhookProcessor', () => {
         const inserted = (failureRepo.insert.mock.calls as Array<[Record<string, unknown>]>)[0][0];
         expect(inserted).not.toHaveProperty('payload');
       });
+
+      it('withholds replay copy when held is lost and queuing node holds a lease', async () => {
+        outbox.currentMessagePayload.mockResolvedValue('lost');
+        (outbox as unknown as { unwrittenCopy: jest.Mock }).unwrittenCopy = jest.fn().mockReturnValue(undefined);
+        const job = queuedJob(0);
+        Object.assign(job.data, { unwritten: queuedData });
+        const msgFind = jest.fn().mockResolvedValue([]);
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve({ get: jest.fn().mockResolvedValue('1') }) }),
+          getJob: jest.fn().mockResolvedValue(job),
+        };
+        (processor as unknown as { messages: unknown }).messages = { find: msgFind };
+
+        await processor.process(job);
+
+        expect(msgFind).not.toHaveBeenCalled();
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        const inserted = (failureRepo.insert.mock.calls as Array<[Record<string, unknown>]>)[0][0];
+        expect(inserted).not.toHaveProperty('payload');
+      });
+
+      it('posts an unwritten API-delete placeholder but keeps no DLQ payload when the stored row is revoked', async () => {
+        outbox.currentMessagePayload.mockResolvedValue(undefined);
+        const placeholder = { ...queuedData, type: 'revoked', body: '' };
+        const job = queuedJob(2);
+        Object.assign(job.data, { unwritten: queuedData, unwrittenChange: placeholder });
+        const redisClient = { get: jest.fn().mockResolvedValue(null) };
+        const queueStub = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve(redisClient) }),
+          getJob: jest.fn().mockResolvedValue(job),
+        };
+        const msgRepo = {
+          find: jest.fn().mockResolvedValue([
+            {
+              id: 'row-1',
+              chatId: queuedData.chatId,
+              from: queuedData.chatId,
+              to: 'me',
+              direction: 'incoming',
+              type: 'revoked',
+              body: '',
+              metadata: null,
+              engineRef: null,
+            },
+          ]),
+        };
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = queueStub;
+        (processor as unknown as { messages: unknown }).messages = msgRepo;
+
+        await expect(processor.process(job)).rejects.toThrow('HTTP 503');
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        const posted = JSON.parse((mockFetch.mock.calls[0] as [string, { body: string }])[1].body) as {
+          data: Record<string, unknown>;
+        };
+        expect(posted.data).toMatchObject({ id: 'M-1', type: 'revoked', body: '' });
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        const inserted = (failureRepo.insert.mock.calls as Array<[Record<string, unknown>]>)[0][0];
+        expect(inserted).not.toHaveProperty('payload');
+      });
     });
   });
 
