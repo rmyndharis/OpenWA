@@ -7232,7 +7232,9 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     });
   });
 
-  it.each<[string, Record<string, unknown>, string, { mmsMediaTypesMissing?: boolean; throws?: boolean }]>([
+  it.each<
+    [string, Record<string, unknown>, string, { mmsMediaTypesMissing?: boolean; throws?: boolean; returnedType?: string }]
+  >([
     [
       'consolidated mediaData.type when WAWebMmsMediaTypes is missing',
       {
@@ -7296,6 +7298,59 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       'video',
       { mmsMediaTypesMissing: true },
     ],
+    [
+      'hsm fallback via mimetype when WAWebMmsMediaTypes is missing',
+      { type: 'hsm', mimetype: 'image/jpeg', mediaData: { type: 'hsm' } },
+      'image',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'buttons fallback via mimetype when getMsgMediaType returns non-MMS buttons',
+      { type: 'buttons', mimetype: 'video/mp4', mediaData: { type: 'buttons' } },
+      'video',
+      { returnedType: 'buttons' },
+    ],
+    [
+      'template fallback via interactiveHeader over mimetype when WAWebMmsMediaTypes is missing',
+      {
+        type: 'template',
+        mimetype: 'image/png',
+        mediaData: { type: 'template' },
+        interactiveHeader: { mediaType: 'DOCUMENT' },
+      },
+      'document',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'template fallback via mimetype when header is absent and getMsgMediaType returns template',
+      { type: 'template', mimetype: 'application/pdf', mediaData: { type: 'template' } },
+      'document',
+      { returnedType: 'template' },
+    ],
+    [
+      'allow-listed ptt keeps ptt instead of downgrading via audio/* mimetype',
+      { type: 'ptt', mimetype: 'audio/ogg; codecs=opus' },
+      'ptt',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'allow-listed sticker keeps sticker instead of downgrading via image/* mimetype',
+      { type: 'sticker', mimetype: 'image/webp' },
+      'sticker',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'allow-listed ptv keeps ptv instead of downgrading via video/* mimetype',
+      { type: 'ptv', mimetype: 'video/mp4' },
+      'ptv',
+      { mmsMediaTypesMissing: true },
+    ],
+    [
+      'allow-listed document keeps document instead of downgrading via image/* mimetype',
+      { type: 'document', mimetype: 'image/png' },
+      'document',
+      { mmsMediaTypesMissing: true },
+    ],
   ])('falls back to %s', async (_label, msgOverrides, expectedType, opts) => {
     const decrypt = jest.fn(() => Promise.resolve(new ArrayBuffer(3)));
     pageServing(3, {
@@ -7306,9 +7361,11 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
         ? () => {
             throw new Error('msg is not a media msg: interactive');
           }
-        : msgOverrides.type === 'native_flow'
-          ? () => 'native_flow'
-          : undefined,
+        : opts.returnedType
+          ? () => opts.returnedType!
+          : msgOverrides.type === 'native_flow'
+            ? () => 'native_flow'
+            : undefined,
     });
 
     await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toMatchObject({
@@ -7565,6 +7622,19 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
             : Promise.reject(new Error(`webMediaType is invalid: ${String(opts.type)}`)),
       },
       { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
+    ],
+    [
+      'hsm message falling back via mimetype when WAWebMmsMediaTypes is absent',
+      3,
+      {
+        msg: { type: 'hsm', mimetype: 'video/mp4', filename: undefined },
+        mmsMediaTypesMissing: true,
+        decrypt: opts =>
+          opts.type === 'video'
+            ? Promise.resolve(new ArrayBuffer(3))
+            : Promise.reject(new Error(`webMediaType is invalid: ${String(opts.type)}`)),
+      },
+      { mimetype: 'video/mp4', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
     ],
     [
       'over-cap payload aborted mid-download via onProgress',

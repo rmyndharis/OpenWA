@@ -217,14 +217,28 @@ export async function downloadMediaInPage(args: {
         return this;
       },
     };
+    const validMmsTypes = new Set([
+      'image',
+      'video',
+      'audio',
+      'ptt',
+      'document',
+      'sticker',
+      'gif',
+      'ptv',
+      'product',
+      'newsletter-image',
+      'newsletter-video',
+      'newsletter-audio',
+      'newsletter-ptt',
+      'newsletter-document',
+      'newsletter-sticker',
+      'newsletter-gif',
+      'newsletter-ptv',
+      'newsletter-product',
+    ]);
     const isUsableMediaType = (value: unknown): value is string =>
-      typeof value === 'string' &&
-      value.length > 0 &&
-      value !== 'interactive' &&
-      value !== 'native_flow' &&
-      value !== 'instant_image' &&
-      value !== 'instant_video' &&
-      value !== 'unknown';
+      typeof value === 'string' && validMmsTypes.has(value);
     let mediaType: string | undefined;
     try {
       const resolved = w.require('WAWebMmsMediaTypes')?.getMsgMediaType?.(msg);
@@ -235,11 +249,14 @@ export async function downloadMediaInPage(args: {
     if (!mediaType && isUsableMediaType(msg.mediaData.type)) {
       mediaType = msg.mediaData.type;
     }
+    if (!mediaType && isUsableMediaType(msg.type)) {
+      mediaType = msg.type;
+    }
     if (!mediaType && msg.type === 'instant_image') {
       mediaType = 'image';
     } else if (!mediaType && msg.type === 'instant_video') {
       mediaType = 'video';
-    } else if (!mediaType && (msg.type === 'interactive' || msg.type === 'native_flow')) {
+    } else if (!mediaType) {
       const headerType = msg.interactiveHeader?.mediaType;
       if (typeof headerType === 'string') {
         const lower = headerType.toLowerCase();
