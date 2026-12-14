@@ -553,6 +553,7 @@ const FORWARD_MESSAGE_WRAPPERS = [
   'documentWithCaptionMessage',
   'editedMessage',
   'associatedChildMessage',
+  'pollCreationOptionImageMessage',
   'groupStatusMessage',
   'groupStatusMessageV2',
 ] as const;
@@ -563,7 +564,7 @@ const FORWARD_MESSAGE_WRAPPERS = [
  * stored original. Returns `message` unchanged when no `messageContextInfo` is present.
  */
 function stripMessageContextInfo(message: WAMessage['message'], depth = 0): WAMessage['message'] {
-  if (!message || typeof message !== 'object' || depth >= 5) return message;
+  if (!message || typeof message !== 'object' || depth > 5) return message;
   const record = message as Record<string, unknown>;
   let changed = 'messageContextInfo' in record;
   let copy: Record<string, unknown> | undefined;

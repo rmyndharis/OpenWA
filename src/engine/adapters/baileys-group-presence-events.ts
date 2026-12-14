@@ -226,7 +226,7 @@ export class BaileysGroupPresenceEvents {
   /**
    * Baileys `group.join-request`: someone asked to join a group the account admins (join-approval
    * on). Only action 'created' maps to the neutral join_request kind; the wwebjs event has no
-   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: 7.1.1
+   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: Baileys 7.2.0
    * emits this event only from the NON_ADMIN_ADD stub (172); the direct self-request stub (144) is
    * unhandled with an upstream TODO (Utils/process-message.js), so an invite-link self-request
    * may produce no event on this engine, though the REST list endpoint still sees it. The pn twins are

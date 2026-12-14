@@ -26,7 +26,7 @@
  * (`from="status@broadcast"`, the poster in `participant`, the content in an skmsg `<enc>` and the
  * sender key in a pkmsg or msg one), and it is the only delivery of that status. A node of that shape
  * goes through the library's own `decryptMessageNode` and `upsertMessage`, as `handleMessage` takes a
- * `<message>`, with the two differences that keep this handler in place of the library's:
+ * `<message>`, with the three differences that keep this handler in place of the library's:
  *
  *  - Group (`@g.us` with `participant`) and newsletter (`@newsletter`) `<status>` stanzas are forwarded
  *    to Baileys' `handleMessage` so group statuses and channel statuses decode normally.

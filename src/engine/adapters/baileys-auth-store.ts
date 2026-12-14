@@ -62,25 +62,33 @@ function serialized<T>(file: string, task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+async function flushPendingSecretsInFolder(folder: string): Promise<boolean> {
+  const flushes: Promise<unknown>[] = [];
+  for (const flusher of [...pendingFlushers]) {
+    if (isInsideFolder(flusher.folder, folder)) flushes.push(flusher.flush());
+  }
+  if (flushes.length === 0) return false;
+  await Promise.allSettled(flushes);
+  return true;
+}
+
 /**
  * Wait for every currently queued auth-file operation under `folder` to settle before wiping the directory.
- * Flushes any pending debounced message-secret writes inside `folder` first.
+ * Flushes any pending debounced message-secret writes inside `folder` first and keeps draining while
+ * either new debounced flushers or file-chain operations remain.
  */
 export async function drainAuthFolder(folder: string): Promise<void> {
   for (;;) {
-    const flushes: Promise<unknown>[] = [];
-    for (const flusher of [...pendingFlushers]) {
-      if (isInsideFolder(flusher.folder, folder)) flushes.push(flusher.flush());
-    }
-    if (flushes.length > 0) {
-      await Promise.allSettled(flushes);
-    }
+    const flushed = await flushPendingSecretsInFolder(folder);
     const pending: Promise<unknown>[] = [];
     for (const [file, chain] of fileChains) {
       if (isInsideFolder(file, folder)) pending.push(chain);
     }
-    if (pending.length === 0) return;
-    await Promise.allSettled(pending);
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
+      continue;
+    }
+    if (!flushed) return;
   }
 }
 
@@ -261,7 +269,6 @@ export async function useAtomicMultiFileAuthState(
     const json = empty ? '' : serializeSecrets();
     return track(
       serialized(secretsFile, async () => {
-        if (closed && !allowWhileClosing) return;
         try {
           if (empty) {
             await fsp.rm(secretsFile, { force: true });
@@ -316,6 +323,7 @@ export async function useAtomicMultiFileAuthState(
   if (!folderInfo) await fsp.mkdir(folder, { recursive: true });
 
   const credsFile = filePath('creds.json');
+  let credsQuarantined = false;
   const creds = await serialized(credsFile, async (): Promise<AuthenticationCreds> => {
     let raw: string;
     try {
@@ -340,11 +348,20 @@ export async function useAtomicMultiFileAuthState(
     }
     // creds.json goes last: an interrupted move keeps the trigger in place, so the next connect quarantines again.
     await fsp.rename(credsFile, path.join(quarantined, 'creds.json'));
+    credsQuarantined = true;
     logger.error(
       `Stored Baileys credentials could not be parsed; moved them to ${quarantined}. The session needs a new QR link.`,
     );
     return initAuthCreds();
   });
+
+  // Flush any prior open instance's pending debounced message-secret writes for this folder before reading
+  // message-secrets.json (reconnect opens the next auth state before closing the previous one).
+  if (!credsQuarantined) {
+    while (await flushPendingSecretsInFolder(folder)) {
+      // Drain until no debounced flusher remains queued for this folder.
+    }
+  }
 
   // Load bounded message-secrets.json and migrate/remove any pre-existing per-key message-secret-*.json files.
   await serialized(secretsFile, async () => {

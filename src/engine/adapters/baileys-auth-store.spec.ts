@@ -503,6 +503,93 @@ describe('useAtomicMultiFileAuthState', () => {
     await close();
     expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
   });
+
+  it('completes an already-queued message-secret flush if close() runs before its serialized callback starts', async () => {
+    const first = await load({ flushDebounceMs: 500 });
+    const secretA = { secret: Buffer.alloc(32, 1) };
+    const secretB = { secret: Buffer.alloc(32, 2) };
+
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let releaseFirstRename!: () => void;
+    let firstRenameReached!: () => void;
+    const reached = new Promise<void>(resolve => {
+      firstRenameReached = resolve;
+    });
+    jest.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+      firstRenameReached();
+      await new Promise<void>(resolve => {
+        releaseFirstRename = resolve;
+      });
+      return realRename(from, to);
+    });
+
+    // Trigger flush 1 via drainAuthFolder and pause while its rename is in flight.
+    await first.state.keys.set({ 'message-secret': { a: secretA } });
+    const flush1 = drainAuthFolder(dir);
+    await reached;
+
+    // Queue a second batch and commit its flush (via drainAuthFolder) while flush 1 still holds the file chain,
+    // then call close() before flush 2's serialized callback begins executing.
+    await first.state.keys.set({ 'message-secret': { b: secretB } });
+    const flush2 = drainAuthFolder(dir);
+    const closing = first.close();
+
+    releaseFirstRename();
+    await Promise.all([flush1, flush2, closing]);
+
+    const reloaded = await load();
+    expect(await reloaded.state.keys.get('message-secret', ['a', 'b'])).toEqual({ a: secretA, b: secretB });
+    await reloaded.close();
+  });
+
+  it('flushes an overlapping prior instance debounced message-secret write before loading a new auth state', async () => {
+    const first = await load({ flushDebounceMs: 500 });
+    const secretA = { secret: Buffer.alloc(32, 3) };
+    const secretB = { secret: Buffer.alloc(32, 4) };
+
+    // First instance queues a debounced write (still pending, not yet written to disk).
+    await first.state.keys.set({ 'message-secret': { a: secretA } });
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
+
+    // Reconnect opens the new auth state BEFORE closing the previous one.
+    const second = await load({ flushDebounceMs: 500 });
+    expect(await second.state.keys.get('message-secret', ['a'])).toEqual({ a: secretA });
+
+    await first.close();
+    await second.state.keys.set({ 'message-secret': { b: secretB } });
+    await second.close();
+
+    const third = await load();
+    expect(await third.state.keys.get('message-secret', ['a', 'b'])).toEqual({ a: secretA, b: secretB });
+    await third.close();
+  });
+
+  it('keeps draining in drainAuthFolder if a new debounced message-secret write arrives during a flush', async () => {
+    const first = await load({ flushDebounceMs: 500 });
+    const secretA = { secret: Buffer.alloc(32, 5) };
+    const secretB = { secret: Buffer.alloc(32, 6) };
+
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let injected = false;
+    jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      const res = await realRename(from, to);
+      if (!injected && String(to).endsWith('message-secrets.json')) {
+        injected = true;
+        // A new debounced write arrives right as the first flush finishes its rename.
+        await first.state.keys.set({ 'message-secret': { b: secretB } });
+      }
+      return res;
+    });
+
+    await first.state.keys.set({ 'message-secret': { a: secretA } });
+    await drainAuthFolder(dir);
+
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, 'message-secrets.json'), 'utf-8'), BufferJSON.reviver) as {
+      entries: Array<[string, unknown, number]>;
+    };
+    expect(parsed.entries.map(([id]) => id).sort()).toEqual(['a', 'b']);
+    await first.close();
+  });
 });
 
 // scripts/smoke-test-engine-libs.sh imports the real Baileys module in the built image and fails on a

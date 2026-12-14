@@ -836,4 +836,59 @@ describe('BaileysMessaging.forwardMessage strips messageContextInfo', () => {
     expect(wrappedAlbumPhoto.message?.messageContextInfo).toBeDefined();
     expect(wrappedAlbumPhoto.message?.ephemeralMessage?.message?.messageContextInfo).toBeDefined();
   });
+
+  it('strips messageContextInfo inside pollCreationOptionImageMessage and up to 5 wrapper levels deep', async () => {
+    const sock = makeFakeSock();
+    const deepWrapped = {
+      key: { id: 'ALBUM-DEEP-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        ephemeralMessage: {
+          message: {
+            viewOnceMessage: {
+              message: {
+                viewOnceMessageV2: {
+                  message: {
+                    associatedChildMessage: {
+                      message: {
+                        pollCreationOptionImageMessage: {
+                          message: {
+                            imageMessage: { caption: 'deep photo', mimetype: 'image/jpeg' },
+                            messageContextInfo: {
+                              messageSecret: Buffer.alloc(32, 5),
+                              messageAssociation: { associationType: 1, parentMessageKey: { id: 'HEADER-DEEP' } },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    } as unknown as WAMessage;
+
+    const host: BaileysMessagingHost = {
+      ...makeHost(() => sock),
+      getStoredMessage: () => Promise.resolve(deepWrapped),
+    };
+    const messaging = new BaileysMessaging(host);
+
+    await messaging.forwardMessage('628111@c.us', '628222@c.us', 'ALBUM-DEEP-1');
+
+    const [, payload] = sock.sendMessage.mock.calls[0] as [string, { forward: WAMessage }];
+    const leaf =
+      payload.forward.message?.ephemeralMessage?.message?.viewOnceMessage?.message?.viewOnceMessageV2?.message
+        ?.associatedChildMessage?.message?.pollCreationOptionImageMessage?.message ?? {};
+    expect('messageContextInfo' in leaf).toBe(false);
+    expect(leaf.imageMessage).toEqual({ caption: 'deep photo', mimetype: 'image/jpeg' });
+    // Stored copy remains intact.
+    const origLeaf =
+      deepWrapped.message?.ephemeralMessage?.message?.viewOnceMessage?.message?.viewOnceMessageV2?.message
+        ?.associatedChildMessage?.message?.pollCreationOptionImageMessage?.message;
+    expect(origLeaf?.messageContextInfo).toBeDefined();
+  });
 });
