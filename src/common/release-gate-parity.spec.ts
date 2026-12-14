@@ -1166,6 +1166,8 @@ describe('both paths exercise the real engine libraries', () => {
     if (platform) expect(browser).toContain(`--platform ${platform}`);
     if (launches) {
       expect(browser).toContain('.launch(');
+      expect(browser).toContain('--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores');
+      expect(browser).toContain('.indexeddb.leveldb');
     } else {
       expect(browser).not.toContain('.launch(');
       expect(browser).toContain('--version');
