@@ -1146,7 +1146,9 @@ jobs:
               echo "::error::$tag resolved to $promoted_digest after promotion, expected $EXPECTED_DIGEST"
               exit 1
             fi
-            promoted_tags+=("$tag")
+            # Emit registry:channel (without owner/repo) so GitHub's DOCKERHUB_USERNAME secret
+            # masker never drops the job output when Docker Hub username matches the repo owner.
+            promoted_tags+=("${tag%%/*}:$channel")
             promoted=$((promoted + 1))
           done <<< "$TAGS"
           if [ "$promoted" -eq 0 ]; then
@@ -1267,7 +1269,8 @@ jobs:
       # Deliberately NO docker/login-action here. Authenticating would defeat the purpose.
       - name: Resolve every promoted tag without credentials
         env:
-          TAGS: ${{ needs.promote.outputs.tags }}
+          CANDIDATE_TAGS: ${{ needs.release-tags.outputs.tags }}
+          PROMOTED_KEYS: ${{ needs.promote.outputs.tags }}
           EXPECTED_DIGEST: ${{ needs.docker.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1280,6 +1283,8 @@ jobs:
           failed=0
           while IFS= read -r ref; do
             [ -n "$ref" ] || continue
+            key="${ref%%/*}:${ref##*:}"
+            grep -Fqx "$key" <<< "$PROMOTED_KEYS" || continue
             echo "::group::$ref"
             if ! docker buildx imagetools inspect "$ref" > /tmp/pub.txt 2>&1; then
               echo "::error::$ref is not publicly pullable after promotion."
@@ -1311,7 +1316,7 @@ jobs:
             echo "$ref OK ($digest)"
             checked=$((checked + 1))
             echo "::endgroup::"
-          done <<< "$TAGS"
+          done <<< "$CANDIDATE_TAGS"
           if [ "$checked" -eq 0 ]; then
             echo "::error::no promoted tags were verified — treating that as a failed release."
             failed=1

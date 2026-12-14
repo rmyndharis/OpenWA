@@ -692,7 +692,7 @@ describe('a job that can mint a publish credential pins global npm installs and 
         'echo "::error::$tag resolved to $promoted_digest after promotion, expected $EXPECTED_DIGEST"',
         'exit 1',
         'fi',
-        'promoted_tags+=("$tag")',
+        'promoted_tags+=("${tag%%/*}:$channel")',
         'promoted=$((promoted + 1))',
         'done <<< "$TAGS"',
         'if [ "$promoted" -eq 0 ]; then',
