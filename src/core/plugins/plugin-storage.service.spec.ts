@@ -1025,6 +1025,19 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     expect(stringifySpy).not.toHaveBeenCalled();
   });
 
+  it('rejects a 20M-element sparse array in under 50 ms with bounded stack memory', async () => {
+    const storage = makeStorage();
+    const sparse = new Array(20_000_000);
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+
+    const start = performance.now();
+    await expect(storage.set('sparse', sparse)).rejects.toThrow(/storage quota exceeded/);
+    const elapsedMs = performance.now() - start;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(stringifySpy).not.toHaveBeenCalled();
+  });
+
   it('rejects nested typed arrays, Buffer, ArrayBuffer, and DataView before JSON.stringify', async () => {
     const storage = makeStorage();
     const stringifySpy = jest.spyOn(JSON, 'stringify');

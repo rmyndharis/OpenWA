@@ -102,12 +102,14 @@ function createFakePostgresMainDataSource() {
 }
 
 function createFakeCacheService() {
-  return {
+  const subscribe = jest.fn(() => jest.fn());
+  const cacheService = {
     isEnabled: jest.fn(() => true),
     publish: jest.fn(() => Promise.resolve(true)),
-    subscribe: jest.fn(() => jest.fn()),
+    subscribe,
     awaitSubscribed: jest.fn(() => Promise.resolve(true)),
   } as unknown as CacheService;
+  return { cacheService, subscribe };
 }
 
 describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
@@ -174,13 +176,7 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
         { provide: getDataSourceToken('main'), useValue: pg.dataSource },
         { provide: getDataSourceToken('data'), useValue: fakeDataDs },
       ],
-      exports: [
-        ConfigService,
-        HookManager,
-        CacheService,
-        getDataSourceToken('main'),
-        getDataSourceToken('data'),
-      ],
+      exports: [ConfigService, HookManager, CacheService, getDataSourceToken('main'), getDataSourceToken('data')],
     })
     class FakeInfraModule {}
 
@@ -235,7 +231,7 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
     fs.writeFileSync(path.join(pluginsDir, 'registry.json'), JSON.stringify([localEntry], null, 2));
 
     const pg = createFakePostgresMainDataSource();
-    const cache = createFakeCacheService();
+    const { cacheService: cache } = createFakeCacheService();
     const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
 
     const moduleRef = await buildBootApp(pg, cache);
@@ -255,12 +251,13 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
       return origBootstrap();
     });
 
-    const enableSpy = jest.spyOn(loader, 'enablePlugin').mockImplementation(async (id: string) => {
+    const enableSpy = jest.spyOn(loader, 'enablePlugin').mockImplementation((id: string) => {
       if (!restorePendingBeforeBootstrap) {
         enableCallsDuringModuleInit++;
       }
       const plugin = loader.getPlugin(id);
       if (plugin) plugin.status = PluginStatus.ENABLED;
+      return Promise.resolve();
     });
 
     await moduleRef.init();
@@ -337,7 +334,7 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
       updatedAt: existingPgEntry.updatedAt,
     });
 
-    const cache = createFakeCacheService();
+    const { cacheService: cache } = createFakeCacheService();
     const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
 
     const moduleRef = await buildBootApp(pg, cache);
@@ -350,9 +347,10 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
       restorePendingBeforeBootstrap = loader.isRestorePending('relay-ext');
       return origBootstrap();
     });
-    jest.spyOn(loader, 'enablePlugin').mockImplementation(async (id: string) => {
+    jest.spyOn(loader, 'enablePlugin').mockImplementation((id: string) => {
       const plugin = loader.getPlugin(id);
       if (plugin) plugin.status = PluginStatus.ENABLED;
+      return Promise.resolve();
     });
 
     await moduleRef.init();
@@ -379,7 +377,7 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
 
   it('memoizes whenHydrated across concurrent callers and resolves immediately on SQLite', async () => {
     const pg = createFakePostgresMainDataSource();
-    const cache = createFakeCacheService();
+    const { cacheService: cache, subscribe } = createFakeCacheService();
     const configService = {
       get: (key: string) => (key === 'dataDir' ? dataDir : key === 'plugins.dir' ? pluginsDir : undefined),
     } as unknown as ConfigService;
@@ -394,7 +392,7 @@ describe('PostgreSQL plugin boot hydration order (NestJS module init)', () => {
       t => t.sql === 'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"',
     );
     expect(fullSelects).toHaveLength(1);
-    expect(cache.subscribe).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
     pgStorage.onModuleDestroy();
 
     const sqliteStorage = new PluginStorageService(configService);

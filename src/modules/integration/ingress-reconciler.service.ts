@@ -440,6 +440,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
               continue;
             }
             if (await this.hasActiveRedriveClaim(row)) {
+              kept.push(row.id);
               continue;
             }
             const jobData = this.jobDataFor(row);
@@ -678,7 +679,7 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     if (!result) return 'interrupted';
     const { outcome, error } = result;
     if (outcome !== 'failed') {
-      let retireDeadLetters = true;
+      let retireDeadLetters: boolean;
       if (outcome === 'queued') {
         // The new job is how the delivery reaches the plugin again: the row keeps its payload until the worker
         // settles it, and the replay counts against the budget, so a job that keeps vanishing ends in a dead

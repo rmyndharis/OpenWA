@@ -570,7 +570,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     if (!this.isPostgresBacked() || !this.cacheService?.isEnabled()) return;
     const payload = JSON.stringify({ origin: this.instanceId, pluginId });
     const warnFailure = (reason?: unknown): void => {
-      const detail = reason !== undefined ? `: ${reason instanceof Error ? reason.message : String(reason)}` : '';
+      let detail = '';
+      if (reason instanceof Error) {
+        detail = `: ${reason.message}`;
+      } else if (typeof reason === 'string' && reason.length > 0) {
+        detail = `: ${reason}`;
+      } else if (reason !== undefined) {
+        try {
+          detail = `: ${JSON.stringify(reason)}`;
+        } catch {
+          detail = ': unknown error';
+        }
+      }
       this.logger.warn(
         `Failed to publish plugin registry invalidation to Redis${detail}; peer replicas will converge on periodic refresh`,
         { pluginId, action: 'registry_invalidation_publish_failed' },
@@ -789,27 +800,29 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * Atomically read-modify-write `entryJson->'config'` (and optionally `sessionConfig`) inside a
    * PostgreSQL `SELECT ... FOR UPDATE` transaction so concurrent replicas projecting wildcard
    * configs or updating operator config serialize cleanly against the latest persisted row.
+   * Returning `null` from `computeChange` aborts the update cleanly without modifying the row.
    */
   private async patchConfigLockedRow(
     pluginId: string,
     computeChange: (current: PluginRegistryEntry) => {
       config: Record<string, unknown>;
       sessionConfig?: Record<string, Record<string, unknown>>;
-    },
+    } | null,
     updatedAt: Date,
-  ): Promise<PluginRegistryEntry | null> {
-    if (!this.mainDataSource) return null;
+  ): Promise<{ kind: 'aborted' } | { kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> {
+    if (!this.mainDataSource) return { kind: 'missing' };
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
-    ): Promise<PluginRegistryEntry | null> => {
+    ): Promise<{ kind: 'aborted' } | { kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> => {
       const currentRows = await query<RegistryRow[]>(
         'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE',
         [pluginId],
       );
-      if (currentRows.length === 0) return null;
+      if (currentRows.length === 0) return { kind: 'missing' };
       const currentEntry = this.deserializeRegistryEntry(currentRows[0].entryJson, currentRows[0].updatedAt);
       const change = computeChange(currentEntry);
+      if (change === null) return { kind: 'aborted' };
       const patch = JSON.stringify({
         config: change.config,
         ...(change.sessionConfig !== undefined ? { sessionConfig: change.sessionConfig } : {}),
@@ -824,8 +837,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         [pluginId, patch, updatedAt],
       );
       const rows = this.unwrapReturningRows(rawResult);
-      if (rows.length === 0) return null;
-      return this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
+      if (rows.length === 0) return { kind: 'missing' };
+      return { kind: 'updated', entry: this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt) };
     };
     if (typeof this.mainDataSource.transaction === 'function') {
       return this.mainDataSource.transaction(manager => runWithQuery((sql, params) => manager.query(sql, params)));
@@ -1507,19 +1520,21 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
    * Atomically compute and persist a config (and optional sessionConfig) update against the live
    * PostgreSQL row inside a `SELECT ... FOR UPDATE` transaction, preventing cross-replica clobber
    * when concurrent peers update disjoint config keys or retract stale wildcard projections.
+   * Returning `null` from `computeChange` aborts cleanly without modifying the row or cache.
    */
   async patchPluginConfigDurable(
     pluginId: string,
     computeChange: (current: PluginRegistryEntry) => {
       config: Record<string, unknown>;
       sessionConfig?: Record<string, Record<string, unknown>>;
-    },
+    } | null,
     { mustPersist = false }: RegistryWriteOptions = {},
   ): Promise<PluginRegistryEntry | undefined> {
     if (!this.isPostgresBacked()) {
       const entry = this.registry.get(pluginId);
       if (!entry) return undefined;
       const change = computeChange(entry);
+      if (change === null) return undefined;
       this.commitEntryChange(
         pluginId,
         change.sessionConfig !== undefined
@@ -1536,11 +1551,9 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         return undefined;
       }
       const updatedAt = new Date();
-      let computedChange:
-        | { config: Record<string, unknown>; sessionConfig?: Record<string, Record<string, unknown>> }
-        | undefined;
+      let computedChange: ReturnType<typeof computeChange> | undefined;
       try {
-        const persisted = await this.patchConfigLockedRow(
+        const result = await this.patchConfigLockedRow(
           pluginId,
           dbEntry => {
             computedChange = computeChange(dbEntry);
@@ -1548,7 +1561,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           },
           updatedAt,
         );
-        if (!persisted) {
+        if (result.kind === 'aborted') {
+          return undefined;
+        }
+        if (result.kind === 'missing') {
           this.registry.delete(pluginId);
           if (!this.destroyed) {
             this.notifyRemoteListeners(pluginId);
@@ -1558,6 +1574,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           }
           return undefined;
         }
+        const persisted = result.entry;
         const expectedLocal: PluginRegistryEntry | undefined =
           current && computedChange
             ? {
@@ -1583,7 +1600,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           throw new PluginRegistryWriteError(error);
         }
         if (current) {
-          const fallbackChange = computedChange ?? computeChange(current);
+          const fallbackChange = computedChange === undefined ? computeChange(current) : computedChange;
+          if (fallbackChange === null) return undefined;
           Object.assign(
             current,
             fallbackChange.sessionConfig !== undefined
@@ -1961,7 +1979,10 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     const isBinary = (v: unknown): boolean =>
       ArrayBuffer.isView(v) || types.isArrayBuffer(v) || types.isSharedArrayBuffer(v);
 
-    type Frame = { kind: 'enter'; value: unknown; inArray: boolean } | { kind: 'exit'; obj: object };
+    type Frame =
+      | { kind: 'enter'; value: unknown; inArray: boolean }
+      | { kind: 'array'; arr: unknown[]; index: number }
+      | { kind: 'exit'; obj: object };
     const stack: Frame[] = [{ kind: 'enter', value: root, inArray: false }];
     const ancestors = new Set<object>();
     let estimatedBytes = 0;
@@ -1972,6 +1993,54 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       const frame = stack.pop()!;
       if (frame.kind === 'exit') {
         ancestors.delete(frame.obj);
+        continue;
+      }
+      if (frame.kind === 'array') {
+        const arr = frame.arr;
+        const len = arr.length;
+        let i = frame.index;
+        let pausedForChild = false;
+        while (i < len) {
+          const elem = arr[i++];
+          const remaining = len - i;
+          if (elem === null || elem === undefined) {
+            estimatedBytes += 4;
+            checkBudget(estimatedBytes + remaining);
+            continue;
+          }
+          switch (typeof elem) {
+            case 'string':
+              estimatedBytes += elem.length + 2;
+              checkBudget(estimatedBytes + remaining);
+              continue;
+            case 'boolean':
+              estimatedBytes += elem ? 4 : 5;
+              checkBudget(estimatedBytes + remaining);
+              continue;
+            case 'number':
+              estimatedBytes += Number.isFinite(elem) ? 1 : 4;
+              checkBudget(estimatedBytes + remaining);
+              continue;
+            case 'bigint':
+              throw new TypeError('Do not know how to serialize a BigInt');
+            case 'function':
+            case 'symbol':
+              estimatedBytes += 4;
+              checkBudget(estimatedBytes + remaining);
+              continue;
+            case 'object':
+              checkBudget(estimatedBytes + remaining + 2);
+              frame.index = i;
+              stack.push(frame);
+              stack.push({ kind: 'enter', value: elem, inArray: true });
+              pausedForChild = true;
+              break;
+          }
+          if (pausedForChild) break;
+        }
+        if (!pausedForChild) {
+          ancestors.delete(arr);
+        }
         continue;
       }
       const v = frame.value;
@@ -2013,7 +2082,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         );
       }
 
-      const obj = v as object;
+      const obj: object = v;
       if (ancestors.has(obj)) {
         throw new TypeError('Converting circular structure to JSON');
       }
@@ -2040,10 +2109,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         estimatedBytes += len + 1;
         checkBudget(estimatedBytes);
         ancestors.add(obj);
-        stack.push({ kind: 'exit', obj });
-        for (let i = len - 1; i >= 0; i--) {
-          stack.push({ kind: 'enter', value: obj[i], inArray: true });
-        }
+        stack.push({ kind: 'array', arr: obj, index: 0 });
         continue;
       }
 

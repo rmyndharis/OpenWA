@@ -278,7 +278,6 @@ export class RedriveService implements OnModuleDestroy {
     instanceId: string,
     providerDeliveryId: string,
   ): Promise<boolean> {
-    if (typeof this.events.count !== 'function') return false;
     const settled = await this.events.count({
       where: {
         pluginId,

@@ -187,7 +187,10 @@ describe('RedriveService and a take it loses', () => {
     let allowRetire!: () => void;
     const retireAllowed = new Promise<void>(resolve => (allowRetire = resolve));
 
-    const origFailuresUpdate = failures.update.bind(failures) as (criteria: object, partial: object) => Promise<unknown>;
+    const origFailuresUpdate = failures.update.bind(failures) as (
+      criteria: object,
+      partial: object,
+    ) => Promise<unknown>;
     const gatedFailures = Object.create(failures) as Repository<IntegrationDeliveryFailure>;
     gatedFailures.update = (async (criteria: object, partial: object) => {
       if ((partial as { redriven?: boolean }).redriven === true) {
@@ -281,5 +284,45 @@ describe('RedriveService and a take it loses', () => {
     expect(res).toEqual({ redriven: 1, remaining: 0, batchSize: 100 });
     expect(redriveEnqueue).toHaveBeenCalledTimes(1);
     expect(await failures.findOneByOrFail({ deliveryId: 'd-1' })).toMatchObject({ redriven: true, claimedAt: null });
+  });
+
+  it('terminates deadLetterAgedPending without looping when a full batch of aged pending events have active redrive claims', async () => {
+    // Seed a second aged pending event + actively claimed DLQ row so claimed count === batchSize (2).
+    await events
+      .createQueryBuilder()
+      .insert()
+      .values({
+        id: 'ev-2',
+        instanceId: 'inst',
+        pluginId: 'plug',
+        providerDeliveryId: 'd-2',
+        route: 'chatwoot',
+        payload: { headers: {}, query: {}, body: '{}', rawBody: '{}' },
+        sessionId: 'sess-1',
+        dispatchState: 'pending',
+        dispatchAttempts: 1,
+        createdAt: new Date(Date.now() - 5 * 60_000),
+      })
+      .execute();
+    await failures.save({
+      direction: 'inbound',
+      pluginId: 'plug',
+      instanceId: 'inst',
+      sessionId: 'sess-1',
+      deliveryId: 'd-2',
+      attempts: 1,
+      lastError: 'inline ingress dispatch failed',
+      payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+      claimedAt: new Date(),
+    });
+    await failures.update({ deliveryId: 'd-1', redriven: false }, { claimedAt: new Date() });
+
+    const rec = reconciler(jest.fn().mockResolvedValue({ outcome: 'dispatched' }), false);
+    const retired = await rec.deadLetterAgedPending(new Date(Date.now() + 60_000), 2);
+
+    expect(retired).toBe(0);
+    expect(await events.findOneByOrFail({ id: 'ev-1' })).toMatchObject({ dispatchState: 'pending' });
+    expect(await events.findOneByOrFail({ id: 'ev-2' })).toMatchObject({ dispatchState: 'pending' });
+    expect(await failures.count({ where: { redriven: false } })).toBe(2);
   });
 });

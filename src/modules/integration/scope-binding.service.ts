@@ -547,7 +547,10 @@ export class ScopeBindingService implements OnApplicationBootstrap {
     const before = previous ?? {};
     const filtered: Record<string, unknown> = {};
     for (const [key, replacement] of Object.entries(retracted)) {
-      if (isDeepStrictEqual(currentConfig?.[key], before[key]) && !isDeepStrictEqual(replacement, currentConfig?.[key])) {
+      if (
+        isDeepStrictEqual(currentConfig?.[key], before[key]) &&
+        !isDeepStrictEqual(replacement, currentConfig?.[key])
+      ) {
         filtered[key] = replacement;
       }
     }

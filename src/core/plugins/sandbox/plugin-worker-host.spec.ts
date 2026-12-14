@@ -4614,9 +4614,36 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
         // A wall-clock jump must not eat into the monotonic dispatch deadline even under a 50ms delay.
         fakeNow += 16 * 60 * 1000;
 
+        // A real retry dispatch with the same deliveryId arrives after the wall-clock TTL elapsed
+        // while w1's original send is still in flight; both w2 and w1 must coalesce onto the same send.
+        const d2 = host.dispatchWebhook({
+          instanceId: 'inst-1',
+          route: 'chatwoot',
+          method: 'POST',
+          headers: {},
+          query: {},
+          body: '{}',
+          rawBody: '{}',
+          verified: true,
+          deliveryId: 'del-slow-ttl',
+          sessionId: 'sess-1',
+          timeoutMs: 30_000,
+        });
+        const w2 = ch.sent.filter(
+          (m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook',
+        )[1];
+        expect(w2.dispatchId).not.toBe(w1.dispatchId);
+
         ch.reply({
           kind: 'cap',
           id: 2,
+          verb: 'conversation.send',
+          args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'slow', idempotencyKey: 'slow-k' }],
+          dispatchId: w2.dispatchId,
+        });
+        ch.reply({
+          kind: 'cap',
+          id: 3,
           verb: 'conversation.send',
           args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'slow', idempotencyKey: 'slow-k' }],
           dispatchId: w1.dispatchId,
@@ -4636,9 +4663,15 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           ok: true,
           result: { messageId: 'wamid-slow-once' },
         });
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 3)).toMatchObject({
+          ok: true,
+          result: { messageId: 'wamid-slow-once' },
+        });
 
         ch.reply({ kind: 'webhook-result', id: w1.id, status: 200 });
+        ch.reply({ kind: 'webhook-result', id: w2.id, status: 200 });
         await expect(d1).resolves.toMatchObject({ ok: true, status: 200 });
+        await expect(d2).resolves.toMatchObject({ ok: true, status: 200 });
       } finally {
         nowSpy.mockRestore();
       }
