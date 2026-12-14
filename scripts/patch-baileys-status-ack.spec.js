@@ -151,6 +151,87 @@ test('a missing file is an error, and an unreadable tree reads as applied', t =>
   assert.equal(isApplied(dir), true);
 });
 
+test('patched handleStatus delegates group and newsletter <status> stanzas to handleMessage while keeping plain ack guard', async t => {
+  const { dir, file } = fakeBaileys(t);
+  applyStatusAckPatch(dir);
+  const patched = fs.readFileSync(file, 'utf8');
+
+  const acks = [];
+  const handledMessages = [];
+  const upserts = [];
+  let capturedHandlers;
+  const ctx = {
+    authState: { creds: { me: { id: 'me@s.whatsapp.net', lid: 'me@lid' } } },
+    config: {},
+    logger: { error: () => undefined },
+    buildAckStanza: (node, errorCode) => ({ node, errorCode }),
+    sendNode: async stanza => acks.push(stanza),
+    isJidGroup: jid => typeof jid === 'string' && jid.endsWith('@g.us'),
+    isJidNewsletter: jid => typeof jid === 'string' && jid.endsWith('@newsletter'),
+    isJidStatusBroadcast: jid => jid === 'status@broadcast',
+    handleMessage: async node => handledMessages.push(node),
+    handleCall: async () => undefined,
+    handleReceipt: async () => undefined,
+    handleNotification: async () => undefined,
+    decryptMessageNode: node => ({
+      fullMessage: { key: { remoteJid: node.attrs.from, participant: node.attrs.participant }, message: { conversation: 'hi' } },
+      decrypt: async () => undefined,
+    }),
+    cleanMessage: () => undefined,
+    upsertMessage: async (msg, type) => upserts.push({ msg, type }),
+    messageMutex: { mutex: async (_k, fn) => fn() },
+    lidMigrationLocks: { withLock: async (_k, fn) => fn() },
+    jidDecode: () => ({ server: 's.whatsapp.net' }),
+    areJidsSameUser: () => true,
+    signalRepository: { lidMapping: { getPNForLID: async () => null, storeLIDPNMappings: async () => undefined }, migrateSession: async () => undefined },
+    makeOfflineNodeProcessor: map => {
+      capturedHandlers = map;
+      return {};
+    },
+    ws: { isOpen: true, on: () => undefined },
+    onUnexpectedError: () => undefined,
+    processNode: async () => undefined,
+  };
+  vm.runInNewContext(patched, ctx);
+  const handleStatus = capturedHandlers.get('status');
+  assert.equal(typeof handleStatus, 'function');
+
+  const groupStatus = { tag: 'status', attrs: { id: 'g1', from: '120363000@g.us', participant: '111@lid' } };
+  await handleStatus(groupStatus);
+  assert.deepEqual(handledMessages, [groupStatus]);
+  assert.deepEqual(acks, []);
+
+  const newsletterStatus = { tag: 'status', attrs: { id: 'n1', from: '120363000@newsletter' } };
+  await handleStatus(newsletterStatus);
+  assert.deepEqual(handledMessages, [groupStatus, newsletterStatus]);
+  assert.deepEqual(acks, []);
+
+  // Group status without participant falls through to plain ack undecoded.
+  const groupNoParticipant = { tag: 'status', attrs: { id: 'g2', from: '120363000@g.us' } };
+  await handleStatus(groupNoParticipant);
+  assert.equal(handledMessages.length, 2);
+  assert.deepEqual(acks, [{ node: groupNoParticipant, errorCode: undefined }]);
+
+  // Contact JID or missing from falls through to plain ack undecoded.
+  const contactStatus = { tag: 'status', attrs: { id: 'c1', from: '5511999999999@s.whatsapp.net' } };
+  const emptyStatus = { tag: 'status', attrs: { id: 'e1' } };
+  await handleStatus(contactStatus);
+  await handleStatus(emptyStatus);
+  assert.equal(handledMessages.length, 2);
+  assert.equal(upserts.length, 0);
+  assert.deepEqual(acks.slice(1), [
+    { node: contactStatus, errorCode: undefined },
+    { node: emptyStatus, errorCode: undefined },
+  ]);
+
+  // Personal status@broadcast with participant uses custom decode and ends in a plain ack.
+  const personalStatus = { tag: 'status', attrs: { id: 'p1', from: 'status@broadcast', participant: '111@lid' } };
+  await handleStatus(personalStatus);
+  assert.equal(handledMessages.length, 2);
+  assert.equal(upserts.length, 1);
+  assert.deepEqual(acks.at(-1), { node: personalStatus, errorCode: undefined });
+});
+
 test('the find strings match the installed Baileys exactly once', () => {
   const real = path.join(__dirname, '..', 'node_modules', '@whiskeysockets', 'baileys', RECV);
   if (!fs.existsSync(real)) return;
