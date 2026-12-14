@@ -756,15 +756,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   private enqueueBestEffortPostgresSetEntry(snapshot: PluginRegistryEntry): void {
     const pluginId = snapshot.id;
     void this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
       const updatedAt =
         snapshot.updatedAt instanceof Date ? snapshot.updatedAt : new Date(snapshot.updatedAt ?? Date.now());
       const candidate: PluginRegistryEntry = { ...snapshot, updatedAt };
       const serialized = JSON.stringify(candidate);
       try {
         await this.upsertRegistryRow(pluginId, serialized, updatedAt);
+        if (this.destroyed) return;
         this.registry.set(pluginId, candidate);
         this.publishRegistryInvalidation(pluginId);
       } catch (error) {
+        if (this.destroyed) return;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
           pluginId,
           action: 'registry_save_failed',
@@ -776,11 +779,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   private enqueueBestEffortPostgresDelete(pluginId: string): void {
     void this.enqueueRegistryOp(async () => {
+      if (this.destroyed) return;
       try {
         await this.deleteRegistryRow(pluginId);
+        if (this.destroyed) return;
         this.registry.delete(pluginId);
         this.publishRegistryInvalidation(pluginId);
       } catch (error) {
+        if (this.destroyed) return;
         this.logger.error('Failed to delete plugin registry row from PostgreSQL', String(error), {
           pluginId,
           action: 'registry_save_failed',

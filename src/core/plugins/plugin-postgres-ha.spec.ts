@@ -3081,4 +3081,45 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     storageA.onModuleDestroy();
     storageB.onModuleDestroy();
   });
+
+  it('skips queued best-effort Postgres set/delete operations after onModuleDestroy', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+
+    const storage = new PluginStorageService(cfg, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    storage.setPluginEntry(makeEntry('after-destroy-delete'));
+    await storage.flushRegistryWrites();
+    expect(pg.registryRows.has('after-destroy-delete')).toBe(true);
+
+    let releaseBlock!: () => void;
+    const block = new Promise<void>(resolve => {
+      releaseBlock = resolve;
+    });
+    const origQuery = pg.dataSource.query.bind(pg.dataSource);
+    let blockedOnce = false;
+    pg.dataSource.query = (async (sql: string, params?: unknown[]) => {
+      if (!blockedOnce && sql.includes('SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry"')) {
+        blockedOnce = true;
+        await block;
+      }
+      return origQuery(sql, params);
+    }) as typeof pg.dataSource.query;
+
+    const reload = storage.reloadRegistryFromDb();
+    storage.setPluginEntry(makeEntry('after-destroy-set'));
+    storage.deletePluginEntry('after-destroy-delete');
+    storage.onModuleDestroy();
+    cache.published.length = 0;
+
+    releaseBlock();
+    await reload;
+    await storage.flushRegistryWrites();
+
+    expect(pg.registryRows.has('after-destroy-set')).toBe(false);
+    expect(pg.registryRows.has('after-destroy-delete')).toBe(true);
+    expect(cache.published).toEqual([]);
+  });
 });
