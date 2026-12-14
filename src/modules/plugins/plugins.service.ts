@@ -301,8 +301,8 @@ export class PluginsService {
       // an allowConfigHosts key at another origin gets no stored secret back.
       // Evaluate secret restoration inside PluginLifecycle's per-plugin lock so a racing base-host
       // redirect or sibling config write cannot cause stale secrets to be restored.
-      const buildMerged = (current: typeof plugin): Record<string, unknown> => {
-        const stored = this.pluginLoader.getRegistryEntry(id)?.config ?? {};
+      const buildMerged = (current: typeof plugin, storedConfig?: Record<string, unknown>): Record<string, unknown> => {
+        const stored = storedConfig ?? this.pluginLoader.getRegistryEntry(id)?.config ?? {};
         const base = getBuiltInBaseConfig(current);
         return restoreSecretConfig(
           config,

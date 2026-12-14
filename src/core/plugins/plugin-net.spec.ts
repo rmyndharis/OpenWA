@@ -133,6 +133,61 @@ describe('performPluginFetch', () => {
     ).resolves.toMatchObject({ ok: true });
   });
 
+  it('caps concurrent fetches per plugin at 8 so one slow plugin cannot starve other plugins', async () => {
+    let releaseA!: () => void;
+    let releaseB!: () => void;
+    const gateA = new Promise<void>(r => (releaseA = r));
+    const gateB = new Promise<void>(r => (releaseB = r));
+    const blockingA = (<T>(_url: string, _init: RequestInit, use: (r: Response) => Promise<T> | T): Promise<T> =>
+      gateA.then(() => use(cannedResponse('{}', {})))) as unknown as typeof withSafeFetch;
+    const blockingB = (<T>(_url: string, _init: RequestInit, use: (r: Response) => Promise<T> | T): Promise<T> =>
+      gateB.then(() => use(cannedResponse('{}', {})))) as unknown as typeof withSafeFetch;
+
+    const inFlightA: Promise<unknown>[] = [];
+    const inFlightB: Promise<unknown>[] = [];
+    try {
+      for (let i = 0; i < 8; i++) {
+        inFlightA.push(performPluginFetch('https://api.example.com/a', {}, { fetch: blockingA, pluginId: 'plugin-a' }));
+      }
+
+      // Plugin A's 9th concurrent fetch is rejected immediately.
+      await expect(
+        performPluginFetch('https://api.example.com/a', {}, { fetch: blockingA, pluginId: 'plugin-a' }),
+      ).rejects.toThrow(/plugin-a.*max 8/i);
+
+      // Plugin B can still execute fetches cleanly while Plugin A holds all 8 of its own slots.
+      const sinkB: { init?: RequestInit } = {};
+      await expect(
+        performPluginFetch(
+          'https://api.example.com/b',
+          {},
+          { fetch: fakeSafeFetch(cannedResponse('{"ok":true}', {}), sinkB), pluginId: 'plugin-b' },
+        ),
+      ).resolves.toMatchObject({ ok: true, body: '{"ok":true}' });
+
+      // Global cap (16) still applies across Plugin A (8) + Plugin B (8) -> Plugin C's 17th rejects.
+      for (let i = 0; i < 8; i++) {
+        inFlightB.push(performPluginFetch('https://api.example.com/b', {}, { fetch: blockingB, pluginId: 'plugin-b' }));
+      }
+      await expect(
+        performPluginFetch('https://api.example.com/c', {}, { fetch: blockingB, pluginId: 'plugin-c' }),
+      ).rejects.toThrow(/too many concurrent.*max 16/i);
+    } finally {
+      releaseA();
+      releaseB();
+      await Promise.allSettled([...inFlightA, ...inFlightB]);
+    }
+
+    // After draining, Plugin A can fetch again.
+    await expect(
+      performPluginFetch(
+        'https://api.example.com/a',
+        {},
+        { fetch: fakeSafeFetch(cannedResponse('{}', {}), {}), pluginId: 'plugin-a' },
+      ),
+    ).resolves.toMatchObject({ ok: true });
+  });
+
   it('treats a null init as no options and never holds a concurrency slot for it', async () => {
     // A sandboxed plugin can send `null` across the worker bridge; the `= {}` default only covers undefined.
     const sink: { init?: RequestInit } = {};

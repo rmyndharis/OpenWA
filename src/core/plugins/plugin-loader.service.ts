@@ -253,7 +253,16 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     );
   }
 
-  onModuleInit(): void {
+  /** Wait for plugin registry storage hydration to complete (resolves immediately on SQLite). */
+  whenStorageHydrated(): Promise<void> {
+    return this.pluginStorage.whenHydrated?.() ?? Promise.resolve();
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (this.pluginStorage.isPostgresBacked?.() && !this.pluginStorage.isHydrated?.()) {
+      await this.whenStorageHydrated();
+    }
+    if (this.shuttingDown) return;
     this.scanner.scanAtBoot();
     // Marked now, though restored at bootstrap: the BullMQ workers start in between, and a queued ingress job
     // they take for one of these plugins must be held (isRestorePending), not dispatched to a missing worker.

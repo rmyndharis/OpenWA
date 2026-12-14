@@ -144,8 +144,8 @@ export type WorkerToHostMessage =
   // e.g. an ingress handler or a timer); the host trusts only events it actually dispatched.
   // `dispatchId` echoes the host-generated id of the active hook or webhook dispatch so the host can
   // look up its authoritative session/instance context without trusting worker-supplied identifiers.
-  // `originHook` names the hook event whose handler initiated the call; the host verifies it against
-  // the active dispatch tracked in inFlightDispatches before re-establishing hook context.
+  // `originHook` is an optional legacy wire field ignored by the host, which derives hook guards
+  // strictly from its active dispatch record in inFlightDispatches.
   | {
       kind: 'cap';
       id: number;

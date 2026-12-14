@@ -440,21 +440,10 @@ export class PluginCapabilityContext {
   }
 
   /** Look up one specific enabled instance for an ingress dispatch. */
-  private async resolveEnabledInstance(
-    pluginId: string,
-    instanceId: string,
-    listedRows: PluginInstanceRecord[],
-  ): Promise<PluginInstanceRecord | null> {
+  private async resolveEnabledInstance(pluginId: string, instanceId: string): Promise<PluginInstanceRecord | null> {
     try {
-      const port = this.hostServices.getPluginInstancePort();
-      if (typeof port.resolve === 'function') {
-        const row = await port.resolve(pluginId, instanceId);
-        return row?.enabled ? row : null;
-      }
-      const found = listedRows.find(
-        row => (row as PluginInstanceRecord & { instanceId?: string }).instanceId === instanceId,
-      );
-      return found ?? null;
+      const row = await this.hostServices.getPluginInstancePort().resolve(pluginId, instanceId);
+      return row?.enabled ? row : null;
     } catch {
       return null;
     }
@@ -498,7 +487,7 @@ export class PluginCapabilityContext {
             const sid = store.sessionId;
             const hasConcreteSession = sid !== undefined && !isAllSessionsScope(sid);
             const sessionActive = hasConcreteSession ? this.isSessionActiveForNet(plugin, sid) : true;
-            const match = await this.resolveEnabledInstance(plugin.manifest.id, store.instanceId, rows);
+            const match = await this.resolveEnabledInstance(plugin.manifest.id, store.instanceId);
             const matchValid =
               match !== null &&
               this.isInstanceRowScopeActive(plugin, match) &&
@@ -541,7 +530,11 @@ export class PluginCapabilityContext {
             `Plugin ${plugin.manifest.id} may not fetch ${url} - add its host to net.allow or net.allowConfigHosts`,
           );
         }
-        return signal ? performPluginFetch(url, init, { signal }) : performPluginFetch(url, init);
+        return performPluginFetch(
+          url,
+          init,
+          signal ? { signal, pluginId: plugin.manifest.id } : { pluginId: plugin.manifest.id },
+        );
       },
     } satisfies PluginNetCapability;
   }

@@ -8,15 +8,13 @@ import { IngressEvent } from './entities/ingress-event.entity';
 import { IngressEnqueueService } from './ingress-enqueue.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { KeyedAsyncLock } from './ordering-lock';
-import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
+import { INGRESS_SHUTDOWN_WAIT_MS, REDRIVE_CLAIM_EXPIRY_MS } from './integration.constants';
 import { createLogger } from '../../common/services/logger.service';
 import { DateTransformer } from '../../common/transformers/date.transformer';
 import { markAfterEffect } from '../../common/filters/database-unavailable.filter';
 import { isAllSessionsScope } from '../../core/plugins/plugin-activation';
 
 const REDRIVE_BATCH_SIZE = 100;
-// A take of a row outlives any dispatch by far (an inline one has five seconds); one this old was never settled.
-const REDRIVE_CLAIM_EXPIRY_MS = 5 * 60_000;
 
 // The ingress processor persists the full ingress payload on the DLQ row as
 // { route, providerConversationId?, ingress: <headers/query/body/rawBody> }, so redrive is
@@ -181,6 +179,21 @@ export class RedriveService implements OnModuleDestroy {
             throw error;
           })
         : false;
+      // When holding the event found no matching 'pending' row on a fresh claim, check whether another
+      // delivery path (reconciler or queue worker) already dispatched and retired the event before retiring
+      // this dead letter. If so, retire the dead letter now and skip enqueue to avoid duplicate delivery.
+      if (row.deliveryId && !heldEvent && !row.claimedAt) {
+        const alreadyDispatched = await this.isEventAlreadyDispatched(pluginId, instanceId, row.deliveryId).catch(
+          async (error: unknown) => {
+            await this.putBack(row, false).catch(() => undefined);
+            throw error;
+          },
+        );
+        if (alreadyDispatched) {
+          await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
+          continue;
+        }
+      }
       if (row.claimedAt) {
         this.logger.warn(
           'A delivery an earlier redrive took and never settled is taken again; its handler may get it twice',
@@ -257,6 +270,24 @@ export class RedriveService implements OnModuleDestroy {
       { dispatchState: 'dispatched', lastDispatchAt: new Date() },
     );
     return Boolean(affected);
+  }
+
+  /** Whether another delivery path already dispatched and retired the payload for this delivery. */
+  private async isEventAlreadyDispatched(
+    pluginId: string,
+    instanceId: string,
+    providerDeliveryId: string,
+  ): Promise<boolean> {
+    const settled = await this.events.count({
+      where: {
+        pluginId,
+        instanceId,
+        providerDeliveryId,
+        dispatchState: 'dispatched',
+        payload: IsNull(),
+      },
+    });
+    return settled > 0;
   }
 
   /** A row free to take: no redrive holds it, or the one that took it never settled it. */

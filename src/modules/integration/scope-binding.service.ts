@@ -7,7 +7,11 @@ import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { applyPluginSessionsDelta, type PluginSessionsDelta } from '../../core/plugins/plugin-storage.service';
 import { recordsBinding, sessionScopeKey } from '../../core/plugins/plugin-activation';
-import { PluginInstanceSanitizationError, updatePluginConfigDurable } from '../../core/plugins/plugin-lifecycle';
+import {
+  PluginInstanceSanitizationError,
+  type PluginConfigInput,
+  updatePluginConfigDurable,
+} from '../../core/plugins/plugin-lifecycle';
 import { Session } from '../session/entities/session.entity';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginInstance } from './entities/plugin-instance.entity';
@@ -425,10 +429,16 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         // enabled instance still binds a wildcard/null scope — otherwise disabling/deleting a wildcard
         // instance would leave the plugin firing on every session with stale config.
         if (activate) {
-          await this.updateBaseConfig(pluginId, {
-            ...(await this.retractedBaseKeys(pluginId, config, opts.previousConfig)),
-            ...config,
-          });
+          const retracted = await this.retractedBaseKeys(pluginId, config, opts.previousConfig);
+          await this.updateBaseConfig(
+            pluginId,
+            Object.keys(retracted).length > 0
+              ? current => ({
+                  ...this.filterRetractedForCurrentConfig(retracted, opts.previousConfig, current.config),
+                  ...config,
+                })
+              : config,
+          );
           return globalPlugin ? undefined : await this.activate(pluginId, ['*']);
         }
         // One read of the instances serves the retraction and the activation, before either changes anything.
@@ -439,7 +449,11 @@ export class ScopeBindingService implements OnApplicationBootstrap {
           opts.previousConfig,
           globalPlugin ? undefined : rows,
         );
-        if (Object.keys(retracted).length > 0) await this.updateBaseConfig(pluginId, retracted);
+        if (Object.keys(retracted).length > 0) {
+          await this.updateBaseConfig(pluginId, current =>
+            this.filterRetractedForCurrentConfig(retracted, opts.previousConfig, current.config),
+          );
+        }
         if (globalPlugin) return;
         const anyWildcardLeft = rows.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'));
         if (!anyWildcardLeft) {
@@ -522,18 +536,42 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   }
 
   /**
+   * Keep only retracted base keys whose live value still matches what this instance previously
+   * projected, so a concurrent peer update serialized in PostgreSQL is never clobbered.
+   */
+  private filterRetractedForCurrentConfig(
+    retracted: Record<string, unknown>,
+    previous: Record<string, unknown> | null | undefined,
+    currentConfig: Record<string, unknown> | undefined,
+  ): Record<string, unknown> {
+    const before = previous ?? {};
+    const filtered: Record<string, unknown> = {};
+    for (const [key, replacement] of Object.entries(retracted)) {
+      if (
+        isDeepStrictEqual(currentConfig?.[key], before[key]) &&
+        !isDeepStrictEqual(replacement, currentConfig?.[key])
+      ) {
+        filtered[key] = replacement;
+      }
+    }
+    return filtered;
+  }
+
+  /**
    * Project a wildcard config patch onto the plugin's base config and sanitize any persisted
    * instances whose config inherits a redirected base host key in a single durable pass.
    */
-  private async updateBaseConfig(pluginId: string, patch: Record<string, unknown>): Promise<void> {
+  private async updateBaseConfig(pluginId: string, input: PluginConfigInput): Promise<void> {
     const plugin = this.loader.getPlugin(pluginId);
     if (!plugin) {
+      const patch = typeof input === 'function' ? {} : input;
       this.loader.updatePluginConfig(pluginId, patch);
       return;
     }
-    if (await updatePluginConfigDurable(plugin, patch)) return;
+    if (await updatePluginConfigDurable(plugin, input)) return;
     // Fallback when `this.loader` is a test double without a live PluginLifecycle.
     const previousBase = plugin.config ? { ...plugin.config } : undefined;
+    const patch = typeof input === 'function' ? input(plugin) : input;
     this.loader.updatePluginConfig(pluginId, patch);
     if (!previousBase) return;
     const currentBase = this.loader.getPlugin(pluginId)?.config;
