@@ -400,7 +400,8 @@
     "help": "需要帮助？",
     "viewDocs": "查看文档",
     "footer": "由 Yudhi Armyndharis 和 OpenWA 社区用 ❤️ 打造",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "退出登录请求未能到达网关。在重新登录或清除站点 Cookie 之前，浏览器会话 Cookie 可能仍处于有效状态。"
   },
   "dashboard": {
     "title": "仪表盘",

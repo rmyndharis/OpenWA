@@ -400,7 +400,8 @@
     "help": "मदद चाहिए?",
     "viewDocs": "दस्तावेज़ देखें",
     "footer": "Yudhi Armyndharis और OpenWA समुदाय द्वारा ❤️ से बनाया गया",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "साइन-आउट गेटवे तक नहीं पहुंचा। ब्राउज़र सत्र कुकी तब तक सक्रिय रह सकती है जब तक आप दोबारा साइन इन न करें या साइट कुकीज़ साफ़ न करें।"
   },
   "dashboard": {
     "title": "डैशबोर्ड",

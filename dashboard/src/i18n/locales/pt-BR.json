@@ -405,7 +405,8 @@
     "help": "Precisa de ajuda?",
     "viewDocs": "Ver documentação",
     "footer": "Feito com ❤️ por Yudhi Armyndharis e a comunidade OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "O encerramento de sessão não chegou ao gateway. O cookie de sessão do navegador pode continuar ativo até que você entre novamente ou limpe os cookies do site."
   },
   "dashboard": {
     "title": "Painel",

@@ -400,7 +400,8 @@
     "help": "Butuh bantuan?",
     "viewDocs": "Lihat Dokumentasi",
     "footer": "Dibuat dengan ❤️ oleh Yudhi Armyndharis dan Komunitas OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Keluar tidak mencapai gateway. Cookie sesi browser mungkin masih aktif hingga Anda masuk kembali atau menghapus cookie situs."
   },
   "dashboard": {
     "title": "Dasbor",

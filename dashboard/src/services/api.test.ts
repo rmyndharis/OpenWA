@@ -719,3 +719,80 @@ test('authApi.deleteSession uses keepalive and authApi.createSession waits for i
   await Promise.all([delPromise, createPromise]);
   assert.deepEqual(order, ['delete:start', 'delete:end', 'create:start']);
 });
+
+test('authApi.deleteSession treats 2xx, 401, and 404 as signed out without retrying', async () => {
+  const { authApi } = await import('./api.ts');
+  for (const status of [200, 204, 401, 404]) {
+    let calls = 0;
+    globalThis.fetch = (() => {
+      calls++;
+      return Promise.resolve(new Response(null, { status }));
+    }) as typeof fetch;
+
+    const result = await authApi.deleteSession({ retryDelayMs: 0 });
+    assert.deepEqual(result, { ok: true, status });
+    assert.equal(calls, 1, `status ${status} should not trigger a retry`);
+  }
+});
+
+test('authApi.deleteSession retries once on 502 or network failure and reports failure when both attempts fail', async () => {
+  const { authApi } = await import('./api.ts');
+
+  let attempts502 = 0;
+  globalThis.fetch = (() => {
+    attempts502++;
+    return Promise.resolve(new Response('Bad Gateway', { status: 502 }));
+  }) as typeof fetch;
+  const res502 = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(res502, { ok: false, status: 502 });
+  assert.equal(attempts502, 2);
+
+  let attemptsRecovered = 0;
+  globalThis.fetch = (() => {
+    attemptsRecovered++;
+    if (attemptsRecovered === 1) return Promise.reject(new TypeError('Failed to fetch'));
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  }) as typeof fetch;
+  const resRecovered = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(resRecovered, { ok: true, status: 200 });
+  assert.equal(attemptsRecovered, 2);
+
+  let attemptsNet = 0;
+  globalThis.fetch = (() => {
+    attemptsNet++;
+    return Promise.reject(new TypeError('Failed to fetch'));
+  }) as typeof fetch;
+  const resNet = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(resNet, { ok: false });
+  assert.equal(attemptsNet, 2);
+});
+
+test('authApi.deleteSession enforces its timeout and authApi.createSession bounds waiting on pendingLogout', async () => {
+  const { authApi } = await import('./api.ts');
+  let createCalled = false;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const url = String(input);
+    if (method === 'DELETE' && url.endsWith('/auth/session')) {
+      return new Promise<Response>(() => {});
+    }
+    if (method === 'POST' && url.endsWith('/auth/session')) {
+      createCalled = true;
+      return Promise.resolve(
+        new Response(JSON.stringify({ valid: true, role: 'admin', apiKeyId: 'k-after-hang' }), { status: 200 }),
+      );
+    }
+    return Promise.resolve(new Response('{}', { status: 404 }));
+  }) as typeof fetch;
+
+  const delPromise = authApi.deleteSession({ timeoutMs: 80, retryDelayMs: 0 });
+  const createPromise = authApi.createSession('owa_after_hang', { logoutWaitMs: 30 });
+
+  const createRes = await createPromise;
+  assert.equal(createCalled, true, 'createSession must not hang forever behind a stalled logout');
+  assert.equal(createRes.status, 200);
+
+  const delRes = await delPromise;
+  assert.deepEqual(delRes, { ok: false });
+});

@@ -18,9 +18,10 @@ export interface LoginSessionResult {
 
 interface LoginProps {
   onLogin: (session: LoginSessionResult) => void;
+  notice?: string;
 }
 
-export function Login({ onLogin }: LoginProps) {
+export function Login({ onLogin, notice }: LoginProps) {
   const { t, i18n } = useTranslation();
   const [apiKey, setApiKey] = useState('');
   const [showKey, setShowKey] = useState(false);
@@ -115,6 +116,12 @@ export function Login({ onLogin }: LoginProps) {
             ariaLabel={t('common.language')}
           />
         </div>
+
+        {notice && (
+          <div className="login-notice" role="alert">
+            {notice}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="login-form">
           <div className="input-group">

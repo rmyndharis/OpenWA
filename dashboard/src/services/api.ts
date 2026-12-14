@@ -995,13 +995,75 @@ async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob
   return response.blob();
 }
 
+export const LOGOUT_TIMEOUT_MS = 5_000;
+const LOGOUT_RETRY_DELAY_MS = 150;
+
+export interface DeleteSessionResult {
+  ok: boolean;
+  status?: number;
+}
+
+function waitWithDeadline(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function attemptDeleteSession(timeoutMs: number): Promise<DeleteSessionResult> {
+  const controller = new AbortController();
+  const req = fetch(`${API_BASE_URL}/auth/session`, {
+    method: 'DELETE',
+    credentials: 'include',
+    keepalive: true,
+    signal: controller.signal,
+    headers: {
+      [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    },
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new DOMException('Sign-out timed out', 'TimeoutError'));
+    }, Math.max(0, timeoutMs));
+  });
+  return Promise.race([req, timeout])
+    .then((response): DeleteSessionResult => {
+      // 401/404 confirm the cookie session is already gone on the gateway.
+      if (response.ok || response.status === 401 || response.status === 404) {
+        return { ok: true, status: response.status };
+      }
+      return { ok: false, status: response.status };
+    })
+    .catch((): DeleteSessionResult => ({ ok: false }))
+    .finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+}
+
+function isTransientDeleteFailure(result: DeleteSessionResult): boolean {
+  if (result.ok) return false;
+  return result.status === undefined || result.status >= 500 || result.status === 429 || result.status === 408;
+}
+
 let pendingLogout: Promise<void> = Promise.resolve();
 
 export const authApi = {
-  createSession: async (apiKey: string) => {
-    // Wait for any in-flight logout DELETE so a slow Set-Cookie Max-Age=0 response cannot clear
-    // the freshly created session cookie on rapid logout-then-relogin.
-    await pendingLogout;
+  createSession: async (apiKey: string, options?: { logoutWaitMs?: number }) => {
+    // Wait for any in-flight logout DELETE (bounded so a hung network cannot block sign-in forever)
+    // so a slow Set-Cookie Max-Age=0 response cannot clear the freshly created session cookie on
+    // rapid logout-then-relogin.
+    await waitWithDeadline(pendingLogout, options?.logoutWaitMs ?? LOGOUT_TIMEOUT_MS);
     return fetch(`${API_BASE_URL}/auth/session`, {
       method: 'POST',
       credentials: 'include',
@@ -1020,20 +1082,28 @@ export const authApi = {
         [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
       },
     }),
-  deleteSession: () => {
-    const req = fetch(`${API_BASE_URL}/auth/session`, {
-      method: 'DELETE',
-      credentials: 'include',
-      keepalive: true,
-      headers: {
-        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
-      },
-    });
-    pendingLogout = req.then(
+  deleteSession: (options?: { timeoutMs?: number; retryDelayMs?: number }): Promise<DeleteSessionResult> => {
+    const timeoutMs = options?.timeoutMs ?? LOGOUT_TIMEOUT_MS;
+    const retryDelayMs = options?.retryDelayMs ?? LOGOUT_RETRY_DELAY_MS;
+    const deadline = Date.now() + timeoutMs;
+    const first = attemptDeleteSession(timeoutMs);
+    const run = (async (): Promise<DeleteSessionResult> => {
+      const result = await first;
+      if (!isTransientDeleteFailure(result)) return result;
+      const remainingBeforeWait = deadline - Date.now();
+      if (remainingBeforeWait <= 0) return result;
+      if (retryDelayMs > 0 && remainingBeforeWait > retryDelayMs) {
+        await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return result;
+      return attemptDeleteSession(remaining);
+    })();
+    pendingLogout = run.then(
       () => undefined,
       () => undefined,
     );
-    return req;
+    return run;
   },
 };
 

@@ -400,7 +400,8 @@
     "help": "Brauchst du Hilfe?",
     "viewDocs": "Dokumentation ansehen",
     "footer": "Mit ❤️ erstellt von Yudhi Armyndharis und der OpenWA-Community",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Die Abmeldung hat das Gateway nicht erreicht. Dein Browser-Sitzungscookie ist möglicherweise noch aktiv, bis du dich erneut anmeldest oder die Website-Cookies löschst."
   },
   "dashboard": {
     "title": "Dashboard",

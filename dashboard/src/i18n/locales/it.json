@@ -405,7 +405,8 @@
     "help": "Serve aiuto?",
     "viewDocs": "Visualizza la documentazione",
     "footer": "Fatto con il ❤️ da Yudhi Armyndharis e dalla Community di OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "La disconnessione non ha raggiunto il gateway. Il cookie di sessione del browser potrebbe restare attivo finché non accedi di nuovo o non elimini i cookie del sito."
   },
   "dashboard": {
     "title": "Dashboard",

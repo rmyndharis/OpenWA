@@ -411,7 +411,8 @@
     "help": "צריך עזרה?",
     "viewDocs": "לצפייה בתיעוד",
     "footer": "נבנה באהבה על ידי Yudhi Armyndharis וקהילת OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "ההתנתקות לא הגיעה אל השער. קובץ ה-cookie של ה-Session בדפדפן עשוי להישאר פעיל עד להתחברות מחדש או למחיקת קובצי ה-cookie של האתר."
   },
   "dashboard": {
     "title": "דאשבורד",

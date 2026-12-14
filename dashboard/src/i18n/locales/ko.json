@@ -400,7 +400,8 @@
     "help": "도움이 필요하신가요?",
     "viewDocs": "문서 보기",
     "footer": "Yudhi Armyndharis와 OpenWA 커뮤니티가 ❤️로 만들었습니다",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "로그아웃 요청이 게이트웨이에 도달하지 못했습니다. 다시 로그인하거나 사이트 쿠키를 삭제할 때까지 브라우저 세션 쿠키가 계속 활성 상태일 수 있습니다."
   },
   "dashboard": {
     "title": "대시보드",

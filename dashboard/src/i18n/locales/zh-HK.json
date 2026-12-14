@@ -400,7 +400,8 @@
     "help": "需要協助？",
     "viewDocs": "查看文件",
     "footer": "由 Yudhi Armyndharis 及 OpenWA 社群用 ❤️ 打造",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "登出請求未能到達閘道。在重新登入或清除網站 Cookie 之前，瀏覽器工作階段 Cookie 可能仍然有效。"
   },
   "dashboard": {
     "title": "控制面板",

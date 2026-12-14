@@ -405,7 +405,8 @@
     "help": "Besoin d'aide ?",
     "viewDocs": "Voir la documentation",
     "footer": "Fait avec ❤️ par Yudhi Armyndharis et la communauté OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "La déconnexion n’a pas atteint la passerelle. Le cookie de session du navigateur peut rester actif jusqu’à une nouvelle connexion ou la suppression des cookies du site."
   },
   "dashboard": {
     "title": "Tableau de bord",

@@ -59,6 +59,7 @@ function AppContent() {
   });
   const [isAuthenticated, setIsAuthenticated] = useState(hadSavedSession);
   const [hydratingSession, setHydratingSession] = useState(!hadSavedSession);
+  const [logoutIncomplete, setLogoutIncomplete] = useState(false);
   const authGenRef = useRef(0);
   const {
     setRole,
@@ -116,17 +117,23 @@ function AppContent() {
       setApiKeyId?.(effectiveApiKeyId);
       setDeniedPermissions?.(nextDeniedPermissions);
       setHydratingSession(false);
+      setLogoutIncomplete(false);
       setIsAuthenticated(true);
       broadcastAuthEvent({ type: 'login', apiKeyId: effectiveApiKeyId });
     },
     [setRole, setEngineType, setScoped, setApiKeyId, setDeniedPermissions],
   );
 
-  const handleLogout = useCallback(() => {
-    authGenRef.current += 1;
+  const handleLogout = useCallback(async () => {
+    const gen = ++authGenRef.current;
+    setLogoutIncomplete(false);
     clearLocalSession();
     broadcastAuthEvent({ type: 'logout' });
-    void authApi.deleteSession().catch(() => undefined);
+    const result = await authApi.deleteSession();
+    if (authGenRef.current !== gen) return;
+    if (!result.ok) {
+      setLogoutIncomplete(true);
+    }
   }, [clearLocalSession]);
 
   const hydrateFromServer = useCallback(
@@ -199,12 +206,14 @@ function AppContent() {
     return subscribeAuthEvents(event => {
       if (event.type === 'logout') {
         authGenRef.current += 1;
+        setLogoutIncomplete(false);
         clearLocalSession();
         return;
       }
       if (event.type === 'login') {
         // Always clear local state and re-hydrate even when apiKeyId matches, because
         // POST /api/auth/session rotates and revokes the prior cookie session.
+        setLogoutIncomplete(false);
         clearLocalSession();
         setHydratingSession(true);
         hydrateFromServer(true, true);
@@ -225,7 +234,7 @@ function AppContent() {
   if (!isAuthenticated) {
     return (
       <Suspense fallback={loadingFallback}>
-        <Login onLogin={handleLogin} />
+        <Login onLogin={handleLogin} notice={logoutIncomplete ? t('login.logoutIncomplete') : undefined} />
       </Suspense>
     );
   }

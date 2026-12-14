@@ -400,7 +400,8 @@
     "help": "Need help?",
     "viewDocs": "View Documentation",
     "footer": "Made with ❤️ by Yudhi Armyndharis and the OpenWA Community",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Sign-out did not reach the gateway. Your browser session cookie may still be active until you sign in again or clear site cookies."
   },
   "dashboard": {
     "title": "Dashboard",
