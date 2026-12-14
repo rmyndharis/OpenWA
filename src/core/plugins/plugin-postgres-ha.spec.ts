@@ -3045,4 +3045,40 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
+
+  it('deletes a plugin row from Postgres even when the local replica cache has not loaded it yet', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cacheB = createFakeCacheService();
+    const cfg = { get: (key: string) => (key === 'dataDir' ? dataDir : undefined) } as unknown as ConfigService;
+
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource, cacheB.cacheService);
+    await storageA.onModuleInit();
+    await storageB.onModuleInit();
+
+    // Replica A writes two plugins to Postgres while Replica B's local cache never receives the pub/sub invalidation.
+    storageA.setPluginEntry(makeEntry('cold-durable'));
+    storageA.setPluginEntry(makeEntry('cold-best-effort'));
+    await storageA.flushRegistryWrites();
+    expect(storageB.getPluginEntry('cold-durable')).toBeUndefined();
+    expect(storageB.getPluginEntry('cold-best-effort')).toBeUndefined();
+
+    cacheB.published.length = 0;
+    await storageB.deletePluginEntryDurable('cold-durable');
+    expect(pg.registryRows.has('cold-durable')).toBe(false);
+    expect(
+      cacheB.published.some(p => (JSON.parse(p.payload) as { pluginId?: string }).pluginId === 'cold-durable'),
+    ).toBe(true);
+
+    cacheB.published.length = 0;
+    storageB.deletePluginEntry('cold-best-effort');
+    await storageB.flushRegistryWrites();
+    expect(pg.registryRows.has('cold-best-effort')).toBe(false);
+    expect(
+      cacheB.published.some(p => (JSON.parse(p.payload) as { pluginId?: string }).pluginId === 'cold-best-effort'),
+    ).toBe(true);
+
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
 });

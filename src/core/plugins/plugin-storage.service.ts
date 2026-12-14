@@ -776,7 +776,6 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
   private enqueueBestEffortPostgresDelete(pluginId: string): void {
     void this.enqueueRegistryOp(async () => {
-      if (!this.registry.has(pluginId)) return;
       try {
         await this.deleteRegistryRow(pluginId);
         this.registry.delete(pluginId);
@@ -1257,8 +1256,6 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     await this.enqueueRegistryOp(async () => {
-      const current = this.registry.get(pluginId);
-      if (!current) return;
       try {
         await this.deleteRegistryRow(pluginId);
         this.registry.delete(pluginId);
