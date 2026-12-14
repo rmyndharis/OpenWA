@@ -22,6 +22,11 @@ import { PluginUninstallingError } from './plugin-uninstaller';
 import { PluginWorkerHost } from './sandbox/plugin-worker-host';
 import { PluginInstance, PluginRegistryEntry, PluginStatus, PluginType } from './plugin.interfaces';
 import { PluginsService } from '../../modules/plugins/plugins.service';
+import { ScopeBindingService } from '../../modules/integration/scope-binding.service';
+import type { PluginInstanceService } from '../../modules/integration/plugin-instance.service';
+import type { AuditService } from '../../modules/audit/audit.service';
+import type { Repository } from 'typeorm';
+import type { Session } from '../../modules/session/entities/session.entity';
 
 interface FakePgRegistryRow {
   pluginId: string;
@@ -3231,5 +3236,83 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
       warnSpy.mockRestore();
       jest.useRealTimers();
     }
+  });
+
+  it('serializes cross-replica wildcard config projections with FOR UPDATE so peers neither clobber disjoint keys nor retract newer peer values', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const dir = path.join(dataDir, 'plugins', 'wc-ha');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'wc-ha',
+        name: 'Wildcard HA',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        permissions: [],
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    pg.registryRows.set('wc-ha', {
+      pluginId: 'wc-ha',
+      entryJson: JSON.stringify(makeEntry('wc-ha', { config: { apiToken: 'OLD', shared: 'keep' } })),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+
+    // Two replicas sharing Postgres with no Redis pub/sub delivery between them (stale local cache on B).
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    const loaderA = new PluginLoaderService(cfg, new HookManager(), storageA, {} as unknown as ModuleRef);
+    const loaderB = new PluginLoaderService(cfg, new HookManager(), storageB, {} as unknown as ModuleRef);
+    await loaderA.onModuleInit();
+    await loaderB.onModuleInit();
+    await storageA.flushRegistryWrites();
+    await storageB.flushRegistryWrites();
+
+    const instancesDouble = {
+      list: jest.fn().mockResolvedValue([]),
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+    } as unknown as PluginInstanceService;
+    const auditDouble = { logWarn: jest.fn().mockResolvedValue(undefined) } as unknown as AuditService;
+    const sessionsDouble = {} as unknown as Repository<Session>;
+
+    const scopeA = new ScopeBindingService(instancesDouble, loaderA, auditDouble, sessionsDouble);
+    const scopeB = new ScopeBindingService(instancesDouble, loaderB, auditDouble, sessionsDouble);
+
+    // Replica A projects keyA and updates apiToken to PEER-NEW.
+    await scopeA.applyScopeBinding('wc-ha', '*', { keyA: 'val-a', apiToken: 'PEER-NEW' }, true);
+
+    // Replica B still has stale local cache { apiToken: 'OLD', shared: 'keep' }.
+    // Replica B projects keyB and attempts to retract its old apiToken ('OLD').
+    await scopeB.applyScopeBinding('wc-ha', '*', { keyB: 'val-b' }, true, {
+      previousConfig: { apiToken: 'OLD' },
+    });
+
+    const persisted = JSON.parse(pg.registryRows.get('wc-ha')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({
+      shared: 'keep',
+      keyA: 'val-a',
+      keyB: 'val-b',
+      apiToken: 'PEER-NEW',
+    });
+    expect(loaderB.getPlugin('wc-ha')?.config).toEqual(persisted.config);
+
+    // Verify SELECT ... FOR UPDATE was used to serialize config updates in PostgreSQL.
+    const forUpdateQueries = pg.query.mock.calls.filter(([sql]) =>
+      String(sql).includes('FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE'),
+    );
+    expect(forUpdateQueries.length).toBeGreaterThanOrEqual(2);
+
+    await loaderA.onModuleDestroy();
+    await loaderB.onModuleDestroy();
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
   });
 });

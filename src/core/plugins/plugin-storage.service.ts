@@ -786,6 +786,54 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Atomically read-modify-write `entryJson->'config'` (and optionally `sessionConfig`) inside a
+   * PostgreSQL `SELECT ... FOR UPDATE` transaction so concurrent replicas projecting wildcard
+   * configs or updating operator config serialize cleanly against the latest persisted row.
+   */
+  private async patchConfigLockedRow(
+    pluginId: string,
+    computeChange: (current: PluginRegistryEntry) => {
+      config: Record<string, unknown>;
+      sessionConfig?: Record<string, Record<string, unknown>>;
+    },
+    updatedAt: Date,
+  ): Promise<PluginRegistryEntry | null> {
+    if (!this.mainDataSource) return null;
+    type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
+    const runWithQuery = async (
+      query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
+    ): Promise<PluginRegistryEntry | null> => {
+      const currentRows = await query<RegistryRow[]>(
+        'SELECT "pluginId", "entryJson", "updatedAt" FROM "plugin_registry" WHERE "pluginId" = $1 FOR UPDATE',
+        [pluginId],
+      );
+      if (currentRows.length === 0) return null;
+      const currentEntry = this.deserializeRegistryEntry(currentRows[0].entryJson, currentRows[0].updatedAt);
+      const change = computeChange(currentEntry);
+      const patch = JSON.stringify({
+        config: change.config,
+        ...(change.sessionConfig !== undefined ? { sessionConfig: change.sessionConfig } : {}),
+        updatedAt,
+      });
+      const rawResult = await query<RegistryRow[] | [RegistryRow[], number]>(
+        `UPDATE "plugin_registry"
+         SET "entryJson" = ("entryJson"::jsonb || $2::jsonb)::text,
+             "updatedAt" = $3
+         WHERE "pluginId" = $1
+         RETURNING "pluginId", "entryJson", "updatedAt"`,
+        [pluginId, patch, updatedAt],
+      );
+      const rows = this.unwrapReturningRows(rawResult);
+      if (rows.length === 0) return null;
+      return this.deserializeRegistryEntry(rows[0].entryJson, rows[0].updatedAt);
+    };
+    if (typeof this.mainDataSource.transaction === 'function') {
+      return this.mainDataSource.transaction(manager => runWithQuery((sql, params) => manager.query(sql, params)));
+    }
+    return runWithQuery((sql, params) => this.mainDataSource!.query(sql, params));
+  }
+
+  /**
    * Normalize a value through JSON serialization so explicit `undefined`-valued object properties
    * and non-JSON representations compare identically to the JSONB row returned by PostgreSQL.
    */
@@ -1453,6 +1501,101 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     opts?: RegistryWriteOptions,
   ): Promise<void> {
     await this.commitEntryChangeDurable(pluginId, { config }, opts);
+  }
+
+  /**
+   * Atomically compute and persist a config (and optional sessionConfig) update against the live
+   * PostgreSQL row inside a `SELECT ... FOR UPDATE` transaction, preventing cross-replica clobber
+   * when concurrent peers update disjoint config keys or retract stale wildcard projections.
+   */
+  async patchPluginConfigDurable(
+    pluginId: string,
+    computeChange: (current: PluginRegistryEntry) => {
+      config: Record<string, unknown>;
+      sessionConfig?: Record<string, Record<string, unknown>>;
+    },
+    { mustPersist = false }: RegistryWriteOptions = {},
+  ): Promise<PluginRegistryEntry | undefined> {
+    if (!this.isPostgresBacked()) {
+      const entry = this.registry.get(pluginId);
+      if (!entry) return undefined;
+      const change = computeChange(entry);
+      this.commitEntryChange(
+        pluginId,
+        change.sessionConfig !== undefined
+          ? { config: change.config, sessionConfig: change.sessionConfig }
+          : { config: change.config },
+        { mustPersist },
+      );
+      return this.registry.get(pluginId);
+    }
+
+    return this.enqueueRegistryOp(async () => {
+      const current = this.registry.get(pluginId);
+      if (!current && !mustPersist) {
+        return undefined;
+      }
+      const updatedAt = new Date();
+      let computedChange:
+        | { config: Record<string, unknown>; sessionConfig?: Record<string, Record<string, unknown>> }
+        | undefined;
+      try {
+        const persisted = await this.patchConfigLockedRow(
+          pluginId,
+          dbEntry => {
+            computedChange = computeChange(dbEntry);
+            return computedChange;
+          },
+          updatedAt,
+        );
+        if (!persisted) {
+          this.registry.delete(pluginId);
+          if (!this.destroyed) {
+            this.notifyRemoteListeners(pluginId);
+          }
+          if (mustPersist) {
+            throw new PluginRegistryWriteError(new Error(`Plugin ${pluginId} no longer exists in registry`));
+          }
+          return undefined;
+        }
+        const expectedLocal: PluginRegistryEntry | undefined =
+          current && computedChange
+            ? {
+                ...current,
+                config: computedChange.config,
+                ...(computedChange.sessionConfig !== undefined ? { sessionConfig: computedChange.sessionConfig } : {}),
+                updatedAt,
+              }
+            : undefined;
+        this.registry.set(pluginId, persisted);
+        this.publishRegistryInvalidation(pluginId);
+        if (!this.destroyed && (!expectedLocal || this.hasRuntimeRegistryDelta(expectedLocal, persisted))) {
+          this.notifyRemoteListeners(pluginId);
+        }
+        return persisted;
+      } catch (error) {
+        if (error instanceof PluginRegistryWriteError) throw error;
+        this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
+          pluginId,
+          action: 'registry_save_failed',
+        });
+        if (mustPersist) {
+          throw new PluginRegistryWriteError(error);
+        }
+        if (current) {
+          const fallbackChange = computedChange ?? computeChange(current);
+          Object.assign(
+            current,
+            fallbackChange.sessionConfig !== undefined
+              ? { config: fallbackChange.config, sessionConfig: fallbackChange.sessionConfig, updatedAt }
+              : { config: fallbackChange.config, updatedAt },
+          );
+          this.registry.set(pluginId, current);
+          return current;
+        }
+        return undefined;
+      }
+    });
   }
 
   /**

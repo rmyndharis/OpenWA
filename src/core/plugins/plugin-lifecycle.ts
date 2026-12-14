@@ -384,7 +384,23 @@ export class PluginLifecycle {
     }
   }
 
-  private planConfigUpdate(plugin: PluginInstance, pluginId: string, config: Record<string, unknown>) {
+  private effectiveConfigForStored(
+    plugin: PluginInstance,
+    pluginId: string,
+    stored: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const base = this.builtInBase.get(pluginId);
+    return base
+      ? deepMerge(restorableConfig(base, stored, plugin.manifest) ?? {}, stored)
+      : seedConfigDefaults(plugin.manifest.configSchema, { ...stored });
+  }
+
+  private planConfigUpdateForStored(
+    plugin: PluginInstance,
+    pluginId: string,
+    storedConfig: Record<string, unknown>,
+    config: Record<string, unknown>,
+  ) {
     // Persist only the operator's keys on top of what was persisted before, not the effective merge:
     // a built-in's effective config carries its env-derived defaults, and storing those would freeze
     // them over later .env changes (see registerBuiltInPlugin). Persisted first: a write that must be stored
@@ -394,7 +410,7 @@ export class PluginLifecycle {
     const base = this.builtInBase.get(pluginId);
     const previousEffective = plugin.config;
     const previous =
-      restorableConfig(this.pluginStorage.getPluginConfig(pluginId) ?? {}, config, plugin.manifest, base, {
+      restorableConfig(storedConfig, config, plugin.manifest, base, {
         nullRevertsToBeneath: Boolean(base),
       }) ?? {};
     const stored = base ? deepMerge(previous, config, true) : { ...previous, ...config };
@@ -410,6 +426,10 @@ export class PluginLifecycle {
       plugin.manifest,
     );
     return { previousEffective, stored, nextConfig, redirected, nextSessionConfig };
+  }
+
+  private planConfigUpdate(plugin: PluginInstance, pluginId: string, config: Record<string, unknown>) {
+    return this.planConfigUpdateForStored(plugin, pluginId, this.pluginStorage.getPluginConfig(pluginId) ?? {}, config);
   }
 
   private notifyConfigChange(plugin: PluginInstance, pluginId: string): void {
@@ -542,6 +562,54 @@ export class PluginLifecycle {
         }
         assertNotUninstalling(pluginId, plugin);
         plan = this.planConfigUpdate(plugin, pluginId, resolveConfig(plugin));
+      }
+
+      if (this.pluginStorage.isPostgresBacked?.() && this.pluginStorage.patchPluginConfigDurable) {
+        let appliedNextConfig = plan.nextConfig;
+        let appliedNextSessionConfig = plan.nextSessionConfig;
+        const persisted = await this.pluginStorage.patchPluginConfigDurable(
+          pluginId,
+          dbEntry => {
+            const liveEffective = this.effectiveConfigForStored(plugin!, pluginId, dbEntry.config ?? {});
+            const livePlugin: PluginInstance = {
+              ...plugin!,
+              config: liveEffective,
+              sessionConfig: dbEntry.sessionConfig,
+            };
+            const livePlan = this.planConfigUpdateForStored(
+              livePlugin,
+              pluginId,
+              dbEntry.config ?? {},
+              resolveConfig(livePlugin),
+            );
+            appliedNextConfig = livePlan.nextConfig;
+            appliedNextSessionConfig = livePlan.nextSessionConfig;
+            return {
+              config: livePlan.stored,
+              ...(livePlan.nextSessionConfig !== undefined ? { sessionConfig: livePlan.nextSessionConfig } : {}),
+            };
+          },
+          opts,
+        );
+        if (persisted) {
+          plugin.config = this.effectiveConfigForStored(plugin, pluginId, persisted.config ?? {});
+          if (persisted.sessionConfig !== undefined) {
+            plugin.sessionConfig = persisted.sessionConfig;
+          } else if (appliedNextSessionConfig !== undefined) {
+            plugin.sessionConfig = appliedNextSessionConfig;
+          }
+        } else {
+          plugin.config = appliedNextConfig;
+          if (appliedNextSessionConfig !== undefined) {
+            plugin.sessionConfig = appliedNextSessionConfig;
+          }
+        }
+        this.notifyConfigChange(plugin, pluginId);
+        this.logger.debug(`Plugin config updated: ${pluginId}`, {
+          pluginId,
+          action: 'plugin_config_updated',
+        });
+        return;
       }
 
       await this.commitPlannedConfigUpdateDurable(plugin, pluginId, plan, opts);
