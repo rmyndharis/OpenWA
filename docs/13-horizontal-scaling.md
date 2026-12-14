@@ -341,11 +341,12 @@
 >   so a first-boot `registry.json` import lands intact; mutations serialize cross-replica updates
 >   with `SELECT ... FOR UPDATE`, broadcast over Redis pub/sub (`openwa:plugin-registry:changed`), and
 >   converge via a periodic 15-second resync fallback (`plugins.registryResyncIntervalMs`). Remote
->   uninstall reconciliation unloads the runtime and cleans up the uninstalled plugin's package
->   directory on peer pods as well. However, newly uploaded third-party `.zip` plugin packages under
->   `PLUGINS_DIR` remain on each pod's filesystem: bake custom plugins into your image or mount an
->   identical read-only plugin bundle across all replicas rather than uploading a `.zip` to only one
->   pod. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
+>   uninstall reconciliation unloads the deleted plugin's live runtime on peer pods, while on-disk
+>   package files under `PLUGINS_DIR` remain pod-local (only the pod handling the uninstall removes
+>   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
+>   bundle across all replicas rather than uploading a `.zip` to only one pod, and remove the
+>   pod-local bundle on peers or roll out an image without it when retiring a plugin so `scanAtBoot()`
+>   does not rediscover it on restart. When moving an existing single-node SQLite install to HA, run `node --run migrate:main-to-postgres:prod`
 >   (or `npm run migrate:main-to-postgres`) before first HA boot so existing API keys, audit logs,
 >   plugin registry entries, and plugin KV are migrated idempotently.
 > - **Per-process runtime state.** WebSocket per-key rate-limit buckets, engine liveness watchdogs
