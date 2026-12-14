@@ -956,43 +956,25 @@ export class SendPacingService {
     // Group distinct canonical outgoing chats today in a derived table first so both NOT EXISTS probes
     // run once per distinct chat rather than once per message row, and reuse firstOut directly instead
     // of a third correlated MIN() subquery.
-    if (typeof this.messageRepository.manager?.createQueryBuilder === 'function') {
-      const inner = this.messageRepository
-        .createQueryBuilder('m')
-        .select(canonicalExpr, 'chatId')
-        .addSelect('MIN(m."createdAt")', 'firstOut')
-        .where('m.sessionId = :sessionId', { sessionId })
-        .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
-        .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
-        .groupBy(canonicalExpr);
-      const pair = `t."chatId", REPLACE(t."chatId", '@c.us', '@s.whatsapp.net')`;
-      return this.messageRepository.manager
-        .createQueryBuilder()
-        .select('t."chatId"', 'chatId')
-        .from(`(${inner.getQuery()})`, 't')
-        .setParameters(inner.getParameters())
-        .where(
-          `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
-        )
-        .andWhere(
-          `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
-          { incoming: MessageDirection.INCOMING },
-        )
-        .getRawMany<{ chatId: string }>()
-        .then(rows => rows.map(row => row.chatId));
-    }
-
-    return this.messageRepository
+    const inner = this.messageRepository
       .createQueryBuilder('m')
-      .select(`DISTINCT ${canonicalExpr}`, 'chatId')
+      .select(canonicalExpr, 'chatId')
+      .addSelect('MIN(m."createdAt")', 'firstOut')
       .where('m.sessionId = :sessionId', { sessionId })
       .andWhere('m.direction = :direction', { direction: MessageDirection.OUTGOING })
       .andWhere('m.createdAt >= :dayStart', { dayStart: dayStartParam })
-      .andWhere(
-        `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${DIALECT_PAIR('m')}) AND p."createdAt" < :dayStart)`,
+      .groupBy(canonicalExpr);
+    const pair = `t."chatId", REPLACE(t."chatId", '@c.us', '@s.whatsapp.net')`;
+    return this.messageRepository.manager
+      .createQueryBuilder()
+      .select('t."chatId"', 'chatId')
+      .from(`(${inner.getQuery()})`, 't')
+      .setParameters(inner.getParameters())
+      .where(
+        `NOT EXISTS (SELECT 1 FROM "messages" p WHERE p."sessionId" = :sessionId AND p."chatId" IN (${pair}) AND p."createdAt" < :dayStart)`,
       )
       .andWhere(
-        `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${DIALECT_PAIR('m')}) AND i."direction" = :incoming AND i."createdAt" < (SELECT MIN(o."createdAt") FROM "messages" o WHERE o."sessionId" = :sessionId AND o."chatId" IN (${DIALECT_PAIR('m')}) AND o."direction" = :direction AND o."createdAt" >= :dayStart))`,
+        `NOT EXISTS (SELECT 1 FROM "messages" i WHERE i."sessionId" = :sessionId AND i."chatId" IN (${pair}) AND i."direction" = :incoming AND i."createdAt" < t."firstOut")`,
         { incoming: MessageDirection.INCOMING },
       )
       .getRawMany<{ chatId: string }>()
@@ -1421,14 +1403,6 @@ export class SendPacingService {
 }
 
 const DAY_MS = 86_400_000;
-
-/**
- * SQL for both user-id spellings of `<alias>."chatId"`, for use as an `IN (…)` list. The same idea
- * as {@link dialectVariants}, expressed portably: REPLACE exists on SQLite and Postgres alike, and
- * for a non-user id (a group, a lid) both branches collapse to the raw value.
- */
-const DIALECT_PAIR = (alias: string): string =>
-  `REPLACE(${alias}."chatId", '@s.whatsapp.net', '@c.us'), REPLACE(${alias}."chatId", '@c.us', '@s.whatsapp.net')`;
 
 /**
  * A chat id with the other spelling of its number as a phone id beside it, where the code base treats two

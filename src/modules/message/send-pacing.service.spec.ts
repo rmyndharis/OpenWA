@@ -56,7 +56,11 @@ const build = (
   const exists = jest.fn().mockResolvedValue(chat.hasHistory ?? true);
   const createQueryBuilder = jest.fn(() => {
     const qb: Record<string, unknown> = {};
-    for (const method of ['select', 'where', 'andWhere']) qb[method] = jest.fn(() => qb);
+    for (const method of ['select', 'addSelect', 'where', 'andWhere', 'groupBy', 'from', 'setParameters']) {
+      qb[method] = jest.fn(() => qb);
+    }
+    qb.getQuery = jest.fn(() => 'SELECT "chatId", MIN("createdAt") AS "firstOut" FROM "messages"');
+    qb.getParameters = jest.fn(() => ({}));
     // The chats the account started today, one row each: the day's count is how many there are.
     qb.getRawMany = jest
       .fn()
@@ -70,6 +74,7 @@ const build = (
   const audit = { logWarn: jest.fn().mockResolvedValue(null), logInfo: jest.fn().mockResolvedValue(null) };
   // No stored pairing of chat spellings.
   const manager = {
+    createQueryBuilder,
     getRepository: () => ({
       find: jest.fn().mockResolvedValue([]),
       existsBy: jest.fn().mockResolvedValue(false),

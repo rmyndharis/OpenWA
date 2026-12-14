@@ -123,6 +123,7 @@ export class MessageController {
   @ApiQuery({
     name: 'messageId',
     required: false,
+    type: String,
     description: 'Exact WhatsApp message reference; remains scoped to the session and chat.',
   })
   @ChatScoped('fenced')
@@ -133,11 +134,13 @@ export class MessageController {
   @ApiQuery({
     name: 'chatId',
     required: false,
+    type: String,
     description: 'Filter by chat ID. Required for an API key restricted to selected chats.',
   })
   @ApiQuery({
     name: 'from',
     required: false,
+    type: String,
     description:
       'Filter by sender. A phone also matches group messages via the author field and any lid that resolves to it.',
   })
@@ -155,6 +158,7 @@ export class MessageController {
   @ApiQuery({
     name: 'after',
     required: false,
+    type: String,
     description:
       'Keyset cursor: the id of the last message of the previous page. Anchors the window to a row ' +
       'rather than a count, so a message arriving mid-walk cannot shift it. Takes precedence over offset.',
@@ -204,11 +208,11 @@ export class MessageController {
   })
   async getMessages(
     @Param('sessionId') sessionId: string,
-    @Query('chatId') chatId?: string,
-    @Query('from') from?: string,
+    @Query('chatId') chatId?: string | string[],
+    @Query('from') from?: string | string[],
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
-    @Query('after') after?: string,
+    @Query('after') after?: string | string[],
     @Query('inlineMedia') inlineMedia?: string,
     @CurrentApiKey() apiKey?: ApiKey,
     @Query('since') since?: string,
@@ -216,7 +220,7 @@ export class MessageController {
     @Query('direction') direction?: string,
     @Query('orderBy') orderBy?: string,
     @Query('type') type?: string,
-    @Query('messageId') messageId?: string,
+    @Query('messageId') messageId?: string | string[],
   ) {
     if (chatId !== undefined && (typeof chatId !== 'string' || chatId.includes('\0'))) {
       throw new BadRequestException('chatId must be a single string without NUL bytes');

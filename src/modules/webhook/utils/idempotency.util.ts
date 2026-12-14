@@ -182,8 +182,8 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
       // a contact who types, stops, and types again produces the same payload each time — content
       // hashing would collapse that back into one delivery and hide the very transitions the event
       // exists to report. The participants are hashed in as well: two group members changing state
-      // in the same millisecond are two events and must not share a key. Pre-stringified for the
-      // same reason as group.update below.
+      // in the same millisecond are two events and must not share a key. `participants` stays
+      // pre-stringified so existing idempotency keys remain stable.
       return `pres_${toStr(data.sessionId)}_${toStr(data.chatId)}_${hashData({ participants: JSON.stringify(data.participants ?? null) })}${occurrence}`;
 
     case 'group.join':
@@ -205,8 +205,8 @@ export function generateIdempotencyKey(event: string, data: Record<string, unkno
     case 'group.update':
       // Key on WHAT changed (a subject set to "X" twice is one logical change; announce toggling
       // back and forth is several), salted per occurrence so identical repeat updates stay distinct.
-      // `changes` is pre-stringified: hashData's allowlist replacer only keeps TOP-LEVEL keys, so a
-      // nested object would serialize as {} and hash every distinct change identically.
+      // `changes` stays pre-stringified so existing idempotency keys remain stable across upgrades
+      // (hashing a nested object directly under canonicalizeForHash would produce a different digest).
       return `grp_${toStr(data.groupId)}_update_${hashData({ changes: JSON.stringify(data.changes ?? null) })}${occurrence}`;
 
     case 'call.received':

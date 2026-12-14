@@ -67,7 +67,7 @@ export function parseMessageWindow(query: {
   direction?: string;
   type?: string;
   /** Exact WhatsApp message reference, scoped to the same session/chat. */
-  messageId?: string;
+  messageId?: string | string[];
   orderBy?: string;
 }): MessageWindow {
   const milliseconds = (key: 'since' | 'until'): number | undefined => {
@@ -83,7 +83,7 @@ export function parseMessageWindow(query: {
     until: milliseconds('until'),
     direction: query.direction as MessageDirection | undefined,
     type: query.type,
-    messageId: query.messageId,
+    messageId: query.messageId as string | undefined,
     orderBy: query.orderBy as MessageWindow['orderBy'],
   };
   validateMessageWindow(window);

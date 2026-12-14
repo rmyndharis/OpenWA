@@ -38,7 +38,7 @@ export class WebhooksListController {
       'final. A later successful delivery removes the row. Most recent first.',
     type: [WebhookDeliveryFailureDto],
   })
-  @ApiQuery({ name: 'sessionId', required: false, description: 'Filter to a single session' })
+  @ApiQuery({ name: 'sessionId', required: false, type: String, description: 'Filter to a single session' })
   @ApiQuery({
     name: 'limit',
     required: false,
@@ -48,7 +48,7 @@ export class WebhooksListController {
   @ApiQuery({ name: 'offset', required: false, type: 'integer', description: 'Number of records to skip (for paging)' })
   async deliveryFailures(
     @CurrentApiKey() apiKey?: ApiKey,
-    @Query('sessionId') sessionId?: string,
+    @Query('sessionId') sessionId?: string | string[],
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ): Promise<Array<WebhookDeliveryFailure & { replayable: boolean }>> {
