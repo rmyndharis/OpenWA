@@ -300,6 +300,49 @@ describe('useAtomicMultiFileAuthState', () => {
       fs.rmSync(siblingDir, { recursive: true, force: true });
     }
   });
+
+  it('stores, reads, lists, and deletes message-secret keys and handles prefix collisions in listIds', async () => {
+    const { state, close } = await load();
+    const secretA = { secret: Buffer.from([1, 2, 3, 4]), ts: 1_700_000_000 };
+    const secretB = { secret: Buffer.from([5, 6, 7, 8]), ts: 1_700_000_100 };
+
+    await state.keys.set({
+      'message-secret': { chatA_senderA_msg1: secretA, chatB_senderB_msg2: secretB },
+      'sender-key': { '120363000-123@g.us::5511999.0': new Uint8Array([9]) },
+      'sender-key-memory': { '120363000-123@g.us': { '5511999.0': true } },
+      'app-state-sync-key': { 'ab/cd': { keyData: Buffer.from([7]) } },
+      tctoken: { __index: { token: Buffer.from([1]) } },
+    });
+    // Leftover temp files must not be yielded by listIds.
+    fs.writeFileSync(path.join(dir, 'message-secret-stale.json.tmp'), '{}');
+
+    const collect = async <T>(gen: AsyncIterable<T>): Promise<T[]> => {
+      const out: T[] = [];
+      for await (const item of gen) out.push(item);
+      return out;
+    };
+
+    expect((await collect(state.keys.listIds!('message-secret'))).sort()).toEqual([
+      'chatA_senderA_msg1',
+      'chatB_senderB_msg2',
+    ]);
+    expect(await collect(state.keys.listIds!('sender-key'))).toEqual(['120363000-123@g.us::5511999.0']);
+    expect(await collect(state.keys.listIds!('sender-key-memory'))).toEqual(['120363000-123@g.us']);
+    expect(await collect(state.keys.listIds!('app-state-sync-key'))).toEqual(['ab/cd']);
+    expect(await collect(state.keys.listIds!('tctoken'))).toEqual(['__index']);
+
+    const secrets = await state.keys.get('message-secret', ['chatA_senderA_msg1']);
+    expect(secrets['chatA_senderA_msg1']).toEqual(secretA);
+
+    const listedSyncKeys = await collect(state.keys.list!('app-state-sync-key'));
+    expect(listedSyncKeys).toEqual([['ab/cd', { revived: { keyData: Buffer.from([7]) } }]]);
+
+    await state.keys.set({ 'message-secret': { chatA_senderA_msg1: null } });
+    expect(await collect(state.keys.listIds!('message-secret'))).toEqual(['chatB_senderB_msg2']);
+
+    await close();
+    expect(await collect(state.keys.listIds!('message-secret'))).toEqual([]);
+  });
 });
 
 // scripts/smoke-test-engine-libs.sh imports the real Baileys module in the built image and fails on a

@@ -15,10 +15,12 @@
  * The rollout is server-side and gradual, so an account either receives statuses this way or does not.
  *
  * Since 7.0.1 the library registers a `CB:status` handler of its own, which hands the node to
- * `handleMessage` as if it were a `<message>`. This patch replaces that registration with the handler
- * OpenWA has shipped since 0.30.2. The node still goes through `processNode`, so an ignored JID is
- * acknowledged on its fast path and an `offline` node waits its turn in the offline queue, under a
- * `status` entry added to that queue's handler map.
+ * `handleMessage` as if it were a `<message>` (in 7.2.0 via a `handleStatus` wrapper that sends a
+ * ParsingError nack for non-status/group/newsletter JIDs and still forwards the rest to
+ * `handleMessage`). This patch replaces that wrapper and registration with the handler
+ * OpenWA has shipped since 0.30.2. The node still goes through `processNode` and the offline queue's
+ * `status` entry, so an ignored JID is acknowledged on its fast path and an `offline` node waits its
+ * turn in the offline queue.
  *
  * On the accounts observed the node is the status message itself under another tag
  * (`from="status@broadcast"`, the poster in `participant`, the content in an skmsg `<enc>` and the
@@ -53,8 +55,17 @@ const RECV_PATH = path.join('lib', 'Socket', 'messages-recv.js');
 
 const MARKER = 'OpenWA: decode and acknowledge the top-level <status> stanza';
 
-const MAP_FIND = `    const offlineNodeProcessor = makeOfflineNodeProcessor(new Map([
+const MAP_FIND = `    const handleStatus = async (node) => {
+        const from = node.attrs.from;
+        if (!from || (!isJidStatusBroadcast(from) && !isJidGroup(from) && !isJidNewsletter(from))) {
+            await sendMessageAck(node, NACK_REASONS.ParsingError);
+            return;
+        }
+        await handleMessage(node);
+    };
+    const offlineNodeProcessor = makeOfflineNodeProcessor(new Map([
         ['message', handleMessage],
+        ['status', handleStatus],
         ['call', handleCall],
         ['receipt', handleReceipt],
         ['notification', handleNotification]
@@ -62,10 +73,10 @@ const MAP_FIND = `    const offlineNodeProcessor = makeOfflineNodeProcessor(new 
 
 const MAP_WITH_STATUS = `    const offlineNodeProcessor = makeOfflineNodeProcessor(new Map([
         ['message', handleMessage],
+        ['status', handleStatus],
         ['call', handleCall],
         ['receipt', handleReceipt],
-        ['notification', handleNotification],
-        ['status', handleStatus]
+        ['notification', handleNotification]
     ]), {`;
 
 const MAP_REPLACE = `    // ${MARKER}.
@@ -79,11 +90,12 @@ const MAP_REPLACE = `    // ${MARKER}.
         // would file a contact JID in \`from\` under that contact's chat.
         if (isJidStatusBroadcast(node.attrs.from) && node.attrs.participant) {
             try {
-                const { fullMessage: msg, decrypt } = decryptMessageNode(node, authState.creds.me.id, authState.creds.me.lid || '', signalRepository, logger);
+                const statusSessionMode = config.getStatusSessionMode?.() ?? 1;
+                const { fullMessage: msg, decrypt } = decryptMessageNode(node, authState.creds.me.id, authState.creds.me.lid || '', signalRepository, logger, statusSessionMode);
                 // As handleMessage does: learn the poster's other address under the same per-address lock, and store
                 // and migrate only when the stored pairing differs. Unlike handleMessage it reads the store alone: a
                 // status is never retried, so it must not wait on, or fail with, a lookup of an unknown number.
-                const alt = msg.key.remoteJidAlt;
+                const alt = msg.key.participantAlt || msg.key.remoteJidAlt;
                 if (alt) {
                     await lidMigrationLocks.withLock({ namespace: 'lid-migration', id: alt }, async () => {
                         const [lid, pn] = jidDecode(alt)?.server === 'lid' ? [alt, msg.key.participant] : [msg.key.participant, alt];
@@ -111,9 +123,9 @@ const MAP_REPLACE = `    // ${MARKER}.
     };
 ${MAP_WITH_STATUS}`;
 
-/** The library's own registration, which hands the node to handleMessage. */
+/** The library's own registration, which delegates to the stock handleStatus. */
 const HANDLER_FIND = `    ws.on('CB:status', async (node) => {
-        await processNode('message', node, 'processing status', handleMessage);
+        await processNode('status', node, 'processing status', handleStatus);
     });`;
 
 const HANDLER_REPLACE = `    ws.on('CB:status', async (node) => {

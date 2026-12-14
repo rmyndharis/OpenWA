@@ -49,14 +49,27 @@ describe('Baileys sendMessage writes the message stanza last', () => {
   const ownAwaits = (fn: ts.Node): ts.AwaitExpression[] =>
     collect(fn, ts.isAwaitExpression, node => node !== fn && isFunction(node));
 
+  /** True when `node` sits inside a `try` block whose `catch` clause never throws. */
+  function isSwallowedInTryCatch(node: ts.Node, outer: ts.Node): boolean {
+    for (let cursor: ts.Node | undefined = node.parent; cursor && cursor !== outer; cursor = cursor.parent) {
+      const parent: ts.Node | undefined = cursor.parent;
+      if (parent && ts.isTryStatement(parent) && cursor === parent.tryBlock && parent.catchClause) {
+        const catchClause = parent.catchClause;
+        const throws = collect(catchClause, ts.isThrowStatement, child => child !== catchClause && isFunction(child));
+        if (throws.length === 0) return true;
+      }
+    }
+    return false;
+  }
+
   /**
-   * Awaited steps that can actually execute in `fn` after `step`: walks upward from `step` through
+   * Awaited expressions that can actually execute in `fn` after `step`: walks upward from `step` through
    * each enclosing block up to `outer`, skipping mutually-exclusive `else`/`catch` siblings and
    * stopping at an unconditional `return` in the same block while still checking any enclosing
    * `finally` block.
    */
-  function awaitedAfter(step: ts.AwaitExpression, outer: ts.Node): string[] {
-    const later: string[] = [];
+  function awaitedNodesAfter(step: ts.AwaitExpression, outer: ts.Node): ts.AwaitExpression[] {
+    const later: ts.AwaitExpression[] = [];
     for (let cursor: ts.Node = step; cursor; cursor = cursor.parent) {
       if (isFunction(cursor)) {
         if (cursor === outer) break;
@@ -69,7 +82,7 @@ describe('Baileys sendMessage writes the message stanza last', () => {
         let returned = false;
         for (const stmt of parent.statements.slice(idx + 1)) {
           for (const awaited of ownAwaits(stmt)) {
-            later.push(awaited.getText(source).slice(0, 80));
+            later.push(awaited);
           }
           if (ts.isReturnStatement(stmt)) {
             returned = true;
@@ -80,7 +93,7 @@ describe('Baileys sendMessage writes the message stanza last', () => {
           for (let anc: ts.Node = parent.parent; anc && !isFunction(anc); anc = anc.parent) {
             if (ts.isTryStatement(anc.parent) && anc !== anc.parent.finallyBlock && anc.parent.finallyBlock) {
               for (const awaited of ownAwaits(anc.parent.finallyBlock)) {
-                later.push(awaited.getText(source).slice(0, 80));
+                later.push(awaited);
               }
             }
             cursor = anc;
@@ -88,12 +101,15 @@ describe('Baileys sendMessage writes the message stanza last', () => {
         }
       } else if (ts.isTryStatement(parent) && cursor !== parent.finallyBlock && parent.finallyBlock) {
         for (const awaited of ownAwaits(parent.finallyBlock)) {
-          later.push(awaited.getText(source).slice(0, 80));
+          later.push(awaited);
         }
       }
     }
     return later;
   }
+
+  const awaitedAfter = (step: ts.AwaitExpression, outer: ts.Node): string[] =>
+    awaitedNodesAfter(step, outer).map(awaited => awaited.getText(source).slice(0, 80));
 
   const awaitsCall = (callee: string) => (node: ts.Node) =>
     ts.isAwaitExpression(node) &&
@@ -116,11 +132,27 @@ describe('Baileys sendMessage writes the message stanza last', () => {
     expect(trackedWrites.length).toBeGreaterThanOrEqual(2);
     for (const write of directWrites) {
       expect((write.expression as ts.CallExpression).arguments.map(arg => arg.getText(source))).toEqual(['stanza']);
-      expect(awaitedAfter(write, relayInternal)).toEqual([]);
+      // Baileys 7.2.0 persists sender-key-memory locally after sendNode(stanza), wrapped in a try/catch
+      // that logs and swallows any error, so it can never reject a send after the stanza went out.
+      const unguarded = awaitedNodesAfter(write, relayInternal).filter(
+        awaited =>
+          !(
+            awaited.getText(source).startsWith('await authState.keys.transaction(') &&
+            isSwallowedInTryCatch(awaited, relayInternal)
+          ),
+      );
+      expect(unguarded.map(a => a.getText(source).slice(0, 80))).toEqual([]);
     }
     for (const write of trackedWrites) {
       expect((write.expression as ts.CallExpression).arguments[0]?.getText(source)).toBe('stanza');
-      expect(awaitedAfter(write, relayInternal)).toEqual([]);
+      const unguarded = awaitedNodesAfter(write, relayInternal).filter(
+        awaited =>
+          !(
+            awaited.getText(source).startsWith('await authState.keys.transaction(') &&
+            isSwallowedInTryCatch(awaited, relayInternal)
+          ),
+      );
+      expect(unguarded.map(a => a.getText(source).slice(0, 80))).toEqual([]);
     }
 
     // Only channel mutations (`mutation === true`, i.e. newsletterMutation) await `waitForAck` after
@@ -141,13 +173,29 @@ describe('Baileys sendMessage writes the message stanza last', () => {
     expect(awaitedAfter(sendAwait!, sendWithAckTracking)).toEqual([]);
   });
 
-  it('awaits nothing in sendMessage once relayMessageInternal returns', () => {
+  it('awaits nothing throwing in sendMessage once relayMessageInternal returns', () => {
     const sendMessage = named('sendMessage');
     const relays = collect(sendMessage, (node): node is ts.AwaitExpression => awaitsCall('relayMessageInternal')(node));
 
+    // Baileys 7.2.0 follows relayMessageInternal with `if (statusMentions.length) await sendStatusMentionNotices(...)`.
+    // Verify sendStatusMentionNotices uses Promise.allSettled and never throws, and that nothing else is awaited after.
+    const sendStatusMentionNotices = named('sendStatusMentionNotices');
+    const mentionAwaits = ownAwaits(sendStatusMentionNotices).map(a => a.getText(source));
+    expect(mentionAwaits).toHaveLength(1);
+    expect(mentionAwaits[0]).toMatch(/^await Promise\.allSettled\(/);
+    const mentionThrows = collect(
+      sendStatusMentionNotices,
+      ts.isThrowStatement,
+      node => node !== sendStatusMentionNotices && isFunction(node),
+    );
+    expect(mentionThrows).toEqual([]);
+
     expect(relays.length).toBeGreaterThanOrEqual(1);
     for (const relay of relays) {
-      expect(awaitedAfter(relay, sendMessage)).toEqual([]);
+      const unexpected = awaitedAfter(relay, sendMessage).filter(
+        text => text !== 'await sendStatusMentionNotices(fullMsg.key, statusMentions)',
+      );
+      expect(unexpected).toEqual([]);
     }
   });
 });

@@ -299,10 +299,19 @@ test('a logout of a socket that never linked refuses with the 409 and sends noth
 });
 
 test('a logout while a pairing code is pending refuses with the 409 and sends nothing', async t => {
+  // Baileys 7.2.0 rolls back creds.me when companion_hello fails (no live server on 127.0.0.1:1), so verify
+  // that rollback on a refused request first, then exercise the accepted pending pairing-code state.
+  const refused = loggedOutSocket(t);
+  await refused.sock.requestPairingCode('6281234567890').catch(noop);
+  assert.equal(refused.creds.me, undefined);
+
   const { sock, creds, sent, logout } = loggedOutSocket(t);
-  await sock.requestPairingCode('6281234567890').catch(noop);
-  // The request names the number in the credentials; since 7.1 `sock.user` is a live getter for creds.me,
-  // while `creds.account` stays unset until linking completes, which is what refuses the unlink.
+  sock.ev.emit('creds.update', {
+    me: { id: '6281234567890@s.whatsapp.net', name: '~' },
+    pairingCode: 'ABCD1234',
+  });
+  // Since 7.1 `sock.user` is a live getter for creds.me, while `creds.account` stays unset until linking
+  // completes, which is what refuses the unlink.
   assert.equal(creds.me?.id, '6281234567890@s.whatsapp.net');
   assert.equal(sock.user?.id, '6281234567890@s.whatsapp.net');
   assert.equal(creds.account, undefined);
