@@ -570,23 +570,30 @@ export class WwebjsGroups {
     const results: Group[] = [];
     for (const g of groups) {
       const groupChat = g as unknown as GroupChat;
-      const participantIds = (groupChat.participants ?? [])
-        .map(p => readWid(p.id))
-        .filter((id): id is string => id !== undefined);
-      const selfIds = await this.resolveSelfIds(
-        client,
-        participantIds,
-        'getGroups',
-        findPersistedLids,
-        pageLookupState,
-      );
+      const participants = groupChat.groupMetadata != null ? groupChat.participants : undefined;
+      let isAdmin: boolean | undefined;
+      if (Array.isArray(participants)) {
+        const participantIds = participants.map(p => readWid(p.id)).filter((id): id is string => id !== undefined);
+        if (participantIds.length === 0) {
+          continue;
+        }
+        const selfIds = await this.resolveSelfIds(
+          client,
+          participantIds,
+          'getGroups',
+          findPersistedLids,
+          pageLookupState,
+        );
+        if (!participantIds.some(id => matchesSelfId(id, selfIds))) {
+          continue;
+        }
+        isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
+      }
       results.push({
         id: g.id._serialized,
         name: g.name,
-        participantsCount: groupChat.participants?.length,
-        isAdmin: groupChat.participants?.some(
-          p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds),
-        ),
+        participantsCount: Array.isArray(participants) ? participants.length : undefined,
+        isAdmin,
         linkedParentJID: extractLinkedParentJID(groupChat.groupMetadata),
       });
     }
