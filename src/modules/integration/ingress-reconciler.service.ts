@@ -2,7 +2,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { isUUID } from 'class-validator';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, IsNull, LessThan, Not, Repository, UpdateResult } from 'typeorm';
+import { In, IsNull, LessThan, Not, Raw, Repository, UpdateResult } from 'typeorm';
 import { warmFind } from '../../database/off-thread-reads';
 import { IngressDispatchState, IngressEvent } from './entities/ingress-event.entity';
 import { IntegrationDeliveryFailure } from './entities/integration-delivery-failure.entity';
@@ -15,7 +15,8 @@ import {
   resolveIngressJobOptions,
 } from './ingress-enqueue.service';
 import { extractConversationId } from './ingress.service';
-import { INGRESS_SHUTDOWN_WAIT_MS } from './integration.constants';
+import { INGRESS_SHUTDOWN_WAIT_MS, REDRIVE_CLAIM_EXPIRY_MS } from './integration.constants';
+import { DateTransformer } from '../../common/transformers/date.transformer';
 import { PluginInstanceService } from './plugin-instance.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
@@ -438,6 +439,9 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
               });
               continue;
             }
+            if (await this.hasActiveRedriveClaim(row)) {
+              continue;
+            }
             const jobData = this.jobDataFor(row);
             // A job still in the queue (or completed) owns the delivery, as in reconcileRow: no dead
             // letter while a copy can still deliver. A failed one falls through to its existing DLQ row.
@@ -543,6 +547,24 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
     return open > 0;
   }
 
+  private unclaimedDeadLetter() {
+    const expired = DateTransformer.to(new Date(Date.now() - REDRIVE_CLAIM_EXPIRY_MS)) as Date | string;
+    return Raw(column => `(${column} IS NULL OR ${column} <= :claimExpired)`, { claimExpired: expired });
+  }
+
+  /** Whether a redrive currently holds an unexpired claim on an open dead letter for this delivery. */
+  private async hasActiveRedriveClaim(row: IngressEvent): Promise<boolean> {
+    const activeAfter = DateTransformer.to(new Date(Date.now() - REDRIVE_CLAIM_EXPIRY_MS)) as Date | string;
+    return this.failures.existsBy({
+      direction: 'inbound',
+      pluginId: row.pluginId,
+      instanceId: row.instanceId,
+      deliveryId: row.providerDeliveryId,
+      redriven: false,
+      claimedAt: Raw(column => `${column} > :claimActiveAfter`, { claimActiveAfter: activeAfter }),
+    });
+  }
+
   private async retireOpenDeadLetters(row: IngressEvent): Promise<void> {
     await this.failures.update(
       {
@@ -551,8 +573,9 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
         instanceId: row.instanceId,
         deliveryId: row.providerDeliveryId,
         redriven: false,
+        claimedAt: this.unclaimedDeadLetter(),
       },
-      { redriven: true },
+      { redriven: true, claimedAt: null },
     );
   }
 
@@ -627,6 +650,15 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
       this.setAside(row.id, now, LIVE_JOB_RETRY_MS);
       return 'interrupted';
     }
+    // Skip replay when a redrive already holds an active claim on this delivery's dead letter or
+    // another writer already moved the event out of 'pending' while the queue lookup was in flight.
+    if (await this.hasActiveRedriveClaim(row)) {
+      return 'interrupted';
+    }
+    const latestEvent = await this.events.findOne({ where: { id: row.id }, select: { dispatchState: true } });
+    if (!latestEvent || latestEvent.dispatchState !== 'pending') {
+      return 'interrupted';
+    }
     // No job: Redis lost it (a restart without its data, a failover to a replica that was behind, an
     // eviction, a job removed in the queue dashboard), or it was never added (a crash before the add). A
     // delivery whose replayed job keeps vanishing has spent its budget: it is dead-lettered for redrive. Only
@@ -661,10 +693,11 @@ export class IngressReconcilerService implements OnModuleInit, OnModuleDestroy {
       } else {
         // The inline dispatch ran and succeeded: the plugin has the delivery, so the row retires its payload and
         // slims to its marker.
-        await this.events.update(
+        const updated = await this.events.update(
           { id: row.id, dispatchState: 'pending' },
           { dispatchState: 'dispatched', lastDispatchAt: now, payload: null },
         );
+        retireDeadLetters = (updated.affected ?? 0) > 0;
       }
       // Retire any dead-letter row the live path already wrote for this delivery (the inline-failure
       // case): the replay delivers it, so a later manual redrive must not deliver it again.
