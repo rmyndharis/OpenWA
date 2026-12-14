@@ -1,7 +1,10 @@
 package openwa
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -73,6 +76,68 @@ func authMiddleware(cfg *config) Middleware {
 	}
 }
 
+// redactURL returns u without credentials, query parameters, or fragment so
+// secrets carried in proxy userinfo or query strings never reach logs or errors.
+func redactURL(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cleaned := *u
+	cleaned.User = nil
+	cleaned.RawQuery = ""
+	cleaned.ForceQuery = false
+	cleaned.Fragment = ""
+	cleaned.RawFragment = ""
+	return cleaned.String()
+}
+
+// redactRawURL strips credentials, query parameters, and fragments from a raw URL string.
+func redactRawURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil {
+		return redactURL(u)
+	}
+	return sanitizePath(raw)
+}
+
+// sanitizePath removes any query string or fragment from a request path before logging or formatting errors.
+func sanitizePath(path string) string {
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		return path[:i]
+	}
+	return path
+}
+
+// sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
+// with its redacted form while preserving error unwrapping (errors.Is / errors.As)
+// and timeout checks.
+func sanitizeURLError(err error) error {
+	sanitized, _ := sanitizeURLErrorChanged(err)
+	return sanitized
+}
+
+func sanitizeURLErrorChanged(err error) (error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err, false
+	}
+	cleanURL := redactRawURL(ue.URL)
+	cleanInner, innerChanged := sanitizeURLErrorChanged(ue.Err)
+	if cleanURL == ue.URL && !innerChanged {
+		return err, false
+	}
+	return &url.Error{
+		Op:  ue.Op,
+		URL: cleanURL,
+		Err: cleanInner,
+	}, true
+}
+
 // loggingMiddleware logs one record per attempt at debug level, and errors at
 // error level. It is a no-op in practice when the injected logger is nopLogger.
 func loggingMiddleware(log Logger) Middleware {
@@ -83,12 +148,12 @@ func loggingMiddleware(log Logger) Middleware {
 			dur := time.Since(start)
 			if err != nil {
 				log.Log(req.Context(), LevelError, "openwa request failed",
-					"method", req.Method, "url", req.URL.Redacted(),
-					"duration_ms", dur.Milliseconds(), "error", err.Error())
+					"method", req.Method, "url", redactURL(req.URL),
+					"duration_ms", dur.Milliseconds(), "error", sanitizeURLError(err).Error())
 				return resp, err
 			}
 			log.Log(req.Context(), LevelDebug, "openwa request",
-				"method", req.Method, "url", req.URL.Redacted(),
+				"method", req.Method, "url", redactURL(req.URL),
 				"status", resp.StatusCode, "duration_ms", dur.Milliseconds())
 			return resp, nil
 		})

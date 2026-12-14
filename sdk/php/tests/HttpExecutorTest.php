@@ -274,4 +274,67 @@ class HttpExecutorTest extends TestCase
         $this->assertSame([], $client->auth());
         $this->assertSame(['valid' => true, 'role' => 'admin'], $client->auth());
     }
+
+    public function testGuzzleExceptionsRedactQueryStringsAndCredentials(): void
+    {
+        $rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag';
+        $request = new \GuzzleHttp\Psr7\Request('GET', $rawUrl);
+        $cases = [
+            'connect' => new \GuzzleHttp\Exception\ConnectException(
+                "cURL error 6: Could not resolve host: api.example.com (see https://curl.haxx.se) for {$rawUrl}",
+                $request,
+                null,
+                ['errno' => 6]
+            ),
+            'request' => new \GuzzleHttp\Exception\RequestException(
+                "Error completing request for {$rawUrl}",
+                $request
+            ),
+        ];
+
+        foreach ($cases as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+
+            try {
+                $client->request('GET', '/api/sessions?token=topsecret#frag', ['q' => 'private']);
+                $this->fail("Expected exception for {$name}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertInstanceOf(get_class($failure), $e);
+                foreach (['topsecret', 'private', 'proxyuser', 'proxypass', 'frag'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage(), "{$name} message leaked {$secret}");
+                    $this->assertStringNotContainsString($secret, (string) $e->getRequest()->getUri(), "{$name} URI leaked {$secret}");
+                }
+                $this->assertStringContainsString('https://api.example.com/api/sessions', $e->getMessage());
+                $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+            }
+        }
+    }
+
+    public function testTruncatedResponseExceptionRedactsQueryStringsAndCredentials(): void
+    {
+        $mock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(200, ['Content-Length' => '50'], '{"ok":true}'),
+        ]);
+        $client = new \OpenWA\Client([
+            'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+        ]);
+
+        try {
+            $client->request('GET', '/api/sessions?token=topsecret#frag', ['q' => 'private']);
+            $this->fail('Expected RequestException for truncated body');
+        } catch (\GuzzleHttp\Exception\RequestException $e) {
+            foreach (['topsecret', 'private', 'proxyuser', 'proxypass', 'frag'] as $secret) {
+                $this->assertStringNotContainsString($secret, $e->getMessage());
+                $this->assertStringNotContainsString($secret, (string) $e->getRequest()->getUri());
+            }
+            $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+        }
+    }
 }

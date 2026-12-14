@@ -518,6 +518,8 @@ describe('a job that can mint a publish credential pins global npm installs and 
     runsOn: string;
     needs: string[];
     timeout: number;
+    if?: string;
+    outputs?: Record<string, string>;
   };
   // `workflowEnv` names what the workflow sets for every job; `defaults` is never allowed.
   type FileAllowList = { workflowEnv: string[]; jobs: Record<string, JobAllowList> };
@@ -630,10 +632,13 @@ describe('a job that can mint a publish credential pins global npm installs and 
     },
     {
       name: 'Tag the smoke-tested image with the release tags',
+      id: 'tag',
       env: {
         REPO: '${{ github.repository }}',
         REF_NAME: '${{ github.ref_name }}',
+        VERSION: '${{ needs.docker.outputs.version }}',
         TAGS: '${{ needs.release-tags.outputs.tags }}',
+        INITIAL_LATEST: '${{ needs.release-tags.outputs.latest }}',
         EXPECTED_DIGEST: '${{ needs.docker.outputs.digest }}',
       },
       // The echoed messages carry an em dash; a line is compared as written, so it is named here too.
@@ -645,12 +650,40 @@ describe('a job that can mint a publish credential pins global npm installs and 
         `echo "::error::staging digest $actual != build digest $EXPECTED_DIGEST ${EM_DASH} refusing to promote untested content"`,
         'exit 1',
         'fi',
+        "stable='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'",
+        'work="$(mktemp -d)"',
+        'trap \'rm -rf "$work"\' EXIT',
+        'promoted_tags=()',
+        'latest="$INITIAL_LATEST"',
         'promoted=0',
         'while IFS= read -r tag; do',
         '[ -n "$tag" ] || continue',
         'if [[ "$REF_NAME" == *-* ]] && [[ "$tag" =~ :[0-9]+\\.[0-9]+$ ]]; then',
         `echo "skipping $tag ${EM_DASH} minor tags are not promoted from a prerelease"`,
         'continue',
+        'fi',
+        'channel="${tag##*:}"',
+        'if [[ "$channel" = latest || "$channel" =~ ^[0-9]+\\.[0-9]+$ ]]; then',
+        'if [[ ! "$VERSION" =~ $stable ]]; then',
+        'echo "::error::cannot compare channel $tag against non-stable release version \'$VERSION\'"',
+        'exit 1',
+        'fi',
+        'if live_config="$(docker buildx imagetools inspect "$tag" --format \'{{json .Image}}\' 2>"$work/inspect.err")"; then',
+        'live_version="$(jq -er \'[.["linux/amd64"].config.Labels["org.opencontainers.image.version"], ((.["linux/arm64"] // .["linux/arm64/v8"]).config.Labels["org.opencontainers.image.version"])] | if all(.[]; type == "string") and (unique | length) == 1 then .[0] else error("missing or inconsistent platform versions") end\' <<< "$live_config")" || { echo "::error::$tag has no consistent version label on both platforms before promotion"; exit 1; }',
+        'if [[ ! "$live_version" =~ $stable ]]; then',
+        'echo "::error::$tag has no stable release version identity before promotion"',
+        'exit 1',
+        'fi',
+        'if [ "$(printf \'%s\\n\' "$VERSION" "$live_version" | LC_ALL=C sort -V | tail -n 1)" != "$VERSION" ]; then',
+        'echo "::warning::skipping $tag: live channel already serves newer release $live_version"',
+        '[ "$channel" != latest ] || latest=false',
+        'continue',
+        'fi',
+        'elif ! grep -iEq \'(:[[:space:]]*not found$|manifest unknown|name unknown)\' "$work/inspect.err"; then',
+        'echo "::error::cannot inspect live channel $tag before promotion"',
+        'cat "$work/inspect.err" >&2',
+        'exit 1',
+        'fi',
         'fi',
         'echo "promoting -> $tag"',
         'docker buildx imagetools create --tag "$tag" "$staging"',
@@ -659,12 +692,19 @@ describe('a job that can mint a publish credential pins global npm installs and 
         'echo "::error::$tag resolved to $promoted_digest after promotion, expected $EXPECTED_DIGEST"',
         'exit 1',
         'fi',
+        'promoted_tags+=("$tag")',
         'promoted=$((promoted + 1))',
         'done <<< "$TAGS"',
         'if [ "$promoted" -eq 0 ]; then',
         `echo "::error::no release tags were produced by metadata-action ${EM_DASH} nothing was promoted"`,
         'exit 1',
         'fi',
+        '{',
+        "echo 'tags<<PROMOTED_TAGS'",
+        'printf \'%s\\n\' "${promoted_tags[@]}"',
+        "echo 'PROMOTED_TAGS'",
+        'echo "latest=$latest"',
+        '} >> "$GITHUB_OUTPUT"',
         'echo "promoted $promoted tag(s), all digest-identical to the tested build"',
       ],
     },
@@ -686,11 +726,16 @@ describe('a job that can mint a publish credential pins global npm installs and 
     jobs: {
       promote: {
         stepKeys: ['name', 'uses', 'id', 'with', 'env', 'run'],
-        jobKeys: ['name', 'runs-on', 'timeout-minutes', 'permissions', 'needs', 'steps'],
+        jobKeys: ['name', 'runs-on', 'timeout-minutes', 'if', 'permissions', 'needs', 'outputs', 'steps'],
         permissions: { packages: 'write', 'id-token': 'write', attestations: 'write' },
         runsOn: 'ubuntu-latest',
         needs: ['docker', 'boot-smoke', 'image-scan', 'release-tags'],
         timeout: 15,
+        if: "github.event_name == 'push'",
+        outputs: {
+          tags: '${{ steps.tag.outputs.tags }}',
+          latest: '${{ steps.tag.outputs.latest }}',
+        },
         steps: IMAGE_PROMOTE,
         ...flatten(IMAGE_PROMOTE),
       },
@@ -751,6 +796,12 @@ describe('a job that can mint a publish credential pins global npm installs and 
       }
       if (def['timeout-minutes'] !== list.timeout) {
         found.push(`${job}: timeout-minutes ${shown(def['timeout-minutes'])}, expected ${list.timeout}`);
+      }
+      if (list.if !== undefined && def.if !== list.if) {
+        found.push(`${job}: if ${shown(def.if)}, expected ${list.if}`);
+      }
+      if (list.outputs !== undefined && JSON.stringify(def.outputs ?? null) !== JSON.stringify(list.outputs)) {
+        found.push(`${job}: outputs ${shown(def.outputs)}, expected ${JSON.stringify(list.outputs)}`);
       }
       // What the job holds is its own block, or the workflow's when it has none.
       const held = def.permissions !== undefined ? def.permissions : workflow.permissions;
@@ -1352,6 +1403,30 @@ describe('a job that can mint a publish credential pins global npm installs and 
         'the grant on another job',
         w => (jobOf(w, 'docker').permissions = { packages: 'write', 'id-token': 'write' }),
         ['docker: no allow-list'],
+      ],
+      [
+        'no push-only condition',
+        w => delete jobOf(w, 'promote').if,
+        ["promote: if none, expected github.event_name == 'push'"],
+      ],
+      [
+        'a wider condition',
+        w => (jobOf(w, 'promote').if = 'always()'),
+        ["promote: if always(), expected github.event_name == 'push'"],
+      ],
+      [
+        'no job outputs',
+        w => delete jobOf(w, 'promote').outputs,
+        [
+          'promote: outputs none, expected {"tags":"${{ steps.tag.outputs.tags }}","latest":"${{ steps.tag.outputs.latest }}"}',
+        ],
+      ],
+      [
+        'altered job outputs',
+        w => (jobOf(w, 'promote').outputs = { tags: '${{ steps.tag.outputs.tags }}', latest: 'true' }),
+        [
+          'promote: outputs {"tags":"${{ steps.tag.outputs.tags }}","latest":"true"}, expected {"tags":"${{ steps.tag.outputs.tags }}","latest":"${{ steps.tag.outputs.latest }}"}',
+        ],
       ],
     ]);
   });
@@ -2257,14 +2332,34 @@ describe('ci.yml names the image only after every gate, and moves the branch tag
     expect(concurrency?.group).not.toMatch(/github\.ref\b/);
   });
 
-  // The tag rule of each job: the build job keeps one for its version label and `publish` for the tag it
-  // applies. Neither may carry the branch tag, which comes from the head check and nowhere else.
+  // The tag rule of each job: the build job keeps one for its version label and one for validating
+  // the release semver tag rules, and `publish` keeps one for the SHA tag it applies. None may carry
+  // the branch tag, which comes from the head check and nowhere else.
   it('never takes the branch tag from a tag rule', () => {
     const tagRules = [...dockerSteps(), ...publishSteps()]
       .filter(step => (step.uses ?? '').startsWith('docker/metadata-action'))
       .map(step => String((step.with as { tags?: string } | undefined)?.tags ?? ''));
-    expect(tagRules.length).toBe(2);
+    expect(tagRules.length).toBe(3);
     expect(executableLines(tagRules.join('\n'))).not.toContain('type=ref,event=branch');
+  });
+
+  it('derives the lowercase GHCR image name directly from github.repository and exercises release semver metadata rules', () => {
+    const nameStep = dockerSteps().find(step => step.id === 'image');
+    expect(nameStep).toBeDefined();
+    expect((nameStep?.env as Record<string, string> | undefined)?.REPO).toBe('${{ github.repository }}');
+    expect((nameStep?.env as Record<string, string> | undefined)?.TAG).toBeUndefined();
+    expect(executableLinesConservative(nameStep?.run ?? '')).toBe('echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"');
+
+    const releaseMeta = dockerSteps().find(step => step.id === 'release_meta');
+    expect(releaseMeta?.uses).toMatch(/^docker\/metadata-action@[0-9a-f]{40}$/);
+    const releaseTagsInput = String((releaseMeta?.with as { tags?: string } | undefined)?.tags ?? '');
+    expect(releaseTagsInput).toContain('type=semver,pattern={{version}},value=');
+    expect(releaseTagsInput).toContain('type=semver,pattern={{major}}.{{minor}},value=');
+
+    const publishTagStep = publishSteps()[publishSteps().length - 1];
+    expect((publishTagStep?.env as Record<string, string> | undefined)?.REPO).toBe('${{ github.repository }}');
+    expect(executableLinesConservative(publishTagStep?.run ?? '')).toContain('image="ghcr.io/${REPO,,}"');
+    expect(executableLinesConservative(publishTagStep?.run ?? '')).not.toContain('${SHA_TAG%:*}');
   });
 
   // What is wrong with the image build job. Nothing in it may give the image a name: no step that MAY run
@@ -2907,6 +3002,7 @@ describe('every workflow holds the token at contents: read for the jobs that nam
   const HELD: Record<string, string> = { contents: 'read' };
   const NAMED = [
     'ci.yml',
+    'codeql.yml',
     'java-sdk-release.yml',
     'js-sdk-release.yml',
     'php-sdk-release.yml',

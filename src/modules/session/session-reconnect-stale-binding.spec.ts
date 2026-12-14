@@ -60,6 +60,7 @@ function fixture() {
       return engine;
     }),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
   /** The next created engine's initialize() returns a promise that settles only when the case rejects it. */
   const holdInit = (): { reject: (error: Error) => void } => {

@@ -25,7 +25,13 @@ export interface SessionRowWrite {
   field: SessionRowField;
   moves: Array<[string | null, string | null]>;
   blind?: boolean;
-  with?: { connectedAt?: string; lastActiveAt?: string; pushName?: string };
+  with?: {
+    connectedAt?: string;
+    lastActiveAt?: string;
+    pushName?: string;
+    pairedNodeId?: string | null;
+    pairedNodeUrl?: string | null;
+  };
   owners?: Array<string | null>;
 }
 
@@ -329,9 +335,12 @@ export class SessionRows {
   pushNameWritten(sessionId: string): void {
     const kept = this.kept(sessionId, 'phone');
     if (kept?.write.with?.pushName === undefined) return;
+    const rest = { ...kept.write.with };
+    delete rest.pushName;
+    const nextWith = Object.keys(rest).length > 0 ? rest : undefined;
     this.deps.queue?.park(
       kept.key,
-      new KeptRowWrite(kept.key, sessionId, { ...kept.write, with: undefined }, kept.since, this, kept.claim),
+      new KeptRowWrite(kept.key, sessionId, { ...kept.write, with: nextWith }, kept.since, this, kept.claim),
     );
   }
 
@@ -421,11 +430,13 @@ export class SessionRows {
   private async land(record: KeptRowWrite): Promise<boolean> {
     const { sessionId, write } = record;
     const owners: FindOptionsWhere<Session>[] = write.owners?.map(nodeId => ({ nodeId: nodeId ?? IsNull() })) ?? [{}];
-    const { connectedAt, lastActiveAt, pushName } = write.with ?? {};
+    const { connectedAt, lastActiveAt, pushName, pairedNodeId, pairedNodeUrl } = write.with ?? {};
     const columns: QueryDeepPartialEntity<Session> = {
       ...(connectedAt !== undefined && { connectedAt: new Date(connectedAt) }),
       ...(lastActiveAt !== undefined && { lastActiveAt: new Date(lastActiveAt) }),
       ...(pushName !== undefined && { pushName }),
+      ...(pairedNodeId !== undefined && { pairedNodeId }),
+      ...(pairedNodeUrl !== undefined && { pairedNodeUrl }),
     };
     for (const [from, to] of write.moves) {
       const { affected } = await this.deps.repository.update(

@@ -114,6 +114,8 @@ function underStoredKeys(history: ChatMessageView[], db: ChatMessageView[]): Cha
 export function mergeChatMessages(db: ChatMessageView[], history: ChatMessageView[]): ChatMessageView[] {
   const byId = new Map<string, ChatMessageView>();
   for (const m of [...withoutStoredTwins(underStoredKeys(history, db), db), ...db]) {
+    // Suppress Baileys HD duplicate copies so a single HD photo is not drawn twice in the thread.
+    if (m.metadata?.hdCopyOf) continue;
     const key = msgKey(m);
     const hist = byId.get(key);
     // The DB copy wins (authoritative status) — but a legacy row has no stable sender id, so
@@ -379,6 +381,7 @@ export const timestampOf = (msg: ChatMessageView): number =>
  * the thread and of everything that asks which row is last.
  */
 export function isRenderableMessage(msg: ChatMessageView): boolean {
+  if (msg.metadata?.hdCopyOf) return false;
   if (msg.type !== 'unknown') return true;
   const mediaInfo = msg.metadata?.media;
   if (mediaInfo?.omitted || Boolean(mediaInfo && getMediaSrc(mediaInfo))) return true;
@@ -399,6 +402,7 @@ export interface ChatMessageView extends Omit<ChatMessage, 'status'> {
     call?: { video: boolean; missed: boolean };
     buttons?: Array<{ id: string; text: string }>;
     poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
+    hdCopyOf?: string;
   };
 }
 
@@ -415,11 +419,22 @@ export function liveMessageMetadata(msg: {
   buttons?: Array<{ id: string; text: string }>;
   poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
   edited?: boolean;
+  hdCopyOf?: string;
   metadata?: ChatMessageView['metadata'];
 }): ChatMessageView['metadata'] {
-  if (msg.metadata) return msg.edited ? { ...msg.metadata, edited: true } : msg.metadata;
+  if (msg.metadata) {
+    if (msg.edited || msg.hdCopyOf) {
+      return {
+        ...msg.metadata,
+        ...(msg.edited ? { edited: true } : {}),
+        ...(msg.hdCopyOf ? { hdCopyOf: msg.hdCopyOf } : {}),
+      };
+    }
+    return msg.metadata;
+  }
   const metadata: NonNullable<ChatMessageView['metadata']> = {};
   if (msg.edited) metadata.edited = true;
+  if (msg.hdCopyOf) metadata.hdCopyOf = msg.hdCopyOf;
   if (msg.media) metadata.media = msg.media;
   if (msg.quotedMessage) metadata.quotedMessage = msg.quotedMessage;
   if (msg.call) metadata.call = msg.call;

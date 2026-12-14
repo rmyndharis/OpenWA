@@ -2435,19 +2435,29 @@ describe('BaileysSessionStore', () => {
   describe('persistent lid->phone table', () => {
     const makeFakeLidStore = () => {
       const map = new Map<string, string | null>();
+      const unreported = new Set<string>();
       const getCached = jest.fn((lid: string) => map.get(lid));
       return {
         map,
         getCached,
-        // Mirrors the real implementation: userPart of the JID through getCached, null on a miss.
-        resolveLid: jest.fn((jid: string) => getCached(userPart(jid)) ?? null),
-        lidsForPhone: jest.fn(() => [] as string[]),
+        // Mirrors the real implementation: excludes unreported entries, null on a miss.
+        resolveLid: jest.fn((jid: string) => {
+          const lid = userPart(jid);
+          return unreported.has(lid) ? null : (getCached(lid) ?? null);
+        }),
+        lidsForPhone: jest.fn((phone: string) =>
+          [...map.entries()].filter(([lid, pn]) => pn === phone && !unreported.has(lid)).map(([lid]) => lid),
+        ),
         remember: jest.fn((lid: string, phone: string | null) => {
+          unreported.delete(lid);
           map.set(lid, phone);
           return Promise.resolve(true);
         }),
         rememberIfUnknown: jest.fn((lid: string, phone: string) => {
-          if (!map.has(lid)) map.set(lid, phone);
+          if (!map.has(lid)) {
+            map.set(lid, phone);
+            unreported.add(lid);
+          }
           return Promise.resolve(true);
         }),
       };
@@ -2499,6 +2509,59 @@ describe('BaileysSessionStore', () => {
       const s = new BaileysSessionStore(lidStore, 'sess-1');
       expect(s.resolvePhone('555@lid')).toBeNull();
       expect(s.resolvePhone('666@lid')).toBeNull();
+    });
+
+    it('does not route chat state, twins, or deletion marks through an unreported lidStore pair', async () => {
+      const fakeChatState = new FakeChatStateStore();
+      // Mirrors LidMappingStoreService for an unreported pair: getCached returns it for display,
+      // while resolveLid and lidsForPhone exclude unreported rows.
+      const lidStore: LidMappingStore = {
+        getCached: lid => (lid === '111' ? '628999' : undefined),
+        resolveLid: () => null,
+        lidsForPhone: () => [],
+        findPhoneForLid: () => Promise.resolve(null),
+        findLidsForPhone: () => Promise.resolve([]),
+        remember: () => Promise.resolve(true),
+      };
+      const s = new BaileysSessionStore(lidStore, 'sess-1', fakeChatState);
+
+      // Display lookup still surfaces the cached phone number.
+      expect(s.resolvePhone('111@lid')).toBe('628999');
+      // Chat twin matching must ignore unreported pairs.
+      expect(s.chatTwins('111@lid')).not.toContain('628999@s.whatsapp.net');
+
+      // Archiving and deleting 111@lid must NOT touch 628999@s.whatsapp.net.
+      s.upsertChats([{ id: '628999@s.whatsapp.net', conversationTimestamp: 1_700_000_100 }]);
+      s.upsertChats([{ id: '111@lid', archived: true, conversationTimestamp: 1_700_000_200 }]);
+      expect(fakeChatState.get('sess-1', '111@lid')?.archived).toBe(true);
+      expect(fakeChatState.get('sess-1', '628999@s.whatsapp.net')).toBeUndefined();
+
+      s.removeChats(['111@lid']);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(fakeChatState.get('sess-1', '111@lid')?.deletedAt).toBeTruthy();
+      expect(fakeChatState.get('sess-1', '628999@s.whatsapp.net')?.deletedAt ?? null).toBeNull();
+      expect(s.listChats().map(c => c.id)).toEqual(['628999@c.us']);
+    });
+
+    it('isolates in-session unreported display mappings from chat state routing until confirmed', () => {
+      const fakeChatState = new FakeChatStateStore();
+      const lidStore = makeFakeLidStore();
+      const s = new BaileysSessionStore(lidStore, 'sess-1', fakeChatState);
+
+      s.addLidMappings([{ lid: '222@lid', pn: '628888@s.whatsapp.net' }], false);
+      expect(s.resolvePhone('222@lid')).toBe('628888');
+      expect(s.chatTwins('222@lid')).not.toContain('628888@s.whatsapp.net');
+      expect(s.chatTwins('628888@s.whatsapp.net')).not.toContain('222@lid');
+
+      s.upsertChats([{ id: '628888@s.whatsapp.net', conversationTimestamp: 1_700_000_100 }]);
+      s.upsertChats([{ id: '222@lid', archived: true, conversationTimestamp: 1_700_000_200 }]);
+      expect(fakeChatState.get('sess-1', '222@lid')?.archived).toBe(true);
+      expect(fakeChatState.get('sess-1', '628888@s.whatsapp.net')).toBeUndefined();
+
+      // Once confirmed (isReported=true), the pair becomes a confirmed twin symmetrically.
+      s.addLidMappings([{ lid: '222@lid', pn: '628888@s.whatsapp.net' }], true);
+      expect(s.chatTwins('222@lid')).toContain('628888@s.whatsapp.net');
+      expect(s.chatTwins('628888@s.whatsapp.net')).toContain('222@lid');
     });
   });
 

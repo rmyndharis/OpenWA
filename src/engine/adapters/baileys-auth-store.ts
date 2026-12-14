@@ -8,11 +8,39 @@ import { type createLogger } from '../../common/services/logger.service';
 /** The parts of the lazily loaded Baileys module the store needs (Baileys is ESM-only, never imported here). */
 export type BaileysAuthLib = Pick<typeof BaileysLib, 'initAuthCreds' | 'BufferJSON' | 'proto'>;
 
+export interface MessageSecretStoreOptions {
+  /** Maximum number of `message-secret` entries retained (LRU). Defaults to 10,000. */
+  maxEntries?: number;
+  /** Maximum age in milliseconds before a `message-secret` entry expires. Defaults to 30 days. */
+  maxAgeMs?: number;
+  /** Debounce window in milliseconds for coalescing `message-secret` writes. Defaults to 250 ms. */
+  flushDebounceMs?: number;
+}
+
+export const DEFAULT_MESSAGE_SECRET_MAX_ENTRIES = 10_000;
+export const DEFAULT_MESSAGE_SECRET_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+export const DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS = 250;
+
+const MESSAGE_SECRETS_FILE = 'message-secrets.json';
+const LEGACY_SECRET_PREFIX = 'message-secret-';
+const LEGACY_MIGRATION_CONCURRENCY = 64;
+
+interface StoredMessageSecret {
+  value: unknown;
+  updatedAt: number;
+}
+
+interface PendingFlusher {
+  folder: string;
+  flush: () => Promise<void>;
+}
+
 /**
  * Per-file operation chains, module-level like Baileys' own file locks, so an old socket's in-flight
  * save and a reconnect's read of the same file stay ordered within this process.
  */
 const fileChains = new Map<string, Promise<unknown>>();
+const pendingFlushers = new Set<PendingFlusher>();
 
 function isInsideFolder(file: string, folder: string): boolean {
   const rel = path.relative(path.resolve(folder), path.resolve(file));
@@ -34,17 +62,33 @@ function serialized<T>(file: string, task: () => Promise<T>): Promise<T> {
   return run;
 }
 
+async function flushPendingSecretsInFolder(folder: string): Promise<boolean> {
+  const flushes: Promise<unknown>[] = [];
+  for (const flusher of [...pendingFlushers]) {
+    if (isInsideFolder(flusher.folder, folder)) flushes.push(flusher.flush());
+  }
+  if (flushes.length === 0) return false;
+  await Promise.allSettled(flushes);
+  return true;
+}
+
 /**
  * Wait for every currently queued auth-file operation under `folder` to settle before wiping the directory.
+ * Flushes any pending debounced message-secret writes inside `folder` first and keeps draining while
+ * either new debounced flushers or file-chain operations remain.
  */
 export async function drainAuthFolder(folder: string): Promise<void> {
   for (;;) {
+    const flushed = await flushPendingSecretsInFolder(folder);
     const pending: Promise<unknown>[] = [];
     for (const [file, chain] of fileChains) {
       if (isInsideFolder(file, folder)) pending.push(chain);
     }
-    if (pending.length === 0) return;
-    await Promise.allSettled(pending);
+    if (pending.length > 0) {
+      await Promise.allSettled(pending);
+      continue;
+    }
+    if (!flushed) return;
   }
 }
 
@@ -88,19 +132,45 @@ function decodeIdForType(type: string, encodedId: string): string {
   return encodedId;
 }
 
+function isSecretExpired(entry: StoredMessageSecret, now: number, maxAgeMs: number): boolean {
+  if (maxAgeMs > 0 && now - entry.updatedAt > maxAgeMs) return true;
+  const record = entry.value as { expiresAtS?: unknown } | null | undefined;
+  if (
+    record &&
+    typeof record === 'object' &&
+    typeof record.expiresAtS === 'number' &&
+    record.expiresAtS * 1000 <= now
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function runBatched<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += concurrency) {
+    await Promise.all(items.slice(i, i + concurrency).map(fn));
+  }
+}
+
 /**
  * Baileys' multi-file auth state (same folder layout and file names as its useMultiFileAuthState,
- * so existing auth dirs load unchanged) with two differences: every write is atomic, and a
+ * so existing auth dirs load unchanged) with three differences: every write is atomic; a
  * creds.json that exists but does not parse is moved aside with its key files to `corrupt-<ms>-<suffix>/`
- * and logged before a new link is started, instead of being silently replaced by a fresh identity. A creds.json
- * that cannot be read for another reason (EACCES, EIO) fails the connect rather than relinking.
+ * and logged before a new link is started, instead of being silently replaced by a fresh identity;
+ * and `message-secret` keys are stored in a single bounded LRU+TTL file (`message-secrets.json`) with
+ * coalesced atomic writes rather than one file per message. A creds.json that cannot be read for
+ * another reason (EACCES, EIO) fails the connect rather than relinking.
  */
 export async function useAtomicMultiFileAuthState(
   folder: string,
   lib: BaileysAuthLib,
   logger: Pick<ReturnType<typeof createLogger>, 'warn' | 'error'>,
+  options?: MessageSecretStoreOptions,
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void>; close: () => Promise<void> }> {
   const { BufferJSON, proto, initAuthCreds } = lib;
+  const maxSecretEntries = Math.max(1, options?.maxEntries ?? DEFAULT_MESSAGE_SECRET_MAX_ENTRIES);
+  const maxSecretAgeMs = Math.max(0, options?.maxAgeMs ?? DEFAULT_MESSAGE_SECRET_MAX_AGE_MS);
+  const secretFlushDebounceMs = Math.max(0, options?.flushDebounceMs ?? DEFAULT_MESSAGE_SECRET_FLUSH_DEBOUNCE_MS);
   // A backslash separates path parts on Windows, as a slash does everywhere.
   const filePath = (file: string): string => path.join(folder, fixFileName(file));
   let closed = false;
@@ -147,8 +217,99 @@ export async function useAtomicMultiFileAuthState(
     );
   };
 
+  const secretsFile = filePath(MESSAGE_SECRETS_FILE);
+  const secrets = new Map<string, StoredMessageSecret>();
+  let secretsDirty = false;
+  let secretsFlushTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const pruneSecrets = (now: number): boolean => {
+    let changed = false;
+    for (const [id, entry] of secrets) {
+      if (isSecretExpired(entry, now, maxSecretAgeMs)) {
+        secrets.delete(id);
+        changed = true;
+      }
+    }
+    while (secrets.size > maxSecretEntries) {
+      const oldest = secrets.keys().next().value;
+      if (oldest === undefined) break;
+      secrets.delete(oldest);
+      changed = true;
+    }
+    return changed;
+  };
+
+  const serializeSecrets = (): string => {
+    const entries: Array<[string, unknown, number]> = [];
+    for (const [id, entry] of secrets) {
+      entries.push([id, entry.value, entry.updatedAt]);
+    }
+    return JSON.stringify({ version: 1, entries }, BufferJSON.replacer);
+  };
+
+  const clearSecretsTimer = (): void => {
+    if (secretsFlushTimer !== undefined) {
+      clearTimeout(secretsFlushTimer);
+      secretsFlushTimer = undefined;
+    }
+  };
+
+  const flusher: PendingFlusher = {
+    folder,
+    flush: () => (secretsDirty ? flushSecrets(false) : Promise.resolve()),
+  };
+
+  const flushSecrets = (allowWhileClosing = false): Promise<void> => {
+    clearSecretsTimer();
+    pendingFlushers.delete(flusher);
+    if (!secretsDirty) return Promise.resolve();
+    if (closed && !allowWhileClosing) return Promise.resolve();
+    secretsDirty = false;
+    const empty = secrets.size === 0;
+    const json = empty ? '' : serializeSecrets();
+    return track(
+      serialized(secretsFile, async () => {
+        try {
+          if (empty) {
+            await fsp.rm(secretsFile, { force: true });
+          } else {
+            await writeFileAtomic(secretsFile, json);
+          }
+        } catch (err) {
+          if (!closed) secretsDirty = true;
+          logger.warn('Failed to persist Baileys message secrets', {
+            file: secretsFile,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }),
+    );
+  };
+
+  const scheduleSecretsFlush = (): void => {
+    if (closed) return;
+    secretsDirty = true;
+    pendingFlushers.add(flusher);
+    if (secretsFlushTimer !== undefined) return;
+    secretsFlushTimer = setTimeout(() => {
+      secretsFlushTimer = undefined;
+      void flushSecrets(false);
+    }, secretFlushDebounceMs);
+    secretsFlushTimer.unref();
+  };
+
   const close = async (): Promise<void> => {
+    if (closed) {
+      await Promise.allSettled([...inFlight]);
+      await drainAuthFolder(folder);
+      return;
+    }
     closed = true;
+    pendingFlushers.delete(flusher);
+    clearSecretsTimer();
+    if (secretsDirty) {
+      void flushSecrets(true);
+    }
     await Promise.allSettled([...inFlight]);
     await drainAuthFolder(folder);
   };
@@ -162,6 +323,7 @@ export async function useAtomicMultiFileAuthState(
   if (!folderInfo) await fsp.mkdir(folder, { recursive: true });
 
   const credsFile = filePath('creds.json');
+  let credsQuarantined = false;
   const creds = await serialized(credsFile, async (): Promise<AuthenticationCreds> => {
     let raw: string;
     try {
@@ -186,10 +348,127 @@ export async function useAtomicMultiFileAuthState(
     }
     // creds.json goes last: an interrupted move keeps the trigger in place, so the next connect quarantines again.
     await fsp.rename(credsFile, path.join(quarantined, 'creds.json'));
+    credsQuarantined = true;
     logger.error(
       `Stored Baileys credentials could not be parsed; moved them to ${quarantined}. The session needs a new QR link.`,
     );
     return initAuthCreds();
+  });
+
+  // Flush any prior open instance's pending debounced message-secret writes for this folder before reading
+  // message-secrets.json (reconnect opens the next auth state before closing the previous one).
+  if (!credsQuarantined) {
+    while (await flushPendingSecretsInFolder(folder)) {
+      // Drain until no debounced flusher remains queued for this folder.
+    }
+  }
+
+  // Load bounded message-secrets.json and migrate/remove any pre-existing per-key message-secret-*.json files.
+  await serialized(secretsFile, async () => {
+    const now = Date.now();
+    let hadSecretsFile = false;
+    try {
+      const raw = await fsp.readFile(secretsFile, 'utf-8');
+      hadSecretsFile = true;
+      const parsed = JSON.parse(raw, BufferJSON.reviver) as { entries?: unknown } | null;
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.entries)) {
+        for (const item of parsed.entries) {
+          if (!Array.isArray(item) || typeof item[0] !== 'string') continue;
+          const id = item[0];
+          const value: unknown = item[1];
+          const updatedAt = typeof item[2] === 'number' && Number.isFinite(item[2]) ? item[2] : now;
+          if (value !== null && value !== undefined) {
+            secrets.set(id, { value, updatedAt });
+          }
+        }
+      } else {
+        logger.warn('Unreadable Baileys message secrets file ignored', { file: secretsFile });
+      }
+    } catch (err) {
+      if (!isMissing(err)) {
+        logger.warn('Unreadable Baileys message secrets file ignored', { file: secretsFile });
+      }
+    }
+
+    const dirEntries = await fsp.readdir(folder).catch((err: unknown): string[] => {
+      if (isMissing(err)) return [];
+      throw err;
+    });
+    const legacyFiles = dirEntries.filter(name => name.startsWith(LEGACY_SECRET_PREFIX) && name.endsWith('.json'));
+
+    if (legacyFiles.length > 0) {
+      const statted: Array<{ name: string; mtimeMs: number }> = [];
+      await runBatched(legacyFiles, LEGACY_MIGRATION_CONCURRENCY, async name => {
+        try {
+          const st = await fsp.stat(path.join(folder, name));
+          statted.push({ name, mtimeMs: st.mtimeMs });
+        } catch (err) {
+          if (!isMissing(err)) {
+            logger.warn('Unreadable Baileys key file ignored', { file: path.join(folder, name) });
+          }
+        }
+      });
+      statted.sort((a, b) => b.mtimeMs - a.mtimeMs || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+      let migratedCount = 0;
+      for (let i = 0; i < statted.length && migratedCount < maxSecretEntries; i += LEGACY_MIGRATION_CONCURRENCY) {
+        const batch = statted.slice(i, i + LEGACY_MIGRATION_CONCURRENCY);
+        const results: Array<{ id: string; entry: StoredMessageSecret } | null> = Array.from(
+          { length: batch.length },
+          () => null,
+        );
+        await Promise.all(
+          batch.map(async (item, idx) => {
+            if (maxSecretAgeMs > 0 && now - item.mtimeMs > maxSecretAgeMs) return;
+            const full = path.join(folder, item.name);
+            try {
+              const value = JSON.parse(await fsp.readFile(full, 'utf-8'), BufferJSON.reviver) as unknown;
+              if (value === null || value === undefined) return;
+              const entry: StoredMessageSecret = { value, updatedAt: item.mtimeMs };
+              if (isSecretExpired(entry, now, maxSecretAgeMs)) return;
+              const id = decodeIdForType(
+                'message-secret',
+                item.name.slice(LEGACY_SECRET_PREFIX.length, -'.json'.length),
+              );
+              results[idx] = { id, entry };
+            } catch (err) {
+              if (!isMissing(err)) logger.warn('Unreadable Baileys key file ignored', { file: full });
+            }
+          }),
+        );
+        for (const result of results) {
+          if (!result) continue;
+          const existing = secrets.get(result.id);
+          if (!existing || existing.updatedAt < result.entry.updatedAt) {
+            secrets.set(result.id, result.entry);
+          }
+          migratedCount += 1;
+          if (migratedCount >= maxSecretEntries) break;
+        }
+      }
+
+      // Rebuild in ascending updatedAt order so LRU eviction drops oldest entries first.
+      const ordered = [...secrets.entries()].sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      secrets.clear();
+      for (const [id, entry] of ordered) secrets.set(id, entry);
+      pruneSecrets(now);
+
+      // Persist consolidated file BEFORE removing legacy files so a crash mid-migration loses nothing.
+      if (secrets.size > 0) {
+        await writeFileAtomic(secretsFile, serializeSecrets());
+      } else if (hadSecretsFile) {
+        await fsp.rm(secretsFile, { force: true });
+      }
+      await runBatched(legacyFiles, LEGACY_MIGRATION_CONCURRENCY, async name => {
+        await fsp.rm(path.join(folder, name), { force: true }).catch(() => undefined);
+      });
+    } else if (pruneSecrets(now) && hadSecretsFile) {
+      if (secrets.size > 0) {
+        await writeFileAtomic(secretsFile, serializeSecrets());
+      } else {
+        await fsp.rm(secretsFile, { force: true });
+      }
+    }
   });
 
   async function* iterateType(type: keyof SignalDataTypeMap): AsyncGenerator<{ id: string; filename: string }> {
@@ -220,6 +499,34 @@ export async function useAtomicMultiFileAuthState(
       keys: {
         get: async <T extends keyof SignalDataTypeMap>(type: T, ids: string[]) => {
           const data: { [id: string]: SignalDataTypeMap[T] } = {};
+          if (type === 'message-secret') {
+            const absent = null as unknown as SignalDataTypeMap[T];
+            if (closed) {
+              for (const id of ids) data[id] = absent;
+              return data;
+            }
+            const now = Date.now();
+            let dropped = false;
+            for (const id of ids) {
+              const entry = secrets.get(id);
+              if (!entry) {
+                data[id] = absent;
+                continue;
+              }
+              if (isSecretExpired(entry, now, maxSecretAgeMs)) {
+                secrets.delete(id);
+                dropped = true;
+                data[id] = absent;
+                continue;
+              }
+              // Refresh LRU position without altering write timestamp used for max-age TTL.
+              secrets.delete(id);
+              secrets.set(id, entry);
+              data[id] = entry.value as SignalDataTypeMap[T];
+            }
+            if (dropped) scheduleSecretsFlush();
+            return data;
+          }
           await Promise.all(
             ids.map(async id => {
               let value = await readKey(`${type}-${id}.json`);
@@ -235,6 +542,26 @@ export async function useAtomicMultiFileAuthState(
           const tasks: Promise<void>[] = [];
           for (const category in data) {
             const entries = data[category as keyof SignalDataTypeMap] ?? {};
+            if (category === 'message-secret') {
+              if (closed) continue;
+              const now = Date.now();
+              let changed = false;
+              for (const id in entries) {
+                const value = entries[id];
+                if (value !== null && value !== undefined) {
+                  secrets.delete(id);
+                  secrets.set(id, { value, updatedAt: now });
+                  changed = true;
+                } else if (secrets.delete(id)) {
+                  changed = true;
+                }
+              }
+              if (changed) {
+                pruneSecrets(now);
+                scheduleSecretsFlush();
+              }
+              continue;
+            }
             for (const id in entries) {
               const value = entries[id];
               const file = `${category}-${id}.json`;
@@ -244,11 +571,29 @@ export async function useAtomicMultiFileAuthState(
           await Promise.all(tasks);
         },
         listIds: async function* (type) {
+          if (type === 'message-secret') {
+            if (closed) return;
+            if (pruneSecrets(Date.now())) scheduleSecretsFlush();
+            for (const id of [...secrets.keys()]) {
+              if (closed) return;
+              yield id;
+            }
+            return;
+          }
           for await (const entry of iterateType(type)) {
             yield entry.id;
           }
         },
         list: async function* <T extends keyof SignalDataTypeMap>(type: T) {
+          if (type === 'message-secret') {
+            if (closed) return;
+            if (pruneSecrets(Date.now())) scheduleSecretsFlush();
+            for (const [id, entry] of [...secrets.entries()]) {
+              if (closed) return;
+              yield [id, entry.value as SignalDataTypeMap[T]];
+            }
+            return;
+          }
           for await (const entry of iterateType(type)) {
             let value = await readKey(entry.filename);
             if (type === 'app-state-sync-key' && value) {

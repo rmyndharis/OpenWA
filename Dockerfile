@@ -20,7 +20,7 @@ FROM --platform=$BUILDPLATFORM docker.io/node:22-slim@sha256:bb1bfa8eeb0ecbb463f
 WORKDIR /app
 
 # Install build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
     python3 \
     make \
     g++ \
@@ -46,7 +46,7 @@ COPY scripts/postinstall.js ./scripts/
 # This stage only builds dist/ and the dashboard SPA and never launches a browser; the production
 # stage downloads Chrome explicitly. Skip the Puppeteer postinstall download so @puppeteer/browsers 3
 # does not try to extract a zip here, where no archiver is installed.
-RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev
+RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000
 
 # Copy source code
 COPY . .
@@ -59,7 +59,7 @@ COPY . .
 # Drop the incremental-build cache afterwards: it is pinned inside dist/ (so nest's deleteOutDir
 # wipes it with the output), and the production stage copies dist/ wholesale — it would otherwise
 # ship dead compiler metadata in every image.
-RUN npm run build && npm run dashboard:ci -- --include=dev && npm run dashboard:build && rm -f dist/*.tsbuildinfo
+RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000 && npm run dashboard:build && rm -f dist/*.tsbuildinfo
 
 # ===== Stage 2: Production =====
 # Same digest-pinned node:22-slim base as the builder stage.
@@ -85,6 +85,11 @@ ENV NODE_ENV=production
 # --no-sandbox would otherwise get a chromium that can't launch. Verified on real arm64 hardware:
 # with --no-install-recommends the package is dropped, and chromium launches fine under --no-sandbox.
 ARG TARGETARCH
+# Expected Debian bookworm-security Chromium major on arm64. Verified below during arm64 builds so
+# an unannounced upstream major bump fails loudly instead of silently migrating IndexedDB profiles
+# past what earlier releases can roll back to. Update alongside a CHANGELOG upgrade note when
+# Debian moves arm64 chromium to a new major; security-scan.yml checks this pin weekly.
+ARG EXPECTED_ARM64_CHROMIUM_MAJOR=156
 # sqlite3 ships the CLI so an in-container scripts/backup.sh run takes online-consistent SQLite
 # snapshots (.backup) instead of plain-copying a live database (which can archive a torn file). The
 # DATABASE_TYPE=postgres half of the same script needs pg_dump, installed further down.
@@ -100,7 +105,7 @@ ARG TARGETARCH
 # (libpcre2, libc, openssl and the rest) keep that snapshot's versions, and `apt-get install` upgrades
 # only the packages it names. A bookworm-security fix published after the snapshot reaches them here,
 # and the release workflow rebuilds this layer without cache so the fix is actually picked up.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+RUN apt-get update -o Acquire::Retries=3 && apt-get upgrade -y -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends \
     $([ "$TARGETARCH" = arm64 ] && echo "chromium chromium-sandbox") \
     fonts-liberation \
     libappindicator3-1 \
@@ -168,7 +173,7 @@ COPY scripts/pgdg-ACCC4CF8.asc /usr/share/postgresql-common/pgdg/apt.postgresql.
 RUN sed -i 's/\r$//' /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
     && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
 http://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-get update -o Acquire::Retries=3 && apt-get install -y -o Acquire::Retries=3 --no-install-recommends postgresql-client-17 \
     && rm -rf /var/lib/apt/lists/*
 
 # Keep puppeteer's postinstall from downloading a browser (the --ignore-scripts install below
@@ -216,7 +221,7 @@ COPY scripts/postinstall.js scripts/atomic-write.js scripts/patch-wwebjs-newslet
 # invokes npm (the entrypoint runs `node dist/main` and runbooks use `node --run migration:*:prod`),
 # so stripping the bundled CLI removes its entire transitive dependency tree from the image.
 # scripts/smoke-test-engine-libs.sh checks both removals on the built image on each architecture.
-RUN npm ci --omit=dev --ignore-scripts \
+RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=2000 \
     && node scripts/patch-wwebjs-newsletter-preview.js \
     && node scripts/patch-wwebjs-status.js \
     && node scripts/patch-wwebjs-ready-sync.js \
@@ -262,10 +267,15 @@ RUN npm ci --omit=dev --ignore-scripts \
 # restoring sessions/ (an older Chrome deletes the IndexedDB a newer one opened), so give the bump a
 # CHANGELOG upgrade note.
 RUN if [ "$TARGETARCH" = arm64 ]; then \
+        actual_major=$(dpkg-query -W -f='${Version}\n' chromium | sed -E 's/^[0-9]+://; s/\..*//') && \
+        if [ "$actual_major" != "$EXPECTED_ARM64_CHROMIUM_MAJOR" ]; then \
+            echo "FATAL: arm64 chromium major is '${actual_major:-unknown}', expected '$EXPECTED_ARM64_CHROMIUM_MAJOR' (bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note)" >&2; \
+            exit 1; \
+        fi && \
         ln -s /usr/bin/chromium /usr/local/bin/puppeteer-chrome; \
     else \
         node -p "require('tls').rootCertificates.join('\n')" > /tmp/node-roots.pem && \
-        curl -fsSL --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
+        curl -fsSL --retry 3 --retry-all-errors --cacert /tmp/node-roots.pem -o /tmp/chrome-linux64.zip \
             https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip && \
         echo "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423  /tmp/chrome-linux64.zip" | sha256sum --check --strict - && \
         mkdir -p /opt/puppeteer/chrome/linux-159.0.8154.59 && \

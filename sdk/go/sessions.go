@@ -82,10 +82,22 @@ func (s *SessionsService) Delete(ctx context.Context, sessionID string) error {
 	return s.client.do(ctx, "DELETE", "/api/sessions/"+pathEscape(sessionID), nil, nil, nil)
 }
 
-// Start connects a session (triggers QR / pairing).
-func (s *SessionsService) Start(ctx context.Context, sessionID string) (*SessionResponse, error) {
+// Start connects a session (triggers QR / pairing). Pass an optional StartSessionOptions
+// (for example, Relink: Ptr(true)) to start fresh QR pairing when stored credentials live on
+// another node and are unavailable locally.
+func (s *SessionsService) Start(ctx context.Context, sessionID string, opts ...StartSessionOptions) (*SessionResponse, error) {
+	var query *StartSessionOptions
+	if len(opts) > 0 {
+		var merged StartSessionOptions
+		for _, opt := range opts {
+			if opt.Relink != nil {
+				merged.Relink = opt.Relink
+			}
+		}
+		query = &merged
+	}
 	var out SessionResponse
-	err := s.client.do(ctx, "POST", "/api/sessions/"+pathEscape(sessionID)+"/start", nil, nil, &out)
+	err := s.client.do(ctx, "POST", "/api/sessions/"+pathEscape(sessionID)+"/start", valuesOf(query), nil, &out)
 	if err != nil {
 		return nil, err
 	}

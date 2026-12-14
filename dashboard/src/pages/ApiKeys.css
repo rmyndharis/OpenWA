@@ -40,12 +40,15 @@
   text-transform: uppercase;
   letter-spacing: 0.05em;
   border-bottom: 1px solid var(--border);
-  padding: 1.125rem 1rem;
+  padding: 0.875rem 0.625rem;
   text-align: start;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .api-keys-page .keys-table tbody tr.table-row td {
-  padding: 1.125rem 1rem;
+  padding: 0.875rem 0.625rem;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -73,6 +76,39 @@
    The divider on its inline start is a shadow: the table collapses its borders, which stay on the grid line the cell
    was pinned away from. */
 @media (min-width: 768.02px) {
+  .api-keys-page .keys-table {
+    table-layout: fixed;
+    min-width: 960px;
+  }
+
+  .api-keys-page .keys-table th.col-name {
+    width: 16%;
+  }
+
+  .api-keys-page .keys-table th.col-key {
+    width: 180px;
+  }
+
+  .api-keys-page .keys-table th.col-role {
+    width: 96px;
+  }
+
+  .api-keys-page .keys-table th.col-sessions {
+    width: 14%;
+  }
+
+  .api-keys-page .keys-table th.col-isActive {
+    width: 90px;
+  }
+
+  .api-keys-page .keys-table th.col-lastUsed {
+    width: 100px;
+  }
+
+  .api-keys-page .keys-table th.col-actions {
+    width: 124px;
+  }
+
   .api-keys-page .keys-table thead tr.table-row.header th:last-child,
   .api-keys-page .keys-table tbody tr.table-row td:last-child {
     position: sticky;
@@ -101,7 +137,12 @@
 .api-keys-page .name-cell {
   font-weight: 500;
   color: var(--text-primary);
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
   unicode-bidi: plaintext;
 }
 
@@ -109,16 +150,20 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .api-keys-page .key-cell code {
-  font-size: 0.8125rem;
+  font-size: 0.75rem;
   color: var(--text-secondary);
   background: var(--bg-light);
-  padding: 0.375rem 0.625rem;
+  padding: 0.25rem 0.5rem;
   border-radius: 4px;
   font-family: monospace;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .api-keys-page .icon-btn-sm {
@@ -136,6 +181,11 @@
 }
 
 .api-keys-page .permission-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   font-size: 0.6875rem;
   padding: 0.25rem 0.5rem;
   background: rgba(59, 130, 246, 0.12);
@@ -153,11 +203,12 @@
 .api-keys-page .sessions-cell {
   font-size: 0.8125rem;
   color: var(--text-secondary);
-  max-width: 16rem;
+  max-width: 100%;
   display: inline-block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: middle;
   unicode-bidi: plaintext;
 }
 
@@ -329,7 +380,7 @@
 }
 
 .api-keys-page .icon-btn {
-  padding: 0.5rem;
+  padding: 0.375rem;
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -708,6 +759,7 @@
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.25rem;
+  max-width: 100%;
   font-size: 0.8125rem;
 }
 
@@ -723,6 +775,9 @@
   border: 1px solid var(--border);
   color: var(--text-secondary);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .api-keys-page .restriction-badge.expired {
@@ -734,11 +789,26 @@
 /* Mobile Responsive */
 /* Status badges — must apply on DESKTOP too (they were stranded inside the mobile media query,
    leaving every Active/Revoked badge unstyled on wide screens). */
+.api-keys-page .last-used {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
 .api-keys-page .status-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   font-size: 0.6875rem;
   padding: 0.25rem 0.5rem;
   border-radius: 9999px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .api-keys-page .status-badge.active {

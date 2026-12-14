@@ -1181,7 +1181,7 @@ export function renderPhpSchemas(openapi, schemaNames, vocabs) {
 export function computeOutputs(rootDir = REPO_ROOT) {
   const read = rel => readFileSync(join(rootDir, rel), 'utf8');
   const openapi = JSON.parse(read('openapi.json'));
-  const unexposed = unexposedResources(read('sdk/README.md'));
+  const unexposed = unexposedResources(read('sdk/README.md'), openapi);
   const schemaNames = [...exposedSchemas(openapi, unexposed)].sort();
   const vocabs = extractVocabularies(openapi);
 

@@ -20,7 +20,7 @@ describe('RedriveService', () => {
       increment: jest.fn().mockResolvedValue(undefined),
       count: jest.fn().mockResolvedValue(0),
     };
-    events = { update: jest.fn().mockResolvedValue({ affected: 1 }) };
+    events = { update: jest.fn().mockResolvedValue({ affected: 1 }), count: jest.fn().mockResolvedValue(0) };
     ingressEnqueue = { enqueue: jest.fn().mockResolvedValue({ outcome: 'queued' }) };
   });
 

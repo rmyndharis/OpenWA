@@ -7,9 +7,10 @@ import { ConversationMappingService } from '../../modules/integration/conversati
 import { PLUGIN_CONVERSATION_MAPPING_PORT } from './plugin-host-ports';
 
 /**
- * Dedicated child module for PluginStorageService so NestJS awaits its async `onModuleInit`
- * (hydrating `plugin_registry` from PostgreSQL when `MAIN_DATABASE_TYPE=postgres`) strictly
- * BEFORE `PluginsModule` runs `PluginLoaderService.onModuleInit()` synchronously.
+ * Child module providing and exporting PluginStorageService. Because NestJS initializes
+ * `@Global()` modules before non-global imported modules, consumers that read or reconcile the
+ * plugin registry during `onModuleInit` (such as `PluginLoaderService` and `EngineFactory`)
+ * explicitly await `PluginStorageService.whenHydrated()` rather than relying on module-init order.
  */
 @Module({
   providers: [PluginStorageService],

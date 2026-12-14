@@ -18,7 +18,11 @@ function fixture(row: Partial<Session>) {
     destroy: jest.fn().mockResolvedValue(undefined),
     forceDestroy: jest.fn().mockResolvedValue(undefined),
   };
-  const factory = { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) };
+  const factory = {
+    create: jest.fn(() => engine),
+    purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
+  };
   const registry = new EngineRegistry();
   const lifecycle = new SessionEngineLifecycle(
     repository as never,

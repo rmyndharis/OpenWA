@@ -54,6 +54,7 @@ function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: 
     delete: jest.fn().mockResolvedValue(undefined),
     // Another session holds the only slot when the cap is 1.
     startSlotHolders: jest.fn(() => new Set(['another-session'])),
+    hasLocalCredentials: jest.fn(() => true),
     isEngineActive: jest.fn(() => false),
     markStopping: jest.fn((markedId: string) => marks.hold(markedId)),
     settleStopping: jest.fn((markedId: string, stamp?: number) => {
@@ -75,6 +76,7 @@ function fixture({ maxConcurrent = 0, id = ID }: { maxConcurrent?: number; id?: 
     isHeldByOtherNode: jest.fn().mockResolvedValue(false),
     stopExpiredForeignClaim: jest.fn().mockResolvedValue(false),
     claimableWhere: jest.fn(() => [{}]),
+    owns: jest.fn(() => true),
     captureClaim: jest.fn(() => () => true),
   };
   const configService = {

@@ -265,9 +265,10 @@ if (dashboardServingEnabled && dashboardBuildPresent) {
             limit: configService.get<number>('api.rateLimit.longLimit', 1000),
           },
         ];
-        // Fail-open on Redis error (see RedisThrottlerStorage), so a Redis outage never blocks the
-        // API. The client is built fail-fast (see throttler-redis.client.ts) so that fail-open
-        // engages immediately instead of after a queue/timeout stall per request.
+        // Fall back to bounded per-process rate limiting on Redis error (see RedisThrottlerStorage),
+        // so a Redis outage never blocks the API. The client is built fail-fast (see
+        // throttler-redis.client.ts) so local fallback engages immediately instead of after a
+        // queue/timeout stall per request.
         const redisStorage =
           process.env.REDIS_ENABLED === 'true' ? new RedisThrottlerStorage(createThrottlerRedisClient()) : undefined;
         return { throttlers, ...(redisStorage ? { storage: redisStorage } : {}) };

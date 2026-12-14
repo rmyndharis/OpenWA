@@ -119,6 +119,8 @@ const BAILEYS_QR_REF_MAX_LIFETIME_MS = 60_000;
 const QR_REFS_ENDED = 'QR refs attempts ended';
 /** The close this lifecycle raises when a requested pairing code was not entered in time. */
 const PAIRING_CODE_NOT_ENTERED = 'Pairing code was not entered in time';
+/** The close this lifecycle raises when a pairing code RPC rejects while waiting for a QR, so QR rotation resumes. */
+const PAIRING_CODE_REQUEST_FAILED = 'Pairing code request failed';
 
 /**
  * ws's error for a WebSocket upgrade answered with an HTTP status instead of 101. Baileys closes with that status
@@ -1351,9 +1353,25 @@ export class BaileysLifecycle {
       }
 
       // Every other close (408/411/428/500/503/515/undefined) is transient: reconnect with capped
-      // backoff and NO attempt ceiling — a long network outage must
-      // not kill the session. The counter resets on a scan, when a QR window runs out, and via the
-      // stability window below.
+      // backoff and NO attempt ceiling, because a long network outage must not kill the session.
+      // Baileys end() (used under autoConnect: true) emits connection.update('close') and then calls
+      // ev.destroy() without flushing buffered events, unlike closeConnection(). Release any events
+      // buffered during post-connect catch-up before ev.destroy() discards them and before status leaves READY.
+      if (sock.ev.isBuffering?.()) {
+        try {
+          sock.ev.flush?.();
+        } catch (error) {
+          this.host.logger.warn('Failed to flush buffered Baileys events on transient close', {
+            sessionId: this.host.config.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (this.intentionalClose || this.sock !== sock) {
+          return;
+        }
+      }
+
+      // The counter resets on a scan, when a QR window runs out, and via the stability window below.
       // Do NOT fire onDisconnected here; this is a transient drop, not a terminal disconnect.
       // The code alone does not say what failed (a 428 ends a QR wait, an unanswered login and a
       // day-old session alike), so the line also says how far this connection had got and for how long.
@@ -1381,7 +1399,10 @@ export class BaileysLifecycle {
       // expiry counts too, which backs off rather than loops. A pairing code nobody entered ends the
       // same kind of window (armPairingWindow).
       const closeMessage = (lastDisconnect?.error as Error | undefined)?.message;
-      const qrWindowEnded = closeMessage === QR_REFS_ENDED || closeMessage === PAIRING_CODE_NOT_ENTERED;
+      const qrWindowEnded =
+        closeMessage === QR_REFS_ENDED ||
+        closeMessage === PAIRING_CODE_NOT_ENTERED ||
+        closeMessage === PAIRING_CODE_REQUEST_FAILED;
 
       // The socket is dead NOW, but the reconnect attempt only runs after the backoff delay below
       // (up to 60 s + jitter; connectInner's own setStatus(INITIALIZING) fires just before the new
@@ -2077,6 +2098,17 @@ export class BaileysLifecycle {
     } catch (error) {
       // A stop that closes the socket under the request rejects it (Boom 428) instead of resolving it.
       if (stopped()) throw notWaiting();
+      // While companion_hello was in flight, Baileys set creds.me, which stops the patched QR rotation
+      // timer if it fires before the RPC rejects. End this registration socket so reconnect starts a
+      // fresh QR rotation instead of leaving a stale QR on screen indefinitely.
+      if (sock.ws.isOpen) {
+        this.host.logger.warn('Pairing code request failed; restarting registration socket for fresh QR rotation', {
+          sessionId: this.host.config.sessionId,
+          error: error instanceof Error ? error.message : String(error),
+          action: 'baileys_pairing_code_failed_restart',
+        });
+        void sock.end(new Error(PAIRING_CODE_REQUEST_FAILED));
+      }
       throw error;
     }
     // A stop, logout or new socket while the code was being sent leaves a code nothing can link any more.

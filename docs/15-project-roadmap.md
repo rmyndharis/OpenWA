@@ -660,13 +660,12 @@ PR, and pushing the tag from `main` hands everything else to `.github/workflows/
 - The amd64 image's Chrome for Testing pin (the version in the `Dockerfile`'s download URL) is the
   current Stable in `last-known-good-versions.json`. Nothing else refreshes it and no image scan sees
   it, so bump it on `main` first, as the comment above that install describes.
-- The arm64 image has no pin: it installs the `chromium` Debian ships when the layer is built, and the
-  release workflow rebuilds that layer without cache, so its browser major can change between two releases
-  with nothing changed on `main`. Compare the major of the last release's image
-  (`docker run --rm --platform linux/arm64 --entrypoint /usr/local/bin/puppeteer-chrome ghcr.io/rmyndharis/openwa:<last> --version`)
-  with the Candidate that
-  `docker run --rm --platform linux/arm64 docker.io/node:22-slim sh -c 'apt-get update -qq >/dev/null; apt-cache policy chromium'`
-  prints, and when they differ give the release the same browser-major Upgrade note as an amd64 pin bump.
+- The arm64 image installs Debian's `chromium` package and guards its major version with
+  `EXPECTED_ARM64_CHROMIUM_MAJOR` in the `Dockerfile` (checked weekly by `chrome-drift` against
+  Debian `bookworm-security/main/binary-arm64/Packages.xz`). Because the release workflow rebuilds
+  that layer without cache, verify whether Debian moved to a new major (`docker run --rm --platform linux/arm64 docker.io/node:22-slim sh -c 'apt-get update -qq >/dev/null; apt-cache policy chromium'`)
+  and, when bumping `EXPECTED_ARM64_CHROMIUM_MAJOR`, give the release the same browser-major Upgrade
+  note as an amd64 pin bump.
 - The Node base image pin (one digest shared by both `FROM` lines of the `Dockerfile`) equals what
   `docker buildx imagetools inspect docker.io/node:22-slim` serves, or the newer image carries no Node
   security release. The scheduled `base-image-drift` job tolerates a newer image for up to a week, so a
@@ -748,9 +747,17 @@ git tag -a v<version> -m "v<version>"
 git push origin v<version>
 ```
 
+**Strict server-before-SDK tag order:** when a release also ships SDK updates, always push the server
+tag `v<version>` alone first and wait until `.github/workflows/release.yml` finishes green through
+`verify-published` (and the GitHub Release is published). Only after the server release is live, push
+each changed SDK tag individually, one tag per `git push origin <tag>` command (never batch multiple
+tags in one push, as GitHub can drop push-triggered workflow runs for batched tags, and never publish
+SDK versions ahead of the gateway release they target).
+
 The tag must be annotated and `v`-prefixed; `release.yml` triggers on `v*` and refuses to proceed if
 the tag string and `package.json` disagree. Its `lint` job also refuses a tag whose commit `main` does not
-hold, so a tag pushed on an unmerged branch publishes nothing.
+hold, so a tag pushed on an unmerged branch publishes nothing. You can also rehearse a release without
+promoting tags or creating a GitHub Release by dispatching `release.yml` manually (`dry_run: true`).
 
 Release runs share one concurrency group, which holds the running release and at most one pending run.
 A tag pushed while one release runs and another waits cancels the waiting one, so push the next tag
@@ -813,9 +820,10 @@ Re-using a version is safe precisely because nothing was published under it. A v
 publish before a defect was found must not be re-tagged — never move or reuse an already-pushed tag;
 supersede it with a new release instead (e.g. `v0.10.3` → `v0.10.4`).
 
-A gate that failed outside the image (a Trivy database download, a QEMU timeout) is recovered with
+A gate that failed outside the image (a Trivy database download or a transient runner/registry error) is recovered with
 **Re-run failed jobs**: the staging image of that run is kept when the build itself succeeded, and the
-re-run promotes it only after the gate passes. When a run is abandoned and the version re-tagged, its
+re-run promotes it only after the gate passes (with `promote` re-checking live `latest` and `X.Y`
+channels immediately before moving them so a re-run after a newer release cannot regress a channel). When a run is abandoned and the version re-tagged, its
 `smoke-<run_id>` tag stays in the registry; delete that package version once the new release is out,
 after confirming it carries no release tag.
 
@@ -824,9 +832,10 @@ the change being released:
 
 - **The dependency audit** in the release gate (`scripts/check-audit.mjs`, run for the root and for the
   dashboard) is time-dependent: a tree that was clean last week can fail on a newly published advisory.
-- **The image scan reads the base image**, including the dependency tree bundled inside its npm CLI,
-  which `npm audit` never sees. Accepted findings live in `.trivyignore`, each with a written
-  justification and the condition for removing it.
+- **The image scan reads the base image**, including OS packages and the Node runtime inside it,
+  which `npm audit` never sees (global `npm`, `npx`, and `corepack` are removed from the production
+  image). Accepted findings live in `.trivyignore`, each with a written justification and the
+  condition for removing it.
 
 ### After the release
 

@@ -1,5 +1,5 @@
-import type { WAMessage, WASocket } from '@whiskeysockets/baileys';
-import { BaileysHistory, BaileysHistoryHost } from './baileys-history';
+import { BufferJSON, type WAMessage, type WASocket } from '@whiskeysockets/baileys';
+import { BaileysHistory, type BaileysHistoryHost, toUnixSeconds } from './baileys-history';
 import { BaileysSessionStore } from './baileys-session-store';
 
 describe('history chat previews', () => {
@@ -379,5 +379,71 @@ describe('hydrateNames', () => {
 
     expect(set).not.toHaveBeenCalled();
     expect(resyncAppState).toHaveBeenCalledWith([...PATCH_NAMES], false);
+  });
+});
+
+describe('toUnixSeconds shared timestamp normalization', () => {
+  it('handles numbers, numeric strings, Long instances, and plain { low, high, unsigned } BufferJSON round-trips', () => {
+    expect(toUnixSeconds(1_700_000_000)).toBe(1_700_000_000);
+    expect(toUnixSeconds('1700000000')).toBe(1_700_000_000);
+    expect(toUnixSeconds('-1')).toBe(-1);
+    expect(toUnixSeconds({ toNumber: () => 1_700_000_123 })).toBe(1_700_000_123);
+
+    // Plain Long shapes produced after JSON/BufferJSON round-trip (no .toNumber method).
+    const roundTripped = JSON.parse(
+      JSON.stringify({ low: 1_700_000_456, high: 0, unsigned: true }, BufferJSON.replacer),
+      BufferJSON.reviver,
+    ) as { low: number; high: number; unsigned: boolean };
+    expect(toUnixSeconds(roundTripped)).toBe(1_700_000_456);
+    // Unsigned value above 2^31 - 1 (negative low bits).
+    expect(toUnixSeconds({ low: -1_294_967_296, high: 0, unsigned: true })).toBe(3_000_000_000);
+    // Unsigned value above 2^32 (non-zero high bits): 395 * 2^32 + 3487918080 = 1_700_000_000_000.
+    expect(toUnixSeconds({ low: -807_049_216, high: 395, unsigned: true })).toBe(1_700_000_000_000);
+    // Signed -1 (permanent mute sentinel).
+    expect(toUnixSeconds({ low: -1, high: -1, unsigned: false })).toBe(-1);
+
+    // Absent or invalid inputs fall back to custom fallback (or current unix seconds when omitted).
+    expect(toUnixSeconds(null, 0)).toBe(0);
+    expect(toUnixSeconds(undefined, 0)).toBe(0);
+    expect(toUnixSeconds('', 0)).toBe(0);
+    expect(toUnixSeconds('not-a-number', 0)).toBe(0);
+    expect(toUnixSeconds(NaN, 0)).toBe(0);
+    expect(toUnixSeconds({ low: NaN, high: 0, unsigned: true }, 0)).toBe(0);
+  });
+
+  it('normalizes BufferJSON round-tripped { low, high, unsigned } timestamps in BaileysSessionStore', () => {
+    const store = new BaileysSessionStore(undefined, 's1');
+    const roundTrippedTs = JSON.parse(
+      JSON.stringify({ low: 1_700_000_500, high: 0, unsigned: true }, BufferJSON.replacer),
+      BufferJSON.reviver,
+    ) as unknown as number;
+    const roundTrippedMute = JSON.parse(
+      JSON.stringify({ low: -1, high: -1, unsigned: false }, BufferJSON.replacer),
+      BufferJSON.reviver,
+    ) as unknown as number;
+
+    store.upsertChats([
+      {
+        id: '628111@s.whatsapp.net',
+        conversationTimestamp: roundTrippedTs,
+        muteEndTime: roundTrippedMute,
+      },
+    ]);
+    store.recordMessage(
+      {
+        key: { id: 'M-LONG-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+        message: { conversation: 'round-tripped' },
+        messageTimestamp: roundTrippedTs,
+      },
+      'text',
+    );
+
+    const [chat] = store.listChats();
+    expect(chat).toMatchObject({
+      id: '628111@c.us',
+      timestamp: 1_700_000_500,
+      muted: true,
+      lastMessage: 'round-tripped',
+    });
   });
 });

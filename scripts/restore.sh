@@ -273,6 +273,7 @@ snapshot_external() {
   mkdir -p "$snapshot_dir"
   # -H for a symlinked target, copying its referent rather than leaving a dangling link copy.
   cp -pRH "$target" "$external_snapshot"
+  EXTERNAL_SNAPSHOTS+=("$external_snapshot")
 }
 
 # restore_db <staged file> <target> <label>
@@ -282,10 +283,15 @@ snapshot_external() {
 # removed before the copy, or the restored file reads back the old install's rows.
 restore_db() {
   resolved_db="$(resolve_path "$2")"
+  target_db="$2"
+  if [ -L "$2" ]; then
+    target_db="$resolved_db"
+  fi
   if [ "$PHASE" = check ]; then
     refuse_root_target "$2" "$3"
     refuse_directory_target "$2" "$3"
     openwa_writable "$2" || refuse_unwritable "$2" "$3"
+    openwa_writable "$(dirname "$target_db")" || refuse_unwritable "$(dirname "$target_db")" "$3"
     for db in "$2" "$resolved_db"; do
       for sfx in -wal -shm -journal; do
         if [ -e "$db$sfx" ] && [ ! -w "$(dirname "$db")" ]; then
@@ -310,12 +316,18 @@ restore_db() {
     return
   fi
   log "Restoring $3 -> $2"
-  mkdir -p "$(dirname "$2")"
-  rm -f -- "$2-wal" "$2-shm" "$2-journal" "$resolved_db-wal" "$resolved_db-shm" "$resolved_db-journal"
-  cp "$1" "$2"
+  mkdir -p "$(dirname "$target_db")"
+  tmp_db="$target_db.restore-tmp"
+  rm -f -- "$tmp_db"
+  if ! cp "$1" "$tmp_db"; then
+    rm -f -- "$tmp_db"
+    return 1
+  fi
   # Owner-only, matching what the app re-tightens on every boot (sqlite-file-permissions.ts);
   # cp preserves the staged mode, and a foreign-umask extraction may leave it broader.
-  chmod 0600 "$2" 2>/dev/null || true
+  chmod 0600 "$tmp_db" 2>/dev/null || true
+  rm -f -- "$2-wal" "$2-shm" "$2-journal" "$resolved_db-wal" "$resolved_db-shm" "$resolved_db-journal"
+  mv -f -- "$tmp_db" "$target_db"
 }
 
 # A restore target that already holds a working install's tables is LIVE: overwriting it destroys
@@ -780,6 +792,8 @@ if [ -f "$STAGE/database.sql" ]; then
 fi
 
 # Take the data-dir and external safety snapshots only after all preflight validation checks pass.
+SAFETY=""
+EXTERNAL_SNAPSHOTS=()
 if [ -d "$DATA_DIR" ] && [ -n "$(ls -A "$DATA_DIR" 2>/dev/null || true)" ]; then
   SAFETY_DIR="${OPENWA_RESTORE_SNAPSHOT_DIR:-$(dirname "$DATA_DIR")}"
   SAFETY="${SAFETY_DIR%/}/$(basename "$DATA_DIR").pre-restore-$RESTORE_TIMESTAMP"
@@ -799,6 +813,22 @@ restore_targets
 
 mkdir -p "$DATA_DIR"
 
+APPLY_ERROR_REPORTED=0
+on_apply_error() {
+  local rc=$?
+  [ "$APPLY_ERROR_REPORTED" -eq 0 ] || return 0
+  APPLY_ERROR_REPORTED=1
+  log "ERROR: restore failed during apply (exit $rc); target state may be partially updated" >&2
+  if [ -n "$SAFETY" ]; then
+    log "       pre-restore data dir snapshot is preserved at: $SAFETY" >&2
+  fi
+  if [ "${#EXTERNAL_SNAPSHOTS[@]}" -gt 0 ]; then
+    log "       pre-restore external snapshot(s): ${EXTERNAL_SNAPSHOTS[*]}" >&2
+  fi
+}
+set -E
+trap 'on_apply_error' ERR
+
 PHASE=apply
 restore_targets
 
@@ -810,6 +840,12 @@ fi
 
 if [ -f "$STAGE/database.sql" ]; then
   cp "$STAGE/database.sql" "$DATA_DIR/database.sql"
+fi
+
+trap - ERR
+set +E
+
+if [ -f "$STAGE/database.sql" ]; then
   if [ -n "$PG_DUMP_SCHEMA" ]; then
     log "Postgres dump of schema $PG_DUMP_SCHEMA (POSTGRES_SCHEMA) present. It holds that schema only: load it into"
     log "the database the app uses, without renaming or recreating it, as the app's role, or a member of it, that may"

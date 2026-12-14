@@ -192,6 +192,44 @@ jobs:
           echo "::error file=Dockerfile::Chrome for Testing pin $pinned is $age_days days old and Stable is now $stable (release age unavailable); bump the Dockerfile pin and sha256"
           exit 1
 
+      # arm64 installs Debian bookworm-security's chromium package rather than Chrome for Testing.
+      # Compare Dockerfile's EXPECTED_ARM64_CHROMIUM_MAJOR pin against the live arm64 package index
+      # so an upstream major bump is surfaced before the next arm64 release build fails on it.
+      - name: Compare the Dockerfile arm64 Chromium major pin with Debian bookworm-security
+        run: |
+          pins=$(grep -oE '^ARG EXPECTED_ARM64_CHROMIUM_MAJOR=[0-9]+' Dockerfile | sort -u || true)
+          pin_count=$(printf '%s\n' "$pins" | grep -c . || true)
+          if [ "$pin_count" -ne 1 ]; then
+            echo "::error file=Dockerfile::expected one EXPECTED_ARM64_CHROMIUM_MAJOR pin, found: ${pins:-none}"
+            exit 1
+          fi
+          pinned_major=${pins#ARG EXPECTED_ARM64_CHROMIUM_MAJOR=}
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --retry-all-errors --connect-timeout 10 --max-time 30 -o "$tmp" https://deb.debian.org/debian-security/dists/bookworm-security/main/binary-arm64/Packages.xz; then
+            echo "::warning::could not fetch Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if ! live_version=$(xzcat "$tmp" | awk '/^Package: chromium$/{p=1; next} p && /^Version:/{print $2; p=0} p && /^$/{p=0}' | LC_ALL=C sort -V | tail -n 1); then
+            echo "::warning::could not decompress Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if [ -z "$live_version" ]; then
+            echo "::warning::could not parse chromium version from Debian bookworm-security arm64 index; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          live_major=$(printf '%s\n' "$live_version" | sed -E 's/^[0-9]+://; s/\..*//')
+          if ! [[ "$live_major" =~ ^[0-9]+$ ]]; then
+            echo "::warning::unexpected arm64 chromium version format '$live_version'; arm64 Chromium drift not checked this run"
+            exit 0
+          fi
+          if [ "$pinned_major" = "$live_major" ]; then
+            echo "arm64 Chromium major pin is current: $pinned_major ($live_version)"
+            exit 0
+          fi
+          echo "::error file=Dockerfile::arm64 Chromium major pin is $pinned_major, but Debian bookworm-security now serves $live_version (major $live_major); bump EXPECTED_ARM64_CHROMIUM_MAJOR with a CHANGELOG upgrade note"
+          exit 1
+
   # Mirrors the release.yml `image-scan` job, minus the staging ref: this scans the image the
   # release pipeline actually promoted, on both architectures.
   image-scan:

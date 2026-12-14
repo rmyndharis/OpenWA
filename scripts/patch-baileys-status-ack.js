@@ -26,15 +26,19 @@
  * (`from="status@broadcast"`, the poster in `participant`, the content in an skmsg `<enc>` and the
  * sender key in a pkmsg or msg one), and it is the only delivery of that status. A node of that shape
  * goes through the library's own `decryptMessageNode` and `upsertMessage`, as `handleMessage` takes a
- * `<message>`, with the two differences that keep this handler in place of the library's:
+ * `<message>`, with the three differences that keep this handler in place of the library's:
  *
- *  - Every outcome ends in one ack with no error code. `handleMessage` answers a decrypted message with
- *    a receipt and no ack, and a failed decryption with a retry receipt and an error ack. The stream
- *    error names an `<ack class="status">` it never got, an error ack is reported to leave the stanza
- *    pending, and the plain ack is the only answer shown to clear it, so a status that does not decrypt
- *    is dropped, not retried.
- *  - Any other shape is acknowledged undecoded. `decodeMessageNode` never reads the tag, so a contact
- *    JID in `from`, the form one upstream report describes, would surface the status as a direct message.
+ *  - Group (`@g.us` with `participant`) and newsletter (`@newsletter`) `<status>` stanzas are forwarded
+ *    to Baileys' `handleMessage` so group statuses and channel statuses decode normally.
+ *  - Personal contact statuses (`from="status@broadcast"` with `participant`) use the custom decrypt path
+ *    where every outcome ends in one plain ack with no error code. `handleMessage` answers a decrypted
+ *    message with a receipt and no ack, and a failed decryption with a retry receipt and an error ack.
+ *    The stream error names an `<ack class="status">` it never got, an error ack is reported to leave the
+ *    stanza pending, and the plain ack is the only answer shown to clear it, so a status that does not
+ *    decrypt is dropped, not retried.
+ *  - Any other shape is acknowledged undecoded with a plain ack. `decodeMessageNode` never reads the tag,
+ *    so a contact JID in `from`, the form one upstream report describes, would surface the status as a
+ *    direct message.
  *
  * Exact and self-disabling, like the other patchers: an unknown shape fails rather than silently
  * shipping unpatched, and that includes a library whose own `CB:status` registration is no longer the
@@ -86,9 +90,15 @@ const MAP_REPLACE = `    // ${MARKER}.
     // as a message, with a receipt when it decrypts and an error ack when it does not; only a plain ack is shown
     // to clear it.
     const handleStatus = async (node) => {
-        // The status message under another tag. Any other shape is only acknowledged: decodeMessageNode
+        const from = node.attrs.from;
+        // Group and newsletter <status> stanzas follow Baileys' standard message pipeline.
+        if (from && ((isJidGroup(from) && node.attrs.participant) || isJidNewsletter(from))) {
+            await handleMessage(node);
+            return;
+        }
+        // The personal status message under another tag. Any other shape is only acknowledged: decodeMessageNode
         // would file a contact JID in \`from\` under that contact's chat.
-        if (isJidStatusBroadcast(node.attrs.from) && node.attrs.participant) {
+        if (isJidStatusBroadcast(from) && node.attrs.participant) {
             try {
                 const statusSessionMode = config.getStatusSessionMode?.() ?? 1;
                 const { fullMessage: msg, decrypt } = decryptMessageNode(node, authState.creds.me.id, authState.creds.me.lid || '', signalRepository, logger, statusSessionMode);

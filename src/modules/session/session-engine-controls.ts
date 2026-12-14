@@ -125,6 +125,26 @@ type TrafficPass = { rows: Repository<{ id: string }>; next: (take: number) => P
 /** A start refused because an operator stopped the session. Same 409 on the wire as any conflict. */
 export class SessionStoppedException extends ConflictException {}
 
+/**
+ * A start refused because the session was previously linked and its stored auth credentials are not
+ * present on this node's local volume. Prevents a peer pod from hijacking a linked session into
+ * qr_ready; explicit callers may pass `relink=true` to intentionally pair fresh on this node.
+ */
+export class SessionCredentialsMissingException extends ConflictException {
+  constructor(sessionId: string, pairedNodeId?: string | null) {
+    const location = pairedNodeId
+      ? `on node '${pairedNodeId}' and are not available on this node`
+      : 'not available on this node';
+    super({
+      statusCode: HttpStatus.CONFLICT,
+      error: 'Conflict',
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      ...(pairedNodeId ? { pairedNodeId } : {}),
+      message: `Session ${sessionId} has stored credentials ${location}; route the request to that node or pass relink=true to pair fresh on this node`,
+    });
+  }
+}
+
 /** A start refused because the gateway is shutting down. Retryable once it is back. */
 export class ServerShuttingDownException extends ServiceUnavailableException {
   constructor() {
@@ -306,7 +326,11 @@ export interface SessionEngineControlsHost {
   cancelReconnect(id: string): void;
   initializeEngine(id: string, session: Session): Promise<void>;
   isSessionRetired(id: string): Promise<boolean>;
-  prepareStart(id: string, desiredState: Session['desiredState']): Promise<boolean>;
+  prepareStart(
+    id: string,
+    desiredState: Session['desiredState'],
+    options?: { clearPairedNode?: boolean },
+  ): Promise<boolean>;
   purgeAuthDirsIfDeleted(id: string): Promise<void>;
   updateStatus(id: string, status: SessionStatus, options?: { allowUnowned?: boolean }): Promise<boolean | void>;
   /** Ownership gate, same contract as SessionEngineWiringHost.ownsSession. */
@@ -357,6 +381,8 @@ export class SessionEngineControls {
    * was already set when it began for a stale one and clears it.
    */
   private readonly deleting = new Map<string, number>();
+  /** Orphan teardowns awaiting destroyWithEscalation; refuses overlapping start() until settled. */
+  private readonly orphanTeardownsInFlight = new Set<string>();
 
   constructor(private readonly host: SessionEngineControlsHost) {
     this.sessionRepository = host.sessionRepository;
@@ -455,7 +481,11 @@ export class SessionEngineControls {
    */
   async start(
     id: string,
-    { explicit = false, stoppedSince }: { explicit?: boolean; stoppedSince?: () => boolean } = {},
+    {
+      explicit = false,
+      relink = false,
+      stoppedSince,
+    }: { explicit?: boolean; relink?: boolean; stoppedSince?: () => boolean } = {},
   ): Promise<Session> {
     // Reserve the slot SYNCHRONOUSLY at entry — before even the requireSession await. Two
     // near-simultaneous start() calls must not both pass the check and orphan an engine (the has()
@@ -485,6 +515,14 @@ export class SessionEngineControls {
       // So does a stop the database refused to record, kept until it answers.
       if ((session.desiredState || this.host.rows?.keptStop(id)) && !explicit) {
         throw new SessionStoppedException(`Session ${id} was stopped`);
+      }
+
+      if (session.phone && !relink && !this.engineFactory.hasAuthCredentials(id)) {
+        const foreignPairedNode =
+          this.host.nodeId !== undefined && session.pairedNodeId != null && session.pairedNodeId !== this.host.nodeId;
+        if (!explicit || foreignPairedNode) {
+          throw new SessionCredentialsMissingException(id, session.pairedNodeId);
+        }
       }
 
       if (this.engines.has(id)) {
@@ -529,6 +567,9 @@ export class SessionEngineControls {
       // session (the engine would outlive the row). Checked here, with no await before the clear.
       if (this.deleting.has(id)) {
         throw new SessionStoppedException(`Session ${id} is being deleted`);
+      }
+      if (this.orphanTeardownsInFlight.has(id)) {
+        throw new SessionStoppedException(`Session ${id} is shutting down an orphaned engine`);
       }
 
       // A fresh start intentionally (re-)creates the engine — clear any stale stop/delete mark, but
@@ -578,7 +619,7 @@ export class SessionEngineControls {
       const stopKept = this.host.rows?.kept(id, 'desiredState');
       let cleared: boolean;
       try {
-        cleared = await this.host.prepareStart(id, desiredState);
+        cleared = await this.host.prepareStart(id, desiredState, relink ? { clearPairedNode: true } : undefined);
       } finally {
         live?.end();
       }
@@ -979,13 +1020,18 @@ export class SessionEngineControls {
         if (live?.wait) await live.wait;
         const superseded = this.host.rows?.kept(id, 'phone');
         try {
-          const result = await this.sessionRepository.update(phoneWhere, { phone: null });
+          const patch =
+            nodeId !== undefined ? { phone: null, pairedNodeId: null, pairedNodeUrl: null } : { phone: null };
+          const result = await this.sessionRepository.update(phoneWhere, patch);
           live?.end();
           const landed = (result as { affected?: number } | undefined)?.affected !== 0;
           if (landed) this.host.rows?.landed(id, 'phone', null, superseded);
           return result;
         } catch (error) {
-          this.host.rows?.keepSet(id, 'phone', null, error, { owners: this.host.rows?.owners() });
+          this.host.rows?.keepSet(id, 'phone', null, error, {
+            owners: this.host.rows?.owners(),
+            ...(nodeId !== undefined ? { with: { pairedNodeId: null, pairedNodeUrl: null } } : {}),
+          });
           throw error;
         } finally {
           live?.end();
@@ -1268,6 +1314,21 @@ export class SessionEngineControls {
           ? Raw(alias => `CAST(${alias} AS text) = :legacyId`, { legacyId: session.name })
           : session.name;
       const nameIsAnId = await this.sessionRepository.exists({ where: { id: legacyId } }).catch(() => true);
+      if (
+        this.host.nodeId !== undefined &&
+        session.pairedNodeId != null &&
+        session.pairedNodeId !== this.host.nodeId &&
+        !this.engineFactory.hasAuthCredentials(id)
+      ) {
+        this.logger.warn(
+          `Session ${session.name} was deleted on node '${this.host.nodeId}' while its auth credentials were paired on node '${session.pairedNodeId}'; local purge cannot remove credentials on that node's volume`,
+          {
+            sessionId: id,
+            pairedNodeId: session.pairedNodeId,
+            action: 'session_delete_foreign_credentials',
+          },
+        );
+      }
       await this.engineFactory.purgeSessionData(id, nameIsAnId ? undefined : session.name);
     } catch (error) {
       // The session survives, but the write scopes closed above stay retired for good: a bulk batch
@@ -1588,6 +1649,7 @@ export class SessionEngineControls {
           notRunning.push(id);
           return;
         }
+        this.orphanTeardownsInFlight.add(id);
         try {
           // Evict from the live registry before teardown settles so concurrent callers stop seeing
           // or reusing the departing engine immediately.
@@ -1607,6 +1669,8 @@ export class SessionEngineControls {
           });
           this.engines.deleteIfLive(id, engine);
           failed.push(id);
+        } finally {
+          this.orphanTeardownsInFlight.delete(id);
         }
       }),
     );

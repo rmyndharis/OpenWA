@@ -403,7 +403,12 @@ export class SessionOwnershipService {
   }
 
   /** Renew this node's claim and clear only the record this start read; never reclaim a released row. */
-  async prepareStart(sessionId: string, desiredState: Session['desiredState']): Promise<boolean> {
+  async prepareStart(
+    sessionId: string,
+    desiredState: Session['desiredState'],
+    options: { clearPairedNode?: boolean } = {},
+  ): Promise<boolean> {
+    const pairedClear = options.clearPairedNode ? { pairedNodeId: null, pairedNodeUrl: null } : {};
     if (this.isPostgres) {
       const startedAt = performance.now();
       const { affected } = await this.sessions.update(
@@ -415,6 +420,7 @@ export class SessionOwnershipService {
         },
         {
           desiredState: null,
+          ...pairedClear,
           leaseExpiresAt: () => pgExpirySql(this.leaseTtlMs),
         },
       );
@@ -435,7 +441,7 @@ export class SessionOwnershipService {
         leaseExpiresAt: MoreThan(now),
         desiredState: desiredState ?? IsNull(),
       },
-      { desiredState: null, leaseExpiresAt },
+      { desiredState: null, ...pairedClear, leaseExpiresAt },
     );
     // Even a successful write can return too late to admit an engine on the renewal it wrote.
     if (affected !== 1 || leaseExpiresAt <= new Date()) return false;
@@ -1043,6 +1049,19 @@ export class SessionOwnershipService {
   }
 
   /**
+   * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
+   * start and delete requests to the pairing node's volume.
+   */
+  async findPairedNode(sessionId: string): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
+    const row = await this.sessions.findOne({
+      where: { id: sessionId, phone: Not(IsNull()) },
+      select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
+    });
+    if (!row?.pairedNodeId) return null;
+    return row;
+  }
+
+  /**
    * True when the row still exists, carries no stop/delete desiredState, and is held by THIS node
    * on a live lease (evaluated on the DB clock on PostgreSQL).
    */
@@ -1070,6 +1089,46 @@ export class SessionOwnershipService {
       session.leaseExpiresAt != null &&
       session.leaseExpiresAt > new Date()
     );
+  }
+
+  /**
+   * Conditionally extend this node's own lapsed lease when no peer has taken over and no stop or
+   * delete record stands (`nodeId = me AND desiredState IS NULL AND leaseExpiresAt IS NOT NULL`).
+   * Returns true when the conditional UPDATE matched and renewed the lease, false when ownership,
+   * lease presence, or desiredState changed (or this process no longer holds the session in memory).
+   */
+  async renewOwnClaimIfUncontested(sessionId: string): Promise<boolean> {
+    if (!this.owned.has(sessionId)) return false;
+    const generation = this.claimGen.get(sessionId);
+    if (generation === undefined) return false;
+    if (this.isPostgres) {
+      const updated = await this.sessions
+        .createQueryBuilder()
+        .update(Session)
+        .set({ leaseExpiresAt: () => PG_EXPIRY_UTC })
+        .where('id = :id', { id: sessionId })
+        .andWhere('"nodeId" = :me', { me: this.nodeId })
+        .andWhere('"desiredState" IS NULL')
+        .andWhere('"leaseExpiresAt" IS NOT NULL')
+        .setParameter('ttlMs', this.leaseTtlMs)
+        .returning('"id", "leaseExpiresAt"')
+        .execute();
+      if ((updated.affected ?? 0) !== 1) return false;
+      if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
+      const returned = returnedLeaseRows(updated.raw)[0]?.leaseExpiresAt;
+      if (returned !== undefined) this.lastSeenLease.set(sessionId, returned);
+      else this.lastSeenLease.delete(sessionId);
+      return true;
+    }
+    const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
+    const { affected } = await this.sessions.update(
+      { id: sessionId, nodeId: this.nodeId, desiredState: IsNull(), leaseExpiresAt: Not(IsNull()) },
+      { leaseExpiresAt },
+    );
+    if (affected !== 1) return false;
+    if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
+    this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+    return true;
   }
 
   /**

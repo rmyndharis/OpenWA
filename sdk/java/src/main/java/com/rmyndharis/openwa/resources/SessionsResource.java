@@ -18,6 +18,7 @@ import com.rmyndharis.openwa.model.SuccessResult;
 import com.rmyndharis.openwa.model.UpdateSessionConfigRequest;
 import com.rmyndharis.openwa.model.UpdateSessionProxyRequest;
 import java.util.List;
+import java.util.Map;
 
 /** Sessions resource — lifecycle management for WhatsApp sessions. */
 public final class SessionsResource {
@@ -85,7 +86,21 @@ public final class SessionsResource {
 
     /** Start a session and initialize the WhatsApp connection. */
     public SessionResponse start(String id) {
-        return client.request(HttpMethod.POST, "/api/sessions/" + encodeSegment(id) + "/start", null, null, SessionResponse.class);
+        return start(id, null);
+    }
+
+    /**
+     * Start a session and initialize the WhatsApp connection.
+     *
+     * @param relink pass {@code true} to start fresh QR pairing on this node when stored
+     *     credentials belong to another node and are unavailable locally
+     */
+    public SessionResponse start(String id, Boolean relink) {
+        String path = "/api/sessions/" + encodeSegment(id) + "/start";
+        if (relink == null) {
+            return client.request(HttpMethod.POST, path, null, null, SessionResponse.class);
+        }
+        return client.request(HttpMethod.POST, path, Map.of("relink", relink), null, SessionResponse.class);
     }
 
     /**

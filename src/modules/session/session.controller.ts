@@ -191,7 +191,7 @@ export class SessionController {
       offset: offset ? parseInt(offset, 10) : undefined,
       name,
     });
-    const now = await this.sessionService.leaseClockNow?.();
+    const now = await this.sessionService.leaseClockNow();
     return sessions.map(s => this.transformSession(s, now));
   }
 
@@ -209,7 +209,7 @@ export class SessionController {
   @ApiResponse({ status: 404, description: 'Session not found' })
   async findOne(@Param('sessionId', SessionIdPipe) id: string): Promise<SessionResponseDto> {
     const session = await this.sessionService.findOne(id);
-    const now = await this.sessionService.leaseClockNow?.();
+    const now = await this.sessionService.leaseClockNow();
     return this.transformSession(session, now);
   }
 
@@ -360,6 +360,13 @@ export class SessionController {
     summary: 'Start a session and initialize WhatsApp connection',
   })
   @ApiParam({ name: 'sessionId', description: 'Session ID' })
+  @ApiQuery({
+    name: 'relink',
+    required: false,
+    type: Boolean,
+    description:
+      'Set true to start fresh QR pairing on this node when stored credentials belong to another node and are unavailable locally.',
+  })
   @ApiResponse({
     status: 200,
     description: 'Session started',
@@ -368,7 +375,7 @@ export class SessionController {
   @ApiResponse({
     status: 400,
     description:
-      'Session already started or already starting, or this node is at its MAX_CONCURRENT_SESSIONS cap ' +
+      'Session already started or already starting, invalid `relink` query value, or this node is at its MAX_CONCURRENT_SESSIONS cap ' +
       '(`Maximum concurrent sessions reached (N)`), answered only after the 404 and the 409 for a ' +
       'session running on another node; a start refused at the cap launches nothing and leaves a ' +
       'stop in place.',
@@ -382,7 +389,9 @@ export class SessionController {
       'SESSION_NAME_TEARDOWN_PENDING`; wait for it to settle and retry. No destructive side ' +
       'effect runs before this refusal. Also returned when another node currently holds this ' +
       "session's engine: only the owner may start it, and the claim is refused before any engine " +
-      'is launched, so no second connection to the account is opened. Also returned, with no `code`, ' +
+      'is launched, so no second connection to the account is opened. Also returned with `code: ' +
+      "SESSION_CREDENTIALS_ON_OTHER_NODE` when this session's stored credentials live on another node " +
+      'and `relink=true` was not passed. Also returned, with no `code`, ' +
       'when a stop, a logout or force-kill that found a running engine, or a data import (`stopOrphans`) ' +
       'of this session began or finished while the start was waiting, or a delete of it was still ' +
       'running: the start yields and launches nothing. After a stop or force-kill, a new POST /start ' +
@@ -404,8 +413,28 @@ export class SessionController {
       'a stalled browser or resource limit, or, on whatsapp-web.js, an unreachable proxyUrl or the auth ' +
       'timeout); the engine is torn down and the start can be retried.',
   })
-  async start(@Param('sessionId', SessionIdPipe) id: string): Promise<SessionResponseDto> {
-    const session = await this.sessionService.start(id, { explicit: true });
+  async start(
+    @Param('sessionId', SessionIdPipe) id: string,
+    @Query('relink') relink?: string | string[],
+  ): Promise<SessionResponseDto> {
+    let relinkFlag = false;
+    if (relink !== undefined) {
+      if (typeof relink !== 'string') {
+        throw new BadRequestException('relink must be a boolean');
+      }
+      const normalized = relink.trim().toLowerCase();
+      if (normalized === 'true' || normalized === '1') {
+        relinkFlag = true;
+      } else if (normalized === 'false' || normalized === '0') {
+        relinkFlag = false;
+      } else {
+        throw new BadRequestException('relink must be a boolean');
+      }
+    }
+    const session = await this.sessionService.start(
+      id,
+      relinkFlag ? { explicit: true, relink: true } : { explicit: true },
+    );
     await this.auditService.logInfo(AuditAction.SESSION_STARTED, {
       sessionId: session.id,
       sessionName: session.name,

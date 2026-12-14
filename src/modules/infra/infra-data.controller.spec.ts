@@ -182,6 +182,70 @@ describe('InfraDataController.importData round-trips export-data (no silent mess
     expect(new Date(restored.leaseExpiresAt as unknown as string).toISOString()).toBe(leaseExpiresAt.toISOString());
   });
 
+  it('scrubs node ownership and paired-node affinity on export and preserves destination pairedNodeId/pairedNodeUrl on in-place restore', async () => {
+    await seedSession('live-paired');
+    await seedSession('stopped-paired');
+    await seedSession('unpaired');
+
+    const leaseExpiresAt = new Date(Date.now() + 60_000);
+    await ds.getRepository(Session).update(
+      { id: 'live-paired' },
+      {
+        nodeId: 'pod-a',
+        claimedAt: new Date(),
+        leaseExpiresAt,
+        nodeUrl: 'http://10.0.0.5:2785',
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://10.0.0.5:2785',
+      },
+    );
+    await ds.getRepository(Session).update(
+      { id: 'stopped-paired' },
+      {
+        nodeId: null,
+        claimedAt: null,
+        leaseExpiresAt: null,
+        nodeUrl: null,
+        pairedNodeId: 'pod-b',
+        pairedNodeUrl: 'http://10.0.0.6:2785',
+      },
+    );
+
+    const dump = await controller.exportData().then(readExport);
+    for (const exported of dump.tables.sessions as unknown as Record<string, unknown>[]) {
+      expect(exported).not.toHaveProperty('nodeId');
+      expect(exported).not.toHaveProperty('claimedAt');
+      expect(exported).not.toHaveProperty('leaseExpiresAt');
+      expect(exported).not.toHaveProperty('nodeUrl');
+      expect(exported).not.toHaveProperty('pairedNodeId');
+      expect(exported).not.toHaveProperty('pairedNodeUrl');
+    }
+
+    // Inject foreign cluster affinity into the archive payload to prove import ignores it.
+    for (const row of dump.tables.sessions as unknown as Record<string, unknown>[]) {
+      row.pairedNodeId = 'foreign-cluster-pod';
+      row.pairedNodeUrl = 'http://198.51.100.77:2785';
+    }
+
+    const res = await controller.importData({ tables: dump.tables });
+    expect(res.warnings).toEqual([]);
+    expect(res.imported).toBe(true);
+
+    const liveRestored = await ds.getRepository(Session).findOneByOrFail({ id: 'live-paired' });
+    expect(liveRestored.nodeId).toBe('pod-a');
+    expect(liveRestored.pairedNodeId).toBe('pod-a');
+    expect(liveRestored.pairedNodeUrl).toBe('http://10.0.0.5:2785');
+
+    const stoppedRestored = await ds.getRepository(Session).findOneByOrFail({ id: 'stopped-paired' });
+    expect(stoppedRestored.nodeId).toBeNull();
+    expect(stoppedRestored.pairedNodeId).toBe('pod-b');
+    expect(stoppedRestored.pairedNodeUrl).toBe('http://10.0.0.6:2785');
+
+    const unpairedRestored = await ds.getRepository(Session).findOneByOrFail({ id: 'unpaired' });
+    expect(unpairedRestored.pairedNodeId).toBeNull();
+    expect(unpairedRestored.pairedNodeUrl).toBeNull();
+  });
+
   it('keeps a stopped session stopped across an export and import', async () => {
     await seedSession('s1');
     await seedSession('s2');
@@ -3574,6 +3638,36 @@ describe('restoreSessionOwnership', () => {
     expect((asDate as Date).toISOString()).toBe('2026-08-06T10:02:30.000Z');
     expect(typeof (await bindLease('2026-08-06T10:00:30.000Z', readAt, commitAt))).toBe('string');
     expect(await bindLease(null, readAt, commitAt)).toBeNull();
+  });
+
+  it('restores pairedNodeId and pairedNodeUrl alongside ownership when present', async () => {
+    const bound: unknown[][] = [];
+    const statements: string[] = [];
+    const insert = (sql: string, params: unknown[]): Promise<unknown> => {
+      statements.push(sql);
+      bound.push(params);
+      return Promise.resolve();
+    };
+
+    await restoreSessionOwnership(
+      [
+        {
+          id: 's1',
+          nodeId: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          nodeUrl: null,
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://10.0.0.5:2785',
+        },
+      ],
+      insert,
+      new Date(),
+    );
+
+    expect(statements[0]).toContain('"pairedNodeId" = $5');
+    expect(statements[0]).toContain('"pairedNodeUrl" = $6');
+    expect(bound).toEqual([[null, null, null, null, 'pod-a', 'http://10.0.0.5:2785', 's1']]);
   });
 });
 

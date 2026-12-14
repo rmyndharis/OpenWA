@@ -937,19 +937,38 @@ async function handleErrorResponse<T>(response: Response, sentActorId: string | 
   throw err;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DATA_MIGRATION_TIMEOUT_MS = 300_000;
+
+function buildRequestSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): AbortSignal | undefined {
+  const timeoutSignal =
+    timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  if (callerSignal && timeoutSignal) {
+    return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, timeoutSignal]) : callerSignal;
+  }
+  return callerSignal ?? timeoutSignal;
+}
+
+async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`;
   const sentActorId = getActiveApiKeyId();
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...fetchOptions } = options;
 
   // For FormData (file uploads) let the browser set multipart/form-data + boundary itself.
-  const isFormData = options.body instanceof FormData;
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers: HeadersInit = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
-    ...options.headers,
+    ...fetchOptions.headers,
   };
 
-  const response = await fetch(url, { ...options, credentials: 'include', headers });
+  const signal = buildRequestSignal(callerSignal, timeoutMs);
+  const response = await fetch(url, { ...fetchOptions, credentials: 'include', headers, signal });
 
   if (!response.ok) {
     return handleErrorResponse<T>(response, sentActorId);
@@ -963,11 +982,12 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 }
 
 /** Like {@link request} but returns the raw response text, e.g. a plugin's HTML config-UI bundle. */
-async function requestText(endpoint: string): Promise<string> {
+async function requestText(endpoint: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<string> {
   const sentActorId = getActiveApiKeyId();
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     credentials: 'include',
     headers: { [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE },
+    signal: buildRequestSignal(undefined, timeoutMs),
   });
 
   if (!response.ok) {
@@ -978,7 +998,11 @@ async function requestText(endpoint: string): Promise<string> {
 }
 
 /** Like {@link request} but returns a Blob, e.g. for status media downloads. */
-async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob> {
+async function requestBlob(
+  endpoint: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Blob> {
   const url = `${API_BASE_URL}${endpoint}`;
   const sentActorId = getActiveApiKeyId();
 
@@ -986,6 +1010,7 @@ async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
   };
 
+  const signal = buildRequestSignal(callerSignal, timeoutMs);
   const response = await fetch(url, { credentials: 'include', headers, signal });
 
   if (!response.ok) {
@@ -995,16 +1020,82 @@ async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob
   return response.blob();
 }
 
+export const LOGOUT_TIMEOUT_MS = 5_000;
+const LOGOUT_RETRY_DELAY_MS = 150;
+
+export interface DeleteSessionResult {
+  ok: boolean;
+  status?: number;
+}
+
+function waitWithDeadline(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return Promise.resolve();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.then(
+      () => undefined,
+      () => undefined,
+    ),
+    new Promise<void>(resolve => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
+}
+
+function attemptDeleteSession(timeoutMs: number): Promise<DeleteSessionResult> {
+  const controller = new AbortController();
+  const req = fetch(`${API_BASE_URL}/auth/session`, {
+    method: 'DELETE',
+    credentials: 'include',
+    keepalive: true,
+    signal: controller.signal,
+    headers: {
+      [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
+    },
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => {
+        controller.abort();
+        reject(new DOMException('Sign-out timed out', 'TimeoutError'));
+      },
+      Math.max(0, timeoutMs),
+    );
+  });
+  return Promise.race([req, timeout])
+    .then((response): DeleteSessionResult => {
+      // 401/404 confirm the cookie session is already gone on the gateway.
+      if (response.ok || response.status === 401 || response.status === 404) {
+        return { ok: true, status: response.status };
+      }
+      return { ok: false, status: response.status };
+    })
+    .catch((): DeleteSessionResult => ({ ok: false }))
+    .finally(() => {
+      if (timer !== undefined) clearTimeout(timer);
+    });
+}
+
+function isTransientDeleteFailure(result: DeleteSessionResult): boolean {
+  if (result.ok) return false;
+  return result.status === undefined || result.status >= 500 || result.status === 429 || result.status === 408;
+}
+
 let pendingLogout: Promise<void> = Promise.resolve();
 
 export const authApi = {
-  createSession: async (apiKey: string) => {
-    // Wait for any in-flight logout DELETE so a slow Set-Cookie Max-Age=0 response cannot clear
-    // the freshly created session cookie on rapid logout-then-relogin.
-    await pendingLogout;
+  createSession: async (apiKey: string, options?: { logoutWaitMs?: number; timeoutMs?: number }) => {
+    // Wait for any in-flight logout DELETE (bounded so a hung network cannot block sign-in forever)
+    // so a slow Set-Cookie Max-Age=0 response cannot clear the freshly created session cookie on
+    // rapid logout-then-relogin.
+    await waitWithDeadline(pendingLogout, options?.logoutWaitMs ?? LOGOUT_TIMEOUT_MS);
     return fetch(`${API_BASE_URL}/auth/session`, {
       method: 'POST',
       credentials: 'include',
+      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'X-API-Key': apiKey,
@@ -1012,28 +1103,37 @@ export const authApi = {
       },
     });
   },
-  getSession: () =>
+  getSession: (options?: { timeoutMs?: number }) =>
     fetch(`${API_BASE_URL}/auth/session`, {
       method: 'GET',
       credentials: 'include',
+      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
       headers: {
         [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
       },
     }),
-  deleteSession: () => {
-    const req = fetch(`${API_BASE_URL}/auth/session`, {
-      method: 'DELETE',
-      credentials: 'include',
-      keepalive: true,
-      headers: {
-        [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
-      },
-    });
-    pendingLogout = req.then(
+  deleteSession: (options?: { timeoutMs?: number; retryDelayMs?: number }): Promise<DeleteSessionResult> => {
+    const timeoutMs = options?.timeoutMs ?? LOGOUT_TIMEOUT_MS;
+    const retryDelayMs = options?.retryDelayMs ?? LOGOUT_RETRY_DELAY_MS;
+    const deadline = Date.now() + timeoutMs;
+    const first = attemptDeleteSession(timeoutMs);
+    const run = (async (): Promise<DeleteSessionResult> => {
+      const result = await first;
+      if (!isTransientDeleteFailure(result)) return result;
+      const remainingBeforeWait = deadline - Date.now();
+      if (remainingBeforeWait <= 0) return result;
+      if (retryDelayMs > 0 && remainingBeforeWait > retryDelayMs) {
+        await new Promise<void>(resolve => setTimeout(resolve, retryDelayMs));
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return result;
+      return attemptDeleteSession(remaining);
+    })();
+    pendingLogout = run.then(
       () => undefined,
       () => undefined,
     );
-    return req;
+    return run;
   },
 };
 
@@ -1250,14 +1350,14 @@ export const sessionApi = {
   // MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES; past that budget the payload arrives as the
   // `{ omitted: true, sizeBytes }` marker and the bytes are only reachable here. Served as an
   // attachment (Content-Disposition), so callers download it rather than rendering it inline.
-  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal) =>
-    requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal),
+  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal, timeoutMs?: number) =>
+    requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
   getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${enc(id)}/channels`),
   getChannelMessages: (id: string, channelId: string, limit = 50) =>
     request<ChannelMessage[]>(`/sessions/${enc(id)}/channels/${enc(channelId)}/messages?limit=${limit}`),
   getContactStatuses: (id: string) => request<{ statuses: StatusUpdate[] }>(`/sessions/${enc(id)}/status`),
-  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal) =>
-    requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal),
+  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal, timeoutMs?: number) =>
+    requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal, timeoutMs),
   postTextStatus: (
     id: string,
     text: string,
@@ -1465,10 +1565,14 @@ export const auditApi = {
 // Message API
 // =============================================================================
 
+const idempotencyHeaders = (idempotencyKey?: string): Record<string, string> | undefined =>
+  idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+
 export const messageApi = {
-  sendText: (sessionId: string, chatId: string, text: string) =>
+  sendText: (sessionId: string, chatId: string, text: string, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-text`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, text }),
     }),
   sendMedia: (
@@ -1476,35 +1580,42 @@ export const messageApi = {
     chatId: string,
     mediaType: 'image' | 'video' | 'audio' | 'document',
     payload: SendMediaPayload,
+    idempotencyKey?: string,
   ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-${enc(mediaType)}`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
     }),
-  sendLocation: (sessionId: string, data: SendLocationPayload) =>
+  sendLocation: (sessionId: string, data: SendLocationPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-location`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  sendContact: (sessionId: string, data: SendContactPayload) =>
+  sendContact: (sessionId: string, data: SendContactPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-contact`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Stickers take the same media body as the other send-* endpoints (base64 XOR url + mimetype).
-  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload) =>
+  sendSticker: (sessionId: string, chatId: string, payload: SendMediaPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-sticker`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
     }),
-  sendPoll: (sessionId: string, data: SendPollPayload) =>
+  sendPoll: (sessionId: string, data: SendPollPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-poll`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
-  forward: (sessionId: string, data: ForwardMessagePayload) =>
+  forward: (sessionId: string, data: ForwardMessagePayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/forward`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   // Async batch: returns 202 immediately; poll getBatchStatus until a terminal status.
@@ -1513,24 +1624,36 @@ export const messageApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  getBatchStatus: (sessionId: string, batchId: string) =>
-    request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`),
+  getBatchStatus: (sessionId: string, batchId: string, options?: { timeoutMs?: number }) =>
+    request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`, {
+      timeoutMs: options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    }),
   cancelBatch: (sessionId: string, batchId: string) =>
     request<BatchCancelResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}/cancel`, {
       method: 'POST',
     }),
-  reply: (sessionId: string, data: { chatId: string; quotedMessageId: string; text: string }) =>
+  reply: (
+    sessionId: string,
+    data: { chatId: string; quotedMessageId: string; text: string },
+    idempotencyKey?: string,
+  ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/reply`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   /**
    * Tap a choice on an inbound business button/list prompt (Baileys only).
    * `messageId` is the prompt's WhatsApp id; `buttonId` is `buttons[].id`.
    */
-  clickButton: (sessionId: string, data: { chatId: string; messageId: string; buttonId: string; text?: string }) =>
+  clickButton: (
+    sessionId: string,
+    data: { chatId: string; messageId: string; buttonId: string; text?: string },
+    idempotencyKey?: string,
+  ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/click-button`, {
       method: 'POST',
+      headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify(data),
     }),
   react: (sessionId: string, data: { chatId: string; messageId: string; emoji: string }) =>
@@ -1605,7 +1728,11 @@ export const infraApi = {
   // their media is not, a state a restored archive cannot express, since the omitted marker is the
   // same one media skipped on the way in gets.
   exportData: (includePluginSecrets = false) =>
-    requestBlob(includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data'),
+    requestBlob(
+      includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data',
+      undefined,
+      DATA_MIGRATION_TIMEOUT_MS,
+    ),
   // 200 contract includes the orphan-engine reconciliation result (restartRequired / notices /
   // stopped+failed ids). 409 has several causes and the error's `code` distinguishes them:
   // IMPORT_WOULD_ORPHAN_ENGINES (live engines exist for sessions the backup would remove; the
@@ -1630,6 +1757,7 @@ export const infraApi = {
     }>('/infra/import-data', {
       method: 'POST',
       body: JSON.stringify({ tables, ...options }),
+      timeoutMs: DATA_MIGRATION_TIMEOUT_MS,
     }),
 };
 

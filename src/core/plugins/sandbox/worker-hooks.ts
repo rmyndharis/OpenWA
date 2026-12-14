@@ -20,9 +20,6 @@ export interface WorkerDispatchStore {
 
 export const hookConfigStore = new AsyncLocalStorage<WorkerDispatchStore>();
 
-/** Worker-local AsyncLocalStorage carrying the active hook event for capability call origin tagging. */
-export const hookOriginStore = new AsyncLocalStorage<{ event?: HookEvent }>();
-
 export interface WorkerHookContext {
   event: string;
   data: unknown;
@@ -146,16 +143,12 @@ export class WorkerHookRegistry {
       dispatchId: message.dispatchId,
       netScopeId: message.netScopeId,
     };
-    const originScope: { event?: HookEvent } = { event: message.event as HookEvent };
     const clearActiveDispatch = (): void => {
       store.inFlight = undefined;
       store.dispatchId = undefined;
-      originScope.event = undefined;
     };
     try {
-      await hookConfigStore.run(store, () =>
-        hookOriginStore.run(originScope, () => this.dispatch(message, clearActiveDispatch)),
-      );
+      await hookConfigStore.run(store, () => this.dispatch(message, clearActiveDispatch));
     } finally {
       clearActiveDispatch();
     }

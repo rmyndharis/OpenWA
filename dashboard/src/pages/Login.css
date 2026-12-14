@@ -88,6 +88,18 @@
   text-align: start;
 }
 
+.login-container .login-notice {
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--warning);
+  background: rgba(245, 158, 11, 0.12);
+  color: var(--warning-text);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  text-align: start;
+}
+
 .login-container .input-group {
   margin-bottom: 1.5rem;
 }

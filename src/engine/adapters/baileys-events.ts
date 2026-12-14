@@ -696,6 +696,7 @@ export class BaileysEvents {
         this.host.recordMessageEdit(chatJid, storedId, editedBody);
       }
     } catch (err) {
+      if (opts.generation !== this.guard.getStoredWriteGeneration()) return;
       this.host.logger.error(
         `Unhandled error processing inbound message (id=${msg.key?.id ?? 'unknown'}); dropping`,
         err instanceof Error ? err.message : String(err),

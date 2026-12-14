@@ -83,3 +83,32 @@ export function buildOptimisticMetadata(
       : {}),
   };
 }
+
+/** Mint a unique Idempotency-Key UUID per composed outbound send. */
+export function mintIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+/**
+ * True when a send error leaves delivery uncertain (gateway shutdown/reconnect 503 or request timeout 408/504),
+ * so the user should check the chat before resending rather than assuming the message was never sent.
+ */
+export function isUncertainSendOutcome(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const { status, code } = err as Error & { status?: number; code?: string };
+  if (status === 503 || status === 408 || status === 504) return true;
+  if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN') return true;
+  return err.name === 'TimeoutError';
+}

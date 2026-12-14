@@ -159,6 +159,28 @@ function redactSessionProxyCredentials(rows: SessionRow[]): void {
 }
 
 /**
+ * Strip cluster runtime ownership (`nodeId`, `claimedAt`, `leaseExpiresAt`, `nodeUrl`) and
+ * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`) from exported session rows so
+ * backups never leak internal pod URLs or carry stale node affinity to another cluster.
+ */
+function stripSessionClusterState(rows: SessionRow[]): void {
+  for (const row of rows) {
+    const mutable = row as unknown as Record<string, unknown>;
+    delete mutable.nodeId;
+    delete mutable.claimedAt;
+    delete mutable.leaseExpiresAt;
+    delete mutable.nodeUrl;
+    delete mutable.pairedNodeId;
+    delete mutable.pairedNodeUrl;
+  }
+}
+
+function sanitizeExportedSessions(rows: SessionRow[]): void {
+  redactSessionProxyCredentials(rows);
+  stripSessionClusterState(rows);
+}
+
+/**
  * Postgres carries a STORED generated tsvector column `body_ts` (FTS) that `SELECT *` picks up.
  * It is a server-maintained index artifact, not payload: strip it so backups stay dialect-neutral
  * (and small). The import's explicit column list already ignores it in older archives.
@@ -296,6 +318,11 @@ export interface ExportTable<K extends keyof MigrationTables = keyof MigrationTa
   /** Optional explicit ORDER BY columns for deterministic export ordering. */
   orderBy?: readonly string[];
   /**
+   * Column carrying potentially large inline payloads whose stored byte size bounds each full-row
+   * read chunk (key scan + `WHERE id IN (...)`) without omitting payloads.
+   */
+  chunkByPayloadColumn?: keyof MigrationTables[K][number] & string;
+  /**
    * Rows carry an FK `sessionId` to sessions. A row whose session the archive does not hold would fail
    * the restore's FK check and roll the whole import back, so the export drops it. Every read comes
    * from one snapshot, which leaves this to a database whose rows predate the constraint.
@@ -341,7 +368,8 @@ export interface ExportTable<K extends keyof MigrationTables = keyof MigrationTa
  * ExportTable<K> can be assigned to, and soundness comes from the export loop only ever handing an
  * entry rows it read for that entry's own table).
  */
-export type AnyExportTable = Omit<ExportTable, 'afterRead' | 'inlineMedia'> & {
+export type AnyExportTable = Omit<ExportTable, 'afterRead' | 'inlineMedia' | 'chunkByPayloadColumn'> & {
+  chunkByPayloadColumn?: string;
   afterRead?: (rows: never[], context?: ExportReadContext) => void;
   inlineMedia?: {
     bucket: 'messages' | 'messageBatches';
@@ -367,7 +395,7 @@ function defineExportTable<K extends keyof MigrationTables>(table: ExportTable<K
  */
 export const EXPORT_TABLES: AnyExportTable[] = [
   // sessions first: webhooks/messages/templates/etc. all reference it (some via FK, all by sessionId).
-  defineExportTable({ key: 'sessions', table: 'sessions', afterRead: redactSessionProxyCredentials }),
+  defineExportTable({ key: 'sessions', table: 'sessions', afterRead: sanitizeExportedSessions }),
   defineExportTable({ key: 'webhooks', table: 'webhooks', sessionFk: true, afterRead: redactWebhookCredentials }),
 
   // Both carry a full inline base64 payload, so they share ONE budget: messages are served first
@@ -457,7 +485,12 @@ export const EXPORT_TABLES: AnyExportTable[] = [
     ],
     afterRead: stripWebhookFailurePayload,
   }),
-  defineExportTable({ key: 'webhookOutboxEvents', table: 'webhook_outbox_events', optional: true }),
+  defineExportTable({
+    key: 'webhookOutboxEvents',
+    table: 'webhook_outbox_events',
+    optional: true,
+    chunkByPayloadColumn: 'payload',
+  }),
   defineExportTable({
     key: 'integrationDeliveryFailures',
     table: 'integration_delivery_failures',

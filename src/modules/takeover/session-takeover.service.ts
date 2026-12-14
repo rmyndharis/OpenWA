@@ -6,7 +6,11 @@ import { Session, SessionStatus } from '../session/entities/session.entity';
 import { SessionOwnershipService } from '../session/session-ownership.service';
 import { ShutdownService } from '../../common/services/shutdown.service';
 import { SessionService } from '../session/session.service';
-import { ServerShuttingDownException, SessionStoppedException } from '../session/session-engine-controls';
+import {
+  ServerShuttingDownException,
+  SessionCredentialsMissingException,
+  SessionStoppedException,
+} from '../session/session-engine-controls';
 import { resolveMaxConcurrentSessions } from '../session/session-engine-lifecycle.service';
 
 /**
@@ -74,6 +78,8 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
    * process about to exit, pinning the session to a dead node until the lease lapsed.
    */
   private shuttingDown = false;
+  /** Sessions already warned about absent local auth credentials, pruned when they leave the lapsed set. */
+  private readonly missingCredsWarned = new Set<string>();
 
   constructor(
     private readonly sessionService: SessionService,
@@ -161,7 +167,30 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
       if (wentDown) void this.sessionService.noteSessionsLeftDown();
       return;
     }
-    const eligible = lapsed.filter(session => this.isEligible(session));
+    const lapsedIds = new Set(lapsed.map(session => session.id));
+    for (const id of [...this.missingCredsWarned]) {
+      if (!lapsedIds.has(id)) this.missingCredsWarned.delete(id);
+    }
+    const eligible = lapsed.filter(session => {
+      if (!this.isEligible(session)) return false;
+      if (!this.sessionService.hasLocalCredentials(session.id)) {
+        if (!this.missingCredsWarned.has(session.id)) {
+          this.missingCredsWarned.add(session.id);
+          this.logger.warn(
+            `Takeover skipped for session ${session.name}: stored auth credentials are not present on this node`,
+            {
+              sessionId: session.id,
+              fromNode: session.nodeId,
+              pairedNodeId: session.pairedNodeId ?? undefined,
+              action: 'takeover_skipped_no_credentials',
+            },
+          );
+        }
+        return false;
+      }
+      this.missingCredsWarned.delete(session.id);
+      return true;
+    });
     if (eligible.length === 0) return;
 
     for (let i = 0; i < eligible.length; i++) {
@@ -186,7 +215,20 @@ export class SessionTakeoverService implements OnApplicationBootstrap, OnModuleD
           action: 'session_takeover',
         });
       } catch (error) {
-        if (error instanceof SessionStoppedException) {
+        if (error instanceof SessionCredentialsMissingException) {
+          if (!this.missingCredsWarned.has(session.id)) {
+            this.missingCredsWarned.add(session.id);
+            this.logger.warn(
+              `Takeover skipped for session ${session.name}: stored auth credentials are not present on this node`,
+              {
+                sessionId: session.id,
+                fromNode: session.nodeId,
+                pairedNodeId: session.pairedNodeId ?? undefined,
+                action: 'takeover_skipped_no_credentials',
+              },
+            );
+          }
+        } else if (error instanceof SessionStoppedException) {
           // Stopped between the sweep's read and this start; the start refused it, as it should.
           this.logger.debug(`Session ${session.name} skipped: stopped by an operator`, { sessionId: session.id });
         } else if (error instanceof ServerShuttingDownException) {

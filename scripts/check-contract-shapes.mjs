@@ -249,7 +249,7 @@ const MINIMUM_MAPPED = {
   'sdk/javascript/src/types.ts': 128,
   'dashboard/src/services/api.ts': 22,
   'sdk/python/openwa/types.py': 139,
-  'sdk/go': 140,
+  'sdk/go': 144,
   'sdk/java': 145,
 };
 
@@ -553,10 +553,13 @@ const GO_MAPPING = {
   DemoteChannelAdminRequest: 'DemoteChannelAdminDto',
   EditMessageRequest: 'EditMessageDto',
   ForwardMessageRequest: 'ForwardMessageDto',
+  GroupDescriptionRequest: 'GroupDescriptionDto',
   GroupInfo: 'GroupInfoDto',
   GroupJoinInfo: 'GroupJoinInfoDto',
+  GroupMemberLabelRequest: 'GroupMemberLabelDto',
   GroupMembershipRequest: 'GroupMembershipRequestDto',
   GroupParticipant: 'GroupParticipantDto',
+  GroupSubjectRequest: 'GroupSubjectDto',
   GroupSummary: 'GroupSummaryDto',
   HealthReadyResponse: 'ReadinessResponseDto',
   JoinGroupRequest: 'JoinGroupDto',
@@ -572,6 +575,7 @@ const GO_MAPPING = {
   MuteChatRequest: 'MuteChatDto',
   PairingCodeResponse: 'PairingCodeResponseDto',
   ParticipantPresence: 'ParticipantPresenceDto',
+  ParticipantsRequest: 'ParticipantsDto',
   PinChatRequest: 'PinChatDto',
   PinMessageRequest: 'PinMessageDto',
   ProfilePictureResponse: 'ProfilePictureResponseDto',
@@ -1607,14 +1611,20 @@ export function parseJavaTypes(sources) {
 
 // ── schema coverage: nothing an exposed operation sends or returns goes unmapped by default ──
 
+/** Resources intentionally listed as unexposed in sdk/README.md that are not emitted in openapi.json. */
+const NON_OPENAPI_UNEXPOSED = new Set(['mcp', 'docker']);
+
 /**
  * The resources sdk/README.md declares deliberately unexposed, read from the README rather than
  * restated here: a hand-copied second list is what drifts. Entries are kept as written, because
  * `audit` is a whole resource while `auth/api-keys` is one path under /api/auth, next to the
  * exposed `auth/validate`. A parenthetical is commentary on the entry before it, and its own
  * backticks ("key validation itself is the `auth` row above") name no entry.
+ *
+ * When `openapi` is provided, every parsed token is validated against actual `/api/...` paths in
+ * `openapi.json` (or NON_OPENAPI_UNEXPOSED), rejecting stray backticked words or file paths.
  */
-export function unexposedResources(readme) {
+export function unexposedResources(readme, openapi = null) {
   const start = readme.indexOf('Deliberately **not** exposed');
   const end = readme.indexOf('Everything else the gateway publishes', start);
   if (start < 0 || end < 0) {
@@ -1622,10 +1632,32 @@ export function unexposedResources(readme) {
       'sdk/README.md: could not find the "Deliberately not exposed" paragraph, so the gates that derive their scope from it cannot run.',
     );
   }
-  const paragraph = readme.slice(start, end).replace(/\([^)]*\)/g, '');
+  const colon = readme.indexOf(':', start);
+  if (colon < 0 || colon >= end) {
+    throw new Error(
+      'sdk/README.md: expected a ":" introducing the unexposed resource list in the "Deliberately not exposed" paragraph.',
+    );
+  }
+  const paragraph = readme.slice(colon + 1, end).replace(/\([^)]*\)/g, '');
   const names = [...paragraph.matchAll(/`([^`]+)`/g)].map(m => m[1].trim());
   if (names.length < 8) {
     throw new Error(`sdk/README.md: parsed only ${names.length} unexposed resources, expected the full list.`);
+  }
+  for (const name of names) {
+    if (!/^[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*$/.test(name)) {
+      throw new Error(`sdk/README.md: invalid unexposed resource token "${name}" in "Deliberately not exposed" list.`);
+    }
+  }
+  if (openapi?.paths) {
+    const apiPaths = Object.keys(openapi.paths);
+    const unknown = names.filter(
+      name => !NON_OPENAPI_UNEXPOSED.has(name) && !apiPaths.some(p => isUnexposedPath(p, new Set([name]))),
+    );
+    if (unknown.length > 0) {
+      throw new Error(
+        `sdk/README.md: unexposed resource token(s) do not match any /api/... route in openapi.json: ${unknown.join(', ')}`,
+      );
+    }
   }
   return new Set(names);
 }
@@ -1714,6 +1746,555 @@ export function schemaCoverageProblems(exposed, compared, unmapped) {
       problems.push(`UNMAPPED_SCHEMAS lists ${name}, which a client now compares: remove it`);
   }
   return problems;
+}
+
+// --- per-operation request/response type bindings ---
+
+const normalizeOpPath = path =>
+  path
+    .replace(/\$\{[^}]*\}/g, '*')
+    .replace(/\{[^}]*\}/g, '*')
+    .replace(/\*+/g, '*')
+    .replace(/\/+$/, '');
+
+const stripCStyleComments = src =>
+  src
+    .replace(/\r\n/g, '\n')
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+
+const splitTopLevelCommas = text => {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let start = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+    } else if ('([{<'.includes(c)) {
+      depth++;
+    } else if (')]}>'.includes(c)) {
+      depth = Math.max(0, depth - 1);
+    } else if (c === ',' && depth === 0) {
+      parts.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start).trim());
+  return parts.filter(Boolean);
+};
+
+const schemaRefSpec = schema => {
+  if (!schema || typeof schema !== 'object') return null;
+  if (typeof schema.$ref === 'string') return /^#\/components\/schemas\/(.+)$/.exec(schema.$ref)?.[1] ?? null;
+  if (schema.type === 'array' && schema.items) {
+    const inner = schemaRefSpec(schema.items);
+    return inner ? `array<${inner}>` : null;
+  }
+  if (Array.isArray(schema.allOf) && schema.allOf.length === 1) return schemaRefSpec(schema.allOf[0]);
+  return null;
+};
+
+/** Build a map of `"VERB /normalized/path" -> { req, res }` for exposed OpenAPI operations. */
+export function openApiOperationBindings(openapi, unexposed) {
+  const ops = new Map();
+  for (const [rawPath, item] of Object.entries(openapi.paths ?? {})) {
+    if (isUnexposedPath(rawPath, unexposed)) continue;
+    for (const [verb, op] of Object.entries(item ?? {})) {
+      if (!op || typeof op !== 'object') continue;
+      const method = verb.toUpperCase();
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) continue;
+      const req = schemaRefSpec(op.requestBody?.content?.['application/json']?.schema);
+      let res = null;
+      for (const [status, resp] of Object.entries(op.responses ?? {})) {
+        if (!status.startsWith('2')) continue;
+        const found = schemaRefSpec(resp?.content?.['application/json']?.schema);
+        if (found) {
+          res = found;
+          break;
+        }
+      }
+      ops.set(`${method} ${normalizeOpPath(rawPath)}`, { rawPath, req, res });
+    }
+  }
+  return ops;
+}
+
+const JS_REQUEST_ALIAS_TARGETS = {
+  UpdateGroupSettingsRequest: ['GroupSettingsDto'],
+  UpdateTemplateRequest: ['UpdateTemplateDto'],
+  UpdateWebhookRequest: ['UpdateWebhookDto'],
+};
+
+function extractJsOperationBindings(rootDir) {
+  const files = [
+    `${rootDir}sdk/javascript/src/client.ts`,
+    ...readdirSync(`${rootDir}sdk/javascript/src/resources`)
+      .filter(f => f.endsWith('.ts'))
+      .sort()
+      .map(f => `${rootDir}sdk/javascript/src/resources/${f}`),
+  ];
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(file, 'utf8'));
+    const methodRe = /^ {2}(?:async\s+)?([a-zA-Z]\w*)\s*\(([^)]*)\)\s*:\s*Promise<([^>]+)>\s*\{([\s\S]*?)\n {2}\}/gm;
+    for (const m of src.matchAll(methodRe)) {
+      const [, methodName, params, sigRet, body] = m;
+      if (methodName === 'sendMedia' || methodName === 'request' || methodName === 'requestBytes') continue;
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      const mediaM = body.match(/\.sendMedia\(\s*\w+\s*,\s*['"`]([\w-]+)['"`]\s*,\s*(\w+)/);
+      const reqM = body.match(/\.request(?:<([^>]+)>)?\(\s*\{([\s\S]*)\}\s*(?:,\s*[^)]+)?\)/);
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+        callRet = 'MessageResponse';
+      } else if (reqM) {
+        callRet = reqM[1]?.trim() ?? null;
+        const obj = reqM[2];
+        verb = obj.match(/method:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/)?.[1] ?? null;
+        const rawPath = obj.match(/path:\s*[`'"]([^`'"]+)[`'"]/)?.[1] ?? null;
+        path = rawPath ? normalizeOpPath(rawPath) : null;
+        const bodyM = obj.match(/\bbody(?:\s*:\s*([^,\n]+))?/);
+        reqArg = bodyM ? (bodyM[1]?.trim() ?? 'body') : null;
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`\\b${reqArg}\\??\\s*:\\s*([^,)=]+)`));
+        reqType = paramM ? paramM[1].trim() : null;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: sigRet.trim(),
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractPythonOperationBindings(rootDir) {
+  const files = [
+    `${rootDir}sdk/python/openwa/client.py`,
+    ...readdirSync(`${rootDir}sdk/python/openwa/resources`)
+      .filter(f => f.endsWith('.py') && f !== '__init__.py')
+      .sort()
+      .map(f => `${rootDir}sdk/python/openwa/resources/${f}`),
+  ];
+  const bindings = [];
+  for (const file of files) {
+    const lines = readFileSync(file, 'utf8').replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const dm = /^ {4}def ([a-z]\w*)\(/.exec(lines[i]);
+      if (!dm) continue;
+      const methodName = dm[1];
+      if (methodName.startsWith('_')) continue;
+      let j = i;
+      while (j < lines.length && !/\)\s*->\s*[^:]+:/.test(lines.slice(i, j + 1).join(' '))) j++;
+      const sig = lines.slice(i, j + 1).join(' ');
+      const sm = /def \w+\(([\s\S]*)\)\s*->\s*([^:]+):/.exec(sig);
+      if (!sm) continue;
+      let k = j + 1;
+      while (k < lines.length && (lines[k].trim() === '' || lines[k].startsWith('        '))) k++;
+      const body = lines.slice(j + 1, k).join('\n');
+      const params = sm[1];
+      const sigRet = sm[2].trim();
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      const mediaM = body.match(/self\._send_media\(\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)/);
+      const reqM = body.match(/\.request\(\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*((?:f?"[^"\n]*"\s*)+)([\s\S]*?)\)/);
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+      } else if (reqM) {
+        verb = reqM[1];
+        const rawPath = [...reqM[2].matchAll(/"([^"]*)"/g)].map(x => x[1]).join('');
+        path = rawPath.startsWith('/api/') ? normalizeOpPath(rawPath) : null;
+        const bm = reqM[3].match(/\bbody\s*=\s*([^,)\n]+)/);
+        reqArg = bm ? bm[1].trim() : null;
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`\\b${reqArg}\\s*:\\s*([^,=)]+)`));
+        reqType = paramM ? paramM[1].trim() : null;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet,
+        callRet: null,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractGoOperationBindings(rootDir) {
+  const files = readdirSync(`${rootDir}sdk/go`)
+    .filter(f => f.endsWith('.go') && !f.endsWith('_test.go') && !f.startsWith('types_') && !f.startsWith('openapi_'))
+    .sort();
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(`${rootDir}sdk/go/${file}`, 'utf8'));
+    const bases = new Map();
+    for (const h of src.matchAll(/func \(\w+ \*\w+Service\) (\w+)\([^)]*\) string \{\s*return ([^\n]+)\n/g)) {
+      const base = normalizeOpPath(
+        h[2]
+          .split('+')
+          .map(t => t.trim())
+          .map(t => /^"([^"]*)"$/.exec(t)?.[1] ?? '*')
+          .join(''),
+      );
+      if (base.startsWith('/api/')) bases.set(h[1], base);
+    }
+    const resolveExpr = (expr, locals) => {
+      const joined = expr
+        .split('+')
+        .map(t => t.trim())
+        .map(t => {
+          const lit = /^"([^"]*)"$/.exec(t)?.[1];
+          if (lit !== undefined) return lit;
+          const helper = /^\w+\.(\w+)\(/.exec(t)?.[1];
+          if (helper && bases.has(helper)) return bases.get(helper);
+          if (locals.has(t)) return locals.get(t);
+          return '*';
+        })
+        .join('');
+      return joined.startsWith('/api/') ? normalizeOpPath(joined) : null;
+    };
+    const fnRe = /^func \(\w+ \*(\w+Service)\) ([A-Z]\w*)\(([^)]*)\)\s*(?:\(([^)]*)\)|(\w+))\s*\{([\s\S]*?)^\}/gm;
+    for (const m of src.matchAll(fnRe)) {
+      const [, , methodName, params, retTuple, retSingle, body] = m;
+      const sigRet = (retTuple ? retTuple.split(',')[0].trim() : retSingle?.trim()) || '';
+      const locals = new Map();
+      for (const lm of body.matchAll(/^\s*(\w+)\s*:=\s*([^\n]+)$/gm)) {
+        const resolved = resolveExpr(lm[2], locals);
+        if (resolved) locals.set(lm[1], resolved);
+      }
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      let unwrappedField = false;
+      const statusSendM =
+        file === 'status.go' ? body.match(/s\.send\(\s*ctx\s*,\s*\w+\s*,\s*"(\/[\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const msgSendM =
+        file === 'messages.go' ? body.match(/s\.send\(\s*ctx\s*,\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const chatPostM =
+        file === 'chats.go' ? body.match(/s\.post\(\s*ctx\s*,\s*\w+\s*,\s*"(\/[\w-]+)"\s*,\s*(\w+)\s*\)/) : null;
+      const partM = body.match(
+        /s\.participants\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*\w+\s*,\s*\w+\s*,\s*"([^"]+)"\s*,\s*(\w+)\s*\)/,
+      );
+      const memM = body.match(
+        /s\.membershipRequestAction\(\s*ctx\s*,\s*\w+\s*,\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)\s*\)/,
+      );
+      const doM = body.match(
+        /\.do\(\s*ctx\s*,\s*"(GET|POST|PUT|PATCH|DELETE)"\s*,\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^)]+)\)/,
+      );
+      if (statusSendM) {
+        verb = 'POST';
+        path = normalizeOpPath(`${bases.get('base')}${statusSendM[1]}`);
+        reqArg = statusSendM[2];
+        callRet = 'StatusResult';
+      } else if (msgSendM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${msgSendM[1]}`;
+        reqArg = msgSendM[2];
+        callRet = 'MessageResponse';
+      } else if (chatPostM) {
+        verb = 'POST';
+        path = normalizeOpPath(`${bases.get('base')}${chatPostM[1]}`);
+        reqArg = chatPostM[2];
+        callRet = 'SuccessResult';
+      } else if (partM) {
+        verb = partM[1];
+        path = normalizeOpPath(`${bases.get('base')}/*${partM[2]}`);
+        reqArg = null;
+        callRet = 'ParticipantsResult';
+      } else if (memM) {
+        verb = 'POST';
+        path = `/api/sessions/*/groups/*/membership-requests/${memM[1]}`;
+        reqArg = null;
+        callRet = 'ParticipantsResult';
+      } else if (doM) {
+        verb = doM[1];
+        path = resolveExpr(doM[2].trim(), locals);
+        reqArg = doM[4].trim() === 'nil' ? null : doM[4].trim();
+        const outArg = doM[5].trim();
+        if (outArg.startsWith('&')) {
+          const varName = outArg.slice(1);
+          callRet = body.match(new RegExp(`\\bvar\\s+${varName}\\s+(\\S+)`))?.[1] ?? null;
+          unwrappedField = new RegExp(`return\\s+${varName}\\.[A-Z]\\w*`).test(body);
+        }
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramType = params.match(new RegExp(`\\b${reqArg}\\s+(\\*?[A-Za-z0-9_\\[\\]]+)`))?.[1] ?? null;
+        const litType = body.match(new RegExp(`\\b${reqArg}\\s*:=\\s*&?([A-Z]\\w*)\\{`))?.[1] ?? null;
+        reqType = litType ?? (paramType && /^[*\[]*[A-Z]/.test(paramType) ? paramType : null);
+      } else if (reqArg) {
+        const inlineLit = /^&?([A-Z]\w*)\{/.exec(reqArg)?.[1] ?? null;
+        reqType = inlineLit;
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: unwrappedField && callRet ? callRet : sigRet,
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function extractJavaOperationBindings(rootDir) {
+  const resDir = `${rootDir}sdk/java/src/main/java/com/rmyndharis/openwa/resources`;
+  const files = [
+    `${rootDir}sdk/java/src/main/java/com/rmyndharis/openwa/OpenWAClient.java`,
+    ...readdirSync(resDir)
+      .filter(f => f.endsWith('.java'))
+      .sort()
+      .map(f => `${resDir}/${f}`),
+  ];
+  const bindings = [];
+  for (const file of files) {
+    const src = stripCStyleComments(readFileSync(file, 'utf8'));
+    const methodRe =
+      /^ {4}public (?!final class|class)([A-Za-z0-9_<>, ?\[\]]+)\s+([a-z]\w*)\s*\(([^)]*)\)\s*\{([\s\S]*?)\n {4}\}/gm;
+    for (const m of src.matchAll(methodRe)) {
+      const [, sigRet, methodName, params, body] = m;
+      if (['request', 'requestList', 'requestVoid', 'requestBytes', 'close'].includes(methodName)) continue;
+      let verb = null;
+      let path = null;
+      let reqArg = null;
+      let callRet = null;
+      const mediaM = body.match(/\bsendMedia\(\s*\w+\s*,\s*"([\w-]+)"\s*,\s*(\w+)/);
+      const reqM = body.match(
+        /\b(?:client\.)?(request|requestList|requestVoid)\(\s*HttpMethod\.(GET|POST|PUT|PATCH|DELETE)\s*,\s*([\s\S]*?)\);/,
+      );
+      if (mediaM) {
+        verb = 'POST';
+        path = `/api/sessions/*/messages/${mediaM[1]}`;
+        reqArg = mediaM[2];
+        callRet = 'MessageResponse';
+      } else if (reqM) {
+        const fnKind = reqM[1];
+        verb = reqM[2];
+        const args = splitTopLevelCommas(reqM[3]);
+        const pathExpr = args[0] ?? '';
+        let built = '';
+        let last = 0;
+        for (const lm of pathExpr.matchAll(/"(\/[^"\n]*)"/g)) {
+          const between = pathExpr.slice(last, lm.index);
+          if (built && /\S/.test(between.replace(/["+\s]+/g, ''))) built += '*';
+          built += lm[1];
+          last = lm.index + lm[0].length;
+        }
+        if (built && pathExpr.slice(last).replace(/["+\s,;)\n]+/g, '')) built += '*';
+        path = built.startsWith('/api/') ? normalizeOpPath(built) : null;
+        reqArg = args[2] === 'null' ? null : (args[2] ?? null);
+        if (fnKind === 'requestVoid') {
+          callRet = 'void';
+        } else {
+          const clsM = /^([A-Za-z_]\w*)\.class$/.exec(args[3] ?? '');
+          callRet = clsM ? (fnKind === 'requestList' ? `List<${clsM[1]}>` : clsM[1]) : null;
+        }
+      }
+      if (!verb || !path) continue;
+      let reqType = null;
+      if (reqArg && /^\w+$/.test(reqArg)) {
+        const paramM = params.match(new RegExp(`([A-Za-z0-9_<>]+)\\s+${reqArg}\\b`));
+        const raw = paramM ? paramM[1].trim() : null;
+        if (raw && !['String', 'Object', 'boolean', 'int', 'long'].includes(raw)) reqType = raw;
+      } else if (reqArg) {
+        const ctorM = /^new\s+([A-Z]\w*)\(/.exec(reqArg);
+        if (ctorM) reqType = ctorM[1];
+      }
+      bindings.push({
+        methodName,
+        op: `${verb} ${path}`,
+        reqType,
+        sigRet: sigRet.trim(),
+        callRet,
+      });
+    }
+  }
+  return bindings;
+}
+
+function unwrapClientType(raw, lang) {
+  if (!raw) return null;
+  let s = raw.trim();
+  if (lang === 'javascript') {
+    s = s.replace(/\s*\|\s*(?:null|undefined)\b/g, '').trim();
+    if (s.endsWith('[]')) return { array: true, name: s.slice(0, -2).trim() };
+    const arrM = /^Array<(.+)>$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  if (lang === 'python') {
+    s = s
+      .replace(/\s*\|\s*None\b/g, '')
+      .replace(/^Optional\[(.+)\]$/, '$1')
+      .trim();
+    const arrM = /^(?:List|list)\[(.+)\]$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  if (lang === 'go') {
+    if (s.startsWith('[]')) return { array: true, name: s.slice(2).replace(/^\*/, '') };
+    return { array: false, name: s.replace(/^\*/, '') };
+  }
+  if (lang === 'java') {
+    const arrM = /^List<(.+)>$/.exec(s);
+    if (arrM) return { array: true, name: arrM[1].trim() };
+    return { array: false, name: s };
+  }
+  return { array: false, name: s };
+}
+
+function checkUnmappedContractType(raw, contractSpec, lang) {
+  const parsed = unwrapClientType(raw, lang);
+  const contractArray = contractSpec.startsWith('array<') && contractSpec.endsWith('>');
+  const contractName = contractArray ? contractSpec.slice(6, -1) : contractSpec;
+  const reason = UNMAPPED_SCHEMAS[contractName];
+  if (reason === ACK_SHAPE) {
+    return !parsed.array && parsed.name === 'SuccessResult'
+      ? null
+      : `expected SuccessResult for ${contractName}, got ${raw}`;
+  }
+  if (reason === INVITE_CODE_SHAPE) {
+    return !parsed.array && parsed.name === 'InviteCodeResponse'
+      ? null
+      : `expected InviteCodeResponse for ${contractName}, got ${raw}`;
+  }
+  if (contractName === 'SessionGroupSummaryDto') {
+    return parsed.array && parsed.name === 'GroupSummary'
+      ? null
+      : `expected array<GroupSummary> for ${contractSpec}, got ${raw}`;
+  }
+  if (contractName === 'StatusDeletedResponseDto') {
+    const emptyNames = new Set(['void', 'None', 'error']);
+    return !parsed.array && emptyNames.has(parsed.name)
+      ? null
+      : `expected void/None/error for ${contractName}, got ${raw}`;
+  }
+  if (contractName === 'LivenessResponseDto') {
+    if (lang === 'java') {
+      return !parsed.array && parsed.name === 'HealthResponse'
+        ? null
+        : `expected HealthResponse for ${contractName}, got ${raw}`;
+    }
+    const ok =
+      parsed.name === '{ status: string }' ||
+      /^dict\[/.test(parsed.name) ||
+      /^map\[/.test(parsed.name);
+    return ok ? null : `expected inline liveness map for ${contractName}, got ${raw}`;
+  }
+  return null;
+}
+
+function checkInlineContainerType(raw, contractSpec, lang) {
+  if (contractSpec === 'GroupPictureResponseDto') {
+    if (lang === 'javascript' && raw === '{ url: string | null }') return true;
+    if (lang === 'python' && raw === 'dict[str, Any]') return true;
+  }
+  if (contractSpec === 'StatusListResponseDto') {
+    if (lang === 'javascript' && raw === '{ statuses: StatusRecord[] }') return true;
+    if (lang === 'python' && raw === 'dict[str, List[StatusRecord]]') return true;
+  }
+  return false;
+}
+
+function checkBoundType(raw, contractSpec, mapping, lang, direction) {
+  if (!raw || !contractSpec) return null;
+  const parsed = unwrapClientType(raw, lang);
+  const contractArray = contractSpec.startsWith('array<') && contractSpec.endsWith('>');
+  const contractName = contractArray ? contractSpec.slice(6, -1) : contractSpec;
+  if (direction === 'response' && contractName in UNMAPPED_SCHEMAS) {
+    return checkUnmappedContractType(raw, contractSpec, lang);
+  }
+  if (direction === 'response' && checkInlineContainerType(raw, contractSpec, lang)) {
+    return null;
+  }
+  const extraTargets = lang === 'javascript' && direction === 'request' ? JS_REQUEST_ALIAS_TARGETS[parsed.name] : null;
+  const target = mapping[parsed.name] ?? extraTargets;
+  if (!target) {
+    return `${direction} type ${raw} is not mapped to contract ${contractSpec}`;
+  }
+  const targets = [target].flat();
+  if (parsed.array !== contractArray) {
+    return `${direction} type ${raw} (${targets.join('|')}) array-ness disagrees with contract ${contractSpec}`;
+  }
+  if (!targets.includes(contractName)) {
+    return `${direction} type ${raw} maps to ${targets.join('|')}, but contract expects ${contractName}`;
+  }
+  return null;
+}
+
+/**
+ * Verify that each typed SDK method binds its HTTP `(VERB, path)` call to the request and response
+ * schemas declared for that exact operation in `openapi.json`.
+ */
+export function operationBindingProblems(openapi, rootDir, unexposed, clientMappings) {
+  const ops = openApiOperationBindings(openapi, unexposed);
+  const problems = [];
+  const extractors = [
+    { lang: 'javascript', label: 'sdk/javascript', extract: extractJsOperationBindings, mapping: clientMappings.javascript },
+    { lang: 'python', label: 'sdk/python', extract: extractPythonOperationBindings, mapping: clientMappings.python },
+    { lang: 'go', label: 'sdk/go', extract: extractGoOperationBindings, mapping: clientMappings.go },
+    { lang: 'java', label: 'sdk/java', extract: extractJavaOperationBindings, mapping: clientMappings.java },
+  ];
+  let totalChecked = 0;
+
+  for (const { lang, label, extract, mapping } of extractors) {
+    const bindings = extract(rootDir);
+    const seenOps = new Set();
+    for (const b of bindings) {
+      const spec = ops.get(b.op);
+      if (!spec) continue;
+      seenOps.add(b.op);
+      totalChecked++;
+      if (b.callRet && b.sigRet) {
+        const sigUnwrapped = unwrapClientType(b.sigRet, lang);
+        const callUnwrapped = unwrapClientType(b.callRet, lang);
+        if (sigUnwrapped.array !== callUnwrapped.array || sigUnwrapped.name !== callUnwrapped.name) {
+          problems.push(
+            `${label} ${b.methodName} (${b.op}): signature returns ${b.sigRet} but call decodes ${b.callRet}`,
+          );
+        }
+      }
+      if (spec.res) {
+        const resRaw = b.callRet ?? b.sigRet;
+        const resErr = checkBoundType(resRaw, spec.res, mapping, lang, 'response');
+        if (resErr) problems.push(`${label} ${b.methodName} (${b.op}): ${resErr}`);
+      }
+      if (spec.req && b.reqType) {
+        const reqErr = checkBoundType(b.reqType, spec.req, mapping, lang, 'request');
+        if (reqErr) problems.push(`${label} ${b.methodName} (${b.op}): ${reqErr}`);
+      }
+    }
+    if (seenOps.size < 135) {
+      problems.push(`${label}: bound only ${seenOps.size} exposed operations (expected >= 135; extractor drifted)`);
+    }
+  }
+  return { totalChecked, problems };
 }
 
 // ── CLI driver ──
@@ -1870,7 +2451,7 @@ if (isDirectRun) {
     }
   }
 
-  const unexposed = unexposedResources(readFileSync(`${REPO_ROOT}sdk/README.md`, 'utf8'));
+  const unexposed = unexposedResources(readFileSync(`${REPO_ROOT}sdk/README.md`, 'utf8'), openapi);
   const exposed = exposedSchemas(openapi, unexposed);
   const comparedSchemas = new Set(
     CLIENTS.filter(c => c.sdk)
@@ -1901,6 +2482,23 @@ if (isDirectRun) {
   );
   for (const line of inlineProblems) console.log(`  ${line}`);
   failures += inlineProblems.length;
+
+  const { totalChecked: opBindingsChecked, problems: opBindingProblems } = operationBindingProblems(
+    openapi,
+    REPO_ROOT,
+    unexposed,
+    {
+      javascript: MAPPINGS['sdk/javascript/src/types.ts'],
+      python: PYTHON_MAPPING,
+      go: GO_MAPPING,
+      java: JAVA_MAPPING,
+    },
+  );
+  console.log(
+    `operation bindings: ${opBindingsChecked} method bindings checked across 4 typed SDKs, ${opBindingProblems.length ? 'FAILURES' : 'all conform'}`,
+  );
+  for (const line of opBindingProblems) console.log(`  ${line}`);
+  failures += opBindingProblems.length;
 
   console.log(
     failures

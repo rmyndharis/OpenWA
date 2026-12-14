@@ -10,6 +10,7 @@ import { CreateAuthAuditTables1779900000000 } from './migrations-main/1779900000
 import { AddApiKeyAllowedChats1786600000000 } from './migrations-main/1786600000000-AddApiKeyAllowedChats';
 import {
   createMainDataSource,
+  isSharedMainDatabase,
   MainSchemaMismatchError,
   mainConnectionOptions,
   retryMainConnection,
@@ -365,6 +366,24 @@ describe('main connection', () => {
     it('fails the boot at once on a mismatch but retries anything else', () => {
       expect(retryMainConnection(new MainSchemaMismatchError('x'))).toBe(false);
       expect(retryMainConnection(new Error('SQLITE_BUSY'))).toBe(true);
+    });
+  });
+
+  describe('isSharedMainDatabase', () => {
+    it('detects shared PostgreSQL from a DataSource, Repository, or ConfigService', () => {
+      expect(isSharedMainDatabase({ options: { type: 'postgres' } } as unknown as DataSource)).toBe(true);
+      expect(isSharedMainDatabase({ options: { type: 'better-sqlite3' } } as unknown as DataSource)).toBe(false);
+
+      expect(isSharedMainDatabase({ manager: { connection: { options: { type: 'postgres' } } } })).toBe(true);
+      expect(isSharedMainDatabase({ manager: { connection: { options: { type: 'better-sqlite3' } } } })).toBe(false);
+      expect(isSharedMainDatabase({})).toBe(false);
+
+      expect(isSharedMainDatabase(config({ 'database.type': 'postgres' }))).toBe(true);
+      expect(isSharedMainDatabase(config({ 'database.type': 'sqlite' }))).toBe(false);
+      expect(isSharedMainDatabase(config())).toBe(false);
+
+      expect(isSharedMainDatabase(null)).toBe(false);
+      expect(isSharedMainDatabase(undefined)).toBe(false);
     });
   });
 });

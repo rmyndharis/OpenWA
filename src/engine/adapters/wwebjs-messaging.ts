@@ -63,6 +63,8 @@ import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
 
 /** Upper bound on the per-session resolved-recipient LRU cache ({@link WwebjsMessaging}). */
 export const RESOLVED_SEND_IDS_MAX = 5000;
+/** TTL for cached phone-to-LID / recipient resolutions before re-probing getNumberId. */
+export const RESOLVED_SEND_IDS_TTL_MS = 15 * 60_000;
 
 /**
  * Map a whatsapp-web.js MessageAck integer to the neutral DeliveryStatus.
@@ -143,14 +145,18 @@ export interface PageMediaDownload {
 export async function downloadMediaInPage(args: {
   msgId: string;
   maxBytes: number;
+  timeoutMs?: number;
 }): Promise<PageMediaDownload | null | undefined> {
   type PageMsg = Record<string, unknown> & {
     type?: string;
     mimetype: string;
     filename?: string;
+    size?: unknown;
     staticUrl?: string;
+    mediaKey?: unknown;
     interactiveHeader?: { mediaType?: string };
-    mediaData?: { mediaStage: string; type?: string };
+    mediaData?: { mediaStage: string; type?: string; size?: unknown };
+    mediaObject?: { size?: unknown; mediaBlob?: { size?: unknown } };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -169,13 +175,40 @@ export async function downloadMediaInPage(args: {
     WWebJS: { arrayBufferToBase64Async: (buffer: ArrayBuffer) => Promise<string> };
   };
   const collection = w.require('WAWebCollections').Msg;
+  const startedAt = Date.now();
   const msg = collection.get(args.msgId) || (await collection.getMessagesById([args.msgId]))?.messages?.[0];
   // REUPLOADING: the media expired and the phone is re-uploading it; it cannot be downloaded now.
   if (!msg || !msg.mediaData || msg.mediaData.mediaStage === 'REUPLOADING') return null;
+  const positiveSize = (value: unknown): number => {
+    const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const knownOverCapSize = (): number => {
+    let maxSeen = 0;
+    for (const candidate of [msg.size, msg.mediaData?.size, msg.mediaObject?.size, msg.mediaObject?.mediaBlob?.size]) {
+      const size = positiveSize(candidate);
+      if (size > maxSeen) maxSeen = size;
+    }
+    return maxSeen > args.maxBytes ? maxSeen : 0;
+  };
+  const preResolveSize = knownOverCapSize();
+  if (preResolveSize > 0) {
+    return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: preResolveSize, data: '' };
+  }
   if (msg.mediaData.mediaStage !== 'RESOLVED') {
     await msg.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
   }
   if (msg.mediaData.mediaStage.includes('ERROR') || msg.mediaData.mediaStage === 'FETCHING') return undefined;
+  const postResolveSize = knownOverCapSize();
+  if (postResolveSize > 0) {
+    return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: postResolveSize, data: '' };
+  }
+  const controller = new AbortController();
+  let overCapSize = 0;
+  let timedOut = false;
+  // Encrypted WhatsApp media carries AES-256-CBC PKCS#7 padding (up to 16 bytes) plus a 10-byte HMAC-SHA256 MAC.
+  const wireMaxBytes = msg.mediaKey ? args.maxBytes + 26 : args.maxBytes;
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const noopQpl = {
       addAnnotations() {
@@ -185,14 +218,28 @@ export async function downloadMediaInPage(args: {
         return this;
       },
     };
+    const validMmsTypes = new Set([
+      'image',
+      'video',
+      'audio',
+      'ptt',
+      'document',
+      'sticker',
+      'gif',
+      'ptv',
+      'product',
+      'newsletter-image',
+      'newsletter-video',
+      'newsletter-audio',
+      'newsletter-ptt',
+      'newsletter-document',
+      'newsletter-sticker',
+      'newsletter-gif',
+      'newsletter-ptv',
+      'newsletter-product',
+    ]);
     const isUsableMediaType = (value: unknown): value is string =>
-      typeof value === 'string' &&
-      value.length > 0 &&
-      value !== 'interactive' &&
-      value !== 'native_flow' &&
-      value !== 'instant_image' &&
-      value !== 'instant_video' &&
-      value !== 'unknown';
+      typeof value === 'string' && validMmsTypes.has(value);
     let mediaType: string | undefined;
     try {
       const resolved = w.require('WAWebMmsMediaTypes')?.getMsgMediaType?.(msg);
@@ -203,11 +250,14 @@ export async function downloadMediaInPage(args: {
     if (!mediaType && isUsableMediaType(msg.mediaData.type)) {
       mediaType = msg.mediaData.type;
     }
+    if (!mediaType && isUsableMediaType(msg.type)) {
+      mediaType = msg.type;
+    }
     if (!mediaType && msg.type === 'instant_image') {
       mediaType = 'image';
     } else if (!mediaType && msg.type === 'instant_video') {
       mediaType = 'video';
-    } else if (!mediaType && (msg.type === 'interactive' || msg.type === 'native_flow')) {
+    } else if (!mediaType) {
       const headerType = msg.interactiveHeader?.mediaType;
       if (typeof headerType === 'string') {
         const lower = headerType.toLowerCase();
@@ -226,22 +276,62 @@ export async function downloadMediaInPage(args: {
     if (!mediaType) {
       mediaType = msg.type;
     }
-    const decrypted = await w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
-      directPath: msg.directPath,
-      encFilehash: msg.encFilehash,
-      filehash: msg.filehash,
-      mediaKey: msg.mediaKey,
-      mediaKeyTimestamp: msg.mediaKeyTimestamp,
-      ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
-      type: mediaType,
-      mimetype: msg.mimetype,
-      signal: new AbortController().signal,
-      downloadQpl: noopQpl,
-    });
+    if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0) {
+      const remainingMs = args.timeoutMs - (Date.now() - startedAt);
+      if (remainingMs <= 0) {
+        timedOut = true;
+        controller.abort();
+        throw new Error('Inbound media download deadline exceeded before decrypt');
+      }
+      abortTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, remainingMs);
+    }
+    let decrypted: ArrayBuffer;
+    try {
+      decrypted = await w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
+        directPath: msg.directPath,
+        encFilehash: msg.encFilehash,
+        filehash: msg.filehash,
+        mediaKey: msg.mediaKey,
+        mediaKeyTimestamp: msg.mediaKeyTimestamp,
+        ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
+        type: mediaType,
+        mimetype: msg.mimetype,
+        signal: controller.signal,
+        onProgress: (progress: unknown) => {
+          if (!progress || typeof progress !== 'object') return;
+          const p = progress as { loaded?: unknown; total?: unknown };
+          const total = typeof p.total === 'number' && Number.isFinite(p.total) ? p.total : 0;
+          const loaded = typeof p.loaded === 'number' && Number.isFinite(p.loaded) ? p.loaded : 0;
+          const observed = Math.max(total, loaded);
+          if (observed > wireMaxBytes) {
+            overCapSize = observed;
+            controller.abort();
+          }
+        },
+        downloadQpl: noopQpl,
+      });
+    } finally {
+      if (abortTimer !== undefined) clearTimeout(abortTimer);
+    }
+    if (overCapSize > 0) {
+      return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: overCapSize, data: '' };
+    }
     const meta = { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: decrypted.byteLength };
     if (meta.sizeBytes > args.maxBytes) return { ...meta, data: '' };
     return { ...meta, data: await w.WWebJS.arrayBufferToBase64Async(decrypted) };
   } catch (e) {
+    if (overCapSize > 0) {
+      return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: overCapSize, data: '' };
+    }
+    if (timedOut) {
+      const build = (window as unknown as { Debug?: { VERSION?: unknown } }).Debug?.VERSION;
+      throw new Error(`Inbound media download timed out after ${args.timeoutMs}ms (WhatsApp Web ${String(build)})`, {
+        cause: e,
+      });
+    }
     if ((e as { status?: number } | null)?.status === 404) return undefined;
     // WhatsApp Web's rejection classes are minified, and puppeteer rebuilds a page exception from the class
     // name alone (`t: t`). Name the rejection here, with the build it came from, from whatever it carries:
@@ -265,17 +355,28 @@ export async function downloadMediaInPage(args: {
   }
 }
 
+/** Whether a rejection from {@link downloadMediaInPage} came from its in-page deadline abort. */
+export function isPageMediaDownloadTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Inbound media download timed out after \d+ms/.test(message);
+}
+
 /** Download a message's media through {@link downloadMediaInPage}, on the page that delivered it. */
 export async function downloadCappedMedia(
   msg: Message,
   maxBytes: number,
+  timeoutMs?: number,
 ): Promise<PageMediaDownload | null | undefined> {
   const { pupPage } = (
     msg as unknown as {
       client: { pupPage: { evaluate: <T, A>(fn: (arg: A) => Promise<T>, arg: A) => Promise<T> } };
     }
   ).client;
-  return pupPage.evaluate(downloadMediaInPage, { msgId: readWid(msg.id) ?? '', maxBytes });
+  return pupPage.evaluate(downloadMediaInPage, {
+    msgId: readWid(msg.id) ?? '',
+    maxBytes,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
 }
 
 /**
@@ -563,14 +664,14 @@ export class WwebjsMessaging {
   }
 
   // Cache of resolved individual recipients: `<phone>@c.us` -> the id `sendMessage` accepts (a
-  // `<lid>@lid` for a migrated contact, or the confirmed `@c.us` for a non-migrated one). `getNumberId`
-  // is a rate-limited WhatsApp Web existence probe that also throws intermittently, so caching every
-  // confirmed resolution keeps ordinary sends from re-probing on each message (#580). A `@lid` is
-  // stable; a stale entry (a contact that migrates mid-session) self-heals via the retry in
-  // `sendResolved`.
+  // `<lid>@lid` for a migrated contact, or the confirmed `@c.us` for a non-migrated one), together
+  // with when it was resolved. `getNumberId` is a rate-limited WhatsApp Web existence probe that
+  // also throws intermittently, so caching confirmed resolutions for RESOLVED_SEND_IDS_TTL_MS keeps
+  // ordinary sends from re-probing on each message (#580) while still re-checking recycled numbers.
+  // A mid-window migration also self-heals via the retry in `sendResolved`.
   // LRU-bounded at RESOLVED_SEND_IDS_MAX entries so a long-lived session addressing fresh numbers
   // cannot grow memory without bound; evicting an entry also drops it from `unreportedLids`.
-  private readonly resolvedSendIds = new Map<string, string>();
+  private readonly resolvedSendIds = new Map<string, { id: string; resolvedAt: number }>();
   // The `<phone>@c.us` keys of the cache above whose `@lid` the mapping store has not taken (its write failed):
   // the next send reports the pair again, so a failed write costs one more write, not a fresh probe.
   private readonly unreportedLids = new Set<string>();
@@ -579,11 +680,12 @@ export class WwebjsMessaging {
    * Resolve an individual (`@c.us`) recipient to the id whatsapp-web.js will accept. WhatsApp has
    * migrated some contacts to privacy-id addressing, for which `sendMessage` throws `No LID for user`
    * on the phone WID but accepts the `@lid` that `getNumberId` returns (#573). Any server-confirmed
-   * resolution (a distinct `@lid` OR a confirmed non-migrated `@c.us`) is cached, since it is stable
-   * and re-probing costs a rate-limited round-trip (#580); a `null`/thrown lookup is NOT cached so an
+   * resolution (a distinct `@lid` OR a confirmed non-migrated `@c.us`) is cached for
+   * RESOLVED_SEND_IDS_TTL_MS so ordinary sends avoid rate-limited round-trips (#580) without pinning
+   * recycled numbers for the lifetime of a connection; a `null`/thrown lookup is NOT cached so an
    * unregistered or transiently-flaky contact keeps being retried. Groups/channels and already-`@lid`
-   * targets are returned unchanged, and any resolution failure falls back to the original id so a send
-   * is never blocked on it.
+   * targets are returned unchanged, and any resolution failure falls back to the previously cached
+   * id (if expired) or the original id so a send is never blocked on it.
    */
   async resolveSendId(chatId: string): Promise<string> {
     return (await this.lookupSendId(chatId)).id;
@@ -591,7 +693,8 @@ export class WwebjsMessaging {
 
   /**
    * {@link resolveSendId} together with whether the lookup answered. A `getNumberId` that threw says nothing
-   * about the recipient: the id is then the unresolved one, and `failure` is what the lookup threw.
+   * about the recipient: the id is then the expired cached id (if one existed) or the unresolved one, and
+   * `failure` is what the lookup threw.
    */
   private async lookupSendId(recipient: string): Promise<{ id: string; answered: boolean; failure?: unknown }> {
     // Every spelling of a phone id (the `s.whatsapp.net` dialect, upper case, a `:device` suffix) names one recipient,
@@ -602,11 +705,14 @@ export class WwebjsMessaging {
     const chatId = toNeutralJid(recipient);
     const cached = this.resolvedSendIds.get(chatId);
     if (cached) {
-      // Touch recency so active recipients stay in the cache.
-      this.resolvedSendIds.delete(chatId);
-      this.resolvedSendIds.set(chatId, cached);
-      if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached);
-      return { id: cached, answered: true };
+      const age = Date.now() - cached.resolvedAt;
+      if (age >= 0 && age < RESOLVED_SEND_IDS_TTL_MS) {
+        // Touch recency so active recipients stay in the cache without extending the resolution TTL.
+        this.resolvedSendIds.delete(chatId);
+        this.resolvedSendIds.set(chatId, cached);
+        if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached.id);
+        return { id: cached.id, answered: true };
+      }
     }
     try {
       const wid = await this.host.getNumberId(chatId);
@@ -615,9 +721,13 @@ export class WwebjsMessaging {
         if (wid.endsWith('@lid')) this.reportLid(chatId, wid);
         return { id: wid, answered: true };
       }
+      if (cached && this.resolvedSendIds.get(chatId) === cached) {
+        this.resolvedSendIds.delete(chatId);
+        this.unreportedLids.delete(chatId);
+      }
       return { id: chatId, answered: true };
     } catch (failure) {
-      return { id: chatId, answered: false, failure };
+      return { id: cached ? cached.id : chatId, answered: false, failure };
     }
   }
 
@@ -637,7 +747,8 @@ export class WwebjsMessaging {
 
   private rememberResolvedSendId(chatId: string, wid: string): void {
     this.resolvedSendIds.delete(chatId);
-    this.resolvedSendIds.set(chatId, wid);
+    this.resolvedSendIds.set(chatId, { id: wid, resolvedAt: Date.now() });
+    this.unreportedLids.delete(chatId);
     while (this.resolvedSendIds.size > RESOLVED_SEND_IDS_MAX) {
       const oldest = this.resolvedSendIds.keys().next().value;
       if (oldest === undefined) break;
@@ -681,7 +792,7 @@ export class WwebjsMessaging {
     const store = this.host.config.lidMappingStore;
     if (!store) return;
     const failed = (): void => {
-      if (this.resolvedSendIds.get(chatId) === wid) this.unreportedLids.add(chatId);
+      if (this.resolvedSendIds.get(chatId)?.id === wid) this.unreportedLids.add(chatId);
     };
     const phone = userPart(chatId);
     void Promise.resolve(store.findPhoneForLid?.(wid))
@@ -1486,25 +1597,14 @@ export class WwebjsMessaging {
     forEveryone: boolean = true,
   ): Promise<{ id?: string; engineChatId: string }> {
     this.host.ensureReady();
-    // NOTE: do NOT resolve chatId to @lid here — delete operates on the found message's own key, not
+    // NOTE: do NOT resolve chatId to @lid here - delete operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup gives no benefit and would miss a message stored under
     // the pre-migration @c.us chat (#583).
     // The message is found by its serialized id or by the bare key id, but its row is keyed by the serialized one,
     // which is what the caller needs to clear the stored copy, with the chat it is stored under (as the inbound
     // mapper derives it).
     const deleted = await withPageWrite(this.host, 'deleteMessage', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'deleteMessage', chatId, error));
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      this.host.ensureReady();
+      const message = await this.findInFetchWindow(chatId, messageId);
       await message.delete(forEveryone);
       return { id: readWid(message.id), engineChatId: message.fromMe ? message.to : message.from };
     });
@@ -1519,18 +1619,7 @@ export class WwebjsMessaging {
     // this chatId, so LID-resolving the lookup would miss a message stored under the pre-migration
     // @c.us chat (#583).
     const edited = await withPageWrite(this.host, 'editMessage', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'editMessage', chatId, error));
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      this.host.ensureReady();
+      const message = await this.findInFetchWindow(chatId, messageId);
       // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
       // drops whatever the original carried. Options omitted entirely when none were asked for.
       const result = await (mentions?.length
@@ -1539,7 +1628,7 @@ export class WwebjsMessaging {
       return { result, engineChatId: message.fromMe ? message.to : message.from };
     });
     if (!edited.result) {
-      // wwebjs RESOLVES null (instead of throwing) when the page-side edit is refused — only the
+      // wwebjs RESOLVES null (instead of throwing) when the page-side edit is refused: only the
       // account's own text messages are editable; surface the refusal, not a phantom success.
       throw new EngineRefusedError(
         `the edit of message ${messageId} was rejected — only the account's own text messages can be edited`,
@@ -1550,12 +1639,11 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Locate a message in the 100-message fetch window shared by react/delete/edit — and now pin.
-   * Deliberately NOT applied to the existing call sites: they differ in whether they tolerate an
-   * unknown chat, and rewriting them is not this change's business.
+   * Locate a message in the 100-message fetch window shared by reply, forward, react, reactions,
+   * delete, edit, vote, pin, and star.
    *
-   * As with those sites, chatId is NOT lid-resolved: the pin acts on the found message's own key,
-   * so resolving would only risk missing a message stored under the pre-migration @c.us chat.
+   * `chatId` is NOT lid-resolved: each action operates on the found message's own key, so resolving
+   * would risk missing a message stored under the pre-migration `@c.us` chat.
    *
    * Readiness is checked again before the message is returned: it acts through the client that read it, so
    * a teardown that landed in the lookup would otherwise reach a closing page.

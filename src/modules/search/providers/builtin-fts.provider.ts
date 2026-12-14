@@ -445,6 +445,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
     );
     if (this.destroyed) return false;
     let cleared = false;
+    let gapInserted = false;
     if (Number((orphanRow as Array<{ orphan: number }>)[0]?.orphan)) {
       this.logger.warn(`${table} holds rows the messages table no longer has; re-indexing every message`);
       await this.dataSource.query(`INSERT INTO "${table}"("${table}") VALUES ('delete-all')`);
@@ -480,6 +481,7 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
       if (this.destroyed) return false;
       if (Number((gapRow as Array<{ missing: number }>)[0]?.missing)) {
         // Index every row (including NULL bodies) to match _ai triggers and satisfy FTS5 integrity-check.
+        gapInserted = true;
         await this.dataSource.query(
           `INSERT INTO "${table}"("rowid", "body")
            SELECT m."rowid", m."body" FROM "messages" m
@@ -516,11 +518,20 @@ export class BuiltInFtsProvider implements SearchProvider, OnModuleInit, OnAppli
 
     let indexHealthy = false;
     if (triggersMatch && !(batched && cleared)) {
-      try {
-        await this.dataSource.query(`INSERT INTO "${table}"("${table}", "rank") VALUES ('integrity-check', 1)`);
+      if (!batched && table === WORD_INDEX.table && !gapInserted) {
+        // repairSqliteMessageFts already passed rank=1 integrity-check and gap repair inserted 0 rows.
         indexHealthy = true;
-      } catch {
-        indexHealthy = false;
+      } else {
+        try {
+          await this.dataSource.query(`INSERT INTO "${table}"("${table}", "rank") VALUES ('integrity-check', 1)`);
+          indexHealthy = true;
+        } catch (error) {
+          const failure = error as { code?: string; driverError?: { code?: string } } | null;
+          // Only rebuild on confirmed FTS5 virtual-table corruption; rethrow transient disk, lock,
+          // or memory failures so a degraded host never triggers a full index rebuild.
+          if ((failure?.driverError?.code ?? failure?.code) !== 'SQLITE_CORRUPT_VTAB') throw error;
+          indexHealthy = false;
+        }
       }
     }
     if (this.destroyed) return false;

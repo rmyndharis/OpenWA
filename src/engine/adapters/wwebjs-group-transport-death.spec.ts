@@ -3,6 +3,7 @@ import { WwebjsGroups, readInviteCodeInPage, readInviteSenderInPage } from './ww
 import { createLogger } from '../../common/services/logger.service';
 import { type WwebjsEngineHost } from './wwebjs-host';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
+import { EngineNotSentError } from '../../common/errors/engine-not-sent.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 
 /**
@@ -300,5 +301,15 @@ describe('group writes classify a dead page', () => {
     const { groups } = makeGroups({ removeParticipants: jest.fn().mockRejectedValue(arity) });
 
     await expect(groups.removeParticipants(GROUP, ['628111@c.us'])).rejects.toThrow(EngineRefusedError);
+  });
+
+  it('preserves the underlying EngineTransportError as cause when readBeforeWrite wraps it as EngineNotSentError', async () => {
+    const { groups } = makeGroups(Promise.reject(transportError));
+
+    const err = await groups.addParticipants(GROUP, ['628111@c.us']).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(EngineNotSentError);
+    expect((err as Error).cause).toBeInstanceOf(EngineTransportError);
+    expect(((err as Error).cause as Error).message).toBe((err as Error).message);
   });
 });

@@ -4688,6 +4688,52 @@ describe('BaileysEvents preparation room and unlink fencing', () => {
       expect(recordMessage).not.toHaveBeenCalled();
     });
 
+    it('suppresses error logging in processInboundMessage catch when yieldSlot rejects after fenceStoredWrites', async () => {
+      const loggerError = jest.fn();
+      const events = new BaileysEvents(
+        makeHost({
+          logger: { log: jest.fn(), warn: jest.fn(), error: loggerError, debug: jest.fn() } as never,
+        }),
+      );
+      const processInbound = (
+        events as unknown as {
+          processInboundMessage: (
+            msg: WAMessage,
+            opts: { generation: number; yieldSlot?: <R>(fn: () => Promise<R>) => Promise<R> },
+          ) => Promise<void>;
+        }
+      ).processInboundMessage.bind(events);
+
+      const yieldSlot = jest.fn(() => {
+        events.fenceStoredWrites();
+        return Promise.reject(new Error('ConcurrencyLimiter closed'));
+      });
+
+      await processInbound(
+        {
+          key: { id: 'YIELD-CLOSED-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+          messageTimestamp: 1_700_000_000,
+          message: { reactionMessage: { text: '👍', key: { id: 'TARGET-1', remoteJid: '628111@s.whatsapp.net' } } },
+        },
+        { generation: events.getStoredWriteGeneration(), yieldSlot },
+      );
+
+      expect(yieldSlot).toHaveBeenCalledTimes(1);
+      expect(loggerError).not.toHaveBeenCalled();
+
+      // Without a generation fence, an unexpected failure still logs an error.
+      const unexpectedYield = jest.fn(() => Promise.reject(new Error('unexpected change failure')));
+      await processInbound(
+        {
+          key: { id: 'YIELD-ERR-1', remoteJid: '628111@s.whatsapp.net', fromMe: false },
+          messageTimestamp: 1_700_000_000,
+          message: { reactionMessage: { text: '👍', key: { id: 'TARGET-2', remoteJid: '628111@s.whatsapp.net' } } },
+        },
+        { generation: events.getStoredWriteGeneration(), yieldSlot: unexpectedYield },
+      );
+      expect(loggerError).toHaveBeenCalledWith(expect.stringContaining('YIELD-ERR-1'), 'unexpected change failure');
+    });
+
     it('does not re-insert editedWhileInFlight via stale target fallback after inbound completes mid-await', async () => {
       let releaseInbound!: () => void;
       let releaseRead: ((msg: WAMessage | null) => void) | undefined;

@@ -1196,6 +1196,31 @@ describe('SessionOwnershipService', () => {
       expect(cutoffOp.objectLiteralParameters?.graceMs).toBe(120_000);
     });
 
+    it('renewOwnClaimIfUncontested conditionally renews on PG DB clock only while owned and desiredState IS NULL', async () => {
+      const { svc, queries } = pgHarness({
+        onExecute: qb => {
+          if (allWhereSql(qb).includes('"desiredState" IS NULL')) {
+            return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:01:00.000' }] };
+          }
+          return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:00:00.000' }] };
+        },
+      });
+      await expect(svc.claim('s1')).resolves.toBe(true);
+      queries.length = 0;
+
+      await expect(svc.renewOwnClaimIfUncontested('s1')).resolves.toBe(true);
+      expect(queries).toHaveLength(1);
+      expect(allWhereSql(queries[0])).toContain('"nodeId" = :me');
+      expect(allWhereSql(queries[0])).toContain('"desiredState" IS NULL');
+      expect(allWhereSql(queries[0])).toContain('"leaseExpiresAt" IS NOT NULL');
+      expect(hasDateParam(queries[0])).toBe(false);
+
+      // Returns false without querying when this process does not own the session in memory.
+      queries.length = 0;
+      await expect(svc.renewOwnClaimIfUncontested('not-owned')).resolves.toBe(false);
+      expect(queries).toHaveLength(0);
+    });
+
     it('keeps noteForeignRenewals quiet on PostgreSQL when node clock is skewed +120s ahead or -120s behind DB time', async () => {
       // Simulate DB clock lagging 120s behind app clock: on each update DB writes dbNow + 60s.
       let dbNow = Date.now() - 120_000;
@@ -1505,6 +1530,96 @@ describe('SessionOwnershipService', () => {
       await jest.advanceTimersByTimeAsync(2_000);
       expect(tries).toEqual([500, 1000, 1500, 2000]);
       expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
+    });
+  });
+
+  describe('renewOwnClaimIfUncontested generation fence and findPairedNode phone guard', () => {
+    it('returns false and does not update lastSeenLease when release() runs after the renewal UPDATE matches 1 row', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+      lastSeenLease.set(session.id, 1);
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return result;
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Concurrent release ends this node's claim after the SQL UPDATE already matched 1 row.
+      await owner.release(session.id);
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(false);
+      expect(lastSeenLease.get(session.id)).toBe(1);
+      updateSpy.mockRestore();
+    });
+
+    it('returns false and keeps the newer lastSeenLease when release() and re-claim() advance claimGen before a matched renewal resumes', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return result;
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Release and re-claim so owns() is true again under a newer generation before the stale renewal resumes.
+      await owner.release(session.id);
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const newerExpiry = Date.now() + 120_000;
+      lastSeenLease.set(session.id, newerExpiry);
+
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(true);
+      expect(lastSeenLease.get(session.id)).toBe(newerExpiry);
+      updateSpy.mockRestore();
+    });
+
+    it('findPairedNode ignores rows whose phone is NULL even if pairedNodeId is present', async () => {
+      const unlinked = await seed({
+        phone: null,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const linked = await seed({
+        phone: '628111',
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const owner = service('pod-b');
+
+      await expect(owner.findPairedNode(unlinked.id)).resolves.toBeNull();
+      await expect(owner.findPairedNode(linked.id)).resolves.toMatchObject({
+        id: linked.id,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
     });
   });
 });

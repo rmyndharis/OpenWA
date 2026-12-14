@@ -253,7 +253,16 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     );
   }
 
-  onModuleInit(): void {
+  /** Wait for plugin registry storage hydration to complete (resolves immediately on SQLite). */
+  whenStorageHydrated(): Promise<void> {
+    return this.pluginStorage.whenHydrated?.() ?? Promise.resolve();
+  }
+
+  async onModuleInit(): Promise<void> {
+    if (this.pluginStorage.isPostgresBacked?.() && !this.pluginStorage.isHydrated?.()) {
+      await this.whenStorageHydrated();
+    }
+    if (this.shuttingDown) return;
     this.scanner.scanAtBoot();
     // Marked now, though restored at bootstrap: the BullMQ workers start in between, and a queued ingress job
     // they take for one of these plugins must be held (isRestorePending), not dispatched to a missing worker.
@@ -804,7 +813,14 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
    * location for an id that is not loaded, which is what a fresh install wants.
    */
   getPluginPackageDir(pluginId: string): string {
-    return this.plugins.get(pluginId)?.packageDir ?? path.join(this.pluginsDir, pluginId);
+    const loaded = this.plugins.get(pluginId)?.packageDir;
+    if (loaded) return loaded;
+    const root = path.resolve(this.pluginsDir);
+    const resolved = path.resolve(root, pluginId);
+    if (!resolved.startsWith(root + path.sep)) {
+      throw new Error(`Invalid plugin package id: ${pluginId}`);
+    }
+    return resolved;
   }
 
   /** Whether a plugin is a first-party built-in (engine / bundled extension) vs an installed user plugin. */

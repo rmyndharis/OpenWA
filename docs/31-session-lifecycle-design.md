@@ -270,6 +270,28 @@ that began before the release extends the lease after it, so the guarded release
 one renews, for a peer's takeover sweep to adopt a session the operator just stopped; and a time stamp is only as exact
 as the clock. Having the release wait for the claims in flight as well: each would then wait for the other.
 
+### INV-13: Kept row writes stay fenced on cluster ownership across teardown, retirement, and boot recovery
+
+**Interleaving:** a local engine is replaced during reconnect or teardown while a revoke, edit, reaction, status story, or session-row write is parked for recovery; or the process restarts with journal-restored writes before local sessions are re-claimed (`AUTO_START_SESSIONS=false` or before auto-start runs).
+**Defense:**
+
+- Announced revokes fence on cluster ownership rather than engine liveness, so replacing an engine on the same node still clears stored message rows and withdraws pending/queued outbox copies while lease loss to a peer stays fenced.
+- History, edit, reaction, and session-row parking align with the event-wiring retirement policy so a retired engine generation cannot overwrite a peer's state.
+- Journal-restored edits, reactions, and status stories drain on process restart whenever no peer node holds a live lease on the session, rather than being dropped before local sessions are claimed.
+
+**Pinned by:** `src/modules/session/message-projector-retirement-and-restored-journal.spec.ts` and `src/modules/session/session-ownership-status-fence.spec.ts`.
+
+### INV-14: HA placement follows local WhatsApp credentials (`pairedNodeId` / `pairedNodeUrl`)
+
+**Interleaving:** in a multi-replica StatefulSet where each pod mounts its own `ReadWriteOnce` auth volume, a peer pod without local credentials starts or adopts a linked session and silently drops it into `qr_ready`.
+**Defense:**
+
+- When a linked session reaches `READY`, `sessions.pairedNodeId` and `sessions.pairedNodeUrl` record the pod holding its auth credentials (cleared on logout or terminal unlink, stripped from backup exports, and preserved for destination sessions on in-place restore).
+- Boot auto-start and the takeover sweep check local auth presence and skip linked sessions whose credentials are missing locally instead of claiming them.
+- `POST /api/sessions/:sessionId/start` and `DELETE /api/sessions/:sessionId` for a stopped or unowned session proxy to `pairedNodeUrl` when reachable; when credentials belong to another node that is unavailable, `POST /start` refuses with `409 Conflict` (`code: SESSION_CREDENTIALS_ON_OTHER_NODE`) unless the caller explicitly passes `?relink=true` to start fresh QR pairing on a replacement pod.
+
+**Pinned by:** `src/modules/session/session-credential-ha-placement.spec.ts` and `scripts/ha-ci-smoke.mjs`.
+
 ---
 
 ## 31.2 Status-transition ownership

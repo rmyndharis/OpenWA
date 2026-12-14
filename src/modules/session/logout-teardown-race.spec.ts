@@ -40,6 +40,8 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
     claimedAt: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     nodeUrl: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -112,6 +114,7 @@ describe('SessionService logout() name-scoped teardown fence', () => {
     engineFactory = {
       create: jest.fn().mockReturnValue(mockEngine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
 
     const module: TestingModule = await Test.createTestingModule({

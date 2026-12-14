@@ -331,6 +331,43 @@ describe('OpenWAClient', () => {
     expect((err as OpenWAApiError).message).not.toContain('[object Object]');
   });
 
+  it('renders non-envelope JSON arrays and envelopes without message as valid JSON without [object Object]', async () => {
+    const arrayErr = await OpenWAApiError.fromResponse(
+      new Response(JSON.stringify([{ field: 'chatId', error: 'invalid' }]), {
+        status: 400,
+        statusText: 'Bad Request',
+      }),
+      'POST /api/sessions/s1/messages/send-text',
+    );
+    expect(arrayErr.message).toContain('{"field":"chatId","error":"invalid"}');
+    expect(arrayErr.message).not.toContain('[object Object]');
+
+    const mixedErr = await OpenWAApiError.fromResponse(
+      new Response(JSON.stringify({ statusCode: 400, message: ['bad', { detail: 'x' }, null] }), {
+        status: 400,
+        statusText: 'Bad Request',
+      }),
+      'POST /api/sessions/s1/messages/send-text',
+    );
+    expect(mixedErr.message).toContain('bad, {"detail":"x"}, null');
+    expect(mixedErr.message).not.toContain('[object Object]');
+
+    const noMessageEnv = await OpenWAApiError.fromResponse(
+      new Response(JSON.stringify({ statusCode: 503, details: { db: 'down' } }), {
+        status: 503,
+        statusText: 'Service Unavailable',
+      }),
+      'GET /api/health/ready',
+    );
+    expect(noMessageEnv.message).toContain('{"statusCode":503,"details":{"db":"down"}}');
+
+    const emptyErr = await OpenWAApiError.fromResponse(
+      new Response('', { status: 502, statusText: '' }),
+      'GET /api/sessions',
+    );
+    expect(emptyErr.message).toContain('no response body');
+  });
+
   it('exposes all expected resource properties', () => {
     const c = client(new MockTransport());
     for (const r of [

@@ -408,9 +408,13 @@ export class MessageAckRevokeProjector {
     const source: MutationSource | undefined = actor
       ? { kind: 'revoke', chatId: message.chatId, fromMe: actor.fromMe, author: actor.participant, admin: actor.admin }
       : undefined;
-    const isLive = (): boolean => this.isOwnedLive(id, engine);
+    // Once message.revoked has been announced below, fence the queued row clear and outbox copy
+    // withdrawal on cluster ownership rather than engine object identity: a same-node engine
+    // replacement (reconnect or watchdog recycle) must still clear the row, while lease loss to a
+    // peer still fences the write.
+    const isOwned = (): boolean => nodeOwnsSession(this.ownership, id);
     const apply = (): void => {
-      void this.recordRevoke(id, revokedWaMessageId, source, true, isLive);
+      void this.recordRevoke(id, revokedWaMessageId, source, true, isOwned);
 
       // Notify consumers regardless of whether the row existed: webhook (message.revoked
       // is a declared event) + the real-time dashboard stream.

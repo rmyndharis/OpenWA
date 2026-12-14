@@ -518,6 +518,45 @@ describe('cold-reachout rule for a contact stored under both its phone and its l
 
       await expect(service.assertSendAllowed(sessionId, STRANGER)).rejects.toMatchObject({ status: 429 });
     });
+
+    it('runs startedChatsToday derived-table query across mixed dialects on both SQLite and PostgreSQL', async () => {
+      // Cold chat started in @s.whatsapp.net, answered in @c.us, then followed up in @c.us:
+      // firstOut must be EARLY (across both dialects), so LATER incoming does not disqualify it.
+      await add('628501@s.whatsapp.net', EARLY);
+      await add('628501@c.us', LATER, MessageDirection.INCOMING);
+      await add('628501@c.us', NINE);
+      // Warm reply: incoming in @s.whatsapp.net arrived before first outgoing in @c.us.
+      await add('628502@s.whatsapp.net', MORNING, MessageDirection.INCOMING);
+      await add('628502@c.us', EARLY);
+      await add('628502@s.whatsapp.net', NINE);
+      // Prior-day history in @s.whatsapp.net excludes today's outgoing in @c.us.
+      await add('628503@s.whatsapp.net', YESTERDAY);
+      await add('628503@c.us', EARLY);
+      await add('628503@c.us', NINE);
+      // Multiple outgoing rows across both dialects collapse to a single canonical @c.us entry.
+      await add('628504@c.us', EARLY);
+      await add('628504@s.whatsapp.net', NINE);
+
+      const service = await build();
+      const started = service as unknown as {
+        startedChatsToday(session: string, dayStart: Date): Promise<string[]>;
+      };
+
+      recorded = [];
+      let chats: string[];
+      let sqls: string[];
+      try {
+        chats = await started.startedChatsToday(sessionId, new Date('2026-08-03T00:00:00.000Z'));
+        sqls = recorded;
+      } finally {
+        recorded = null;
+      }
+
+      expect(chats.sort()).toEqual(['628501@c.us', '628504@c.us']);
+      expect(sqls).toHaveLength(1);
+      expect(sqls[0]).toContain('GROUP BY');
+      expect(sqls[0]).toContain('t."firstOut"');
+    });
   });
 
   describe('adding participants to a group', () => {

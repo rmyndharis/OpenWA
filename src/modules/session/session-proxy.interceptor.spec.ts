@@ -3,9 +3,10 @@ import { AddressInfo } from 'net';
 import express from 'express';
 import { of, lastValueFrom } from 'rxjs';
 import { BadRequestException, type CallHandler, type ExecutionContext } from '@nestjs/common';
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
+import configuration from '../../config/configuration';
 import { SessionProxyInterceptor, FORWARDED_HEADER, forwardTarget } from './session-proxy.interceptor';
 import type { Session } from './entities/session.entity';
 import { runWithRequestId } from '../../common/services/request-context';
@@ -84,10 +85,19 @@ describe('SessionProxyInterceptor', () => {
     timeoutMs?: number;
     proxySecret?: string;
     mainDbType?: string;
+    configService?: ConfigService;
   }) => {
     const req = opts.req ?? request();
     const res = makeResponse();
-    const findOne = jest.fn().mockResolvedValue(opts.row === undefined ? row() : opts.row);
+    const resolvedRow = opts.row === undefined ? row() : opts.row;
+    const findLiveOwner = jest
+      .fn()
+      .mockResolvedValue(
+        resolvedRow?.nodeId != null && resolvedRow.leaseExpiresAt != null && resolvedRow.leaseExpiresAt > new Date()
+          ? resolvedRow
+          : null,
+      );
+    const findPairedNode = jest.fn().mockResolvedValue(null);
     const configGet = jest.fn().mockImplementation((key: string, def?: unknown) => {
       if (key === 'session.proxyTimeoutMs') return opts.timeoutMs ?? 5000;
       if (key === 'session.proxySecret') return opts.proxySecret ?? '';
@@ -96,9 +106,9 @@ describe('SessionProxyInterceptor', () => {
     });
     const interceptor = new SessionProxyInterceptor(
       { getAllAndOverride: jest.fn().mockReturnValue(opts.sessionScoped ?? false) } as never,
-      { findOne } as never,
-      { nodeId: 'me', nodeUrl: opts.myUrl ?? 'http://127.0.0.1:2785' } as never,
-      { get: configGet } as never,
+      {} as never,
+      { nodeId: 'me', nodeUrl: opts.myUrl ?? 'http://127.0.0.1:2785', findLiveOwner, findPairedNode } as never,
+      opts.configService ?? ({ get: configGet } as never),
     );
     const context = {
       getType: () => 'http',
@@ -108,7 +118,7 @@ describe('SessionProxyInterceptor', () => {
     } as unknown as ExecutionContext;
     const handle = jest.fn(() => of('handled-locally'));
     const next: CallHandler = { handle };
-    return { interceptor, context, next, handle, res, findOne, req };
+    return { interceptor, context, next, handle, res, findLiveOwner, findPairedNode, req };
   };
 
   const ranLocally = async (result: Awaited<ReturnType<SessionProxyInterceptor['intercept']>>): Promise<boolean> =>
@@ -116,9 +126,9 @@ describe('SessionProxyInterceptor', () => {
 
   describe('the forwarding decision', () => {
     it('is inert without NODE_URL on this node — no lookup, handled locally', async () => {
-      const { interceptor, context, next, findOne } = build({ myUrl: '' });
+      const { interceptor, context, next, findLiveOwner } = build({ myUrl: '' });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     // The hop marker is client-settable: honoring it blindly would let any authenticated caller
@@ -178,9 +188,9 @@ describe('SessionProxyInterceptor', () => {
 
     it('handles an unknown string id locally after looking up its owner', async () => {
       const req = request({ params: { sessionId: 'missing-session' } });
-      const { interceptor, context, next, findOne } = build({ req, row: null });
+      const { interceptor, context, next, findLiveOwner } = build({ req, row: null });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'missing-session' } }));
+      expect(findLiveOwner).toHaveBeenCalledWith('missing-session');
     });
 
     // The lookup is the first statement of every session request on a routed node, so a database failure there would
@@ -193,42 +203,42 @@ describe('SessionProxyInterceptor', () => {
         Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
       ],
     ])('answers a retryable 503 when the owner lookup fails on %s', async (_label, failure) => {
-      const { interceptor, context, next, handle, findOne } = build({});
-      findOne.mockRejectedValueOnce(failure);
+      const { interceptor, context, next, handle, findLiveOwner } = build({});
+      findLiveOwner.mockRejectedValueOnce(failure);
       await expect(interceptor.intercept(context, next)).rejects.toMatchObject({ status: 503 });
       expect(handle).not.toHaveBeenCalled();
     });
 
     it('lets a statement the database rejected through as it was', async () => {
-      const { interceptor, context, next, handle, findOne } = build({});
+      const { interceptor, context, next, handle, findLiveOwner } = build({});
       const rejected = new Error('column "nodeUrl" does not exist');
-      findOne.mockRejectedValueOnce(rejected);
+      findLiveOwner.mockRejectedValueOnce(rejected);
       await expect(interceptor.intercept(context, next)).rejects.toBe(rejected);
       expect(handle).not.toHaveBeenCalled();
     });
 
     it('handles an id containing NUL locally without querying its owner', async () => {
       const req = request({ params: { sessionId: 'session\0name' } });
-      const { interceptor, context, next, findOne } = build({ req, row: null });
+      const { interceptor, context, next, findLiveOwner } = build({ req, row: null });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     it('ignores routes without a session dimension', async () => {
-      const { interceptor, context, next, findOne } = build({ req: request({ params: {} }) });
+      const { interceptor, context, next, findLiveOwner } = build({ req: request({ params: {} }) });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     it('reads :id only on @SessionScoped controllers', async () => {
       const req = request({ params: { id: SID } });
       const scoped = build({ req, sessionScoped: true, row: row({ nodeId: 'me' }) });
       expect(await ranLocally(await scoped.interceptor.intercept(scoped.context, scoped.next))).toBe(true);
-      expect(scoped.findOne).toHaveBeenCalled();
+      expect(scoped.findLiveOwner).toHaveBeenCalled();
 
       const unscoped = build({ req: request({ params: { id: SID } }), sessionScoped: false });
       expect(await ranLocally(await unscoped.interceptor.intercept(unscoped.context, unscoped.next))).toBe(true);
-      expect(unscoped.findOne).not.toHaveBeenCalled();
+      expect(unscoped.findLiveOwner).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -242,9 +252,8 @@ describe('SessionProxyInterceptor', () => {
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
     });
 
-    it('uses ownership.findLiveOwner when available instead of comparing leaseExpiresAt against local Date', async () => {
+    it('trusts ownership.findLiveOwner liveness instead of comparing leaseExpiresAt against local Date', async () => {
       const port = await closedPort();
-      const findOne = jest.fn();
       // Even when leaseExpiresAt looks expired relative to this node's skewed local clock,
       // findLiveOwner already proved liveness on the DB clock and must trigger forwarding.
       const findLiveOwner = jest.fn().mockResolvedValue({
@@ -257,8 +266,13 @@ describe('SessionProxyInterceptor', () => {
       const req = request();
       const interceptor = new SessionProxyInterceptor(
         { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
-        { findOne } as never,
-        { nodeId: 'me', nodeUrl: 'http://127.0.0.1:2785', findLiveOwner } as never,
+        {} as never,
+        {
+          nodeId: 'me',
+          nodeUrl: 'http://127.0.0.1:2785',
+          findLiveOwner,
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
         { get: jest.fn().mockReturnValue(5000) } as never,
       );
       const context = {
@@ -272,7 +286,6 @@ describe('SessionProxyInterceptor', () => {
       await interceptor.intercept(context, { handle });
 
       expect(findLiveOwner).toHaveBeenCalledWith(SID);
-      expect(findOne).not.toHaveBeenCalled();
       expect(handle).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(503);
     });
@@ -313,7 +326,7 @@ describe('SessionProxyInterceptor', () => {
         originalUrl: `/api/sessions/${sessionId}/messages/send-text?trace=1`,
         body: { chatId: '628@c.us', text: 'halo' },
       });
-      const { interceptor, context, next, handle, res, findOne } = build({
+      const { interceptor, context, next, handle, res, findLiveOwner } = build({
         req,
         row: row({ id: sessionId, nodeUrl: serverUrl }),
       });
@@ -324,7 +337,7 @@ describe('SessionProxyInterceptor', () => {
       // which rejects on an empty one and logged an ERROR for every successful forward.
       expect(await lastValueFrom(result)).toBeUndefined();
       expect(handle).not.toHaveBeenCalled();
-      expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id: sessionId } }));
+      expect(findLiveOwner).toHaveBeenCalledWith(sessionId);
 
       expect(seen).toHaveLength(1);
       expect(seen[0].method).toBe('POST');
@@ -1305,6 +1318,78 @@ describe('SessionProxyInterceptor', () => {
         await new Promise<void>(resolve => peer.close(() => resolve()));
       }
     });
+
+    it.each([
+      {
+        label: 'split DB mode (MAIN_DATABASE_TYPE=postgres, DATABASE_TYPE=sqlite)',
+        mainDbType: 'postgres',
+        dataDbType: 'sqlite',
+        shouldForward: true,
+      },
+      {
+        label: 'full PostgreSQL mode (MAIN_DATABASE_TYPE=postgres, DATABASE_TYPE=postgres)',
+        mainDbType: 'postgres',
+        dataDbType: 'postgres',
+        shouldForward: true,
+      },
+      {
+        label: 'PostgreSQL data DB with SQLite main DB (MAIN_DATABASE_TYPE=sqlite, DATABASE_TYPE=postgres)',
+        mainDbType: 'sqlite',
+        dataDbType: 'postgres',
+        shouldForward: false,
+      },
+    ])(
+      'uses shared main DB config in $label when deciding cookie forwarding',
+      async ({ mainDbType, dataDbType, shouldForward }) => {
+        const prevMain = process.env.MAIN_DATABASE_TYPE;
+        const prevData = process.env.DATABASE_TYPE;
+        const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
+        const peer = http.createServer((req, res) => {
+          seenHeaders.push(req.headers);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+        const peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+        try {
+          process.env.MAIN_DATABASE_TYPE = mainDbType;
+          process.env.DATABASE_TYPE = dataDbType;
+          const configService = new ConfigService(configuration());
+          const req = request({
+            method: 'POST',
+            originalUrl: `/api/sessions/${SID}/messages/send-text`,
+            headers: {
+              cookie: 'other=secret; openwa_session=tok-split-check',
+              'x-requested-with': 'OpenWA-Dashboard',
+              'content-type': 'application/json',
+            },
+            body: { text: 'hello' },
+          });
+          const built = build({ req, row: row({ nodeUrl: peerUrl }), configService });
+
+          if (shouldForward) {
+            await built.interceptor.intercept(built.context, built.next);
+            expect(built.res.status).toHaveBeenCalledWith(200);
+            expect(seenHeaders).toHaveLength(1);
+            expect(seenHeaders[0].cookie).toBe('openwa_session=tok-split-check');
+            expect(seenHeaders[0]['x-requested-with']).toBe('OpenWA-Dashboard');
+          } else {
+            await expect(built.interceptor.intercept(built.context, built.next)).rejects.toMatchObject({
+              status: 409,
+            });
+            expect(seenHeaders).toHaveLength(0);
+          }
+        } finally {
+          if (prevMain === undefined) delete process.env.MAIN_DATABASE_TYPE;
+          else process.env.MAIN_DATABASE_TYPE = prevMain;
+          if (prevData === undefined) delete process.env.DATABASE_TYPE;
+          else process.env.DATABASE_TYPE = prevData;
+          peer.closeAllConnections();
+          await new Promise<void>(resolve => peer.close(() => resolve()));
+        }
+      },
+    );
   });
 });
 
@@ -1326,7 +1411,7 @@ describe('forwardTarget', () => {
     ['protocol-relative', '//attacker.tld/api/sessions/s1'],
     ['absolute form with credentials and port', 'http://user:pw@attacker.tld:9999/api/sessions/s1'],
   ])('never leaves the owner origin for a %s target', (_label, originalUrl) => {
-    const target = new URL(forwardTarget(originalUrl, OWNER));
+    const target = new URL(forwardTarget(originalUrl, OWNER)!);
     expect(target.origin).toBe('http://10.0.0.5:2785');
     expect(target.pathname).toBe('/api/sessions/s1');
   });
@@ -1339,7 +1424,7 @@ describe('forwardTarget', () => {
     // A control character can split the parse and shift the host the same way.
     ['embedded tab', 'http://attacker.tld/\t/evil.host/x'],
   ])('keeps the owner origin for a %s (network-path / control-char hijack)', (_label, originalUrl) => {
-    expect(new URL(forwardTarget(originalUrl, OWNER)).origin).toBe('http://10.0.0.5:2785');
+    expect(new URL(forwardTarget(originalUrl, OWNER)!).origin).toBe('http://10.0.0.5:2785');
   });
 
   it('carries the owner base path when one is configured', () => {
@@ -1354,8 +1439,122 @@ describe('forwardTarget', () => {
   });
 
   it('keeps the owner origin and prefix for a network-path target under a prefixed base', () => {
-    const target = new URL(forwardTarget('http://attacker.tld//evil.host/x', 'https://node-a.example.com/openwa'));
+    const target = new URL(forwardTarget('http://attacker.tld//evil.host/x', 'https://node-a.example.com/openwa')!);
     expect(target.origin).toBe('https://node-a.example.com');
     expect(target.pathname.startsWith('/openwa/')).toBe(true);
+  });
+
+  it.each([
+    ['file scheme', 'file:///etc/passwd'],
+    ['ftp scheme', 'ftp://10.0.0.5:21/openwa'],
+    ['embedded user and password', 'http://user:pass@10.0.0.5:2785'],
+    ['embedded user only', 'https://token@node-a.example.com'],
+    ['malformed owner URL', 'not-a-valid-url'],
+  ])('rejects unsafe owner URL (%s) by returning undefined', (_label, badOwnerUrl) => {
+    expect(forwardTarget('/api/sessions/s1/start', badOwnerUrl)).toBeUndefined();
+  });
+});
+
+describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wording', () => {
+  const SID = '3f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a3c';
+
+  it('refuses credential-bearing ownerNodeUrl without logging raw credentials', async () => {
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+      send: jest.fn().mockReturnThis(),
+      end: jest.fn().mockReturnThis(),
+    };
+    const req = {
+      method: 'POST',
+      originalUrl: `/api/sessions/${SID}/messages/send-text`,
+      url: `/api/sessions/${SID}/messages/send-text`,
+      params: { sessionId: SID },
+      headers: { 'x-api-key': 'k-1' },
+    };
+    const interceptor = new SessionProxyInterceptor(
+      { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
+      {} as never,
+      {
+        nodeId: 'me',
+        nodeUrl: 'http://127.0.0.1:2785',
+        findLiveOwner: jest.fn().mockResolvedValue({
+          id: SID,
+          nodeId: 'peer-node',
+          nodeUrl: 'http://secret-user:super-secret-pass@10.0.0.5:2785',
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        }),
+        findPairedNode: jest.fn().mockResolvedValue(null),
+      } as never,
+      { get: jest.fn().mockReturnValue(5000) } as never,
+    );
+    const warn = jest
+      .spyOn((interceptor as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+    const context = {
+      getType: () => 'http',
+      getHandler: () => undefined,
+      getClass: () => undefined,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as unknown as ExecutionContext;
+    const handle = jest.fn(() => of('handled-locally'));
+
+    await interceptor.intercept(context, { handle });
+
+    expect(handle).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify(warn.mock.calls);
+    expect(serialized).not.toContain('secret-user');
+    expect(serialized).not.toContain('super-secret-pass');
+    expect(serialized).toContain('http://10.0.0.5:2785/');
+  });
+
+  it('uses hosted-on-another-node wording for stopped paired-node 409 conflicts', async () => {
+    const buildPaired = (headers: Record<string, string>) => {
+      const req = {
+        method: 'POST',
+        originalUrl: `/api/sessions/${SID}/start`,
+        url: `/api/sessions/${SID}/start`,
+        params: { sessionId: SID },
+        query: {},
+        headers,
+      };
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          findLiveOwner: jest.fn().mockResolvedValue(null),
+          findPairedNode: jest.fn().mockResolvedValue({
+            id: SID,
+            pairedNodeId: 'pod-a',
+            pairedNodeUrl: 'http://pod-a:2785',
+          }),
+        } as never,
+        { get: jest.fn((k: string, d?: unknown) => (k === 'database.type' ? 'sqlite' : d)) } as never,
+      );
+      const context = {
+        getType: () => 'http',
+        getHandler: () => undefined,
+        getClass: () => undefined,
+        switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({}) }),
+      } as unknown as ExecutionContext;
+      return { interceptor, context, next: { handle: jest.fn(() => of('local')) } };
+    };
+
+    const hopped = buildPaired({ [FORWARDED_HEADER]: 'pod-a', 'x-api-key': 'k-1' });
+    await expect(hopped.interceptor.intercept(hopped.context, hopped.next)).rejects.toMatchObject({
+      status: 409,
+      message: `Session ${SID} is hosted on another node`,
+    });
+
+    const cookied = buildPaired({ cookie: 'openwa_session=tok-123' });
+    await expect(cookied.interceptor.intercept(cookied.context, cookied.next)).rejects.toMatchObject({
+      status: 409,
+      message: `Session ${SID} is hosted on another node; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
+    });
   });
 });

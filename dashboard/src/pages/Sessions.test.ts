@@ -2862,6 +2862,41 @@ test('the list is read again once a retried feed subscribe joins', async () => {
   await screen.findByText('new-device');
 });
 
+test("after acknowledging '*', dropping and restoring the socket sends a second '*' subscribe frame", async () => {
+  const { screen, waitFor, act } = rtl;
+  resetFetchCalls();
+  window.sessionStorage.setItem('openwa_api_key_id', 'test-key');
+  renderSessions();
+
+  await screen.findByText('new-device');
+  await waitFor(() => assert.equal(feedFrames().length, 1));
+  const socket = lastSocket();
+  assert.ok(socket, 'expected the page to have opened a socket');
+  const firstFrame = socket.emitted[0]?.args[0] as { sessionId?: string; requestId?: string };
+  assert.equal(firstFrame?.sessionId, '*');
+
+  act(() =>
+    socket.receive('message', {
+      type: 'subscribed',
+      sessionId: '*',
+      events: SESSION_FEED_EVENTS,
+      requestId: firstFrame.requestId,
+    }),
+  );
+
+  act(() => socket.receive('disconnect', 'transport close'));
+  act(() => socket.receive('connect'));
+
+  await waitFor(() => {
+    const wildcards = feedFrames().filter(
+      frame =>
+        (frame as { type?: string; sessionId?: string }).type === 'subscribe' &&
+        (frame as { sessionId?: string }).sessionId === '*',
+    );
+    assert.equal(wildcards.length, 2, "expected a second '*' subscribe frame after reconnect");
+  });
+});
+
 function pendingResponse() {
   let release!: () => void;
   const promise = new Promise<void>(resolve => (release = resolve));

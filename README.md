@@ -333,8 +333,8 @@ without one, and a production boot rejects default credentials such as `openwa` 
 
 > **Development vs Production**
 >
-> - Development (`docker-compose.dev.yml`): SQLite, local storage, API serves the bundled dashboard
-> - Production (`docker-compose.yml`): Configurable database, profiles for optional services
+> - Development (`docker-compose.dev.yml`): SQLite, local storage, API serves the bundled dashboard, and `AUTO_START_SESSIONS` defaults to `true` when unset
+> - Production (`docker-compose.yml`): Configurable database, profiles for optional services, and `AUTO_START_SESSIONS` defaults to `false` (matching the runtime and Helm chart default; set `AUTO_START_SESSIONS=true` in `.env` on a single-instance deployment to auto-reconnect previously linked sessions on restart)
 >
 > Official GHCR images are published as multi-arch manifests for:
 >

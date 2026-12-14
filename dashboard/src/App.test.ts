@@ -314,3 +314,64 @@ test('signing out ends a bulk Number Checker run, and the next sign-in starts wi
     restore();
   }
 });
+
+for (const [label, failDelete] of [
+  ['network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['HTTP 502', () => Promise.resolve(new Response('Bad Gateway', { status: 502 }))],
+] as const) {
+  test(`signing out shows a visible alert on Login when DELETE /auth/session hits a ${label}`, async () => {
+    const previous = globalThis.fetch;
+    let deleteAttempts = 0;
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.endsWith('/api/auth/session') && method === 'DELETE') {
+        deleteAttempts++;
+        return failDelete();
+      }
+      return previous(input, init);
+    }) as typeof fetch;
+    try {
+      renderAt('/', 'admin');
+      const logout = await rtl.waitFor(() => {
+        const button = document.querySelector('.logout-btn');
+        assert.ok(button);
+        return button;
+      });
+      rtl.fireEvent.click(logout);
+      await rtl.waitFor(() => assert.ok(document.getElementById('apiKey')));
+      const alert = await rtl.waitFor(() => rtl.screen.getByRole('alert'), { timeout: 5_000 });
+      assert.match(alert.textContent ?? '', /gateway/i);
+      assert.match(alert.textContent ?? '', /cookie|session/i);
+      assert.equal(deleteAttempts, 2);
+    } finally {
+      globalThis.fetch = previous;
+    }
+  });
+}
+
+test('signing out stays silent on Login when DELETE /auth/session returns 401 (session already gone)', async () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = init?.method ?? 'GET';
+    if (url.endsWith('/api/auth/session') && method === 'DELETE') {
+      return Promise.resolve(new Response('', { status: 401 }));
+    }
+    return previous(input, init);
+  }) as typeof fetch;
+  try {
+    renderAt('/', 'admin');
+    const logout = await rtl.waitFor(() => {
+      const button = document.querySelector('.logout-btn');
+      assert.ok(button);
+      return button;
+    });
+    rtl.fireEvent.click(logout);
+    await rtl.waitFor(() => assert.ok(document.getElementById('apiKey')));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(rtl.screen.queryByRole('alert'), null);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

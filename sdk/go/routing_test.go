@@ -223,3 +223,34 @@ func TestRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionsStartRelinkQuery(t *testing.T) {
+	ctx := context.Background()
+
+	cases := []struct {
+		name      string
+		opts      []StartSessionOptions
+		wantQuery string
+	}{
+		{"default omits relink", nil, ""},
+		{"empty options omits relink", []StartSessionOptions{{}}, ""},
+		{"relink true", []StartSessionOptions{{Relink: Ptr(true)}}, "relink=true"},
+		{"relink false", []StartSessionOptions{{Relink: Ptr(false)}}, "relink=false"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := &recordTransport{status: 200, body: `{"id":"s1","name":"n","status":"initializing"}`}
+			c := newTestClient(t, rt)
+			if _, err := c.Sessions.Start(ctx, "s1", tc.opts...); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if rt.lastReq == nil {
+				t.Fatal("no request issued")
+			}
+			if got := rt.lastReq.URL.RawQuery; got != tc.wantQuery {
+				t.Errorf("RawQuery = %q, want %q", got, tc.wantQuery)
+			}
+		})
+	}
+}

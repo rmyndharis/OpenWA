@@ -42,34 +42,86 @@ import('@whiskeysockets/baileys')
   .catch(error => { console.error('FAIL:', error); process.exit(1); });
 "
 
-# A platform other than the Docker daemon's own runs under QEMU user emulation (arm64 on the amd64
-# release runner), where a full browser launch is slow and unreliable. There the probe executes the
-# browser binary instead, which still fails on a missing shared library or a binary built for the
-# wrong architecture. The daemon's own platform gets the full launch.
+# A platform other than the Docker daemon's own runs under user-mode emulation (for example during
+# a local cross-platform smoke check; CI and release build and smoke both amd64 and arm64 natively),
+# where a full browser launch is slow and unreliable. There the probe executes the browser binary
+# instead, which still fails on a missing shared library or a binary built for the wrong
+# architecture. The daemon's own platform gets the full launch.
 NATIVE="linux/$(docker version --format '{{.Server.Arch}}')"
 if [ -n "${OPENWA_SMOKE_PLATFORM:-}" ] && [ "$OPENWA_SMOKE_PLATFORM" != "$NATIVE" ]; then
   echo "==> [$LABEL] Loading whatsapp-web.js and running the image's browser binary (emulated, no launch)..."
   docker run --rm "$@" "$IMAGE" sh -c "node -e \"require('whatsapp-web.js')\" && \"\$PUPPETEER_EXECUTABLE_PATH\" --version"
   echo "PASS: whatsapp-web.js loaded and the browser binary runs"
 else
-  echo "==> [$LABEL] Loading whatsapp-web.js and launching the image's browser..."
-  # The same launch options the engine uses by default (configuration.ts): the image's
-  # PUPPETEER_EXECUTABLE_PATH and the default PUPPETEER_ARGS.
+  echo "==> [$LABEL] Loading whatsapp-web.js, launching the image's browser, and verifying LevelDB IndexedDB..."
+  # The same launch options the engine uses by default (configuration.ts + wwebjs-lifecycle.ts):
+  # PUPPETEER_EXECUTABLE_PATH, default PUPPETEER_ARGS, and the LevelDB IndexedDB rollout stage
+  # against a fresh profile so a Chrome major that stops honouring the flag fails here.
   docker run --rm "$@" "$IMAGE" node -e "
+  const fs = require('fs');
+  const http = require('http');
+  const os = require('os');
+  const path = require('path');
   const { Client } = require('whatsapp-web.js');
-  require('puppeteer')
-    .launch({
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
-      headless: true,
-      args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
-    })
-    .then(async browser => {
+  (async () => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-idb-smoke-'));
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end('<!doctype html><html><body>openwa-idb-smoke</body></html>');
+    });
+    let browser;
+    try {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      browser = await require('puppeteer').launch({
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
+        userDataDir: profileDir,
+        headless: true,
+        args: [
+          '--no-sandbox',
+          '--disable-setuid-sandbox',
+          '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores',
+        ],
+      });
       console.log('PASS: browser launched: ' + (await browser.version()));
+      const page = await browser.newPage();
+      await page.goto('http://127.0.0.1:' + port + '/', { waitUntil: 'domcontentloaded' });
+      await page.evaluate(async () => {
+        await new Promise((resolve, reject) => {
+          const req = indexedDB.open('openwa-smoke', 1);
+          req.onupgradeneeded = () => {
+            req.result.createObjectStore('kv');
+          };
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('kv', 'readwrite');
+            tx.objectStore('kv').put('ok', 'probe');
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => reject(tx.error);
+          };
+        });
+      });
       await Client.prototype.destroy.call({ pupBrowser: browser, authStrategy: { destroy: async () => {} } });
       if (browser.connected) throw new Error('whatsapp-web.js destroy left the browser connected');
+      browser = null;
       console.log('PASS: whatsapp-web.js destroy closed the browser');
-    })
-    .catch(error => { console.error('FAIL:', error); process.exit(1); });
+      const entries = fs.readdirSync(profileDir, { recursive: true }).map(String);
+      if (!entries.some(entry => entry.endsWith('.indexeddb.leveldb'))) {
+        throw new Error('Expected *.indexeddb.leveldb in fresh Chrome profile, found: ' + entries.join(', '));
+      }
+      console.log('PASS: browser created LevelDB IndexedDB store with IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores');
+    } finally {
+      if (browser && browser.connected) await browser.close().catch(() => {});
+      await new Promise(resolve => server.close(resolve)).catch(() => {});
+      fs.rmSync(profileDir, { recursive: true, force: true });
+    }
+  })().catch(error => { console.error('FAIL:', error); process.exit(1); });
   "
 fi
 

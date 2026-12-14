@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } fr
 import { useTranslation } from 'react-i18next';
 import type { Chat } from '../services/api';
 import { getMediaSrc, type ChatMessageView } from '../utils/chatMessages';
-import type { ChatComposerHandle, StagedAttachment } from '../components/chats/ChatComposer';
+import type { ChatComposerHandle, PendingRetryKey, StagedAttachment } from '../components/chats/ChatComposer';
 import type { LightboxItem } from '../components/chats/MediaLightbox';
 import { readKey } from './useChatsSessionList';
 
@@ -124,6 +124,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   // the last message, as WhatsApp does, and every way out of the room writes the entry again, so typing costs no state
   // update.
   const draftsRef = useRef(new Map<string, string>());
+  const retryKeysRef = useRef(new Map<string, PendingRetryKey>());
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const draftKeyRef = useRef<string | null>(null);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>({});
@@ -159,20 +160,32 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
 
   // A refused send gives back the text it took from the field, as the draft of its thread, unless something was typed
   // there since: its failed bubble lasts only until the thread is read again, and then the text was nowhere.
-  const restoreRefusedDraft = useCallback((sessionId: string, chatId: string, text: string) => {
-    const key = readKey(sessionId, chatId);
-    if (composerHandleRef.current?.restoreDraftIfEmpty(key, text)) return;
-    if (!draftsRef.current.get(key)) {
-      draftsRef.current.set(key, text);
-      setChatDrafts(drafts => withDraft(drafts, key, text));
-    }
-  }, []);
+  const restoreRefusedDraft = useCallback(
+    (sessionId: string, chatId: string, text: string, idempotencyKey?: string, quotedMessageId?: string) => {
+      const key = readKey(sessionId, chatId);
+      if (composerHandleRef.current?.restoreDraftIfEmpty(key, text, idempotencyKey, quotedMessageId)) return;
+      if (!draftsRef.current.get(key)) {
+        draftsRef.current.set(key, text);
+        if (idempotencyKey) {
+          retryKeysRef.current.set(key, { text, quotedMessageId, key: idempotencyKey });
+        }
+        setChatDrafts(drafts => withDraft(drafts, key, text));
+      }
+    },
+    [],
+  );
 
   // Image and sticker media items for the lightbox, in render order (an archived sticker opens in its own viewer
   // too, see ArchivedMediaPreview). `getMediaSrc` reconstructs a usable src
   // from either a base64 payload or a URL: the ChatMessageView shape stores both in `data`.
   const imageMessages = useMemo(
-    () => messages.filter(m => (m.type === 'image' || m.type === 'sticker') && Boolean(getMediaSrc(m.metadata?.media))),
+    () =>
+      messages.filter(
+        m =>
+          !m.metadata?.hdCopyOf &&
+          (m.type === 'image' || m.type === 'sticker') &&
+          Boolean(getMediaSrc(m.metadata?.media)),
+      ),
     [messages],
   );
   const imageMedia = useMemo<LightboxItem[]>(
@@ -230,6 +243,7 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
     previewUrl,
     setPreviewUrl,
     draftsRef,
+    retryKeysRef,
     composerHandleRef,
     chatDrafts,
     sessionDrafts,

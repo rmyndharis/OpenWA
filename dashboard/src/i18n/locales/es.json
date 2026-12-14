@@ -213,7 +213,9 @@
       "clickButton": "Error al pulsar el botón",
       "fileTooLarge": "El archivo es demasiado grande (máx. 18 MB)",
       "searchHitSessionNotReady": "La sesión de este mensaje no está conectada",
-      "searchHitChatNotListed": "No se encontró el chat de este mensaje en la lista"
+      "searchHitChatNotListed": "No se encontró el chat de este mensaje en la lista",
+      "sendUncertainTitle": "Resultado del mensaje incierto",
+      "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."
     },
     "loadMessagesError": "No se pudieron cargar los mensajes. Revisa los registros del servidor.",
     "messageStatus": {
@@ -405,7 +407,8 @@
     "help": "¿Necesitas ayuda?",
     "viewDocs": "Ver documentación",
     "footer": "Hecho con ❤️ por Yudhi Armyndharis y la comunidad OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "El cierre de sesión no llegó a la puerta de enlace. La cookie de sesión del navegador podría seguir activa hasta que vuelvas a iniciar sesión o borres las cookies del sitio."
   },
   "dashboard": {
     "title": "Panel",
@@ -1034,7 +1037,9 @@
       "progress": "Enviados {{sent}} de {{total}} · {{failed}} fallidos · {{pending}} pendientes",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando..."
-    }
+    },
+    "uncertainLabel": "Resultado incierto",
+    "sendUncertain": "Resultado incierto. Revisa el chat antes de reenviar."
   },
   "templates": {
     "title": "Plantillas",

@@ -7,8 +7,11 @@ Helm chart for [OpenWA](https://github.com/rmyndharis/OpenWA) — WhatsApp API.
 > both `data` and `main` (`env.DATABASE_TYPE=postgres`, `env.MAIN_DATABASE_TYPE=postgres`),
 > Redis (`env.REDIS_ENABLED=true`), and `SESSION_PROXY_SECRET` (`secretEnv.SESSION_PROXY_SECRET`
 > or `existingSecret`). The chart automatically injects Downward-API `NODE_ID` and headless
-> `NODE_URL` when `replicaCount > 1`. Third-party `.zip` plugin code bundles must be deployed
-> or mounted identically across pods. See
+> `NODE_URL` when `replicaCount > 1`. Session credentials stay on each StatefulSet pod's own
+> PVC (`/app/data/sessions`), so sessions remain pinned to the pod that paired them: cross-pod
+> start, delete, and session requests forward while the pairing pod is alive, and another pod
+> refuses blind QR takeover when the pairing pod is down unless the caller passes `relink=true`.
+> Third-party `.zip` plugin code bundles must be deployed or mounted identically across pods. See
 > [docs/13-horizontal-scaling.md](../../docs/13-horizontal-scaling.md).
 
 ## Install
@@ -41,6 +44,18 @@ Or bring your own Secret: `--set existingSecret=my-openwa-secret`.
 
 The container port is fixed at 2785; do not set PORT in env (probes and the
 Service targetPort are pinned to it) — service.port changes the Service port.
+
+`AUTO_START_SESSIONS` defaults to `false`: linked sessions stay disconnected across pod restarts
+unless you explicitly opt in with `env.AUTO_START_SESSIONS="true"` (or call
+`POST /api/sessions/:id/start`). In multi-replica HA (`replicaCount > 1`), each StatefulSet pod
+keeps its paired session auth files on its own PVC, so sessions stay pinned to the pod that paired
+them; cross-pod start and delete requests forward while that pod is alive, and another pod refuses
+blind QR takeover while the pairing pod is down unless `relink=true` is passed explicitly.
+
+`tmpVolumeSizeLimit` (default `512Mi`) caps the writable `/tmp` `emptyDir` volume used for Chromium
+caches, media conversion, and export/import staging. The kubelet evicts the pod if `/tmp` exceeds
+this cap; raise `tmpVolumeSizeLimit` for workloads handling large media or many `whatsapp-web.js`
+sessions.
 
 The kubelet startup probe allows `startupProbe.periodSeconds` x (`startupProbe.failureThreshold` - 1)
 seconds for a boot, 295 by default. The first boot after an upgrade can build indexes on a large

@@ -39,14 +39,14 @@ const jobSteps = (file: string, job: string): Step[] => {
 // command `npm run x` when the shell runs one named `<U+00A0>npm` (127).
 const stripBlanks = (text: string): string => text.replace(/^[ \t]+|[ \t]+$/g, '');
 
-// The lines of these scripts that are an npm or npx command. They are compared whole, so they are read
-// exactly; a caller that looks for a name inside them passes the conservative reading.
+// The lines of these scripts that are an npm, npx, or repo node-script gate command. They are compared
+// whole, so they are read exactly; a caller that looks for a name inside them passes the conservative reading.
 const commandLines = (runs: string[], read: (run: string) => string = executableLines): string[] =>
   runs.flatMap(run =>
     read(run)
       .split('\n')
       .map(stripBlanks)
-      .filter(line => /^npx |^npm /.test(line)),
+      .filter(line => /^(?:npx |npm |node scripts\/)/.test(line)),
   );
 
 const gateCommands = (file: string, job: string, read: (run: string) => string = executableLines): string[] =>
@@ -88,10 +88,26 @@ describe('release gate parity (the tag path runs every branch gate)', () => {
   it('the two gates this spec was born from still run on the tag path', () => {
     expect(gateCommands('release.yml', 'lint')).toContain('npm run check:contract-shapes');
     expect(gateCommands('release.yml', 'test')).toContain('npm run test:docs');
-    // The postgres lane names its specs inline, so a spec added to ci.yml alone would otherwise
-    // leave the tag path running a strictly weaker suite than the branch it was cut from.
-    expect(gateCommands('release.yml', 'test-postgres', executableLinesConservative).join(' ')).toContain(
-      'message-list-ordering.pg.spec.ts',
+    // Both branch and tag test-postgres jobs execute the shared PG spec runner and 2-node HA smoke.
+    const pgCommands = gateCommands('release.yml', 'test-postgres', executableLinesConservative);
+    expect(pgCommands).toContain('node scripts/run-pg-specs.mjs');
+    expect(pgCommands).toContain('node scripts/ha-ci-smoke.mjs');
+    const sharedRunner = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-pg-specs.mjs'), 'utf8');
+    expect(sharedRunner).toContain('message-list-ordering.pg.spec.ts');
+  });
+
+  it.each(['ci.yml', 'release.yml'])('%s test-postgres provisions pg tools, uuid-ossp in public, and Redis', file => {
+    const runs = jobSteps(file, 'test-postgres')
+      .map(step => executableLinesConservative(step.run ?? ''))
+      .join('\n');
+    expect(runs).toContain('postgresql-client');
+    expect(runs).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;');
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, file), 'utf8')) as {
+      jobs?: Record<string, { services?: Record<string, { image?: string }> }>;
+    };
+    expect(workflow.jobs?.['test-postgres']?.services?.redis?.image).toMatch(/^redis:7-alpine@sha256:[0-9a-f]{64}$/);
+    expect(workflow.jobs?.['test-postgres']?.services?.postgres?.image).toMatch(
+      /^postgres:16-alpine@sha256:[0-9a-f]{64}$/,
     );
   });
 });
@@ -132,8 +148,11 @@ describe('release gate jobs can stop the publish jobs', () => {
   const needsOf = (job: GateJob): string[] => (typeof job.needs === 'string' ? [job.needs] : (job.needs ?? []));
   // A job with a condition of its own (always(), failure(), ...) or continue-on-error can run, and
   // succeed, after one of its needs failed, so its needs say nothing about whether it ran on a green tree.
+  // A pure event-name guard (`github.event_name == 'push'`) retains GitHub Actions' implicit `success()`
+  // gate (never running if any upstream need failed or was skipped), so it is not soft.
+  const PUSH_ONLY_IF = "github.event_name == 'push'";
   const isSoft = (job: GateJob | undefined): boolean =>
-    job?.if !== undefined || job?.['continue-on-error'] !== undefined;
+    (job?.if !== undefined && job.if !== PUSH_ONLY_IF) || job?.['continue-on-error'] !== undefined;
   // What a job can only run after: its needs, and theirs wherever the job in between is not soft.
   const closure = (start: string): Set<string> => {
     const seen = new Set<string>();
@@ -269,8 +288,84 @@ describe('release gate jobs can stop the publish jobs', () => {
   it.each(PUBLISHERS)('%s has no condition of its own that lets it run after a failed gate', publisher => {
     const job = jobs()[publisher];
     expect(job).toBeDefined();
-    expect(job.if).toBeUndefined();
+    if (publisher === 'docker') {
+      expect(job.if).toBeUndefined();
+    } else {
+      // promote and release must never run on workflow_dispatch rehearsals, while keeping implicit success().
+      expect(job.if).toBe(PUSH_ONLY_IF);
+    }
     expect(job['continue-on-error']).toBeUndefined();
+  });
+
+  it('workflow_dispatch dry-run can never reach promote, verify-published, or release and cleans up staging', () => {
+    const raw = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
+      on?: { workflow_dispatch?: { inputs?: { dry_run?: { default?: unknown; type?: string } } } };
+      jobs?: Record<string, GateJob>;
+    };
+    expect(raw.on?.workflow_dispatch?.inputs?.dry_run).toMatchObject({ type: 'boolean', default: true });
+    expect(raw.jobs?.promote?.if).toBe(PUSH_ONLY_IF);
+    expect(raw.jobs?.release?.if).toBe(PUSH_ONLY_IF);
+    expect(raw.jobs?.['verify-published']?.if).toBe("always() && needs.promote.result == 'success'");
+    const cleanupStep = (raw.jobs?.['cleanup-staging']?.steps ?? []).find(step =>
+      (step.name ?? '').includes('Remove the staging tag'),
+    );
+    const cleanupIf = typeof cleanupStep?.if === 'string' ? cleanupStep.if : '';
+    expect(cleanupIf).toContain("github.event_name == 'workflow_dispatch'");
+    expect(cleanupIf).toContain("needs.promote.result == 'skipped'");
+  });
+
+  it.each(['ci.yml', 'release.yml'])('%s digest-pins all service and helper container images', file => {
+    type ServiceWorkflow = {
+      jobs?: Record<string, { services?: Record<string, { image?: string }>; steps?: GateStep[] }>;
+    };
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, file), 'utf8')) as ServiceWorkflow;
+    const unpinned: string[] = [];
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const [svcName, svc] of Object.entries(job.services ?? {})) {
+        if (!/@sha256:[0-9a-f]{64}$/.test(svc.image ?? '')) {
+          unpinned.push(`${jobName}.services.${svcName}: ${String(svc.image)}`);
+        }
+      }
+      for (const step of job.steps ?? []) {
+        const run = executableLinesConservative(step.run ?? '');
+        for (const match of run.matchAll(
+          /\b(?:alpine\/helm|ghcr\.io\/yannh\/kubeconform|rhysd\/actionlint):[^\s\\]+/g,
+        )) {
+          if (!/@sha256:[0-9a-f]{64}$/.test(match[0])) {
+            unpinned.push(`${jobName} (${step.name ?? 'step'}): ${match[0]}`);
+          }
+        }
+      }
+    }
+    expect(unpinned).toEqual([]);
+  });
+
+  it('codeql.yml pins all actions to 40-hex SHAs with minimal job-scoped permissions', () => {
+    type CodeqlWorkflow = {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          permissions?: Record<string, string>;
+          strategy?: { matrix?: { include?: Array<{ language: string }> } };
+          steps?: Array<{ uses?: string }>;
+        }
+      >;
+    };
+    const codeql = yaml.load(fs.readFileSync(path.join(workflowDir, 'codeql.yml'), 'utf8')) as CodeqlWorkflow;
+    expect(codeql.permissions).toEqual({ contents: 'read' });
+    const analyze = codeql.jobs?.analyze;
+    expect(analyze).toBeDefined();
+    expect(analyze?.permissions).toEqual({
+      actions: 'read',
+      contents: 'read',
+      'security-events': 'write',
+    });
+    const languages = (analyze?.strategy?.matrix?.include ?? []).map(entry => entry.language).sort();
+    expect(languages).toEqual(['go', 'java-kotlin', 'javascript-typescript', 'python']);
+    const uses = (analyze?.steps ?? []).map(step => step.uses).filter(Boolean) as string[];
+    expect(uses.length).toBeGreaterThanOrEqual(3);
+    expect(uses.filter(u => !/^[^@\s]+@[0-9a-f]{40}$/.test(u))).toEqual([]);
   });
 
   it.each(PUBLISHERS)('%s waits, directly or through unconditional jobs, for every gate job', publisher => {
@@ -377,7 +472,9 @@ describe('a tag publishes only a commit that main holds', () => {
  */
 describe('one prerelease rule across the GitHub Release and the image channels', () => {
   type ReleaseStep = { uses?: string; run?: string; with?: { prerelease?: string; tags?: string } };
-  const PREDICATE = "contains(github.ref_name, '-')";
+  const PUSH_PREDICATE = "contains(github.ref_name, '-')";
+  const EFFECTIVE_PREDICATE =
+    "contains(github.event_name == 'workflow_dispatch' && steps.pkg.outputs.version || github.ref_name, '-')";
   const steps = (): ReleaseStep[] => {
     const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
       jobs?: Record<string, { steps?: ReleaseStep[] }>;
@@ -388,7 +485,7 @@ describe('one prerelease rule across the GitHub Release and the image channels',
   it('flags the GitHub Release prerelease by the predicate that keeps a tag off X.Y and latest', () => {
     const ghRelease = steps().filter(step => (step.uses ?? '').startsWith('softprops/action-gh-release'));
     expect(ghRelease).toHaveLength(1);
-    expect((ghRelease[0].with?.prerelease ?? '').trim()).toBe(`\${{ ${PREDICATE} }}`);
+    expect((ghRelease[0].with?.prerelease ?? '').trim()).toBe(`\${{ ${PUSH_PREDICATE} }}`);
 
     const tagRules = steps()
       .filter(step => (step.uses ?? '').startsWith('docker/metadata-action'))
@@ -397,7 +494,7 @@ describe('one prerelease rule across the GitHub Release and the image channels',
     const enables = [...tagRules.matchAll(/enable=\$\{\{\s*(.*?)\s*\}\}/g)].map(match => match[1]);
     // Non-vacuity: the X.Y and latest channels are both gated.
     expect(enables.length).toBeGreaterThanOrEqual(2);
-    expect(enables.filter(expr => expr !== `!${PREDICATE}`)).toEqual([]);
+    expect(enables.filter(expr => expr !== `!${EFFECTIVE_PREDICATE}`)).toEqual([]);
 
     // The promote job's own skip for minor tags uses the same '-' test in bash.
     expect(steps().some(step => /\[\[ "\$REF_NAME" == \*-\* \]\]/.test(step.run ?? ''))).toBe(true);
@@ -1071,6 +1168,8 @@ describe('both paths exercise the real engine libraries', () => {
     if (platform) expect(browser).toContain(`--platform ${platform}`);
     if (launches) {
       expect(browser).toContain('.launch(');
+      expect(browser).toContain('--enable-features=IdbSqliteOnDiskRollout:stage/UseLevelDbForNewStores');
+      expect(browser).toContain('.indexeddb.leveldb');
     } else {
       expect(browser).not.toContain('.launch(');
       expect(browser).toContain('--version');

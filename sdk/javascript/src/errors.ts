@@ -85,7 +85,7 @@ export class OpenWAApiError extends OpenWAError {
       }
     }
     const env = isNestEnvelope(body) ? body : undefined;
-    const messageText = describeMessage(env?.message ?? body ?? res.statusText);
+    const messageText = describeMessage(env?.message ?? body ?? (res.statusText || 'no response body'));
     const message = `OpenWA API ${res.status} ${res.statusText} — ${context}: ${messageText}`;
     return new OpenWAApiError(message, res.status, body, env?.error, res.headers);
   }
@@ -231,7 +231,15 @@ function isNestEnvelope(body: unknown): body is NestErrorEnvelope {
 }
 
 function describeMessage(message: string | string[] | unknown): string {
-  if (Array.isArray(message)) return message.join(', ');
+  if (Array.isArray(message)) {
+    return message
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (typeof item === 'object' && item !== null) return JSON.stringify(item);
+        return String(item);
+      })
+      .join(', ');
+  }
   if (typeof message === 'string') return message;
   // A body without the envelope, such as the readiness 503's `{ status, details }`. It came from
   // JSON.parse, so it always stringifies.

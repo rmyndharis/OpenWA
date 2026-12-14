@@ -63,15 +63,18 @@ describe('SessionProxyInterceptor relaying an answer larger than it holds', () =
   const startNode = async (ownerUrl: string, timeoutMs = 30_000) => {
     const interceptor = new SessionProxyInterceptor(
       { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
+      {} as never,
       {
-        findOne: jest.fn().mockResolvedValue({
+        nodeId: 'me',
+        nodeUrl: 'http://127.0.0.1:1',
+        findLiveOwner: jest.fn().mockResolvedValue({
           id: SID,
           nodeId: 'peer-node',
           nodeUrl: ownerUrl,
           leaseExpiresAt: new Date(Date.now() + 60_000),
         }),
+        findPairedNode: jest.fn().mockResolvedValue(null),
       } as never,
-      { nodeId: 'me', nodeUrl: 'http://127.0.0.1:1' } as never,
       { get: jest.fn().mockReturnValue(timeoutMs) } as never,
     );
     const warn = jest

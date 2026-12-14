@@ -57,7 +57,11 @@ describe('the net allowlist admits every provisioned instance host', () => {
 
   const netCapability = (instances: InstanceRow[]) => {
     const hostServices = {
-      getPluginInstancePort: () => ({ list: () => Promise.resolve(instances) }),
+      getPluginInstancePort: () => ({
+        list: () => Promise.resolve(instances),
+        resolve: (_pluginId: string, instanceId: string) =>
+          Promise.resolve(instances.find(item => item.instanceId === instanceId) ?? null),
+      }),
     } as unknown as PluginHostServices;
     const ctx = new PluginCapabilityContext(createLogger('net-allowlist.spec'), hostServices, new HookManager(), {
       createPluginStorage: () => ({}),

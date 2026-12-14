@@ -129,7 +129,8 @@ const ERROR_RESPONSE: SchemaObject = {
     code: {
       type: 'string',
       description:
-        'A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING (409), ' +
+        'A stable machine-readable reason, on some errors only: SESSION_NAME_TEARDOWN_PENDING and ' +
+        'SESSION_CREDENTIALS_ON_OTHER_NODE (409), ' +
         'SESSION_STOP_INCOMPLETE, SESSION_LOGOUT_INCOMPLETE and SESSION_FORCE_KILL_INCOMPLETE (502), ' +
         'SEND_PACING_LIMITED (429), ' +
         'ENGINE_PAGE_ERROR (500, whatsapp-web.js: WhatsApp Web threw inside the page during a send or status post), ' +

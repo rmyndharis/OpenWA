@@ -379,12 +379,12 @@ class HttpExecutor
             if ($isTimeout || $this->failedAfterTimeout($e, $started)) {
                 throw new OpenWATimeoutException($this->timeout);
             }
-            throw $e;
+            throw $this->sanitizeConnectException($e, $url);
         } catch (RequestException $e) {
             if ($this->failedAfterTimeout($e, $started)) {
                 throw new OpenWATimeoutException($this->timeout);
             }
-            throw $e;
+            throw $this->sanitizeRequestException($e, $url);
         }
 
         $status = $response->getStatusCode();
@@ -392,7 +392,7 @@ class HttpExecutor
         // the API key is never re-sent to the target), making an unfollowed 3xx unusable rather than
         // a success.
         if ($status < 200 || $status >= 300) {
-            throw $this->buildApiException($response, $method, $path);
+            throw $this->buildApiException($response, $method, self::stripQueryAndFragment($path));
         }
         // Guzzle 7's stream handler returns a body cut before its Content-Length as if it were whole, where cURL
         // and Guzzle 8 raise a TransferException, so raise one too. A HEAD or 204 answer carries no body; every
@@ -402,11 +402,102 @@ class HttpExecutor
         if ($method !== 'HEAD' && $status !== 204 && $size !== null && preg_match('/\A\d+\z/', $declared) === 1
             && $size < (int) $declared) {
             throw new RequestException(
-                sprintf('OpenWA: %s %s: the response ended after %d of %s bytes', $method, $path, $size, $declared),
-                new Request($method, $url)
+                sprintf('OpenWA: %s %s: the response ended after %d of %s bytes', $method, self::stripQueryAndFragment($path), $size, $declared),
+                new Request($method, self::redactUrl($url))
             );
         }
         return $response;
+    }
+
+    /**
+     * Strip credentials, query string, and fragment from a URL before including it in exceptions.
+     */
+    private static function redactUrl(string $url): string
+    {
+        $parts = parse_url($url);
+        if ($parts === false) {
+            return self::stripQueryAndFragment($url);
+        }
+        $out = '';
+        if (isset($parts['scheme'])) {
+            $out .= $parts['scheme'] . '://';
+        }
+        if (isset($parts['host'])) {
+            $out .= $parts['host'];
+            if (isset($parts['port'])) {
+                $out .= ':' . $parts['port'];
+            }
+        }
+        $out .= $parts['path'] ?? '';
+        return $out;
+    }
+
+    private static function stripQueryAndFragment(string $path): string
+    {
+        $pos = strcspn($path, '?#');
+        return substr($path, 0, $pos);
+    }
+
+    private static function redactMessageUrls(string $message, string $rawUrl): string
+    {
+        if ($rawUrl !== '') {
+            $cleanRaw = self::redactUrl($rawUrl);
+            if ($cleanRaw !== $rawUrl) {
+                $message = str_replace($rawUrl, $cleanRaw, $message);
+            }
+        }
+        return (string) preg_replace_callback(
+            '#https?://[^\s\'"<>()]+#i',
+            static fn (array $m): string => self::redactUrl($m[0]),
+            $message,
+        );
+    }
+
+    private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
+    {
+        $request = $e->getRequest();
+        $uri = $request->getUri();
+        $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+        $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage()) {
+            return $e;
+        }
+        $cleanRequest = $uriNeedsRedaction
+            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
+            : $request;
+        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
+        return new ConnectException($cleanMessage, $cleanRequest, null, $ctx);
+    }
+
+    private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
+    {
+        $request = $e->getRequest();
+        $uri = $request->getUri();
+        $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+        $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage()) {
+            return $e;
+        }
+        $cleanRequest = $uriNeedsRedaction
+            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
+            : $request;
+        $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
+        $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
+        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
+        $cls = get_class($e);
+        if ($cls !== RequestException::class && $response !== null) {
+            if ($hasGuzzle7Signature && is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true)) {
+                return new $cls($cleanMessage, $cleanRequest, $response, null, $ctx);
+            }
+            if (!$hasGuzzle7Signature && is_a($cls, ResponseException::class, true)) {
+                return new $cls($cleanMessage, $cleanRequest, $response, null);
+            }
+        }
+        // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 takes (int $code, ?Throwable).
+        if ($hasGuzzle7Signature) {
+            return new RequestException($cleanMessage, $cleanRequest, $response, null, $ctx);
+        }
+        return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
     }
 
     /**

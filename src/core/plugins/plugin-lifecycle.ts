@@ -1,7 +1,14 @@
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
-import { IPlugin, PluginInstance, PluginManifest, PluginStatus, PluginType } from './plugin.interfaces';
+import {
+  IPlugin,
+  PluginInstance,
+  PluginManifest,
+  PluginRegistryEntry,
+  PluginStatus,
+  PluginType,
+} from './plugin.interfaces';
 import {
   applyPluginSessionsDelta,
   PluginStorageService,
@@ -51,7 +58,9 @@ export function getBuiltInBaseConfig(plugin: PluginInstance): Record<string, unk
 }
 
 /** Static config object or deferred builder evaluated inside the per-plugin config serialization lock. */
-export type PluginConfigInput = Record<string, unknown> | ((plugin: PluginInstance) => Record<string, unknown>);
+export type PluginConfigInput =
+  | Record<string, unknown>
+  | ((plugin: PluginInstance, storedConfig?: Record<string, unknown>) => Record<string, unknown>);
 
 /**
  * Apply a base config update durably through the plugin's owning PluginLifecycle: any persisted
@@ -384,7 +393,23 @@ export class PluginLifecycle {
     }
   }
 
-  private planConfigUpdate(plugin: PluginInstance, pluginId: string, config: Record<string, unknown>) {
+  private effectiveConfigForStored(
+    plugin: PluginInstance,
+    pluginId: string,
+    stored: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const base = this.builtInBase.get(pluginId);
+    return base
+      ? deepMerge(restorableConfig(base, stored, plugin.manifest) ?? {}, stored)
+      : seedConfigDefaults(plugin.manifest.configSchema, { ...stored });
+  }
+
+  private planConfigUpdateForStored(
+    plugin: PluginInstance,
+    pluginId: string,
+    storedConfig: Record<string, unknown>,
+    config: Record<string, unknown>,
+  ) {
     // Persist only the operator's keys on top of what was persisted before, not the effective merge:
     // a built-in's effective config carries its env-derived defaults, and storing those would freeze
     // them over later .env changes (see registerBuiltInPlugin). Persisted first: a write that must be stored
@@ -394,7 +419,7 @@ export class PluginLifecycle {
     const base = this.builtInBase.get(pluginId);
     const previousEffective = plugin.config;
     const previous =
-      restorableConfig(this.pluginStorage.getPluginConfig(pluginId) ?? {}, config, plugin.manifest, base, {
+      restorableConfig(storedConfig, config, plugin.manifest, base, {
         nullRevertsToBeneath: Boolean(base),
       }) ?? {};
     const stored = base ? deepMerge(previous, config, true) : { ...previous, ...config };
@@ -410,6 +435,10 @@ export class PluginLifecycle {
       plugin.manifest,
     );
     return { previousEffective, stored, nextConfig, redirected, nextSessionConfig };
+  }
+
+  private planConfigUpdate(plugin: PluginInstance, pluginId: string, config: Record<string, unknown>) {
+    return this.planConfigUpdateForStored(plugin, pluginId, this.pluginStorage.getPluginConfig(pluginId) ?? {}, config);
   }
 
   private notifyConfigChange(plugin: PluginInstance, pluginId: string): void {
@@ -513,8 +542,10 @@ export class PluginLifecycle {
     opts?: RegistryWriteOptions,
   ): Promise<void> {
     return this.enqueueConfigMutation(pluginId, async () => {
-      const resolveConfig = (current: PluginInstance): Record<string, unknown> =>
-        typeof config === 'function' ? config(current) : config;
+      const resolveConfig = (
+        current: PluginInstance,
+        storedConfig?: Record<string, unknown>,
+      ): Record<string, unknown> => (typeof config === 'function' ? config(current, storedConfig) : config);
 
       let plugin = this.plugins.get(pluginId);
       if (!plugin) {
@@ -523,7 +554,104 @@ export class PluginLifecycle {
       assertNotUninstalling(pluginId, plugin);
 
       const sanitizedKeys = new Set<string>();
-      let plan = this.planConfigUpdate(plugin, pluginId, resolveConfig(plugin));
+
+      if (this.pluginStorage.isPostgresBacked?.() && this.pluginStorage.patchPluginConfigDurable) {
+        let persisted: PluginRegistryEntry | undefined;
+        let appliedNextConfig: Record<string, unknown> | undefined;
+        let appliedNextSessionConfig: Record<string, Record<string, unknown>> | undefined;
+
+        for (;;) {
+          const currentPlugin = plugin;
+          const port = this.getPluginInstancePortOrUndefined();
+          let pendingRedirect:
+            | { previousEffective: Record<string, unknown>; nextConfig: Record<string, unknown>; keys: string[] }
+            | undefined;
+
+          persisted = await this.pluginStorage.patchPluginConfigDurable(
+            pluginId,
+            dbEntry => {
+              const dbStored = dbEntry.config ?? {};
+              const liveEffective = this.effectiveConfigForStored(currentPlugin, pluginId, dbStored);
+              const livePlugin: PluginInstance = {
+                ...currentPlugin,
+                config: liveEffective,
+                sessionConfig: dbEntry.sessionConfig,
+              };
+              const livePlan = this.planConfigUpdateForStored(
+                livePlugin,
+                pluginId,
+                dbStored,
+                resolveConfig(livePlugin, dbStored),
+              );
+              const unsanitized = livePlan.redirected.filter(key => !sanitizedKeys.has(key));
+              if (unsanitized.length > 0 && port?.sanitizeForBaseRedirect) {
+                pendingRedirect = {
+                  previousEffective: livePlan.previousEffective,
+                  nextConfig: livePlan.nextConfig,
+                  keys: unsanitized,
+                };
+                return null;
+              }
+              appliedNextConfig = livePlan.nextConfig;
+              appliedNextSessionConfig = livePlan.nextSessionConfig;
+              return {
+                config: livePlan.stored,
+                ...(livePlan.nextSessionConfig !== undefined ? { sessionConfig: livePlan.nextSessionConfig } : {}),
+              };
+            },
+            opts,
+          );
+
+          if (!pendingRedirect) break;
+          if (port?.sanitizeForBaseRedirect) {
+            try {
+              await port.sanitizeForBaseRedirect(
+                pluginId,
+                pendingRedirect.previousEffective,
+                pendingRedirect.nextConfig,
+                currentPlugin.manifest,
+                { retryOnFailure: false },
+              );
+            } catch (error) {
+              throw new PluginInstanceSanitizationError(pluginId, error);
+            }
+          }
+          for (const key of pendingRedirect.keys) sanitizedKeys.add(key);
+
+          const refreshed = this.plugins.get(pluginId);
+          if (!refreshed) {
+            throw new Error(`Plugin ${pluginId} not found`);
+          }
+          assertNotUninstalling(pluginId, refreshed);
+          plugin = refreshed;
+        }
+
+        if (persisted) {
+          plugin.config = this.effectiveConfigForStored(plugin, pluginId, persisted.config ?? {});
+          if (persisted.sessionConfig !== undefined) {
+            plugin.sessionConfig = persisted.sessionConfig;
+          } else if (appliedNextSessionConfig !== undefined) {
+            plugin.sessionConfig = appliedNextSessionConfig;
+          }
+        } else if (appliedNextConfig !== undefined) {
+          plugin.config = appliedNextConfig;
+          if (appliedNextSessionConfig !== undefined) {
+            plugin.sessionConfig = appliedNextSessionConfig;
+          }
+        }
+        this.notifyConfigChange(plugin, pluginId);
+        this.logger.debug(`Plugin config updated: ${pluginId}`, {
+          pluginId,
+          action: 'plugin_config_updated',
+        });
+        return;
+      }
+
+      let plan = this.planConfigUpdate(
+        plugin,
+        pluginId,
+        resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
+      );
       while (plan.redirected.some(key => !sanitizedKeys.has(key))) {
         const port = this.getPluginInstancePortOrUndefined();
         if (!port?.sanitizeForBaseRedirect) break;
@@ -541,7 +669,11 @@ export class PluginLifecycle {
           throw new Error(`Plugin ${pluginId} not found`);
         }
         assertNotUninstalling(pluginId, plugin);
-        plan = this.planConfigUpdate(plugin, pluginId, resolveConfig(plugin));
+        plan = this.planConfigUpdate(
+          plugin,
+          pluginId,
+          resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
+        );
       }
 
       await this.commitPlannedConfigUpdateDurable(plugin, pluginId, plan, opts);

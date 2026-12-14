@@ -13,7 +13,10 @@ const MAX_BODY_BYTES = 10 * 1024 * 1024;
  * unbounded queue, so abuse fails fast rather than deferring the memory blow-up.
  */
 const MAX_INFLIGHT_FETCHES = 16;
+/** Per-plugin fair-share cap so one slow upstream cannot starve other plugins of the global pool. */
+const MAX_INFLIGHT_FETCHES_PER_PLUGIN = 8;
 let inFlightFetches = 0;
+const inFlightFetchesByPlugin = new Map<string, number>();
 
 /** Request a sandboxed plugin may make through ctx.net.fetch. Body may be a string (text/JSON) or raw
  * bytes (binary uploads, e.g. multipart) — a Uint8Array survives the worker structuredClone bridge. */
@@ -105,7 +108,7 @@ export function isNetHostAllowed(allow: string[] | undefined, url: string): bool
 export async function performPluginFetch(
   url: string,
   init: PluginNetRequestInit | null = {},
-  deps: { fetch?: typeof withSafeFetch; signal?: AbortSignal } = {},
+  deps: { fetch?: typeof withSafeFetch; signal?: AbortSignal; pluginId?: string } = {},
 ): Promise<PluginNetResponse> {
   const safeFetch = deps.fetch ?? withSafeFetch;
   // A worker can send `null` (the default only covers undefined). Everything that reads the options
@@ -121,12 +124,25 @@ export async function performPluginFetch(
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = deps.signal ? AbortSignal.any([timeoutSignal, deps.signal]) : timeoutSignal;
   // Reject-when-full BEFORE reserving a slot, so total concurrent host-side buffering stays bounded to
-  // MAX_INFLIGHT_FETCHES × MAX_BODY_BYTES. Check + increment are synchronous (single event-loop turn),
-  // so no interleaving can overshoot the cap; the slot is released in the finally below.
+  // MAX_INFLIGHT_FETCHES x MAX_BODY_BYTES and no single plugin can occupy every slot. Check + increment
+  // are synchronous (single event-loop turn), so no interleaving can overshoot either cap; slots are
+  // released in the finally below.
+  const pluginId = deps.pluginId;
+  if (pluginId) {
+    const pluginInFlight = inFlightFetchesByPlugin.get(pluginId) ?? 0;
+    if (pluginInFlight >= MAX_INFLIGHT_FETCHES_PER_PLUGIN) {
+      throw new Error(
+        `too many concurrent net.fetch calls for plugin ${pluginId} (max ${MAX_INFLIGHT_FETCHES_PER_PLUGIN}); retry shortly`,
+      );
+    }
+  }
   if (inFlightFetches >= MAX_INFLIGHT_FETCHES) {
     throw new Error(`too many concurrent plugin net.fetch calls (max ${MAX_INFLIGHT_FETCHES}); retry shortly`);
   }
   inFlightFetches++;
+  if (pluginId) {
+    inFlightFetchesByPlugin.set(pluginId, (inFlightFetchesByPlugin.get(pluginId) ?? 0) + 1);
+  }
   try {
     return await safeFetch<PluginNetResponse>(
       url,
@@ -174,5 +190,13 @@ export async function performPluginFetch(
     );
   } finally {
     inFlightFetches--;
+    if (pluginId) {
+      const remaining = (inFlightFetchesByPlugin.get(pluginId) ?? 1) - 1;
+      if (remaining <= 0) {
+        inFlightFetchesByPlugin.delete(pluginId);
+      } else {
+        inFlightFetchesByPlugin.set(pluginId, remaining);
+      }
+    }
   }
 }

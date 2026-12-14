@@ -202,8 +202,9 @@ const covers = (built, path) => built.exact.has(path);
 
 // Read the way the shape gate reads it (entries as written, a parenthetical ignored, `auth/api-keys` a path
 // prefix): cutting every entry to its first segment made all of /api/auth unexposed, key validation included.
-const excluded = unexposedResources(readFileSync(join(root, 'sdk/README.md'), 'utf8'));
-const contract = [...new Set(Object.keys(JSON.parse(readFileSync(join(root, 'openapi.json'), 'utf8')).paths).map(normalize))];
+const openapi = JSON.parse(readFileSync(join(root, 'openapi.json'), 'utf8'));
+const excluded = unexposedResources(readFileSync(join(root, 'sdk/README.md'), 'utf8'), openapi);
+const contract = [...new Set(Object.keys(openapi.paths).map(normalize))];
 /** Every shape the contract publishes, including the excluded resources — a wildcard is explained by
  *  a by-id route whether or not the SDKs are asked to expose it. */
 const contractShapes = new Set(contract);
@@ -1438,8 +1439,8 @@ const verbPairsOf = (sdk, querySites = []) => {
 // collects the keys each client call sends and compares them with the names the operation
 // declares, in both directions. A declared name a client does not send yet is listed in
 // QUERY_GAPS, and the list only shrinks: a new gap fails, and so does an entry that is no longer
-// one. PHP's list methods pass a caller's array through without naming any key, so all of their
-// parameters are listed; a renamed parameter still fails there, through its stale entry.
+// one. PHP's list methods pass a caller's array through via FORWARDS_CALLER_QUERY without naming
+// individual keys, so their parameters are not listed in QUERY_GAPS.
 // `node scripts/check-sdk-coverage.mjs --update-query-gaps` rewrites the list from the current gaps.
 /** What a client sends when it passes a caller's query array through unchanged (PHP). */
 const FORWARDS_CALLER_QUERY = '*caller*';
@@ -1558,6 +1559,231 @@ export function queryKeys(sdk, expr, scope, all) {
   return components.filter((c, i) => c && !(args.length === components.length && args[i] === 'null'));
 }
 
+// --- Idempotency-Key layer ---
+// Every in-scope operation that declares an Idempotency-Key header parameter in openapi.json must
+// forward Idempotency-Key in every SDK, and no SDK may advertise or send it on undeclared routes.
+
+const findCallParenEnd = (src, openIdx) => {
+  let depth = 0;
+  let quote = null;
+  for (let i = openIdx; i < src.length; i++) {
+    const c = src[i];
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = null;
+    } else if (c === '"' || c === "'" || c === '`') {
+      quote = c;
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')') {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+};
+
+/** Return the set of `"VERB /normalized/path"` operations declaring an `Idempotency-Key` header. */
+export function idempotentContractOperations(paths, unexposedSet = new Set()) {
+  const ops = new Set();
+  for (const [rawPath, item] of Object.entries(paths ?? {})) {
+    const normPath = normalize(rawPath);
+    if (unexposedSet.size && isUnexposedPath(normPath, unexposedSet)) continue;
+    for (const verb of VERBS) {
+      const op = item?.[verb.toLowerCase()];
+      if (!op || typeof op !== 'object') continue;
+      const hasKey = (op.parameters ?? []).some(
+        (p) => p?.in === 'header' && typeof p.name === 'string' && p.name.toLowerCase() === 'idempotency-key',
+      );
+      if (hasKey) ops.add(`${verb} ${normPath}`);
+    }
+  }
+  return ops;
+}
+
+/** Scan one SDK source tree and return the set of `"VERB /normalized/path"` operations forwarding Idempotency-Key. */
+export function sdkIdempotentOperations(sdk, rootDir = root) {
+  const ops = new Set();
+  const dir = join(rootDir, sdk.dir);
+  if (sdk.name === 'go') {
+    const clientSrc = strip(readFileSync(join(dir, 'client.go'), 'utf8'));
+    const headerWired =
+      /req\.Header\.Set\(\s*"Idempotency-Key"\s*,/.test(clientSrc) &&
+      /isIdempotentSendPath\(path\)/.test(clientSrc) &&
+      /idempotentSendSegments\[/.test(clientSrc);
+    if (!headerWired) return ops;
+    const mapMatch = /var\s+idempotentSendSegments\s*=\s*map\[string\]bool\s*\{([\s\S]*?)\}/.exec(clientSrc);
+    if (!mapMatch) return ops;
+    for (const m of mapMatch[1].matchAll(/"([\w-]+)"\s*:\s*true\b/g)) {
+      ops.add(`POST /api/sessions/*/messages/${m[1]}`);
+    }
+    return ops;
+  }
+
+  const files = walk(dir, sdk.exts).filter((f) => !f.endsWith('_test.go'));
+  const sources = files.map((f) => ({ file: f, src: cleanSource(sdk.name, readFileSync(f, 'utf8')) }));
+
+  if (sdk.name === 'javascript') {
+    const clientFile = sources.find((s) => s.file.endsWith('client.ts'))?.src ?? '';
+    const sendMediaForwards = /sendMedia\([^)]*idempotencyKey[\s\S]*?this\.request(?:<[^>]+>)?\([\s\S]*?,\s*idempotencyKey\s*\)/.test(clientFile);
+    for (const { src } of sources) {
+      for (const m of src.matchAll(/\.request(?:<[^>]+>)?\(/g)) {
+        const openIdx = m.index + m[0].length - 1;
+        const closeIdx = findCallParenEnd(src, openIdx);
+        if (closeIdx === -1) continue;
+        const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+        if (args.length < 2 || /^(?:undefined|null)$/.test(args[1])) continue;
+        const verb = /method:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/.exec(args[0])?.[1];
+        const rawPath = /path:\s*[`'"]([^`'"]+)[`'"]/.exec(args[0])?.[1];
+        if (!verb || !rawPath || !rawPath.startsWith('/api/')) continue;
+        const normPath = normalize(rawPath);
+        if (normPath === '/api/sessions/*/messages/*') continue;
+        ops.add(`${verb} ${normPath}`);
+      }
+      if (sendMediaForwards) {
+        for (const m of src.matchAll(/\.sendMedia\(/g)) {
+          const openIdx = m.index + m[0].length - 1;
+          const closeIdx = findCallParenEnd(src, openIdx);
+          if (closeIdx === -1) continue;
+          const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+          if (args.length < 4 || /^(?:undefined|null)$/.test(args[3])) continue;
+          const seg = /^['"`]([\w-]+)['"`]$/.exec(args[1])?.[1];
+          if (seg) ops.add(`POST /api/sessions/*/messages/${seg}`);
+        }
+      }
+    }
+    return ops;
+  }
+
+  if (sdk.name === 'python') {
+    const msgFile = sources.find((s) => s.file.endsWith('messages.py'))?.src ?? '';
+    const sendMediaMatch = /def _send_media\([^)]*idempotency_key[\s\S]*?(?=\n    def |\s*$)/.exec(msgFile);
+    const sendMediaForwards = Boolean(
+      sendMediaMatch && /\.request\([\s\S]*idempotency_key\s*=\s*idempotency_key\b/.test(sendMediaMatch[0]),
+    );
+    for (const { src } of sources) {
+      for (const m of src.matchAll(/\.request\(/g)) {
+        const openIdx = m.index + m[0].length - 1;
+        const closeIdx = findCallParenEnd(src, openIdx);
+        if (closeIdx === -1) continue;
+        const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+        if (!args.some((a) => /^idempotency_key\s*=\s*(?!None\b)\S/.test(a))) continue;
+        const verb = /^["'](GET|POST|PUT|PATCH|DELETE)["']$/.exec(args[0] ?? '')?.[1];
+        const rawPath = joinPythonLiterals(args[1] ?? '');
+        if (!verb || !rawPath.startsWith('/api/')) continue;
+        const normPath = normalize(rawPath);
+        if (normPath === '/api/sessions/*/messages/*') continue;
+        ops.add(`${verb} ${normPath}`);
+      }
+      if (sendMediaForwards) {
+        for (const m of src.matchAll(/\._send_media\(/g)) {
+          const openIdx = m.index + m[0].length - 1;
+          const closeIdx = findCallParenEnd(src, openIdx);
+          if (closeIdx === -1) continue;
+          const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+          if (!args.some((a) => /^idempotency_key\s*=\s*(?!None\b)\S/.test(a))) continue;
+          const seg = /^["']([\w-]+)["']$/.exec(args[1] ?? '')?.[1];
+          if (seg) ops.add(`POST /api/sessions/*/messages/${seg}`);
+        }
+      }
+    }
+    return ops;
+  }
+
+  if (sdk.name === 'php') {
+    const msgFile = strip(sources.find((s) => s.file.endsWith('MessagesResource.php'))?.src ?? '');
+    const sendMediaForwards = /function sendMedia\([^)]*\$idempotencyKey[\s\S]*?->requestArray\([^;]*,\s*\$idempotencyKey\s*\)/.test(msgFile);
+    for (const { src: raw } of sources) {
+      const src = strip(raw);
+      for (const m of src.matchAll(/->request(?:Array|NullableArray)?\(/g)) {
+        const openIdx = m.index + m[0].length - 1;
+        const closeIdx = findCallParenEnd(src, openIdx);
+        if (closeIdx === -1) continue;
+        const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+        if (args.length < 5 || /^null$/i.test(args[4])) continue;
+        const verb = /^['"](GET|POST|PUT|PATCH|DELETE)['"]$/.exec(args[0] ?? '')?.[1];
+        const rawPath = /^['"]([^'"]+)['"]$/.exec(args[1] ?? '')?.[1];
+        if (!verb || !rawPath || !rawPath.startsWith('/api/')) continue;
+        const normPath = normalize(rawPath);
+        if (normPath === '/api/sessions/*/messages/*') continue;
+        ops.add(`${verb} ${normPath}`);
+      }
+      if (sendMediaForwards) {
+        for (const m of src.matchAll(/->sendMedia\(/g)) {
+          const openIdx = m.index + m[0].length - 1;
+          const closeIdx = findCallParenEnd(src, openIdx);
+          if (closeIdx === -1) continue;
+          const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+          if (args.length < 4 || /^null$/i.test(args[3])) continue;
+          const seg = /^['"]([\w-]+)['"]$/.exec(args[1] ?? '')?.[1];
+          if (seg) ops.add(`POST /api/sessions/*/messages/${seg}`);
+        }
+      }
+    }
+    return ops;
+  }
+
+  if (sdk.name === 'java') {
+    const msgFile = sources.find((s) => s.file.endsWith('MessagesResource.java'))?.src ?? '';
+    const sendMediaForwards = /private\s+\w+\s+sendMedia\([^)]*idempotencyKey[\s\S]*?client\.request\([\s\S]*?,\s*idempotencyKey\s*\)/.test(msgFile);
+    for (const { src } of sources) {
+      for (const m of src.matchAll(/\.request\(/g)) {
+        const openIdx = m.index + m[0].length - 1;
+        const closeIdx = findCallParenEnd(src, openIdx);
+        if (closeIdx === -1) continue;
+        const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+        if (args.length < 6 || /^null$/.test(args[5])) continue;
+        const verb = /^HttpMethod\.(GET|POST|PUT|PATCH|DELETE)$/.exec(args[0] ?? '')?.[1];
+        const rawPath = literalsToPath(args[1] ?? '');
+        if (!verb || !rawPath) continue;
+        const normPath = normalize(rawPath);
+        if (normPath === '/api/sessions/*/messages/*') continue;
+        ops.add(`${verb} ${normPath}`);
+      }
+      if (sendMediaForwards) {
+        for (const m of src.matchAll(/\bsendMedia\(/g)) {
+          const before = src.slice(Math.max(0, m.index - 40), m.index);
+          if (/\b(?:private|public|protected)\s+\w+\s+$/.test(before)) continue;
+          const openIdx = m.index + m[0].length - 1;
+          const closeIdx = findCallParenEnd(src, openIdx);
+          if (closeIdx === -1) continue;
+          const args = splitArgs(src.slice(openIdx + 1, closeIdx));
+          if (args.length < 4 || /^null$/.test(args[3])) continue;
+          const seg = /^"([\w-]+)"$/.exec(args[1] ?? '')?.[1];
+          if (seg) ops.add(`POST /api/sessions/*/messages/${seg}`);
+        }
+      }
+    }
+    return ops;
+  }
+
+  return ops;
+}
+
+/** Compare contract Idempotency-Key operations against every SDK's forwarded set in both directions. */
+export function idempotencyKeyProblems(contractOps, sdkOpsByName) {
+  const problems = [];
+  if (contractOps.size < 10) {
+    problems.push(
+      `Idempotency-Key check harvested only ${contractOps.size} contract operation(s) (vacuous-pass guard requires >= 10)`,
+    );
+    return problems;
+  }
+  for (const [sdkName, sdkOps] of Object.entries(sdkOpsByName)) {
+    for (const op of [...contractOps].sort()) {
+      if (!sdkOps.has(op)) {
+        problems.push(`${op}: declares Idempotency-Key in the contract, not forwarded by ${sdkName}`);
+      }
+    }
+    for (const op of [...sdkOps].sort()) {
+      if (!contractOps.has(op)) {
+        problems.push(`${op}: forwards Idempotency-Key in ${sdkName}, not declared by the contract`);
+      }
+    }
+  }
+  return problems;
+}
+
 // A spec imports the helpers above; only a direct run reports and exits. argv[1] is realpathed because
 // Node realpaths the main module's URL: through a symlinked path the two never matched and nothing ran.
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -1654,5 +1880,17 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     process.exit(1);
   }
 
-  console.log(`✓ SDK contract coverage OK (${inScope.length} in-scope contract paths reachable from all ${SDKS.length} clients).`);
+  const contractIdempotent = idempotentContractOperations(spec, excluded);
+  const sdkIdempotent = Object.fromEntries(SDKS.map((sdk) => [sdk.name, sdkIdempotentOperations(sdk, root)]));
+  const idempotencyErrors = idempotencyKeyProblems(contractIdempotent, sdkIdempotent);
+  if (idempotencyErrors.length) {
+    console.error('\n✖ SDK Idempotency-Key operations disagree with the contract:');
+    for (const e of idempotencyErrors) console.error(`  - ${e}`);
+    console.error('\nForward Idempotency-Key on every operation that declares it in openapi.json, and nowhere else.\n');
+    process.exit(1);
+  }
+
+  console.log(
+    `✓ SDK contract coverage OK (${inScope.length} in-scope contract paths, ${contractIdempotent.size} Idempotency-Key routes across all ${SDKS.length} clients).`,
+  );
 }

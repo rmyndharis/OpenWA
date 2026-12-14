@@ -78,14 +78,16 @@ export class BaileysGroupPresenceEvents {
   }
 
   /**
-   * Baileys `message-receipt.update`: per-participant receipts, which Baileys raises only for group
-   * and status messages (1:1 receipts arrive as `messages.update` instead). Only receipts for
-   * messages this account sent are reported, and only for those two chat kinds whichever way the list
-   * reached this handler; receipts from the account's own linked devices are dropped. The event
+   * Baileys `message-receipt.update`: per-participant receipts. Baileys 7.2.0 emits this event for
+   * 1:1 chats (carrying `receiptTimestamp`, `readTimestamp`, and `playedTimestamp` alongside
+   * `messages.update`) as well as for group and status messages. Only receipts for messages this
+   * account sent in group and status chats are reported here (1:1 receipts are handled via
+   * `messages.update`); receipts from the account's own linked devices are dropped. The event
    * buffer can merge several receipts of one participant into one entry, so each timestamp the entry
-   * carries becomes its own event. 7.1.1 files a `played` receipt under `readTimestamp`, so on that
-   * version a voice note that was played reports `read`. A group message's receipts also feed
-   * {@link GroupAckAggregator}, which reports the `delivered` and `read` acks Baileys raises for no group message.
+   * carries becomes its own event. For group and status messages, Baileys 7.2.0 still files a
+   * `played` receipt under `readTimestamp`, so a played voice note in those chats reports `read`.
+   * A group message's receipts also feed {@link GroupAckAggregator}, which reports the `delivered`
+   * and `read` acks Baileys raises for no group message.
    */
   handleMessageReceiptUpdate(
     updates: Array<{
@@ -224,7 +226,7 @@ export class BaileysGroupPresenceEvents {
   /**
    * Baileys `group.join-request`: someone asked to join a group the account admins (join-approval
    * on). Only action 'created' maps to the neutral join_request kind; the wwebjs event has no
-   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: 7.1.1
+   * revoke/reject counterpart, so only the shared signal is surfaced. Upstream scope caveat: Baileys 7.2.0
    * emits this event only from the NON_ADMIN_ADD stub (172); the direct self-request stub (144) is
    * unhandled with an upstream TODO (Utils/process-message.js), so an invite-link self-request
    * may produce no event on this engine, though the REST list endpoint still sees it. The pn twins are

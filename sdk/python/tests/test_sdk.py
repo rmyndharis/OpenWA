@@ -415,6 +415,43 @@ class TestClientCore:
         assert "Bad Gateway" in str(caught.value)
         assert "None" not in str(caught.value)
 
+    def test_non_envelope_json_error_bodies_render_as_compact_json(self):
+        # Readiness 503 returns {status, details} with no NestJS statusCode/message envelope.
+        readiness = OpenWAApiError.from_response(
+            503,
+            '{"status":"error","details":{"mainDatabase":{"status":"down"}}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '"mainDatabase":{"status":"down"}' in str(readiness)
+        assert "'mainDatabase'" not in str(readiness)
+
+        array_err = OpenWAApiError.from_response(
+            400,
+            '[{"field":"chatId","error":"invalid"}]',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert '{"field":"chatId","error":"invalid"}' in str(array_err)
+        assert "'field'" not in str(array_err)
+
+        mixed_err = OpenWAApiError.from_response(
+            400,
+            '{"statusCode":400,"message":["bad",{"detail":"x"},null]}',
+            "POST /api/sessions/s1/messages/send-text",
+            reason="Bad Request",
+        )
+        assert 'bad, {"detail":"x"}, null' in str(mixed_err)
+        assert "None" not in str(mixed_err)
+
+        no_message_env = OpenWAApiError.from_response(
+            503,
+            '{"statusCode":503,"details":{"db":"down"}}',
+            "GET /api/health/ready",
+            reason="Service Unavailable",
+        )
+        assert '{"statusCode":503,"details":{"db":"down"}}' in str(no_message_env)
+
     def test_an_httpx_timeout_or_a_tuple_is_taken_as_given(self):
         # The published 0.5.1 handed `timeout` straight to httpx, which takes both.
         per_operation = httpx.Timeout(10.0, connect=2.0)
@@ -891,7 +928,11 @@ class TestSessions:
         client.sessions.create({"name": "n"})
         assert backend.calls[-1].body == {"name": "n"}
         client.sessions.start("s1")
-        assert "/sessions/s1/start" in backend.calls[-1].url
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start"
+        client.sessions.start("s1", relink=True)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=true"
+        client.sessions.start("s1", relink=False)
+        assert backend.calls[-1].url == "http://localhost:2785/api/sessions/s1/start?relink=false"
         # The mock answers any path under the generic /api/sessions prefix, so only the URL proves
         # stop did not land on logout (which unlinks the device).
         client.sessions.stop("s1")

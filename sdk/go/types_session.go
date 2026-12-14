@@ -21,6 +21,22 @@ func (q *ListSessionsQuery) values() url.Values {
 	return v
 }
 
+// StartSessionOptions configures optional query parameters for SessionsService.Start.
+type StartSessionOptions struct {
+	// Relink starts fresh QR pairing on this node when stored credentials belong to another node
+	// and are unavailable locally.
+	Relink *bool
+}
+
+func (q *StartSessionOptions) values() url.Values {
+	v := url.Values{}
+	if q == nil {
+		return v
+	}
+	setBool(v, "relink", q.Relink)
+	return v
+}
+
 // GroupJoinInfo is what an invite code discloses about a group before joining. Not GroupInfo: a
 // non-member has no participant list, only a count, and only when WhatsApp discloses one.
 type GroupJoinInfo struct {

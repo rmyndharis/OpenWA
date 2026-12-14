@@ -82,7 +82,7 @@ function deepCloneFallback(value: unknown, seen: WeakMap<object, unknown>): unkn
     return new Date(value.getTime());
   }
   if (value instanceof RegExp) {
-    return new RegExp(value.source, value.flags);
+    return structuredClone(value);
   }
   if (!isPlainObject(value)) {
     return value;

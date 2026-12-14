@@ -83,3 +83,36 @@ test('a Hebrew plural key without the _many form older Safari selects fails the 
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stderr, /- chats\.channels\.subscribers_many$/m);
 });
+
+test('a literal t() or i18nKey reference missing from en.json fails the check', () => {
+  const srcDir = mkdtempSync(join(tmpdir(), 'i18n-src-'));
+  try {
+    writeFileSync(
+      join(srcDir, 'Sample.tsx'),
+      `export const x = () => [t('missing.literal.key'), <Trans i18nKey="missing.trans.key" />];\n`,
+    );
+    const result = spawnSync(process.execPath, [SCRIPT, LOCALES_DIR, srcDir], { encoding: 'utf8' });
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /missing\.literal\.key/);
+    assert.match(result.stderr, /missing\.trans\.key/);
+  } finally {
+    rmSync(srcDir, { recursive: true, force: true });
+  }
+});
+
+test('a missing dynamic enum key in en.json fails the check', () => {
+  const result = runWith<{
+    chats: { kind: Record<string, string>; messageStatus: Record<string, string> };
+    sessionStatus: Record<string, string>;
+    sessions: { restriction: Record<string, string> };
+    messageTester: { batch: { status: Record<string, string> } };
+  }>({
+    'en.json': c => {
+      delete c.chats.kind.channel;
+      delete c.messageTester.batch.status.cancelled;
+    },
+  });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /chats\.kind\.channel/);
+  assert.match(result.stderr, /messageTester\.batch\.status\.cancelled/);
+});

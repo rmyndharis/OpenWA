@@ -137,7 +137,10 @@ function stack(
     disconnect: jest.fn(() => later(() => void effects.push('engine.disconnect'))),
     getStatus: jest.fn(() => 'READY'),
   };
-  const factory = { purgeSessionData: jest.fn(() => later(() => void effects.push('purgeSessionData'))) };
+  const factory = {
+    purgeSessionData: jest.fn(() => later(() => void effects.push('purgeSessionData'))),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
+  };
   const ownership = {
     nodeId: 'node-a',
     claim: jest.fn((_id: string, onClaimed?: (owns: () => boolean) => void) =>

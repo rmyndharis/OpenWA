@@ -43,7 +43,11 @@ async function link(boundPhone: string | null, linkedPhone: string) {
   const lifecycle = new SessionEngineLifecycle(
     repository as never,
     { options: { type: 'better-sqlite3' } } as never,
-    { create: jest.fn(() => engine), purgeSessionData: jest.fn() } as never,
+    {
+      create: jest.fn(() => engine),
+      purgeSessionData: jest.fn(),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
+    } as never,
     new EngineRegistry(),
     { clear: jest.fn() } as never,
     {} as never,

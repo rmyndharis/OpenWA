@@ -52,6 +52,21 @@ class ResourcesTest extends TestCase
         $this->assertStringContainsString('name=my-bot', $backend->lastCall()['url']);
     }
 
+    public function testSessionStartForwardsOptionalRelinkQuery(): void
+    {
+        $backend = new MockBackend();
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $backend->on(200, ['id' => 's1', 'status' => 'initializing']);
+        $client = $backend->makeClient();
+        $client->sessions->start('s1');
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start', $backend->lastCall()['url']);
+        $client->sessions->start('s1', true);
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=true', $backend->lastCall()['url']);
+        $client->sessions->start('s1', false);
+        $this->assertSame('http://localhost:2785/api/sessions/s1/start?relink=false', $backend->lastCall()['url']);
+    }
+
     public function testQrPairingStats(): void
     {
         $backend = new MockBackend();

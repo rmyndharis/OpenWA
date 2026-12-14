@@ -47,6 +47,7 @@ export class EngineFactory implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    await this.pluginLoader.whenStorageHydrated?.();
     // Register built-in engine plugins
     await this.registerBuiltInEngines();
   }
@@ -150,6 +151,41 @@ export class EngineFactory implements OnModuleInit {
     // Both built-ins are registered with an instance in onModuleInit and ENGINE_TYPE is whitelisted at
     // boot, so this is reached only by a broken host. Never build some other engine in its place.
     throw new Error(`Engine '${this.engineType}' is not registered; cannot start the session.`);
+  }
+
+  /**
+   * True when this node's local auth volume holds persisted WhatsApp credentials for `sessionId`
+   * under the active engine. Called before `create()` (which pre-creates empty directories) so a
+   * peer pod on a per-pod volume does not mistake an absent or empty directory for a linkable
+   * session and hijack it into QR pairing.
+   */
+  hasAuthCredentials(sessionId: string): boolean {
+    if (!isSafeSessionName(sessionId)) return false;
+    if (this.engineType === 'baileys') {
+      const root = path.resolve(this.baileysAuthBase());
+      const dir = path.resolve(root, sessionId);
+      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
+      const credsPath = path.resolve(dir, 'creds.json');
+      if (!credsPath.startsWith(dir + path.sep)) return false;
+      try {
+        const stat = fs.statSync(credsPath);
+        return stat.isFile() && stat.size > 0;
+      } catch {
+        return false;
+      }
+    }
+    if (this.engineType === 'whatsapp-web.js') {
+      const root = path.resolve(this.sessionDataPath());
+      const dir = path.resolve(root, `session-${sessionId}`);
+      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
+      try {
+        return fs.readdirSync(dir).length > 0;
+      } catch {
+        return false;
+      }
+    }
+    // Custom out-of-tree engine plugins manage their own credential storage.
+    return true;
   }
 
   /**

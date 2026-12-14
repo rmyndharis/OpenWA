@@ -1676,6 +1676,10 @@ The shipped script also covers `main.sqlite`, the selected data store, whatsapp-
 `BAILEYS_AUTH_DIR` (default `./data/baileys`), media, plugin packages/state, and generated secrets. Apply
 retention/encryption to completed archives externally; see the [backup and restore runbooks](./11-operational-runbooks.md#runbook-database-backup).
 
+**Q: Why did my linked sessions stay `disconnected` after restarting OpenWA?**
+
+> A: `AUTO_START_SESSIONS` defaults to `false` in the gateway runtime, production `docker-compose.yml`, and the Helm chart (only `docker-compose.dev.yml` defaults an unset value to `true` for local development). On a single-instance deployment, set `AUTO_START_SESSIONS=true` so previously linked sessions reconnect automatically on boot, or start each session explicitly via `POST /api/sessions/{sessionId}/start`. Sessions stopped with `POST /stop` or `POST /force-kill`, or logged out, stay disconnected until started explicitly. In multi-replica HA, auto-start only boots sessions whose WhatsApp credentials live on the local pod's volume.
+
 **Q: I lost the admin API key. How do I get back in?**
 
 > A: Keys are stored hashed, so the database cannot give it back. Try the key in `data/.api-key` (or `BOOTSTRAP_KEY_FILE`), or the `API_MASTER_KEY` value set when the key table was last seeded, which still works while that key is an active, unscoped ADMIN key. Failing that, use another unscoped ADMIN key that blocks no capability to mint a replacement. With neither, stop the instance and write a new key's hash into the lost key's row in the main database, which keeps every other key working. The steps are in [Recovering a lost admin key](./04-security-design.md#recovering-a-lost-admin-key).

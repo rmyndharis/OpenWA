@@ -111,6 +111,7 @@ function isIpOrCidr(entry: string): boolean {
 
 // The gateway's allowedChats rule (isChatId) for a trimmed entry: a bare phone number, a group, or a contact.
 function isChatId(entry: string): boolean {
+  if (entry === '' || entry.trim() !== entry || entry.includes(',')) return false;
   if (/^\d{5,}$/.test(entry)) return true;
   const at = entry.lastIndexOf('@');
   if (at === -1 || entry.indexOf('@') !== at) return false;

@@ -33,6 +33,31 @@ export const SQLITE_BUSY_TIMEOUT_MS = 30_000;
 /** Separate TypeORM migration ledger used when the main connection targets PostgreSQL. */
 export const POSTGRES_MAIN_MIGRATIONS_TABLE = 'migrations_main';
 
+export type MainDatabaseSource =
+  | Pick<DataSource, 'options'>
+  | { manager?: { connection?: { options?: { type?: unknown } } } }
+  | Pick<ConfigService, 'get'>
+  | null
+  | undefined;
+
+/**
+ * True when the `main` database connection targets shared PostgreSQL (`MAIN_DATABASE_TYPE=postgres`)
+ * rather than node-local SQLite. Accepts a `DataSource`, a TypeORM `Repository`, or `ConfigService`.
+ */
+export function isSharedMainDatabase(source: MainDatabaseSource): boolean {
+  if (!source) return false;
+  if ('options' in source && source.options) {
+    return (source.options as { type?: unknown }).type === 'postgres';
+  }
+  if ('manager' in source && source.manager) {
+    return source.manager.connection?.options?.type === 'postgres';
+  }
+  if ('get' in source && typeof source.get === 'function') {
+    return source.get<string>('database.type', 'sqlite') === 'postgres';
+  }
+  return false;
+}
+
 /** Retrying cannot fix a schema mismatch, so it fails the boot at once instead of nine times. */
 export const retryMainConnection = (err: unknown): boolean => !(err instanceof MainSchemaMismatchError);
 

@@ -31,8 +31,9 @@ import { createSilentLogger } from './baileys-logger';
 import type { BaileysEventsHost } from './baileys-event-types';
 
 /**
- * Re-upload requests one socket may leave unanswered. Baileys 7.1.1 waits for the phone's answer with no timeout
- * and keeps two listeners on the socket's emitter until it comes or the connection closes; Node warns at eleven.
+ * Re-upload requests one socket may leave unanswered. Baileys 7.2.0 `updateMediaMessage` calls
+ * `bindWaitForEvent` without a timeout and keeps two listeners on the socket's emitter until the phone
+ * answers or the connection closes; Node warns at eleven.
  */
 const MAX_UNANSWERED_REUPLOADS = 5;
 
@@ -89,8 +90,9 @@ export function isWhatsAppMediaSource(
 
 /**
  * Whether a media fetch failed because its address expired: the host answers 404 or 410 and the
- * sender's phone has to upload the file again. In 7.1.1 downloadMediaMessage retries only an error with
- * a numeric `status`, but its own fetch throws a Boom that keeps the status in `output.statusCode`.
+ * sender's phone has to upload the file again. Baileys 7.2.0 `downloadMediaMessage` reads both
+ * `output.statusCode` (Boom) and numeric `status` before calling `reuploadRequest`; this helper
+ * remains as a single-retry fallback if a download rejects with 404/410 without retrying.
  */
 function isExpiredMediaAddress(error: unknown): boolean {
   const e = error as { status?: unknown; output?: { statusCode?: unknown } } | null | undefined;
@@ -311,8 +313,7 @@ export class BaileysInboundMedia {
           { logger: createSilentLogger(), reuploadRequest },
         )) as AsyncIterable<Buffer> & { destroy?: () => void };
       try {
-        // Baileys does not retry its own expired-address failure (see isExpiredMediaAddress): ask the
-        // sender's phone for a new upload and fetch that once.
+        // Fallback retry if downloadMediaMessage rejected with 404/410 without invoking reuploadRequest.
         stream = await fetchStream(msg).catch(async (error: unknown) => {
           if (reuploaded || !isExpiredMediaAddress(error)) throw error;
           return fetchStream(await reuploadRequest(msg));

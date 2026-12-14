@@ -46,8 +46,15 @@ describe('SessionTakeoverService', () => {
         })[key as 'features'] ?? def,
     } as unknown as ConfigService;
     const hasStartCapacity = jest.fn((max: number) => (opts.slotHolders ?? 0) < max);
+    const hasLocalCredentials = jest.fn().mockReturnValue(true);
     const svc = new SessionTakeoverService(
-      { start, markLapsedDisconnected, noteSessionsLeftDown, hasStartCapacity } as unknown as SessionService,
+      {
+        start,
+        markLapsedDisconnected,
+        noteSessionsLeftDown,
+        hasStartCapacity,
+        hasLocalCredentials,
+      } as unknown as SessionService,
       {
         lapsedHeldByOthers: jest.fn().mockResolvedValue(rows),
         leaseTtlMs: 60_000,
@@ -348,7 +355,11 @@ describe('SessionTakeoverService', () => {
         ({ features: { autoStartSessions: true }, 'session.takeoverSweepMs': 1000 })[key as 'features'] ?? def,
     } as unknown as ConfigService;
     const svc = new SessionTakeoverService(
-      { start, markLapsedDisconnected: jest.fn().mockResolvedValue([]) } as unknown as SessionService,
+      {
+        start,
+        markLapsedDisconnected: jest.fn().mockResolvedValue([]),
+        hasLocalCredentials: jest.fn().mockReturnValue(true),
+      } as unknown as SessionService,
       { lapsedHeldByOthers: ownershipCalls, leaseTtlMs: 60_000 } as unknown as SessionOwnershipService,
       config,
     );

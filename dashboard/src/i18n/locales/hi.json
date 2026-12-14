@@ -208,7 +208,9 @@
       "clickButton": "बटन पर क्लिक करने में विफल",
       "fileTooLarge": "फ़ाइल बहुत बड़ी है (अधिकतम 18 MB)",
       "searchHitSessionNotReady": "इस संदेश का सत्र कनेक्ट नहीं है",
-      "searchHitChatNotListed": "इस संदेश की चैट सूची में नहीं मिल सकी"
+      "searchHitChatNotListed": "इस संदेश की चैट सूची में नहीं मिल सकी",
+      "sendUncertainTitle": "संदेश की स्थिति अनिश्चित है",
+      "sendUncertain": "परिणाम अनिश्चित है। दोबारा भेजने से पहले चैट जांच लें।"
     },
     "loadMessagesError": "संदेश लोड नहीं किए जा सके। सर्वर लॉग्स की जाँच करें।",
     "messageStatus": {
@@ -400,7 +402,8 @@
     "help": "मदद चाहिए?",
     "viewDocs": "दस्तावेज़ देखें",
     "footer": "Yudhi Armyndharis और OpenWA समुदाय द्वारा ❤️ से बनाया गया",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "साइन-आउट गेटवे तक नहीं पहुंचा। ब्राउज़र सत्र कुकी तब तक सक्रिय रह सकती है जब तक आप दोबारा साइन इन न करें या साइट कुकीज़ साफ़ न करें।"
   },
   "dashboard": {
     "title": "डैशबोर्ड",
@@ -1078,7 +1081,9 @@
       "progress": "{{total}} में से {{sent}} भेजे गए · {{failed}} विफल · {{pending}} लंबित",
       "cancel": "बैच रद्द करें",
       "cancelling": "रद्द किया जा रहा है..."
-    }
+    },
+    "uncertainLabel": "परिणाम अनिश्चित",
+    "sendUncertain": "परिणाम अनिश्चित है। दोबारा भेजने से पहले चैट जांच लें।"
   },
   "numberChecker": {
     "subtitle": "बिना कोई संदेश भेजे, चुपचाप जाँचें कि फ़ोन नंबरों पर सक्रिय WhatsApp खाता है या नहीं",

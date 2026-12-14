@@ -173,4 +173,156 @@ describe('RedriveService and a take it loses', () => {
     await reconciler(replay, false).sweep(OPTS, LATER());
     expect(replay).toHaveBeenCalledTimes(1);
   });
+
+  it('skips redrive enqueue and retires the dead letter when the reconciler already dispatched the event before retiring it', async () => {
+    // Reconciler delivers inline and marks ingress_events dispatched (payload: null), pausing right before
+    // retireOpenDeadLetters; Redrive claims the still-open DLQ row in that window.
+    const redriveEnqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const redriveSvc = new RedriveService(failures, events, {
+      enqueue: redriveEnqueue,
+    } as unknown as IngressEnqueueService);
+
+    let pauseBeforeRetire!: () => void;
+    const atRetire = new Promise<void>(resolve => (pauseBeforeRetire = resolve));
+    let allowRetire!: () => void;
+    const retireAllowed = new Promise<void>(resolve => (allowRetire = resolve));
+
+    const origFailuresUpdate = failures.update.bind(failures) as (
+      criteria: object,
+      partial: object,
+    ) => Promise<unknown>;
+    const gatedFailures = Object.create(failures) as Repository<IntegrationDeliveryFailure>;
+    gatedFailures.update = (async (criteria: object, partial: object) => {
+      if ((partial as { redriven?: boolean }).redriven === true) {
+        pauseBeforeRetire();
+        await retireAllowed;
+      }
+      return origFailuresUpdate(criteria, partial);
+    }) as never;
+
+    const replayEnqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const rec = new IngressReconcilerService(
+      events,
+      gatedFailures,
+      {
+        enqueue: replayEnqueue,
+        existingJobState: jest.fn().mockResolvedValue(undefined),
+        isQueueActive: () => false,
+      } as unknown as IngressEnqueueService,
+      {
+        getPlugin: () => undefined,
+        isRestorePending: () => false,
+        restorePendingIds: () => [],
+      } as unknown as PluginLoaderService,
+      { resolve: jest.fn().mockResolvedValue({ enabled: true }) } as unknown as PluginInstanceService,
+    );
+    reconcilers.push(rec);
+
+    const sweepRun = rec.sweep(OPTS);
+    await atRetire;
+
+    // Event is already dispatched + payload cleared, while DLQ row is still open (retire paused).
+    expect(await events.findOneByOrFail({ id: 'ev-1' })).toMatchObject({ dispatchState: 'dispatched', payload: null });
+    const redriveResult = await redriveSvc.redriveInstance('plug', 'inst', 'sess-1');
+    allowRetire();
+    await sweepRun;
+
+    expect(replayEnqueue).toHaveBeenCalledTimes(1);
+    expect(redriveEnqueue).not.toHaveBeenCalled();
+    expect(redriveResult).toEqual({ redriven: 0, remaining: 0, batchSize: 100 });
+    expect(await failures.findOneByOrFail({ deliveryId: 'd-1' })).toMatchObject({ redriven: true, claimedAt: null });
+  });
+
+  it('prevents reconciler from replaying or retiring a dead letter that redrive already claimed', async () => {
+    // Redrive has claimed the DLQ row (active claimedAt) and has not yet flipped ingress_events from 'pending'.
+    const claimTime = new Date();
+    await failures.update({ deliveryId: 'd-1', redriven: false }, { claimedAt: claimTime });
+
+    const replayEnqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const stats = await reconciler(replayEnqueue, false).sweep(OPTS);
+
+    expect(replayEnqueue).not.toHaveBeenCalled();
+    expect(stats.replayed).toBe(0);
+    expect(stats.skipped).toBeGreaterThanOrEqual(1);
+    expect(await events.findOneByOrFail({ id: 'ev-1' })).toMatchObject({ dispatchState: 'pending' });
+    const dlqAfterPendingSkip = await failures.findOneByOrFail({ deliveryId: 'd-1' });
+    expect(dlqAfterPendingSkip.redriven).toBe(false);
+    expect(dlqAfterPendingSkip.claimedAt).not.toBeNull();
+
+    // Even when a live queue job is found, reconciler must not retire a DLQ row carrying an active claim.
+    const liveQueueRec = new IngressReconcilerService(
+      events,
+      failures,
+      {
+        enqueue: replayEnqueue,
+        existingJobState: jest.fn().mockResolvedValue('active'),
+        isQueueActive: () => true,
+      } as unknown as IngressEnqueueService,
+      {
+        getPlugin: () => undefined,
+        isRestorePending: () => false,
+        restorePendingIds: () => [],
+      } as unknown as PluginLoaderService,
+      { resolve: jest.fn().mockResolvedValue({ enabled: true }) } as unknown as PluginInstanceService,
+    );
+    reconcilers.push(liveQueueRec);
+    await liveQueueRec.sweep(OPTS);
+
+    const dlqAfterLiveJob = await failures.findOneByOrFail({ deliveryId: 'd-1' });
+    expect(dlqAfterLiveJob.redriven).toBe(false);
+    expect(dlqAfterLiveJob.claimedAt).not.toBeNull();
+  });
+
+  it('still redrives a dead letter whose ingress_events row is terminally failed', async () => {
+    await events.update({ id: 'ev-1' }, { dispatchState: 'failed', payload: null });
+    const redriveEnqueue = jest.fn().mockResolvedValue({ outcome: 'dispatched' });
+    const redriveSvc = new RedriveService(failures, events, {
+      enqueue: redriveEnqueue,
+    } as unknown as IngressEnqueueService);
+
+    const res = await redriveSvc.redriveInstance('plug', 'inst', 'sess-1');
+    expect(res).toEqual({ redriven: 1, remaining: 0, batchSize: 100 });
+    expect(redriveEnqueue).toHaveBeenCalledTimes(1);
+    expect(await failures.findOneByOrFail({ deliveryId: 'd-1' })).toMatchObject({ redriven: true, claimedAt: null });
+  });
+
+  it('terminates deadLetterAgedPending without looping when a full batch of aged pending events have active redrive claims', async () => {
+    // Seed a second aged pending event + actively claimed DLQ row so claimed count === batchSize (2).
+    await events
+      .createQueryBuilder()
+      .insert()
+      .values({
+        id: 'ev-2',
+        instanceId: 'inst',
+        pluginId: 'plug',
+        providerDeliveryId: 'd-2',
+        route: 'chatwoot',
+        payload: { headers: {}, query: {}, body: '{}', rawBody: '{}' },
+        sessionId: 'sess-1',
+        dispatchState: 'pending',
+        dispatchAttempts: 1,
+        createdAt: new Date(Date.now() - 5 * 60_000),
+      })
+      .execute();
+    await failures.save({
+      direction: 'inbound',
+      pluginId: 'plug',
+      instanceId: 'inst',
+      sessionId: 'sess-1',
+      deliveryId: 'd-2',
+      attempts: 1,
+      lastError: 'inline ingress dispatch failed',
+      payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+      claimedAt: new Date(),
+    });
+    await failures.update({ deliveryId: 'd-1', redriven: false }, { claimedAt: new Date() });
+
+    const rec = reconciler(jest.fn().mockResolvedValue({ outcome: 'dispatched' }), false);
+    const retired = await rec.deadLetterAgedPending(new Date(Date.now() + 60_000), 2);
+
+    expect(retired).toBe(0);
+    expect(await events.findOneByOrFail({ id: 'ev-1' })).toMatchObject({ dispatchState: 'pending' });
+    expect(await events.findOneByOrFail({ id: 'ev-2' })).toMatchObject({ dispatchState: 'pending' });
+    expect(await failures.count({ where: { redriven: false } })).toBe(2);
+  });
 });

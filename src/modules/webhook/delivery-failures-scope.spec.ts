@@ -3,12 +3,18 @@
 // failed-delivery rows — which carry the webhook URL, event, idempotencyKey and lastError. Exercised
 // end-to-end against a real in-memory DB, mirroring webhook-session-scope.spec.ts.
 import { BadRequestException } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import request from 'supertest';
+import type { Server } from 'http';
 import { DataSource } from 'typeorm';
 import { WebhookService } from './webhook.service';
+import { WebhookRedriveService } from './webhook-redrive.service';
 import { WebhooksListController } from './webhooks-list.controller';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { Webhook } from './entities/webhook.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
+import { AuditService } from '../audit/audit.service';
+import { applyGlobalValidation } from '../../config/app-validation';
 
 describe('WebhookService.listDeliveryFailures session scoping', () => {
   let ds: DataSource;
@@ -74,6 +80,39 @@ describe('WebhookService.listDeliveryFailures session scoping', () => {
       await expect(service.listDeliveryFailures({ sessionId: bad as unknown as string }, null)).rejects.toThrow(
         BadRequestException,
       );
+    }
+  });
+
+  it('rejects repeated and NUL sessionId over HTTP with global validation enabled', async () => {
+    const listDeliveryFailures = jest.fn().mockResolvedValue([]);
+    const moduleRef = await Test.createTestingModule({
+      controllers: [WebhooksListController],
+      providers: [
+        { provide: WebhookService, useValue: { listDeliveryFailures } },
+        { provide: WebhookRedriveService, useValue: {} },
+        { provide: AuditService, useValue: {} },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    applyGlobalValidation(app);
+    await app.init();
+    try {
+      for (const query of ['sessionId=sessA&sessionId=sessB', 'sessionId=sessA%00bad']) {
+        await request(app.getHttpServer() as Server)
+          .get(`/api/webhooks/delivery-failures?${query}`)
+          .expect(400);
+      }
+      expect(listDeliveryFailures).not.toHaveBeenCalled();
+
+      await request(app.getHttpServer() as Server)
+        .get('/api/webhooks/delivery-failures?sessionId=sessA')
+        .expect(200);
+      expect(listDeliveryFailures).toHaveBeenCalledWith(
+        { sessionId: 'sessA', limit: undefined, offset: undefined },
+        undefined,
+      );
+    } finally {
+      await app.close();
     }
   });
 });

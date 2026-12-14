@@ -255,7 +255,26 @@ test('promoting to admin clears session and chat scope; an admin keeps what the 
 
 test('an IP entry must be an IPv4 address or an IPv4 CIDR range, as the gateway requires', () => {
   assert.equal(invalidIpEntry(['10.0.0.1', '10.0.0.0/8', '0.0.0.0/0', '192.168.1.0/32', '10.0.0.0/08']), null);
-  for (const bad of ['10.0.0.0/33', '::1', '1.2.3', '256.1.1.1', '01.2.3.4', '10.0.0.0/', '10.0.0.0/8/8', 'host']) {
+  for (const bad of [
+    '10.0.0.0/33',
+    '10.0.0.0/128',
+    '10.0.0.0/008',
+    '10.0.0.0/-1',
+    '::1',
+    '2001:db8::/32',
+    '::ffff:10.0.0.1',
+    '::ffff:10.0.0.0/104',
+    'fe80::1%eth0',
+    'fe80::1%eth0/64',
+    '1.2.3',
+    '256.1.1.1',
+    '01.2.3.4',
+    '10.00.0.1',
+    '192.168.001.1',
+    '10.0.0.0/',
+    '10.0.0.0/8/8',
+    'host',
+  ]) {
     assert.equal(invalidIpEntry(['10.0.0.1', bad]), bad, bad);
   }
 });
@@ -313,7 +332,29 @@ test('a chat entry must be a phone number, a group or a contact id, as the gatew
     ]),
     null,
   );
-  for (const bad of ['1234', 'abc@c.us', '12@c.us', '120363000@x.us', 'someone', '6281234:0@g.us@c.us']) {
+  for (const bad of [
+    '1234',
+    'abc@c.us',
+    '12@c.us',
+    '120363000@x.us',
+    'someone',
+    '6281234:0@g.us@c.us',
+    '12345:0,extra@c.us',
+    ' 6281234@c.us',
+    '6281234@c.us ',
+    'status@broadcast',
+    '12345@newsletter',
+    '12345@broadcast',
+    '',
+    '   ',
+  ]) {
     assert.equal(invalidChatEntry([bad]), bad, bad);
+  }
+});
+
+test('a session entry rejects empty, padded, or comma-containing ids, aligned with backend storage rules', () => {
+  assert.equal(invalidSessionEntry(['sess-1', '550e8400-e29b-41d4-a716-446655440000', 'legacy_id']), null);
+  for (const bad of ['', '   ', ' sess-1', 'sess-1 ', 'a,b', 'sess-1,']) {
+    assert.equal(invalidSessionEntry([bad]), bad, JSON.stringify(bad));
   }
 });

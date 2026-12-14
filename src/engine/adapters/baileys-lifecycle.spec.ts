@@ -585,6 +585,120 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(upsertChats).not.toHaveBeenCalledWith([update]);
   });
 
+  it('flushes buffered events on a transient close before leaving READY', async () => {
+    jest.useFakeTimers();
+    try {
+      const sock = makeFakeSock();
+      const handleMessagesUpsert = jest.fn();
+      const statusDuringUpsert: EngineStatus[] = [];
+      const { engine } = await initLifecycleWithSocks([sock], {
+        handleMessagesUpsert: event => {
+          statusDuringUpsert.push(engine.getStatus());
+          handleMessagesUpsert(event);
+        },
+      });
+      sock.ev.emit('connection.update', { connection: 'open' });
+      expect(engine.getStatus()).toBe(EngineStatus.READY);
+
+      const bufferedEvent = {
+        type: 'append',
+        messages: [{ key: { id: 'OFFLINE-1', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+      };
+      let buffering = true;
+      const isBuffering = jest.fn(() => buffering);
+      const flush = jest.fn(() => {
+        buffering = false;
+        sock.ev.emit('messages.upsert', bufferedEvent);
+        return true;
+      });
+      Object.assign(sock.ev, { isBuffering, flush });
+
+      sock.ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 428 }, message: 'Connection Closed' } },
+      });
+
+      expect(isBuffering).toHaveBeenCalledTimes(1);
+      expect(flush).toHaveBeenCalledTimes(1);
+      expect(handleMessagesUpsert).toHaveBeenCalledWith(bufferedEvent);
+      expect(statusDuringUpsert).toEqual([EngineStatus.READY]);
+      expect(engine.getStatus()).toBe(EngineStatus.INITIALIZING);
+
+      await engine.disconnect();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['intentionalClose', 'intentional'],
+    ['401 loggedOut', 401],
+    ['440 connectionReplaced', 440],
+    ['403 forbidden', 403],
+  ] as const)('does not flush buffered events on %s', async (_label, cause) => {
+    const sock = makeFakeSock();
+    const handleMessagesUpsert = jest.fn();
+    const { engine } = await initLifecycleWithSocks([sock], { handleMessagesUpsert });
+    sock.ev.emit('connection.update', { connection: 'open' });
+
+    const flush = jest.fn(() => {
+      sock.ev.emit('messages.upsert', {
+        type: 'append',
+        messages: [{ key: { id: 'SHOULD-NOT-FLUSH', remoteJid: '628111@s.whatsapp.net', fromMe: false } }],
+      });
+      return true;
+    });
+    Object.assign(sock.ev, { isBuffering: jest.fn(() => true), flush });
+
+    if (cause === 'intentional') {
+      (engine as unknown as { teardown: AbortController }).teardown.abort();
+      sock.ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 428 } } },
+      });
+    } else {
+      sock.ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: cause } } },
+      });
+    }
+
+    expect(flush).not.toHaveBeenCalled();
+    expect(handleMessagesUpsert).not.toHaveBeenCalled();
+    await engine.destroy();
+  });
+
+  it('logs and still reconnects if flushing buffered events throws on a transient close', async () => {
+    jest.useFakeTimers();
+    try {
+      const sock = makeFakeSock();
+      const warn = jest.fn();
+      const logger = { log: jest.fn(), warn, error: jest.fn(), debug: jest.fn() };
+      const { engine } = await initLifecycleWithSocks([sock], { logger } as unknown as Partial<BaileysLifecycleHost>);
+      sock.ev.emit('connection.update', { connection: 'open' });
+      Object.assign(sock.ev, {
+        isBuffering: jest.fn(() => true),
+        flush: jest.fn(() => {
+          throw new Error('flush exploded');
+        }),
+      });
+
+      sock.ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { output: { statusCode: 503 }, message: 'Service Unavailable' } },
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to flush buffered Baileys events on transient close',
+        expect.objectContaining({ error: 'flush exploded' }),
+      );
+      expect(engine.getStatus()).toBe(EngineStatus.INITIALIZING);
+      await engine.disconnect();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('tells the store when WhatsApp linked this device, from the identity the pairing stored in the credentials', async () => {
     const setLinkedAt = jest.fn();
     const sock = makeFakeSock();
