@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as yaml from 'js-yaml';
+import { executableLinesConservative } from './workflow-lines';
 
 /**
  * The doc-lint suites live in one canonical list (`jest.doc-specs.cjs`), which feeds both
@@ -156,20 +158,49 @@ describe('Test lane partition', () => {
 
   /**
    * The PostgreSQL specs self-skip unless DATABASE_TYPE=postgres, so the unit lane reports one as
-   * skipped, which is green. The only lane that sets it is the `test-postgres` job, and that job
-   * names its specs inline. jest reads those positionals as OR'd regex filters, so a stale name
-   * matches nothing and still exits 0, and a new spec left off the list runs nowhere. Diff each
-   * workflow's list against the files on disk.
+   * skipped, which is green. The only lane that sets it is the `test-postgres` job, which delegates
+   * to `scripts/run-pg-specs.mjs` in both ci.yml and release.yml so branch and tag lanes cannot drift.
+   * Verify each workflow invokes that shared runner and diff its exported PG_SPECS list against the
+   * files on disk.
    */
-  /** Every `*.spec.ts` path the workflow's `test-postgres` job names on a run line. */
+  const sharedPgSpecs = (): string[] => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        "import { PG_SPECS } from './scripts/run-pg-specs.mjs'; process.stdout.write(JSON.stringify(PG_SPECS));",
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    if (result.status !== 0) {
+      throw new Error(`Failed to read PG_SPECS from scripts/run-pg-specs.mjs: ${result.stderr}`);
+    }
+    return JSON.parse(result.stdout) as string[];
+  };
+
+  /** Every `*.spec.ts` path executed by the workflow's `test-postgres` job (shared runner + any inline spec). */
   const postgresJobSpecs = (file: string): string[] => {
     const workflow = yaml.load(readFileSync(join(repoRoot, '.github', 'workflows', file), 'utf8')) as {
       jobs?: Record<string, { steps?: { run?: string }[] }>;
     };
-    return (workflow.jobs?.['test-postgres']?.steps ?? [])
-      .flatMap(step => (step.run ?? '').split(/\s+/))
-      .filter(token => token.endsWith('.spec.ts'));
+    const runs = (workflow.jobs?.['test-postgres']?.steps ?? []).map(step =>
+      executableLinesConservative(step.run ?? ''),
+    );
+    const usesSharedRunner = runs.some(run => /(?:^|\n)[ \t]*node scripts\/run-pg-specs\.mjs\b/.test(run));
+    const inline = runs.flatMap(run => run.split(/\s+/)).filter(token => token.endsWith('.spec.ts'));
+    return [...(usesSharedRunner ? sharedPgSpecs() : []), ...inline];
   };
+
+  it.each(['ci.yml', 'release.yml'])('runs the shared scripts/run-pg-specs.mjs runner in %s test-postgres', file => {
+    const workflow = yaml.load(readFileSync(join(repoRoot, '.github', 'workflows', file), 'utf8')) as {
+      jobs?: Record<string, { steps?: { run?: string }[] }>;
+    };
+    const runs = (workflow.jobs?.['test-postgres']?.steps ?? []).map(step =>
+      executableLinesConservative(step.run ?? ''),
+    );
+    expect(runs.some(run => /(?:^|\n)[ \t]*node scripts\/run-pg-specs\.mjs\b/.test(run))).toBe(true);
+  });
 
   it.each(['ci.yml', 'release.yml'])('runs every *.pg.spec.ts in the %s test-postgres job', file => {
     const isPgSpec = (path: string): boolean => path.endsWith('.pg.spec.ts');

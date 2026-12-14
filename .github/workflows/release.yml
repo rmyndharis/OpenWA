@@ -201,10 +201,10 @@ jobs:
   test-postgres:
     name: Test (PostgreSQL migrations)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6
         env:
           POSTGRES_USER: openwa
           POSTGRES_PASSWORD: openwa
@@ -219,6 +219,15 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
+      redis:
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -227,6 +236,28 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
+
+      - name: Ensure PostgreSQL client tools (pg_dump and psql)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          if ! command -v pg_dump >/dev/null || ! command -v psql >/dev/null; then
+            sudo apt-get update -o Acquire::Retries=3
+            sudo apt-get install -y -o Acquire::Retries=3 --no-install-recommends postgresql-client
+          fi
+          pg_dump --version
+          psql --version
+
+      # Pre-install uuid-ossp into public so no per-test schema created by TypeORM synchronize can
+      # own or drop the extension while other suites run against the same database.
+      - name: Pre-install uuid-ossp extension in public schema
+        env:
+          PGHOST: localhost
+          PGPORT: '5432'
+          PGUSER: openwa
+          PGPASSWORD: openwa
+          PGDATABASE: openwa
+        run: psql -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;'
 
       - name: Install dependencies
         env:
@@ -237,7 +268,7 @@ jobs:
         run: npm run build
 
       # Applies the full data-migration chain to a real Postgres and asserts every generated-uuid PK
-      # has a DB DEFAULT — the dialect gap SQLite-only tests can't see.
+      # has a DB DEFAULT: the dialect gap SQLite-only tests cannot see.
       - name: Migrate + uuid-default smoke against PostgreSQL
         run: npm run test:pg-smoke
         env:
@@ -248,28 +279,10 @@ jobs:
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
 
-      # Runtime-proves BuiltInFtsProvider on Postgres (websearch_to_tsquery + ts_headline against the
-      # STORED body_ts tsvector), the boot-migration advisory lock (two concurrent migrators on one
-      # database), that a paged message list has a total order, that the data entities can build
-      # their own schema (raw SQL the ORM passes through verbatim, such as a partial index predicate,
-      # only case-folds on a real server), that the UTC pin holds across a backup round trip, a
-      # retention window and a local-midnight count, that webhook failure recovery and media metadata
-      # updates hold on the real server, that a send idempotency key is claimed by a unique-violation
-      # insert, that a replace-all import runs, and that a schema-scoped backup of a schema another role
-      # owns loads into an empty database. The PostgreSQL-specific suites self-skip unless
-      # DATABASE_TYPE=postgres. Session lifetime, two-node delete, failed takeover start, lid mapping ownership, chat-media
-      # retention marker, message edit re-emission, foreign-chat receipt, API-send sender, own-sender
-      # search, the lid mapping report-source migration, merged-ack status and the two adapters' lid
-      # mapping writes use SQLite in the default test job and the postgres:16 service here.
-      # TZ is deliberately not UTC, for the reason ci.yml states.
+      # Runs every PostgreSQL-only and dialect-switched spec from the shared list in
+      # scripts/run-pg-specs.mjs. TZ is deliberately not UTC, for the reason ci.yml states.
       - name: Postgres specs (every PostgreSQL-only and dialect-switched spec)
-        # --runInBand: same reason the CI job passes it — both specs issue DDL against the one
-        # shared service database, and jest's default file-parallelism races their catalog writes
-        # (the first v0.19.0 tag failed this step on `relation "messages" already exists` over a
-        # tree CI had passed minutes earlier). The lock spec's own two-migrator race is in-file
-        # (Promise.all) and unaffected by runInBand. The synchronize spec additionally CREATEs and
-        # DROPs a scratch database of its own, which is only safe serialized.
-        run: npx jest --runInBand src/database/migrations/__tests__/1782400000000-AddMessagesFts.pg.spec.ts src/modules/search/providers/builtin-fts.provider.contains.pg.spec.ts src/database/migrations/__tests__/pg-boot-migrations.pg.spec.ts src/modules/message/message-list-ordering.pg.spec.ts src/database/migrations/__tests__/pg-entity-synchronize.pg.spec.ts src/database/postgres-utc.pg.spec.ts src/modules/webhook/webhook-recovery.pg.spec.ts src/modules/session/message-change-park.pg.spec.ts src/modules/message/idempotency/send-idempotency.service.pg.spec.ts src/modules/infra/infra-data.import.pg.spec.ts src/modules/infra/infra-data.optional-tables.pg.spec.ts src/modules/message/message-selection-restore.pg.spec.ts src/database/migrations/__tests__/scoped-backup-schema-owner.pg.spec.ts src/modules/session/session-ownership.pg.spec.ts src/modules/session/session-content-lifetime.spec.ts src/modules/session/session-delete-claim.spec.ts src/modules/takeover/session-takeover-failed-adoption.spec.ts src/modules/message/bulk-takeover-reap.spec.ts src/modules/session/session-row-park.spec.ts src/engine/identity/lid-mapping-store.spec.ts src/modules/chat-media/chat-media-retention-marker.spec.ts src/modules/session/message-edit-persisted.spec.ts src/modules/session/ack-foreign-chat.spec.ts src/modules/session/send-addressed-claim.spec.ts src/modules/message/outgoing-row-sender.spec.ts src/modules/search/search-own-sender.spec.ts src/database/migrations/__tests__/1791400000000-AddLidMappingReportSource.spec.ts src/modules/session/message-projector.merged-ack.spec.ts src/engine/adapters/baileys.adapter.spec.ts src/engine/adapters/whatsapp-web-js.adapter.spec.ts src/engine/adapters/baileys-stored-chat-previews.service.spec.ts src/modules/message/send-pacing-lid-twins.spec.ts src/modules/integration/ingress-reconciler.walk.spec.ts src/modules/integration/redrive-claim.spec.ts src/modules/integration/plugin-instance-stamp.spec.ts src/database/migrations/__tests__/1792300000000-AddIntegrationDeliveryFailureClaimedAt.spec.ts src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts
+        run: node scripts/run-pg-specs.mjs
         env:
           TZ: Asia/Jakarta
           DATABASE_TYPE: postgres
@@ -278,6 +291,22 @@ jobs:
           DATABASE_USERNAME: openwa
           DATABASE_PASSWORD: openwa
           DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
+
+      # Spawns two real compiled OpenWA processes sharing PostgreSQL (main + data) and Redis,
+      # verifying boot readiness, cross-replica key revocation (REST 401 + WebSocket eviction),
+      # and bidirectional inter-node request forwarding.
+      - name: Two-node PostgreSQL + Redis HA smoke
+        run: node scripts/ha-ci-smoke.mjs
+        env:
+          DATABASE_HOST: localhost
+          DATABASE_PORT: '5432'
+          DATABASE_USERNAME: openwa
+          DATABASE_PASSWORD: openwa
+          DATABASE_NAME: openwa
+          REDIS_HOST: localhost
+          REDIS_PORT: '6379'
 
   dashboard:
     name: Dashboard
@@ -394,6 +423,11 @@ jobs:
       # misbehaves must not get past it.
       - name: Check chart behaviour
         run: npm run check:chart
+
+      - name: Validate Docker Compose manifests
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.dev.yml config --quiet
 
       - name: actionlint
         run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color

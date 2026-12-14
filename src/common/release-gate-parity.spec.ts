@@ -39,14 +39,14 @@ const jobSteps = (file: string, job: string): Step[] => {
 // command `npm run x` when the shell runs one named `<U+00A0>npm` (127).
 const stripBlanks = (text: string): string => text.replace(/^[ \t]+|[ \t]+$/g, '');
 
-// The lines of these scripts that are an npm or npx command. They are compared whole, so they are read
-// exactly; a caller that looks for a name inside them passes the conservative reading.
+// The lines of these scripts that are an npm, npx, or repo node-script gate command. They are compared
+// whole, so they are read exactly; a caller that looks for a name inside them passes the conservative reading.
 const commandLines = (runs: string[], read: (run: string) => string = executableLines): string[] =>
   runs.flatMap(run =>
     read(run)
       .split('\n')
       .map(stripBlanks)
-      .filter(line => /^npx |^npm /.test(line)),
+      .filter(line => /^(?:npx |npm |node scripts\/)/.test(line)),
   );
 
 const gateCommands = (file: string, job: string, read: (run: string) => string = executableLines): string[] =>
@@ -88,10 +88,26 @@ describe('release gate parity (the tag path runs every branch gate)', () => {
   it('the two gates this spec was born from still run on the tag path', () => {
     expect(gateCommands('release.yml', 'lint')).toContain('npm run check:contract-shapes');
     expect(gateCommands('release.yml', 'test')).toContain('npm run test:docs');
-    // The postgres lane names its specs inline, so a spec added to ci.yml alone would otherwise
-    // leave the tag path running a strictly weaker suite than the branch it was cut from.
-    expect(gateCommands('release.yml', 'test-postgres', executableLinesConservative).join(' ')).toContain(
-      'message-list-ordering.pg.spec.ts',
+    // Both branch and tag test-postgres jobs execute the shared PG spec runner and 2-node HA smoke.
+    const pgCommands = gateCommands('release.yml', 'test-postgres', executableLinesConservative);
+    expect(pgCommands).toContain('node scripts/run-pg-specs.mjs');
+    expect(pgCommands).toContain('node scripts/ha-ci-smoke.mjs');
+    const sharedRunner = fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', 'run-pg-specs.mjs'), 'utf8');
+    expect(sharedRunner).toContain('message-list-ordering.pg.spec.ts');
+  });
+
+  it.each(['ci.yml', 'release.yml'])('%s test-postgres provisions pg tools, uuid-ossp in public, and Redis', file => {
+    const runs = jobSteps(file, 'test-postgres')
+      .map(step => executableLinesConservative(step.run ?? ''))
+      .join('\n');
+    expect(runs).toContain('postgresql-client');
+    expect(runs).toContain('CREATE EXTENSION IF NOT EXISTS "uuid-ossp" SCHEMA public;');
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, file), 'utf8')) as {
+      jobs?: Record<string, { services?: Record<string, { image?: string }> }>;
+    };
+    expect(workflow.jobs?.['test-postgres']?.services?.redis?.image).toMatch(/^redis:7-alpine@sha256:[0-9a-f]{64}$/);
+    expect(workflow.jobs?.['test-postgres']?.services?.postgres?.image).toMatch(
+      /^postgres:16-alpine@sha256:[0-9a-f]{64}$/,
     );
   });
 });
