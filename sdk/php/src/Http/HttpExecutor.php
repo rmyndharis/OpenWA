@@ -481,17 +481,23 @@ class HttpExecutor
         $cleanRequest = $uriNeedsRedaction
             ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
             : $request;
+        $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
         $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
         $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $cls = get_class($e);
-        if ($cls !== RequestException::class && $response !== null && (is_a($cls, ResponseException::class, true) || is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true))) {
-            return new $cls($cleanMessage, $cleanRequest, $response, null, $ctx);
+        if ($cls !== RequestException::class && $response !== null) {
+            if ($hasGuzzle7Signature && is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true)) {
+                return new $cls($cleanMessage, $cleanRequest, $response, null, $ctx);
+            }
+            if (!$hasGuzzle7Signature && is_a($cls, ResponseException::class, true)) {
+                return new $cls($cleanMessage, $cleanRequest, $response, null);
+            }
         }
-        // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 dropped $response from RequestException.
-        if (method_exists(RequestException::class, 'getResponse')) {
+        // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 takes (int $code, ?Throwable).
+        if ($hasGuzzle7Signature) {
             return new RequestException($cleanMessage, $cleanRequest, $response, null, $ctx);
         }
-        return new RequestException($cleanMessage, $cleanRequest, null, $ctx);
+        return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
     }
 
     /**
