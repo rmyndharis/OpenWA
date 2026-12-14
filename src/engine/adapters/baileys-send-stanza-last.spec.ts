@@ -52,12 +52,10 @@ describe('Baileys sendMessage writes the message stanza last', () => {
   /** True when `node` sits inside a `try` block whose `catch` clause never throws. */
   function isSwallowedInTryCatch(node: ts.Node, outer: ts.Node): boolean {
     for (let cursor: ts.Node | undefined = node.parent; cursor && cursor !== outer; cursor = cursor.parent) {
-      if (ts.isTryStatement(cursor.parent) && cursor === cursor.parent.tryBlock && cursor.parent.catchClause) {
-        const throws = collect(
-          cursor.parent.catchClause,
-          ts.isThrowStatement,
-          child => child !== cursor.parent.catchClause && isFunction(child),
-        );
+      const parent: ts.Node | undefined = cursor.parent;
+      if (parent && ts.isTryStatement(parent) && cursor === parent.tryBlock && parent.catchClause) {
+        const catchClause = parent.catchClause;
+        const throws = collect(catchClause, ts.isThrowStatement, child => child !== catchClause && isFunction(child));
         if (throws.length === 0) return true;
       }
     }
