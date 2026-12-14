@@ -1,4 +1,4 @@
-import { StreamableFile } from '@nestjs/common';
+import { BadRequestException, StreamableFile } from '@nestjs/common';
 import { INTERCEPTORS_METADATA, RESPONSE_PASSTHROUGH_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -587,5 +587,54 @@ describe('MessageController capabilities', () => {
       ApiKeyCapability.MESSAGES_SEND,
       ApiKeyCapability.MESSAGES_READ,
     ]);
+  });
+});
+
+describe('MessageController - malformed scalar query filters', () => {
+  it('rejects repeated, object, or NUL chatId, from, and after filters with 400', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const ctrl = new MessageController(
+      { getMessages } as unknown as MessageService,
+      {} as unknown as BulkMessageService,
+      new ChatScopeService(),
+    );
+
+    for (const bad of [['a', 'b'], { nested: 'x' }, 'bad\0val']) {
+      await expect(ctrl.getMessages('s1', bad as unknown as string)).rejects.toThrow(BadRequestException);
+      await expect(ctrl.getMessages('s1', undefined, bad as unknown as string)).rejects.toThrow(BadRequestException);
+      await expect(
+        ctrl.getMessages('s1', undefined, undefined, undefined, undefined, bad as unknown as string),
+      ).rejects.toThrow(BadRequestException);
+    }
+    expect(getMessages).not.toHaveBeenCalled();
+  });
+
+  it('rejects repeated query parameters over HTTP with 400 instead of 500', async () => {
+    const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
+    const moduleRef = await Test.createTestingModule({
+      controllers: [MessageController],
+      providers: [
+        { provide: MessageService, useValue: { getMessages } },
+        { provide: BulkMessageService, useValue: {} },
+        ChatScopeService,
+        { provide: SendIdempotencyService, useValue: {} },
+      ],
+    }).compile();
+    const app = moduleRef.createNestApplication();
+    await app.init();
+    try {
+      await request(app.getHttpServer() as Server)
+        .get('/sessions/s1/messages?after=a&after=b')
+        .expect(400);
+      await request(app.getHttpServer() as Server)
+        .get('/sessions/s1/messages?chatId=a@c.us&chatId=b@c.us')
+        .expect(400);
+      await request(app.getHttpServer() as Server)
+        .get('/sessions/s1/messages?from=a@c.us&from=b@c.us')
+        .expect(400);
+      expect(getMessages).not.toHaveBeenCalled();
+    } finally {
+      await app.close();
+    }
   });
 });

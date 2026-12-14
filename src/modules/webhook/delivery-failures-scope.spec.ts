@@ -2,8 +2,10 @@
 // (route-params only) does not scope. A session-restricted ADMIN key must not read another session's
 // failed-delivery rows — which carry the webhook URL, event, idempotencyKey and lastError. Exercised
 // end-to-end against a real in-memory DB, mirroring webhook-session-scope.spec.ts.
+import { BadRequestException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { WebhookService } from './webhook.service';
+import { WebhooksListController } from './webhooks-list.controller';
 import { WebhookDeliveryFailure } from './entities/webhook-delivery-failure.entity';
 import { Webhook } from './entities/webhook.entity';
 import { Session, SessionStatus } from '../session/entities/session.entity';
@@ -61,6 +63,18 @@ describe('WebhookService.listDeliveryFailures session scoping', () => {
   it('an unrestricted key can narrow to a single session via the query param', async () => {
     const rows = await service.listDeliveryFailures({ sessionId: 'sessB' }, null);
     expect(rows.map(r => r.sessionId)).toEqual(['sessB']);
+  });
+
+  it('rejects repeated, non-string, or NUL sessionId filters with 400 in both controller and service', async () => {
+    const controller = new WebhooksListController(service, {} as never, {} as never);
+    for (const bad of [['sessA', 'sessB'], { nested: 'sessA' }, 'sessA\0bad']) {
+      await expect(controller.deliveryFailures(undefined, bad as unknown as string)).rejects.toThrow(
+        BadRequestException,
+      );
+      await expect(service.listDeliveryFailures({ sessionId: bad as unknown as string }, null)).rejects.toThrow(
+        BadRequestException,
+      );
+    }
   });
 });
 

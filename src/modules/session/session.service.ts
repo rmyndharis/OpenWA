@@ -647,8 +647,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (allowedSessions && allowedSessions.length > 0) {
       where.id = In(allowedSessions);
     }
-    // Exact, case-sensitive match. Only a non-empty string reaches TypeORM: anything else (an
-    // array from a repeated query key, an empty value) is not a name and must not become one.
+    // Exact, case-sensitive match. Only a non-empty string without NUL bytes reaches TypeORM:
+    // anything else (an array from a repeated query key, an empty value, or a NUL byte) is refused
+    // or ignored rather than crashing the driver.
+    if (typeof opts.name === 'string' && opts.name.includes('\0')) {
+      throw new BadRequestException('name must not contain NUL bytes');
+    }
     if (typeof opts.name === 'string' && opts.name.length > 0) {
       where.name = opts.name;
     }

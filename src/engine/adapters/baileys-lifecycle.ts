@@ -1566,6 +1566,7 @@ export class BaileysLifecycle {
 
   disconnect(): Promise<void> {
     this.teardown.abort();
+    this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
@@ -1585,7 +1586,7 @@ export class BaileysLifecycle {
     // not-found instead of acting on a closed connection.
     this.dropConnectionState();
     this.setStatus(EngineStatus.DISCONNECTED);
-    return Promise.resolve();
+    return this.drainAuthStates();
   }
 
   async logout(options: { refusedLink?: boolean } = {}): Promise<void> {
@@ -1656,7 +1657,6 @@ export class BaileysLifecycle {
       // handles, and drop to DISCONNECTED before the awaited cleanup so no send/path observes a
       // half-torn-down socket.
       this.localSocketShutdown(sourceSock);
-      this.fenceAuthStates();
       // A refused link's account wrote nothing to the session's stores (see above): they stay, as what the session
       // kept for its bound account does.
       if (!options.refusedLink) await this.clearStoredAccountState();
@@ -1706,6 +1706,7 @@ export class BaileysLifecycle {
    * every logout exit so the service's 502 genuinely means "stopped locally, operation incomplete".
    */
   private localSocketShutdown(sourceSock?: WASocket | null): void {
+    this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
@@ -1743,6 +1744,7 @@ export class BaileysLifecycle {
    */
   private teardownTerminalClose(): void {
     this.teardown.abort();
+    this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
@@ -1996,6 +1998,7 @@ export class BaileysLifecycle {
 
   destroy(): Promise<void> {
     this.teardown.abort();
+    this.fenceAuthStates();
     this.host.fenceStoredWrites?.();
     this.host.inboundLimiter?.close();
     if (this.reconnectTimer) {
@@ -2013,7 +2016,7 @@ export class BaileysLifecycle {
     this.closeFetchDispatcher();
     this.dropConnectionState();
     this.setStatus(EngineStatus.DISCONNECTED);
-    return Promise.resolve();
+    return this.drainAuthStates();
   }
 
   // Baileys has no separate Chromium process to SIGKILL (destroy() already ends the socket

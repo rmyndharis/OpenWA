@@ -369,6 +369,15 @@ export class MessageService implements PluginMessagePort {
     options: GetMessagesOptions = {},
   ): Promise<{ messages: Message[]; total: number; unknownTimestampTotal?: number }> {
     const { chatId, from, after, inlineMedia } = options;
+    if (chatId !== undefined && (typeof chatId !== 'string' || chatId.includes('\0'))) {
+      throw new BadRequestException('chatId must be a single string without NUL bytes');
+    }
+    if (from !== undefined && (typeof from !== 'string' || from.includes('\0'))) {
+      throw new BadRequestException('from must be a single string without NUL bytes');
+    }
+    if (after !== undefined && (typeof after !== 'string' || after.includes('\0'))) {
+      throw new BadRequestException('after must be a single string without NUL bytes');
+    }
     validateMessageWindow(options);
     const messageTimeOrder = options.orderBy === 'timestamp';
     // Sanitize pagination: a non-finite limit/offset — e.g. `?limit=abc` -> NaN —

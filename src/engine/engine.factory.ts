@@ -8,6 +8,7 @@ import { WhatsAppWebJsPlugin } from './builtin/whatsapp-web-js';
 import { BaileysPlugin } from './builtin/baileys';
 import { createLogger } from '../common/services/logger.service';
 import { BaileysMessageStoreService } from './adapters/baileys-message-store.service';
+import { drainAuthFolder } from './adapters/baileys-auth-store';
 import { LidMappingStoreService } from './identity/lid-mapping-store.service';
 import { ChatStateStoreService } from './adapters/baileys-chat-state-store.service';
 import { StoredChatPreviewService } from './adapters/baileys-stored-chat-previews.service';
@@ -208,13 +209,16 @@ export class EngineFactory implements OnModuleInit {
     }
     for (const { engine, dir } of dirs) {
       try {
+        if (engine === 'baileys') {
+          await drainAuthFolder(dir);
+        }
         // readlink answers only for a symbolic link: a real directory or a missing one throws, and the rm
         // below treats it exactly as before.
         const linkedTo = await fs.promises.readlink(dir).then(
           target => path.resolve(path.dirname(dir), target),
           () => null,
         );
-        await fs.promises.rm(dir, { recursive: true, force: true });
+        await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
         if (linkedTo) {
           this.logger.warn('Removed a symlinked session auth directory; its target was left in place', {
             action: 'engine_purge_link',

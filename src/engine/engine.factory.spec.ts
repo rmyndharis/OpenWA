@@ -556,5 +556,60 @@ describe('EngineFactory', () => {
 
       expect(fs.existsSync(sibling)).toBe(true);
     });
+
+    it('drains in-flight Baileys auth-store writes before removing the auth directory', async () => {
+      const { useAtomicMultiFileAuthState } =
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        require('./adapters/baileys-auth-store') as typeof import('./adapters/baileys-auth-store');
+      const realBaileys = jest.requireActual<typeof import('@whiskeysockets/baileys')>('@whiskeysockets/baileys');
+      const { factory } = buildBothDirFactory('baileys');
+      const baileysDir = baileysAuthDir(path.join(tmpRoot, 'baileys'), SESSION_ID);
+      const auth = await useAtomicMultiFileAuthState(
+        baileysDir,
+        {
+          initAuthCreds: () => ({ me: { id: '628999:1@s.whatsapp.net' } }) as never,
+          BufferJSON: realBaileys.BufferJSON,
+          proto: realBaileys.proto,
+        },
+        { warn: jest.fn(), error: jest.fn() },
+      );
+
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let releaseRename!: () => void;
+      let renameReached!: () => void;
+      const atRename = new Promise<void>(resolve => {
+        renameReached = resolve;
+      });
+      const renameSpy = jest.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+        renameReached();
+        await new Promise<void>(resolve => {
+          releaseRename = resolve;
+        });
+        return realRename(from, to);
+      });
+      const rmSpy = jest.spyOn(fs.promises, 'rm');
+
+      try {
+        const savePromise = auth.saveCreds();
+        await atRename;
+
+        const purgePromise = factory.purgeSessionData(SESSION_ID);
+        await new Promise(resolve => setImmediate(resolve));
+        expect(rmSpy).not.toHaveBeenCalledWith(baileysDir, expect.anything());
+
+        releaseRename();
+        await Promise.all([savePromise, purgePromise]);
+        expect(rmSpy).toHaveBeenCalledWith(baileysDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 4,
+          retryDelay: 50,
+        });
+        expect(fs.existsSync(baileysDir)).toBe(false);
+      } finally {
+        renameSpy.mockRestore();
+        rmSpy.mockRestore();
+      }
+    });
   });
 });

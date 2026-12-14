@@ -39,17 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Baileys: close a reconnect-drop race during startup, abort reconnects on terminal 440/403 closes, run full local cleanup on pre-socket `logout()`, and fence/drain atomic auth-store writes before `clearAuthState()`.
+- Baileys: close a reconnect-drop race during startup, abort reconnects on terminal 440/403 closes, run full local cleanup on pre-socket `logout()`, and fence/drain atomic auth-store writes across `disconnect()`, `destroy()`, `clearAuthState()`, terminal closes, `logout()`, and `EngineFactory.purgeSessionData()`.
 - Baileys: preserve `429` throttling errors in `send()` and `sendProduct()`, map `groupMetadata()` failures in `deleteMessage()`, fence group ack aggregation on store generation, and drain `releasedChatUpdates` before emitting in the event-buffer patch.
 - whatsapp-web.js: cancel in-flight onboarding probe timers, skip post-teardown dialog diagnostics on disconnect or destroy, and refund cold-reachout budgets when pre-write group checks hit dead-page transport errors.
 - Webhooks: delay retries on transient Redis/DB errors instead of recording payload-less failures, consult stored message changes before stale `unwrittenChange` marks in `deliver()` and `replayCopy()`, and isolate Note-to-Self `message.sent` and `message.received` outbox rows.
 - Webhooks: fix a `writeJobMarks` microtask race, clamp hold-wait delays to `[1000, 2147483647]` ms, and handle `BigInt`, invalid dates, and empty `statusId` in idempotency keys.
 - Plugins: guard worker capability error replies against closed ports, coalesce concurrent send-dedup waiters without TTL bypass, cap `manifest.id` at 120 characters, CAS-gate dead-letter retirement, and retire malformed redrive rows.
 - Integrations: withhold shared wildcard `plugin.config` from concrete instances, and retract both secret and non-secret keys when a wildcard instance is disabled, removed, or narrowed.
-- Plugins (HA): apply atomic PostgreSQL `plugin_registry` patches, schema default seeding, and per-session `sessionConfig`/`activeSessions` deltas without clobbering peer writes, await durable registry writes on install/update, preserve extension defaults during remote sync, and fence remote reconciles behind active local lifecycle operations.
+- Plugins (HA): apply atomic PostgreSQL `plugin_registry` patches, schema default seeding, and per-session `sessionConfig`/`activeSessions` deltas without clobbering peer writes, await durable registry writes on install/update, delete registry rows from PostgreSQL even on cold local replica caches, preserve extension defaults during remote sync, and fence remote reconciles behind active local lifecycle operations.
 - Runtime: fix `SendPacingService` cold-cap double counting on repeat sends, select `echoOf` in `MessageSendService.rerunSentWrite()`, clear `MessageProjector` ack-reconcile timers on shutdown, and fence async inbound, history, status, and mutation paths on cluster ownership loss.
-- Storage and infra: reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, schema-qualify PostgreSQL `DROP INDEX`/`DROP TABLE` migrations on custom `search_path`, bound `openSqliteReader` busy timeouts to signed 32-bit integers, and cover `MAIN_DATABASE_TYPE=postgres` across secret validation, split-DB config saves, Compose Postgres init, and host-pin restart guards.
-- Auth and audit: serialize replacement browser-session logins against cap races, prevent `ActiveKeyIndex` in-flight loads from resurrecting evicted credentials, evict only stale sockets on authorization sweeps, clamp `audit_logs` columns for PostgreSQL, reject non-scalar or NUL query filters, and fix IPv4-mapped IPv6 CIDR and `%zone` matching.
+- Storage and infra: reject trailing-slash and case variants of `.fallback-sync-pending`, rebuild corrupted SQLite `messages_fts` tables when triggers already match, schema-qualify PostgreSQL `DROP INDEX`/`DROP TABLE` migrations on custom `search_path`, bound `openSqliteReader` busy timeouts to signed 32-bit integers, and cover `MAIN_DATABASE_TYPE=postgres` across secret validation, split-DB config saves, Compose Postgres init (including `MAIN_DATABASE_USERNAME` fallback), and host-pin restart guards.
+- Auth, audit, and query validation: serialize replacement browser-session logins against cap races, prevent `ActiveKeyIndex` in-flight loads from resurrecting evicted credentials, evict only stale sockets on authorization sweeps, clamp `audit_logs` columns for PostgreSQL, reject non-scalar or NUL query filters across audit, webhook failures, messages, contacts, sessions, and search, and fix IPv4-mapped IPv6 CIDR and `%zone` matching.
 - Dashboard: update `role`, `scoped`, and cached actor state on live WebSocket authorization eviction, preserve manually marked-unread (`-1`) chats on unseen leave or load error, fix cross-tab re-login races and `403` chat-restricted session probes, and resolve cached `@lid` phone numbers across row actions and the Unknown filter.
 - Java SDK: serialize explicit `null` fields on generated `OpenApiSchemas.MuteChatDto` and `UpdateSessionProxyDto` payloads and reject literal backslash dot-segments in `Http.buildUrl`.
 
@@ -60,10 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Dependencies
 
-- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1188.0 and `bullmq` to 6.7.13 in the gateway.
+- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1189.0 and `bullmq` to 6.7.13 in the gateway.
 - Update `@fontsource-variable/*` fonts to 5.3.1, `@tanstack/react-query` to 5.108.7 and `lucide-react` to 1.89.0 in the dashboard bundle.
-- Update `vite` to 8.4.2 and `jsdom` to 31.1.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
-- Update `guzzlehttp/guzzle` to 8.6.5 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
+- Update `vite` to 8.4.2 and `jsdom` to 31.2.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.7.0 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
 
 ## [0.37.0] - 2026-12-11
 

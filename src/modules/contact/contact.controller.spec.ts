@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { ContactController } from './contact.controller';
 import { ContactService } from './contact.service';
 import { ChatScopeService } from '../auth/chat-scope.service';
@@ -123,6 +124,13 @@ describe('ContactController', () => {
     service.getBlockedContacts.mockResolvedValue(['628111@c.us', '628222@c.us']);
     await expect(controller.getBlockedContacts('s1')).resolves.toEqual(['628111@c.us', '628222@c.us']);
     expect(service.getBlockedContacts).toHaveBeenCalledWith('s1');
+  });
+
+  it('getProfilePictures rejects repeated, non-string, or NUL ids query values with 400', async () => {
+    for (const bad of [['1@c.us', '2@c.us'], { nested: '1@c.us' }, '1@c.us\0']) {
+      await expect(controller.getProfilePictures('s1', bad as unknown as string)).rejects.toThrow(BadRequestException);
+    }
+    expect(service.getProfilePictures).not.toHaveBeenCalled();
   });
 
   it('upsertContact passes first/last name from the DTO', async () => {
