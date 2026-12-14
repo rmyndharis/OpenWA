@@ -1224,7 +1224,14 @@ export class WwebjsGroups {
         !(error instanceof EngineThrottledError) &&
         !(error instanceof EngineNotSentError)
       ) {
-        throw new EngineNotSentError(error.message);
+        const wrapped = new EngineNotSentError(error.message);
+        Object.defineProperty(wrapped, 'cause', {
+          value: error,
+          writable: true,
+          configurable: true,
+          enumerable: false,
+        });
+        throw wrapped;
       }
       throw error;
     }

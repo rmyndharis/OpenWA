@@ -989,6 +989,7 @@ export class WwebjsLifecycle {
     // WhatsApp Web's own connection state. It can leave CONNECTED and come back with the session status unmoved, and
     // nothing else records it: next to a late message, these lines tell a dropped connection from a held page (#2174).
     this.client.on('change_state', state => {
+      if (this.client !== source) return;
       this.host.logger.log(`WhatsApp Web connection state: ${state}`, {
         sessionId: this.host.config.sessionId,
         action: 'wa_state_changed',
@@ -1409,9 +1410,6 @@ export class WwebjsLifecycle {
     if (this.client === client) {
       this.client = null;
     }
-    this.host.clearReadyReconcile();
-    this.host.clearOnboardingWatcher();
-    this.clearNavigationReinjectWindow();
   }
 
   async disconnect(): Promise<void> {

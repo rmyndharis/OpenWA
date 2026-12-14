@@ -1587,25 +1587,14 @@ export class WwebjsMessaging {
     forEveryone: boolean = true,
   ): Promise<{ id?: string; engineChatId: string }> {
     this.host.ensureReady();
-    // NOTE: do NOT resolve chatId to @lid here — delete operates on the found message's own key, not
+    // NOTE: do NOT resolve chatId to @lid here - delete operates on the found message's own key, not
     // this chatId, so LID-resolving the lookup gives no benefit and would miss a message stored under
     // the pre-migration @c.us chat (#583).
     // The message is found by its serialized id or by the bare key id, but its row is keyed by the serialized one,
     // which is what the caller needs to clear the stored copy, with the chat it is stored under (as the inbound
     // mapper derives it).
     const deleted = await withPageWrite(this.host, 'deleteMessage', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'deleteMessage', chatId, error));
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      this.host.ensureReady();
+      const message = await this.findInFetchWindow(chatId, messageId);
       await message.delete(forEveryone);
       return { id: readWid(message.id), engineChatId: message.fromMe ? message.to : message.from };
     });
@@ -1620,18 +1609,7 @@ export class WwebjsMessaging {
     // this chatId, so LID-resolving the lookup would miss a message stored under the pre-migration
     // @c.us chat (#583).
     const edited = await withPageWrite(this.host, 'editMessage', async () => {
-      const chat = await this.client()
-        .getChatById(chatId)
-        .catch(error => recoverGroupChatById(this.host, 'editMessage', chatId, error));
-      if (!chat) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      const messages = await chat.fetchMessages({ limit: 100 });
-      const message = messages.find(m => m.id._serialized === messageId || m.id.id === messageId);
-      if (!message) {
-        throw new MessageNotFoundError(messageId, chatId);
-      }
-      this.host.ensureReady();
+      const message = await this.findInFetchWindow(chatId, messageId);
       // An edit REPLACES the content, so tags are re-applied rather than preserved: omitting mentions
       // drops whatever the original carried. Options omitted entirely when none were asked for.
       const result = await (mentions?.length
@@ -1640,7 +1618,7 @@ export class WwebjsMessaging {
       return { result, engineChatId: message.fromMe ? message.to : message.from };
     });
     if (!edited.result) {
-      // wwebjs RESOLVES null (instead of throwing) when the page-side edit is refused — only the
+      // wwebjs RESOLVES null (instead of throwing) when the page-side edit is refused: only the
       // account's own text messages are editable; surface the refusal, not a phantom success.
       throw new EngineRefusedError(
         `the edit of message ${messageId} was rejected — only the account's own text messages can be edited`,
@@ -1651,12 +1629,11 @@ export class WwebjsMessaging {
   }
 
   /**
-   * Locate a message in the 100-message fetch window shared by react/delete/edit — and now pin.
-   * Deliberately NOT applied to the existing call sites: they differ in whether they tolerate an
-   * unknown chat, and rewriting them is not this change's business.
+   * Locate a message in the 100-message fetch window shared by reply, forward, react, reactions,
+   * delete, edit, vote, pin, and star.
    *
-   * As with those sites, chatId is NOT lid-resolved: the pin acts on the found message's own key,
-   * so resolving would only risk missing a message stored under the pre-migration @c.us chat.
+   * `chatId` is NOT lid-resolved: each action operates on the found message's own key, so resolving
+   * would risk missing a message stored under the pre-migration `@c.us` chat.
    *
    * Readiness is checked again before the message is returned: it acts through the client that read it, so
    * a teardown that landed in the lookup would otherwise reach a closing page.

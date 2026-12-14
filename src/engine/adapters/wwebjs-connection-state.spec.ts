@@ -44,6 +44,14 @@ describe('whatsapp-web.js connection state log', () => {
           { sessionId: 'sess-connection-state', action: 'wa_state_changed', state: 'CONNECTED' },
         ],
       ]);
+
+      // A superseded or nulled client must not log state transitions for the adapter.
+      (adapter as unknown as { client: unknown }).client = null;
+      client.emit('change_state', 'UNPAIRED');
+      const afterNull = log.mock.calls.filter(([, context]: unknown[]) => {
+        return (context as { action?: string } | undefined)?.action === 'wa_state_changed';
+      });
+      expect(afterNull).toHaveLength(2);
     } finally {
       init.mockRestore();
       fs.rmSync(dataDir, { recursive: true, force: true });

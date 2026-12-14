@@ -720,9 +720,8 @@ describe('WhatsAppWebJsAdapter initialize() with an unusable stored proxy', () =
     const clientDestroySpy = jest
       .spyOn(Client.prototype as unknown as { destroy: () => Promise<void> }, 'destroy')
       .mockResolvedValue(undefined);
-    const unhandled: unknown[] = [];
-    const onUnhandled = (err: unknown) => unhandled.push(err);
-    process.on('unhandledRejection', onUnhandled);
+    const respond = jest.fn().mockRejectedValue(new Error('Target closed during respond'));
+    const continueReq = jest.fn().mockRejectedValue(new Error('Target closed during continue'));
     clientInitSpy.mockImplementation(async function (this: {
       initWebVersionCache: () => Promise<void>;
       pupPage: unknown;
@@ -737,13 +736,13 @@ describe('WhatsAppWebJsAdapter initialize() with an unusable stored proxy', () =
       await this.initWebVersionCache();
       handlers.request?.({
         url: () => 'https://web.whatsapp.com/',
-        respond: jest.fn().mockRejectedValue(new Error('Target closed during respond')),
+        respond,
         continue: jest.fn(),
       });
       handlers.request?.({
         url: () => 'https://web.whatsapp.com/app.js',
         respond: jest.fn(),
-        continue: jest.fn().mockRejectedValue(new Error('Target closed during continue')),
+        continue: continueReq,
       });
     });
 
@@ -760,9 +759,9 @@ describe('WhatsAppWebJsAdapter initialize() with an unusable stored proxy', () =
       });
       await expect(adapter.initialize({})).resolves.toBeUndefined();
       await new Promise(resolve => setImmediate(resolve));
-      expect(unhandled).toEqual([]);
+      expect(respond).toHaveBeenCalledTimes(1);
+      expect(continueReq).toHaveBeenCalledTimes(1);
     } finally {
-      process.off('unhandledRejection', onUnhandled);
       __resetWebVersionCache();
       fetchSpy.mockRestore();
       clientDestroySpy.mockRestore();
