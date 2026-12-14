@@ -2029,7 +2029,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
               checkBudget(estimatedBytes + remaining);
               continue;
             case 'object':
-              checkBudget(estimatedBytes + remaining + 2);
+              checkBudget(estimatedBytes + remaining + 1);
               frame.index = i;
               stack.push(frame);
               stack.push({ kind: 'enter', value: elem, inArray: true });

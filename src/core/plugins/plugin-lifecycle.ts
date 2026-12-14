@@ -554,39 +554,11 @@ export class PluginLifecycle {
       assertNotUninstalling(pluginId, plugin);
 
       const sanitizedKeys = new Set<string>();
-      let plan = this.planConfigUpdate(
-        plugin,
-        pluginId,
-        resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
-      );
-      while (plan.redirected.some(key => !sanitizedKeys.has(key))) {
-        const port = this.getPluginInstancePortOrUndefined();
-        if (!port?.sanitizeForBaseRedirect) break;
-        try {
-          await port.sanitizeForBaseRedirect(pluginId, plan.previousEffective, plan.nextConfig, plugin.manifest, {
-            retryOnFailure: false,
-          });
-        } catch (error) {
-          throw new PluginInstanceSanitizationError(pluginId, error);
-        }
-        for (const key of plan.redirected) sanitizedKeys.add(key);
-
-        plugin = this.plugins.get(pluginId);
-        if (!plugin) {
-          throw new Error(`Plugin ${pluginId} not found`);
-        }
-        assertNotUninstalling(pluginId, plugin);
-        plan = this.planConfigUpdate(
-          plugin,
-          pluginId,
-          resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
-        );
-      }
 
       if (this.pluginStorage.isPostgresBacked?.() && this.pluginStorage.patchPluginConfigDurable) {
         let persisted: PluginRegistryEntry | undefined;
-        let appliedNextConfig = plan.nextConfig;
-        let appliedNextSessionConfig = plan.nextSessionConfig;
+        let appliedNextConfig: Record<string, unknown> | undefined;
+        let appliedNextSessionConfig: Record<string, Record<string, unknown>> | undefined;
 
         for (;;) {
           const currentPlugin = plugin;
@@ -661,7 +633,7 @@ export class PluginLifecycle {
           } else if (appliedNextSessionConfig !== undefined) {
             plugin.sessionConfig = appliedNextSessionConfig;
           }
-        } else {
+        } else if (appliedNextConfig !== undefined) {
           plugin.config = appliedNextConfig;
           if (appliedNextSessionConfig !== undefined) {
             plugin.sessionConfig = appliedNextSessionConfig;
@@ -673,6 +645,35 @@ export class PluginLifecycle {
           action: 'plugin_config_updated',
         });
         return;
+      }
+
+      let plan = this.planConfigUpdate(
+        plugin,
+        pluginId,
+        resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
+      );
+      while (plan.redirected.some(key => !sanitizedKeys.has(key))) {
+        const port = this.getPluginInstancePortOrUndefined();
+        if (!port?.sanitizeForBaseRedirect) break;
+        try {
+          await port.sanitizeForBaseRedirect(pluginId, plan.previousEffective, plan.nextConfig, plugin.manifest, {
+            retryOnFailure: false,
+          });
+        } catch (error) {
+          throw new PluginInstanceSanitizationError(pluginId, error);
+        }
+        for (const key of plan.redirected) sanitizedKeys.add(key);
+
+        plugin = this.plugins.get(pluginId);
+        if (!plugin) {
+          throw new Error(`Plugin ${pluginId} not found`);
+        }
+        assertNotUninstalling(pluginId, plugin);
+        plan = this.planConfigUpdate(
+          plugin,
+          pluginId,
+          resolveConfig(plugin, this.pluginStorage.getPluginConfig(pluginId) ?? {}),
+        );
       }
 
       await this.commitPlannedConfigUpdateDurable(plugin, pluginId, plan, opts);

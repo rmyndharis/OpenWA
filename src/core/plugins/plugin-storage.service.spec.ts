@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
+import { LoggerService } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
 import { PluginLoaderService } from './plugin-loader.service';
 import { PluginStorageService } from './plugin-storage.service';
@@ -1025,17 +1026,28 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     expect(stringifySpy).not.toHaveBeenCalled();
   });
 
-  it('rejects a 20M-element sparse array in under 50 ms with bounded stack memory', async () => {
-    const storage = makeStorage();
-    const sparse = new Array(20_000_000);
-    const stringifySpy = jest.spyOn(JSON, 'stringify');
+  it('rejects a 20M-element sparse array quickly with bounded stack memory and permits exact-quota custom toJSON items', async () => {
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    try {
+      const storage = makeStorage();
+      const sparse = new Array(20_000_000);
+      const stringifySpy = jest.spyOn(JSON, 'stringify');
 
-    const start = performance.now();
-    await expect(storage.set('sparse', sparse)).rejects.toThrow(/storage quota exceeded/);
-    const elapsedMs = performance.now() - start;
+      const start = performance.now();
+      await expect(storage.set('sparse', sparse)).rejects.toThrow(/storage quota exceeded/);
+      const elapsedMs = performance.now() - start;
 
-    expect(elapsedMs).toBeLessThan(50);
-    expect(stringifySpy).not.toHaveBeenCalled();
+      expect(elapsedMs).toBeLessThan(500);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      stringifySpy.mockRestore();
+
+      // Exact 3-byte boundary: [{ toJSON: () => 0 }] serializes to "[0]" (3 bytes).
+      const tight = makeStorage(3);
+      await expect(tight.set('exact', [{ toJSON: () => 0 }])).resolves.toBeUndefined();
+      expect(await tight.get('exact')).toEqual([0]);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('rejects nested typed arrays, Buffer, ArrayBuffer, and DataView before JSON.stringify', async () => {

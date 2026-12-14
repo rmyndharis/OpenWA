@@ -3440,6 +3440,86 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     storageB.onModuleDestroy();
   });
 
+  it('does not trigger phantom sanitizeForBaseRedirect on PostgreSQL when a stale replica submits a non-redirecting update matching live PG host', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const dir = path.join(dataDir, 'plugins', 'no-phantom-redirect');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'no-phantom-redirect',
+        name: 'No Phantom Redirect',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+        permissions: ['net:fetch'],
+        net: { allow: [], allowConfigHosts: ['baseUrl'] },
+        configSchema: {
+          type: 'object',
+          properties: {
+            baseUrl: { type: 'string', title: 'Base URL' },
+            retries: { type: 'number', title: 'Retries' },
+          },
+        },
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    pg.registryRows.set('no-phantom-redirect', {
+      pluginId: 'no-phantom-redirect',
+      entryJson: JSON.stringify(
+        makeEntry('no-phantom-redirect', {
+          config: { baseUrl: 'https://host-a.example', retries: 1 },
+        }),
+      ),
+      updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+    });
+
+    const sanitizeForBaseRedirect = jest.fn(() => Promise.resolve());
+    const makeModuleRef = () =>
+      ({
+        get: (token: unknown) => (token === PLUGIN_INSTANCE_PORT ? { sanitizeForBaseRedirect } : undefined),
+      }) as unknown as ModuleRef;
+
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    const loaderA = new PluginLoaderService(cfg, new HookManager(), storageA, makeModuleRef());
+    const loaderB = new PluginLoaderService(cfg, new HookManager(), storageB, makeModuleRef());
+    await loaderA.onModuleInit();
+    await loaderB.onModuleInit();
+    await storageA.flushRegistryWrites();
+    await storageB.flushRegistryWrites();
+
+    // Replica A already redirected PostgreSQL to host-b; Replica B still caches host-a locally.
+    await updatePluginConfigDurable(
+      loaderA.getPlugin('no-phantom-redirect')!,
+      { baseUrl: 'https://host-b.example', retries: 1 },
+      { mustPersist: true },
+    );
+    sanitizeForBaseRedirect.mockClear();
+
+    // Replica B submits a non-redirecting update with host-b (matches live PG): must NOT call sanitizeForBaseRedirect.
+    await updatePluginConfigDurable(
+      loaderB.getPlugin('no-phantom-redirect')!,
+      { baseUrl: 'https://host-b.example', retries: 3 },
+      { mustPersist: true },
+    );
+    expect(sanitizeForBaseRedirect).not.toHaveBeenCalled();
+    const persisted = JSON.parse(pg.registryRows.get('no-phantom-redirect')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({ baseUrl: 'https://host-b.example', retries: 3 });
+    expect(loaderB.getPlugin('no-phantom-redirect')?.config).toEqual({ baseUrl: 'https://host-b.example', retries: 3 });
+
+    await loaderA.onModuleDestroy();
+    await loaderB.onModuleDestroy();
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
+
   it('preserves a rotated or cleared PostgreSQL secret when a stale replica submits a redacted PluginsService.updateConfig PUT', async () => {
     const pg = createFakePostgresMainDataSource();
     const cfg = {
