@@ -1534,7 +1534,7 @@ describe('SessionOwnershipService', () => {
   });
 
   describe('renewOwnClaimIfUncontested generation fence and findPairedNode phone guard', () => {
-    it('returns false and does not update lastSeenLease when release() runs while the renewal UPDATE is in flight', async () => {
+    it('returns false and does not update lastSeenLease when release() runs after the renewal UPDATE matches 1 row', async () => {
       const session = await seed({ phone: '628111' });
       const owner = service('node-a');
       await expect(owner.claim(session.id)).resolves.toBe(true);
@@ -1546,21 +1546,58 @@ describe('SessionOwnershipService', () => {
       let updateEntered!: () => void;
       const entered = new Promise<void>(resolve => (updateEntered = resolve));
       const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
         updateEntered();
         await new Promise<void>(resolve => (releaseUpdate = resolve));
-        return origUpdate(...args);
+        return result;
       });
 
       const renewing = owner.renewOwnClaimIfUncontested(session.id);
       await entered;
 
-      // Concurrent release ends this node's claim generation before the renewal SQL settles.
+      // Concurrent release ends this node's claim after the SQL UPDATE already matched 1 row.
       await owner.release(session.id);
       releaseUpdate();
 
       await expect(renewing).resolves.toBe(false);
       expect(owner.owns(session.id)).toBe(false);
       expect(lastSeenLease.get(session.id)).toBe(1);
+      updateSpy.mockRestore();
+    });
+
+    it('returns false and keeps the newer lastSeenLease when release() and re-claim() advance claimGen before a matched renewal resumes', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        const result = await origUpdate(...args);
+        expect(result.affected).toBe(1);
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return result;
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Release and re-claim so owns() is true again under a newer generation before the stale renewal resumes.
+      await owner.release(session.id);
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const newerExpiry = Date.now() + 120_000;
+      lastSeenLease.set(session.id, newerExpiry);
+
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(true);
+      expect(lastSeenLease.get(session.id)).toBe(newerExpiry);
       updateSpy.mockRestore();
     });
 
