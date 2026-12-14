@@ -87,7 +87,15 @@ describe('SessionProxyInterceptor', () => {
   }) => {
     const req = opts.req ?? request();
     const res = makeResponse();
-    const findOne = jest.fn().mockResolvedValue(opts.row === undefined ? row() : opts.row);
+    const resolvedRow = opts.row === undefined ? row() : opts.row;
+    const findLiveOwner = jest
+      .fn()
+      .mockResolvedValue(
+        resolvedRow?.nodeId != null && resolvedRow.leaseExpiresAt != null && resolvedRow.leaseExpiresAt > new Date()
+          ? resolvedRow
+          : null,
+      );
+    const findPairedNode = jest.fn().mockResolvedValue(null);
     const configGet = jest.fn().mockImplementation((key: string, def?: unknown) => {
       if (key === 'session.proxyTimeoutMs') return opts.timeoutMs ?? 5000;
       if (key === 'session.proxySecret') return opts.proxySecret ?? '';
@@ -96,8 +104,8 @@ describe('SessionProxyInterceptor', () => {
     });
     const interceptor = new SessionProxyInterceptor(
       { getAllAndOverride: jest.fn().mockReturnValue(opts.sessionScoped ?? false) } as never,
-      { findOne } as never,
-      { nodeId: 'me', nodeUrl: opts.myUrl ?? 'http://127.0.0.1:2785' } as never,
+      {} as never,
+      { nodeId: 'me', nodeUrl: opts.myUrl ?? 'http://127.0.0.1:2785', findLiveOwner, findPairedNode } as never,
       { get: configGet } as never,
     );
     const context = {
@@ -108,7 +116,7 @@ describe('SessionProxyInterceptor', () => {
     } as unknown as ExecutionContext;
     const handle = jest.fn(() => of('handled-locally'));
     const next: CallHandler = { handle };
-    return { interceptor, context, next, handle, res, findOne, req };
+    return { interceptor, context, next, handle, res, findLiveOwner, findPairedNode, req };
   };
 
   const ranLocally = async (result: Awaited<ReturnType<SessionProxyInterceptor['intercept']>>): Promise<boolean> =>
@@ -116,9 +124,9 @@ describe('SessionProxyInterceptor', () => {
 
   describe('the forwarding decision', () => {
     it('is inert without NODE_URL on this node — no lookup, handled locally', async () => {
-      const { interceptor, context, next, findOne } = build({ myUrl: '' });
+      const { interceptor, context, next, findLiveOwner } = build({ myUrl: '' });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     // The hop marker is client-settable: honoring it blindly would let any authenticated caller
@@ -178,9 +186,9 @@ describe('SessionProxyInterceptor', () => {
 
     it('handles an unknown string id locally after looking up its owner', async () => {
       const req = request({ params: { sessionId: 'missing-session' } });
-      const { interceptor, context, next, findOne } = build({ req, row: null });
+      const { interceptor, context, next, findLiveOwner } = build({ req, row: null });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'missing-session' } }));
+      expect(findLiveOwner).toHaveBeenCalledWith('missing-session');
     });
 
     // The lookup is the first statement of every session request on a routed node, so a database failure there would
@@ -193,42 +201,42 @@ describe('SessionProxyInterceptor', () => {
         Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }),
       ],
     ])('answers a retryable 503 when the owner lookup fails on %s', async (_label, failure) => {
-      const { interceptor, context, next, handle, findOne } = build({});
-      findOne.mockRejectedValueOnce(failure);
+      const { interceptor, context, next, handle, findLiveOwner } = build({});
+      findLiveOwner.mockRejectedValueOnce(failure);
       await expect(interceptor.intercept(context, next)).rejects.toMatchObject({ status: 503 });
       expect(handle).not.toHaveBeenCalled();
     });
 
     it('lets a statement the database rejected through as it was', async () => {
-      const { interceptor, context, next, handle, findOne } = build({});
+      const { interceptor, context, next, handle, findLiveOwner } = build({});
       const rejected = new Error('column "nodeUrl" does not exist');
-      findOne.mockRejectedValueOnce(rejected);
+      findLiveOwner.mockRejectedValueOnce(rejected);
       await expect(interceptor.intercept(context, next)).rejects.toBe(rejected);
       expect(handle).not.toHaveBeenCalled();
     });
 
     it('handles an id containing NUL locally without querying its owner', async () => {
       const req = request({ params: { sessionId: 'session\0name' } });
-      const { interceptor, context, next, findOne } = build({ req, row: null });
+      const { interceptor, context, next, findLiveOwner } = build({ req, row: null });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     it('ignores routes without a session dimension', async () => {
-      const { interceptor, context, next, findOne } = build({ req: request({ params: {} }) });
+      const { interceptor, context, next, findLiveOwner } = build({ req: request({ params: {} }) });
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
-      expect(findOne).not.toHaveBeenCalled();
+      expect(findLiveOwner).not.toHaveBeenCalled();
     });
 
     it('reads :id only on @SessionScoped controllers', async () => {
       const req = request({ params: { id: SID } });
       const scoped = build({ req, sessionScoped: true, row: row({ nodeId: 'me' }) });
       expect(await ranLocally(await scoped.interceptor.intercept(scoped.context, scoped.next))).toBe(true);
-      expect(scoped.findOne).toHaveBeenCalled();
+      expect(scoped.findLiveOwner).toHaveBeenCalled();
 
       const unscoped = build({ req: request({ params: { id: SID } }), sessionScoped: false });
       expect(await ranLocally(await unscoped.interceptor.intercept(unscoped.context, unscoped.next))).toBe(true);
-      expect(unscoped.findOne).not.toHaveBeenCalled();
+      expect(unscoped.findLiveOwner).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -242,9 +250,8 @@ describe('SessionProxyInterceptor', () => {
       expect(await ranLocally(await interceptor.intercept(context, next))).toBe(true);
     });
 
-    it('uses ownership.findLiveOwner when available instead of comparing leaseExpiresAt against local Date', async () => {
+    it('trusts ownership.findLiveOwner liveness instead of comparing leaseExpiresAt against local Date', async () => {
       const port = await closedPort();
-      const findOne = jest.fn();
       // Even when leaseExpiresAt looks expired relative to this node's skewed local clock,
       // findLiveOwner already proved liveness on the DB clock and must trigger forwarding.
       const findLiveOwner = jest.fn().mockResolvedValue({
@@ -257,8 +264,13 @@ describe('SessionProxyInterceptor', () => {
       const req = request();
       const interceptor = new SessionProxyInterceptor(
         { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
-        { findOne } as never,
-        { nodeId: 'me', nodeUrl: 'http://127.0.0.1:2785', findLiveOwner } as never,
+        {} as never,
+        {
+          nodeId: 'me',
+          nodeUrl: 'http://127.0.0.1:2785',
+          findLiveOwner,
+          findPairedNode: jest.fn().mockResolvedValue(null),
+        } as never,
         { get: jest.fn().mockReturnValue(5000) } as never,
       );
       const context = {
@@ -272,7 +284,6 @@ describe('SessionProxyInterceptor', () => {
       await interceptor.intercept(context, { handle });
 
       expect(findLiveOwner).toHaveBeenCalledWith(SID);
-      expect(findOne).not.toHaveBeenCalled();
       expect(handle).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(503);
     });
@@ -313,7 +324,7 @@ describe('SessionProxyInterceptor', () => {
         originalUrl: `/api/sessions/${sessionId}/messages/send-text?trace=1`,
         body: { chatId: '628@c.us', text: 'halo' },
       });
-      const { interceptor, context, next, handle, res, findOne } = build({
+      const { interceptor, context, next, handle, res, findLiveOwner } = build({
         req,
         row: row({ id: sessionId, nodeUrl: serverUrl }),
       });
@@ -324,7 +335,7 @@ describe('SessionProxyInterceptor', () => {
       // which rejects on an empty one and logged an ERROR for every successful forward.
       expect(await lastValueFrom(result)).toBeUndefined();
       expect(handle).not.toHaveBeenCalled();
-      expect(findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id: sessionId } }));
+      expect(findLiveOwner).toHaveBeenCalledWith(sessionId);
 
       expect(seen).toHaveLength(1);
       expect(seen[0].method).toBe('POST');

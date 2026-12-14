@@ -53,7 +53,13 @@ function fixture(afterInit: AfterInit) {
     if (Array.isArray(where)) return where.some(matches);
     return Object.entries(where as Record<string, unknown>).every(([column, expected]) => {
       const actual = (row as unknown as Record<string, unknown>)[column];
-      if (expected instanceof FindOperator) return expected.type === 'isNull' ? actual == null : true;
+      if (expected instanceof FindOperator) {
+        if (expected.type === 'isNull') return actual == null;
+        if (expected.type === 'not' && expected.child instanceof FindOperator && expected.child.type === 'isNull') {
+          return actual != null;
+        }
+        return true;
+      }
       return actual === expected;
     });
   };
@@ -114,7 +120,11 @@ function fixture(afterInit: AfterInit) {
     forceDestroy: jest.fn(reportTeardown),
     disconnect: jest.fn().mockResolvedValue(undefined),
   };
-  const factory = { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) , hasAuthCredentials: jest.fn().mockReturnValue(true)};
+  const factory = {
+    create: jest.fn(() => engine),
+    purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
+  };
   const state = { attachTo: <T>(value: T): T => value, clear: jest.fn(), set: jest.fn(), get: jest.fn() };
   const emitSessionStatus = jest.fn();
   const registry = new EngineRegistry();
@@ -197,53 +207,42 @@ describe('a launch retired because a peer claimed its session', () => {
   });
 });
 
-describe('a launch whose own lease lapsed while uncontested renews once instead of retiring', () => {
-  it.each(['start()', 'executeReconnect()'] as const)(
-    '%s renews an uncontested lapsed own claim and keeps the engine running',
-    async path => {
-      const f = fixture('own-lease-lapsed');
-      await expect(f.ownership.claim(ID)).resolves.toBe(true);
+describe('a reconnect whose own lease lapsed while uncontested renews once instead of retiring', () => {
+  it('executeReconnect() renews an uncontested lapsed own claim and keeps the engine running', async () => {
+    const f = fixture('own-lease-lapsed');
+    await expect(f.ownership.claim(ID)).resolves.toBe(true);
 
-      if (path === 'start()') {
-        await f.lifecycle.start(ID, { explicit: true });
-      } else {
-        const state = reconnectState();
-        f.states().set(ID, state);
-        await f.reconnect(state);
-      }
+    const state = reconnectState();
+    f.states().set(ID, state);
+    await f.reconnect(state);
 
-      expect(f.engine.destroy).not.toHaveBeenCalled();
-      expect(f.registry.has(ID)).toBe(true);
-      expect(f.row()?.leaseExpiresAt?.getTime()).toBeGreaterThan(Date.now());
-      expect(f.announced(SessionStatus.DISCONNECTED)).toBe(0);
-    },
-  );
+    expect(f.engine.destroy).not.toHaveBeenCalled();
+    expect(f.registry.has(ID)).toBe(true);
+    expect(f.row()?.leaseExpiresAt?.getTime()).toBeGreaterThan(Date.now());
+    expect(f.announced(SessionStatus.DISCONNECTED)).toBe(0);
+  });
 
-  it.each(['start()', 'executeReconnect()'] as const)(
-    '%s retires cleanly when the conditional own-lease renewal affects 0 rows',
-    async path => {
-      const f = fixture('own-lease-lapsed');
-      await expect(f.ownership.claim(ID)).resolves.toBe(true);
-      jest.spyOn(f.ownership, 'renewOwnClaimIfUncontested').mockResolvedValueOnce(false);
+  it('executeReconnect() retires cleanly when the conditional own-lease renewal affects 0 rows', async () => {
+    const f = fixture('own-lease-lapsed');
+    await expect(f.ownership.claim(ID)).resolves.toBe(true);
+    jest.spyOn(f.ownership, 'renewOwnClaimIfUncontested').mockResolvedValueOnce(false);
 
-      if (path === 'start()') {
-        await f.lifecycle.start(ID, { explicit: true });
-      } else {
-        const state = reconnectState();
-        f.states().set(ID, state);
-        await f.reconnect(state);
-      }
+    const state = reconnectState();
+    f.states().set(ID, state);
+    await f.reconnect(state);
 
-      expect(f.engine.destroy).toHaveBeenCalled();
-      expect(f.registry.has(ID)).toBe(false);
-      expect(f.row()?.status).toBe(SessionStatus.DISCONNECTED);
-      expect(f.announced(SessionStatus.DISCONNECTED)).toBe(1);
-    },
-  );
+    expect(f.engine.destroy).toHaveBeenCalled();
+    expect(f.registry.has(ID)).toBe(false);
+    expect(f.row()?.status).toBe(SessionStatus.DISCONNECTED);
+    expect(f.announced(SessionStatus.DISCONNECTED)).toBe(1);
+  });
 });
 
 describe('a launch retired on a row that is still this node or nobody', () => {
+  // An initial start() retired on its own lapsed lease (nobody took the row) settles the row to DISCONNECTED,
+  // so it does not keep reading READY or INITIALIZING with no engine.
   it.each([
+    ['start()', 'own-lease-lapsed'],
     ['start()', 'peer-stopped'],
     ['executeReconnect()', 'peer-stopped'],
   ] as const)('%s settles the row to DISCONNECTED when it reads %s', async (path, afterInit) => {

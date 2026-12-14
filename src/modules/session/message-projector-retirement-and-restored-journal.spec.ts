@@ -27,10 +27,10 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       const engineB = { id: 'b' } as unknown as IWhatsAppEngine;
       engines.set(SESSION_ID, engineA);
 
-      let owned = true;
+      const owned = true;
       const ownership = {
         nodeId: 'node-a',
-        owns: jest.fn((_id: string) => owned),
+        owns: jest.fn<boolean, [string]>(() => owned),
         isHeldByOtherNode: jest.fn().mockResolvedValue(false),
       };
       const messageRepository = {
@@ -108,7 +108,7 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       let keptRetired = false;
       const ownership = {
         nodeId: 'node-a',
-        owns: jest.fn((_id: string) => owned),
+        owns: jest.fn<boolean, [string]>(() => owned),
         isHeldByOtherNode: jest.fn().mockResolvedValue(false),
       };
       const recovery = new RecoveryQueue(recoveryQueueOptions(false, 0));
@@ -328,10 +328,7 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       fs.rmSync(tmpDir, { recursive: true, force: true });
     });
 
-    const buildBootedProjector = (
-      journalPath: string,
-      opts: { nodeId: string; statusStoreIngest?: jest.Mock },
-    ) => {
+    const buildBootedProjector = (journalPath: string, opts: { nodeId: string; statusStoreIngest?: jest.Mock }) => {
       const journal = new RecoveryJournal(journalPath);
       const recovery = new RecoveryQueue({ ...recoveryQueueOptions(false, 0), journal });
       const engines = new EngineRegistry();
@@ -387,7 +384,17 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
         undefined,
         ownership,
       );
-      return { journal, recovery, engines, ownership, eventsGateway, webhookService, hookManager, statusStore, projector };
+      return {
+        journal,
+        recovery,
+        engines,
+        ownership,
+        eventsGateway,
+        webhookService,
+        hookManager,
+        statusStore,
+        projector,
+      };
     };
 
     const seedJournalFromCrash = async (journalPath: string) => {
@@ -414,7 +421,7 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
         senderId: CHAT_ID,
         reaction: 'yes',
       });
-      await first.projector.handleInboundMessage(SESSION_ID, engine, {
+      first.projector.handleInboundMessage(SESSION_ID, engine, {
         id: 'ST-BOOT',
         chatId: 'status@broadcast',
         from: 'status@broadcast',
@@ -455,11 +462,16 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       expect((edited.metadata as { edited?: boolean }).edited).toBe(true);
       expect(restarted.hookManager.execute).toHaveBeenCalledWith(
         'message:persisted',
-        expect.objectContaining({ sessionId: SESSION_ID, message: expect.objectContaining({ waMessageId: 'M-EDIT', body: 'after edit' }) }),
+        expect.objectContaining({
+          sessionId: SESSION_ID,
+          message: expect.objectContaining({ waMessageId: 'M-EDIT', body: 'after edit' }) as unknown,
+        }),
         expect.anything(),
       );
 
-      const reacted = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
       expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toEqual({ [CHAT_ID]: 'yes' });
 
       expect(restarted.eventsGateway.emitStatusReceived).toHaveBeenCalledWith(
@@ -479,10 +491,9 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       await seedJournalFromCrash(journalPath);
 
       // Another live peer took over the session before this node restarted.
-      await ds.getRepository(Session).update(
-        { id: SESSION_ID },
-        { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) },
-      );
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
 
       const restarted = buildBootedProjector(journalPath, { nodeId: 'node-a' });
       restarted.recovery.ready();
@@ -490,7 +501,9 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
 
       const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
       expect(edited.body).toBe('before edit');
-      const reacted = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
       expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
       expect(restarted.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
       expect(restarted.webhookService.dispatch).not.toHaveBeenCalledWith(

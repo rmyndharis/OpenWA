@@ -50,6 +50,7 @@ describe('a restored session whose id is a safe non-UUID key', () => {
     stop: jest.fn().mockResolvedValue(row),
     delete: jest.fn().mockResolvedValue(undefined),
     engineLoaded: jest.fn().mockReturnValue(true),
+    leaseClockNow: jest.fn().mockResolvedValue(undefined),
   };
 
   beforeAll(async () => {

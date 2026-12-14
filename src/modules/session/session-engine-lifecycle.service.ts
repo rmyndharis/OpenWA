@@ -859,10 +859,7 @@ export class SessionEngineLifecycle {
     if (!this.ownsSession(id)) return false;
     if (!this.ownership) return true;
     try {
-      if (typeof this.ownership.hasLiveOwnClaim === 'function') {
-        return await this.ownership.hasLiveOwnClaim(id);
-      }
-      return await this.sessionRepository.exists({ where: { id, nodeId: this.ownership.nodeId } });
+      return await this.ownership.hasLiveOwnClaim(id);
     } catch (error) {
       this.logger.warn('Failed to confirm row ownership before emitting engine side effects', {
         sessionId: id,
@@ -1936,23 +1933,28 @@ export class SessionEngineLifecycle {
    * A peer writes no local stop mark, and delete() drops its own mark before a slow init resolves,
    * so the post-init decision also reads the durable record and the current claim.
    */
-  private async isSessionRetired(id: string): Promise<boolean> {
+  private async isSessionRetired(id: string, { renewLapsed = false } = {}): Promise<boolean> {
     if (this.stoppingSessions.has(id)) {
       return true;
     }
     if (this.ownership) {
       if (this.ownership.isPostgres) {
         if (await this.ownership.hasLiveOwnClaim(id)) return false;
-        return !(await this.ownership.renewOwnClaimIfUncontested(id));
+        return renewLapsed ? !(await this.ownership.renewOwnClaimIfUncontested(id)) : true;
       }
       const session = await this.sessionRepository.findOne({ where: { id } });
-      if (session == null || !!session.desiredState || session.nodeId !== this.ownership.nodeId) {
+      if (
+        session == null ||
+        !!session.desiredState ||
+        session.nodeId !== this.ownership.nodeId ||
+        session.leaseExpiresAt == null
+      ) {
         return true;
       }
-      if (session.leaseExpiresAt != null && session.leaseExpiresAt > new Date()) {
+      if (session.leaseExpiresAt > new Date()) {
         return false;
       }
-      return !(await this.ownership.renewOwnClaimIfUncontested(id));
+      return renewLapsed ? !(await this.ownership.renewOwnClaimIfUncontested(id)) : true;
     }
     const session = await this.sessionRepository.findOne({ where: { id } });
     return session == null || !!session.desiredState;
@@ -2048,7 +2050,7 @@ export class SessionEngineLifecycle {
         // On a transient DB error, keep the existing retry path rather than aborting a healthy reconnect.
         let preInitRetired: boolean;
         try {
-          preInitRetired = await this.isSessionRetired(id);
+          preInitRetired = await this.isSessionRetired(id, { renewLapsed: true });
         } catch {
           preInitRetired = false;
         }
@@ -2097,7 +2099,7 @@ export class SessionEngineLifecycle {
       // force-kill the session we just recovered. On a read error, assume not-retired and keep it.
       let retired: boolean;
       try {
-        retired = await this.isSessionRetired(id);
+        retired = await this.isSessionRetired(id, { renewLapsed: true });
       } catch {
         retired = false;
       }

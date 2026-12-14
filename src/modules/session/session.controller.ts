@@ -191,7 +191,7 @@ export class SessionController {
       offset: offset ? parseInt(offset, 10) : undefined,
       name,
     });
-    const now = await this.sessionService.leaseClockNow?.();
+    const now = await this.sessionService.leaseClockNow();
     return sessions.map(s => this.transformSession(s, now));
   }
 
@@ -209,7 +209,7 @@ export class SessionController {
   @ApiResponse({ status: 404, description: 'Session not found' })
   async findOne(@Param('sessionId', SessionIdPipe) id: string): Promise<SessionResponseDto> {
     const session = await this.sessionService.findOne(id);
-    const now = await this.sessionService.leaseClockNow?.();
+    const now = await this.sessionService.leaseClockNow();
     return this.transformSession(session, now);
   }
 

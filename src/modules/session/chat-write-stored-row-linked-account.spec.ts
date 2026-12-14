@@ -156,7 +156,14 @@ describe('the stored message a chat write is keyed to', () => {
         { provide: getRepositoryToken(Session, 'data'), useValue: sessionRepository },
         { provide: getRepositoryToken(Message, 'data'), useValue: messages },
         { provide: getDataSourceToken('data'), useValue: db },
-        { provide: EngineFactory, useValue: { create: jest.fn(), purgeSessionData: jest.fn() , hasAuthCredentials: jest.fn().mockReturnValue(true)} },
+        {
+          provide: EngineFactory,
+          useValue: {
+            create: jest.fn(),
+            purgeSessionData: jest.fn(),
+            hasAuthCredentials: jest.fn().mockReturnValue(true),
+          },
+        },
         EngineRegistry,
         SessionLidResolver,
         SessionLivenessWatchdog,

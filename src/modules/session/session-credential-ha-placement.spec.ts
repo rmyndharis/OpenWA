@@ -212,10 +212,7 @@ describe('Credential-aware HA session placement', () => {
             config: {},
           }),
         );
-        const warnSpy = jest.spyOn(
-          (nodeB.takeover as unknown as { logger: { warn: jest.Mock } }).logger,
-          'warn',
-        );
+        const warnSpy = jest.spyOn((nodeB.takeover as unknown as { logger: { warn: jest.Mock } }).logger, 'warn');
 
         await nodeB.takeover.sweep();
         await nodeB.takeover.sweep();
@@ -469,7 +466,9 @@ describe('Credential-aware HA session placement', () => {
       return port;
     };
 
-    const makeInterceptor = (pairedNode: { id: string; pairedNodeId: string | null; pairedNodeUrl: string | null } | null) => {
+    const makeInterceptor = (
+      pairedNode: { id: string; pairedNodeId: string | null; pairedNodeUrl: string | null } | null,
+    ) => {
       const ownership = {
         nodeId: 'pod-b',
         nodeUrl: 'http://127.0.0.1:2785',

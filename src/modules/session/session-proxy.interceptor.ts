@@ -292,7 +292,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
   constructor(
     private readonly reflector: Reflector,
     @InjectRepository(Session, 'data')
-    private readonly sessions: Repository<Session>,
+    _sessions: Repository<Session>,
     @Optional()
     private readonly ownership?: SessionOwnershipService,
     @Optional()
@@ -313,15 +313,9 @@ export class SessionProxyInterceptor implements NestInterceptor {
     // PostgreSQL fail the query, and no id carries one.
     if (!sessionId || sessionId.includes('\0')) return next.handle();
 
-    const usesOwnershipLookup = typeof this.ownership.findLiveOwner === 'function';
     let owner: Pick<Session, 'id' | 'nodeId' | 'nodeUrl' | 'leaseExpiresAt'> | null;
     try {
-      owner = usesOwnershipLookup
-        ? await this.ownership.findLiveOwner(sessionId)
-        : await this.sessions.findOne({
-            where: { id: sessionId },
-            select: { id: true, nodeId: true, nodeUrl: true, leaseExpiresAt: true },
-          });
+      owner = await this.ownership.findLiveOwner(sessionId);
     } catch (error) {
       // This lookup is the first statement of every session request on a routed node. A database that cannot serve it
       // for the moment (isTransientDbError: a lost, refused or timed-out connection, a failed host lookup, a lock or a
@@ -336,9 +330,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       });
       throw new ServiceUnavailableException(`Session ${sessionId} could not be routed; nothing was done, retry`);
     }
-    const hasLiveOwner =
-      owner?.nodeId != null &&
-      (usesOwnershipLookup || (owner.leaseExpiresAt != null && owner.leaseExpiresAt > new Date()));
+    const hasLiveOwner = owner?.nodeId != null;
 
     let targetNodeId: string | undefined;
     let targetNodeUrl: string | undefined;
@@ -349,19 +341,17 @@ export class SessionProxyInterceptor implements NestInterceptor {
       targetNodeId = owner!.nodeId!;
       targetNodeUrl = owner!.nodeUrl ?? undefined;
     } else if (this.isPairedNodeRoute(request, sessionId)) {
-      let paired: Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null = null;
-      if (typeof this.ownership.findPairedNode === 'function') {
-        try {
-          paired = await this.ownership.findPairedNode(sessionId);
-        } catch (error) {
-          if (!(isTransientDbError(error) || isCanceledStatement(error))) throw error;
-          this.logger.warn('Could not look up the paired node of a session; nothing was routed or run', {
-            sessionId,
-            action: 'session_paired_lookup_failed',
-            error: error instanceof Error ? error.message : String(error),
-          });
-          throw new ServiceUnavailableException(`Session ${sessionId} could not be routed; nothing was done, retry`);
-        }
+      let paired: Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null;
+      try {
+        paired = await this.ownership.findPairedNode(sessionId);
+      } catch (error) {
+        if (!(isTransientDbError(error) || isCanceledStatement(error))) throw error;
+        this.logger.warn('Could not look up the paired node of a session; nothing was routed or run', {
+          sessionId,
+          action: 'session_paired_lookup_failed',
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw new ServiceUnavailableException(`Session ${sessionId} could not be routed; nothing was done, retry`);
       }
       if (!paired?.pairedNodeId || paired.pairedNodeId === this.ownership.nodeId || !paired.pairedNodeUrl) {
         return next.handle();

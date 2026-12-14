@@ -853,7 +853,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
             ownsClaim = captured;
           });
           claimed = true;
-          ownsClaim ??= this.ownership.captureClaim?.(id);
+          ownsClaim ??= this.ownership.captureClaim(id);
         }
         // A failed write took nothing down, so the mark is dropped and the request withdrawn as for a failed claim.
         await this.keepDownForDelete(id, stops, ownsClaim).catch((error: unknown) => {
@@ -1259,14 +1259,14 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       // could start the session. Released only when nothing is actually alive locally, and then with
       // the status corrected: an "already starting/started" refusal means this node genuinely runs
       // the engine, and releasing then would invite a peer to open a second connection.
-      await this.releaseUnlessEngineActive(id, { correctStatus: true });
+      await this.releaseUnlessEngineActive(id, { correctStatus: true, holdingReservation: true });
       throw error;
     }
     await this.keepDownIfStoppedDuringStart(id, explicit, stopRequestsBefore);
     // A start retired by a concurrent stop() resolves normally but leaves no engine, and that stop
     // skipped its release while this start still held the session. Hand the claim back here, or the
     // row keeps naming this node until the lease lapses and a peer adopts the stopped session.
-    await this.releaseUnlessEngineActive(id, { correctStatus: true });
+    await this.releaseUnlessEngineActive(id, { correctStatus: true, holdingReservation: true });
     return session;
   }
 
@@ -1673,7 +1673,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   private async releaseAfterTeardown(id: string, ownsClaim?: () => boolean): Promise<void> {
     if (ownsClaim) {
       const inUse = (): boolean => this.startReservations.has(id) || this.engineLifecycle.isEngineActive(id);
-      return this.releaseClaimBestEffort(id, ownsClaim, inUse);
+      await this.releaseClaimBestEffort(id, ownsClaim, inUse);
+      return;
     }
     if (this.startReservations.has(id)) return;
     await this.releaseUnlessEngineActive(id);
@@ -1681,22 +1682,39 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
 
   /**
    * Hand the claim back unless something still runs here (engine, in-flight start, pending reconnect,
-   * delete in flight). A start's release (`correctStatus`) then corrects the status of the row it
-   * released: nothing runs it here, and a row no node holds is never revisited by the lapsed-claim
-   * correction or the takeover sweep, so a READY a vanished node left on it would stand until a boot.
+   * delete in flight). Captures ownership before awaiting `rows.landKept` so a competing start that
+   * arrives during the flush cannot lose its claim. A start's release (`correctStatus`) then corrects
+   * the status of the row it released: nothing runs it here, and a row no node holds is never
+   * revisited by the lapsed-claim correction or the takeover sweep, so a READY a vanished node left
+   * on it would stand until a boot.
    */
-  private async releaseUnlessEngineActive(id: string, { correctStatus = false } = {}): Promise<void> {
+  private async releaseUnlessEngineActive(
+    id: string,
+    { correctStatus = false, holdingReservation = false } = {},
+  ): Promise<void> {
     if (!this.ownership || this.engineLifecycle.isEngineActive(id)) {
       return;
     }
+    const ownReservation = holdingReservation ? 1 : 0;
     // Another start of the id is in flight and may have written the claim since: clearing it now would
     // leave the engine that start launches on a row no node holds. The start that leaves last decides.
-    if ((this.startReservations.get(id) ?? 0) > 1) {
-      this.releaseOwed.add(id);
+    if ((this.startReservations.get(id) ?? 0) > ownReservation) {
+      if (holdingReservation) this.releaseOwed.add(id);
       return;
     }
     this.releaseOwed.delete(id);
-    await this.releaseClaimBestEffort(id);
+    const ownsBefore = this.ownership.owns(id) ? this.ownership.captureClaim(id) : undefined;
+    const inUse = (): boolean =>
+      this.engineLifecycle.isEngineActive(id) ||
+      (this.startReservations.get(id) ?? 0) > ownReservation ||
+      (ownsBefore ? !ownsBefore() : (this.ownership?.owns(id) ?? false));
+    const released = await this.releaseClaimBestEffort(id, undefined, inUse);
+    if (!released) {
+      if (holdingReservation && (this.startReservations.get(id) ?? 0) > 1) {
+        this.releaseOwed.add(id);
+      }
+      return;
+    }
     if (correctStatus) await this.disconnectReleasedRow(id);
   }
 
@@ -1740,8 +1758,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * replace that outcome (a started session reported as failed, a stopped one as an error, a committed
    * delete as a 500 whose retry answers 404 and writes no audit row).
    */
-  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean, inUse?: () => boolean): Promise<void> {
-    if (!this.ownership) return;
+  private async releaseClaimBestEffort(id: string, ownsClaim?: () => boolean, inUse?: () => boolean): Promise<boolean> {
+    if (!this.ownership) return false;
     // What is kept of the row lands only under this claim: the claim stays, to lapse with its lease, while it cannot.
     const rows = this.engineLifecycle.rows;
     if (rows && !(await rows.landKept(id).catch(() => false))) {
@@ -1750,20 +1768,23 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         action: 'session_claim_release_failed',
         error: 'a kept row write could not be written yet',
       });
-      return;
+      return false;
     }
+    if (!ownsClaim && inUse?.()) return false;
     try {
       // A later try of a release a restore held off lands what is kept again first, as above; while the database refuses
       // it, the tries come further apart.
       const settle = (): Promise<boolean> => rows?.landKept(id) ?? Promise.resolve(true);
       if (ownsClaim) await this.ownership.release(id, ownsClaim, { inUse, settle });
       else await this.ownership.release(id);
+      return true;
     } catch (error) {
       this.logger.warn(`Could not hand back the claim of session ${id}; it lapses with its lease`, {
         sessionId: id,
         action: 'session_claim_release_failed',
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 
@@ -2480,7 +2501,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * SQLite so `engineLoaded` uses the local clock with zero extra queries.
    */
   async leaseClockNow(): Promise<Date | undefined> {
-    if (this.ownership?.isPostgres && typeof this.ownership.getDbNow === 'function') {
+    if (this.ownership?.isPostgres) {
       return this.ownership.getDbNow();
     }
     return undefined;
@@ -2583,10 +2604,9 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       // Written on the same predicate the read used, never by id alone: a peer, or this node's own
       // adopt loop, can claim and start this row at any moment, and a claim rewrites `nodeId`, so a
       // row that was taken matches nothing here and keeps the status its start gave it.
-      const leaseCutoff =
-        typeof this.ownership?.expiredBeforeOperator === 'function'
-          ? this.ownership.expiredBeforeOperator(goneBefore, graceMs)
-          : LessThan(goneBefore);
+      const leaseCutoff = this.ownership
+        ? this.ownership.expiredBeforeOperator(goneBefore, graceMs)
+        : LessThan(goneBefore);
       let affected: number | undefined;
       try {
         ({ affected } = await this.sessionRepository.update(

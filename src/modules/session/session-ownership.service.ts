@@ -1052,9 +1052,7 @@ export class SessionOwnershipService {
    * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
    * start and delete requests to the pairing node's volume.
    */
-  async findPairedNode(
-    sessionId: string,
-  ): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
+  async findPairedNode(sessionId: string): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
     const row = await this.sessions.findOne({
       where: { id: sessionId },
       select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
@@ -1095,9 +1093,9 @@ export class SessionOwnershipService {
 
   /**
    * Conditionally extend this node's own lapsed lease when no peer has taken over and no stop or
-   * delete record stands (`nodeId = me AND desiredState IS NULL`). Returns true when the conditional
-   * UPDATE matched and renewed the lease, false when ownership or desiredState changed (or this
-   * process no longer holds the session in memory).
+   * delete record stands (`nodeId = me AND desiredState IS NULL AND leaseExpiresAt IS NOT NULL`).
+   * Returns true when the conditional UPDATE matched and renewed the lease, false when ownership,
+   * lease presence, or desiredState changed (or this process no longer holds the session in memory).
    */
   async renewOwnClaimIfUncontested(sessionId: string): Promise<boolean> {
     if (!this.owned.has(sessionId)) return false;
@@ -1109,6 +1107,7 @@ export class SessionOwnershipService {
         .where('id = :id', { id: sessionId })
         .andWhere('"nodeId" = :me', { me: this.nodeId })
         .andWhere('"desiredState" IS NULL')
+        .andWhere('"leaseExpiresAt" IS NOT NULL')
         .setParameter('ttlMs', this.leaseTtlMs)
         .returning('"id", "leaseExpiresAt"')
         .execute();
@@ -1120,7 +1119,7 @@ export class SessionOwnershipService {
     }
     const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
     const { affected } = await this.sessions.update(
-      { id: sessionId, nodeId: this.nodeId, desiredState: IsNull() },
+      { id: sessionId, nodeId: this.nodeId, desiredState: IsNull(), leaseExpiresAt: Not(IsNull()) },
       { leaseExpiresAt },
     );
     if (affected !== 1) return false;

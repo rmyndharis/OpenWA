@@ -431,11 +431,15 @@ describe('SessionController chat routes document the 400 of a session that is no
 
 describe('SessionController findAll name filter', () => {
   const apiKey = { allowedSessions: ['sess-uuid-1'] } as unknown as ApiKey;
-  let sessionService: { findAll: jest.Mock; engineLoaded: jest.Mock };
+  let sessionService: { findAll: jest.Mock; engineLoaded: jest.Mock; leaseClockNow: jest.Mock };
   let controller: SessionController;
 
   beforeEach(() => {
-    sessionService = { findAll: jest.fn().mockResolvedValue([]), engineLoaded: jest.fn().mockReturnValue(false) };
+    sessionService = {
+      findAll: jest.fn().mockResolvedValue([]),
+      engineLoaded: jest.fn().mockReturnValue(false),
+      leaseClockNow: jest.fn().mockResolvedValue(undefined),
+    };
     controller = new SessionControllerClass(
       sessionService as unknown as SessionService,
       { logInfo: jest.fn() } as unknown as AuditService,

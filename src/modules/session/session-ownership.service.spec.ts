@@ -1212,6 +1212,7 @@ describe('SessionOwnershipService', () => {
       expect(queries).toHaveLength(1);
       expect(allWhereSql(queries[0])).toContain('"nodeId" = :me');
       expect(allWhereSql(queries[0])).toContain('"desiredState" IS NULL');
+      expect(allWhereSql(queries[0])).toContain('"leaseExpiresAt" IS NOT NULL');
       expect(hasDateParam(queries[0])).toBe(false);
 
       // Returns false without querying when this process does not own the session in memory.

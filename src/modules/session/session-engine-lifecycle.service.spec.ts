@@ -782,27 +782,34 @@ describe('SessionEngineLifecycle SQL-fenced status and metadata writes', () => {
     );
   });
 
-  it('delegates isSessionRetired to DB-clock hasLiveOwnClaim on PostgreSQL and renews uncontested lapsed own claim once', async () => {
+  it('delegates isSessionRetired to DB-clock hasLiveOwnClaim on PostgreSQL and renews uncontested lapsed own claim once on reconnect', async () => {
     const f = buildLifecycleFixture();
     f.ownership.isPostgres = true;
     f.ownership.hasLiveOwnClaim
       .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(false);
     f.ownership.renewOwnClaimIfUncontested.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     // Simulate a row whose leaseExpiresAt looks expired on a skewed local clock: PG must trust DB clock.
     f.row.leaseExpiresAt = new Date(Date.now() - 60_000);
 
-    const checkRetired = (): Promise<boolean> =>
-      (f.lifecycle as unknown as { isSessionRetired(id: string): Promise<boolean> }).isSessionRetired(ID);
+    const checkRetired = (opts?: { renewLapsed?: boolean }): Promise<boolean> =>
+      (
+        f.lifecycle as unknown as {
+          isSessionRetired(id: string, opts?: { renewLapsed?: boolean }): Promise<boolean>;
+        }
+      ).isSessionRetired(ID, opts);
 
     // Live DB claim -> not retired, no renewal needed.
-    await expect(checkRetired()).resolves.toBe(false);
-    // Lapsed own claim still uncontested -> conditional renewal succeeds -> not retired.
-    await expect(checkRetired()).resolves.toBe(false);
-    // Conditional renewal affects 0 rows (peer took over or stopped) -> retired.
+    await expect(checkRetired({ renewLapsed: true })).resolves.toBe(false);
+    // Non-reconnect check (start) with lapsed claim -> retired without attempting renewal.
     await expect(checkRetired()).resolves.toBe(true);
-    expect(f.ownership.hasLiveOwnClaim).toHaveBeenCalledTimes(3);
+    // Reconnect check with lapsed uncontested own claim -> conditional renewal succeeds -> not retired.
+    await expect(checkRetired({ renewLapsed: true })).resolves.toBe(false);
+    // Reconnect conditional renewal affects 0 rows (peer took over or stopped) -> retired.
+    await expect(checkRetired({ renewLapsed: true })).resolves.toBe(true);
+    expect(f.ownership.hasLiveOwnClaim).toHaveBeenCalledTimes(4);
     expect(f.ownership.renewOwnClaimIfUncontested).toHaveBeenCalledTimes(2);
     expect(f.ownership.renewOwnClaimIfUncontested).toHaveBeenCalledWith(ID);
   });
