@@ -403,7 +403,12 @@ export class SessionOwnershipService {
   }
 
   /** Renew this node's claim and clear only the record this start read; never reclaim a released row. */
-  async prepareStart(sessionId: string, desiredState: Session['desiredState']): Promise<boolean> {
+  async prepareStart(
+    sessionId: string,
+    desiredState: Session['desiredState'],
+    options: { clearPairedNode?: boolean } = {},
+  ): Promise<boolean> {
+    const pairedClear = options.clearPairedNode ? { pairedNodeId: null, pairedNodeUrl: null } : {};
     if (this.isPostgres) {
       const startedAt = performance.now();
       const { affected } = await this.sessions.update(
@@ -415,6 +420,7 @@ export class SessionOwnershipService {
         },
         {
           desiredState: null,
+          ...pairedClear,
           leaseExpiresAt: () => pgExpirySql(this.leaseTtlMs),
         },
       );
@@ -435,7 +441,7 @@ export class SessionOwnershipService {
         leaseExpiresAt: MoreThan(now),
         desiredState: desiredState ?? IsNull(),
       },
-      { desiredState: null, leaseExpiresAt },
+      { desiredState: null, ...pairedClear, leaseExpiresAt },
     );
     // Even a successful write can return too late to admit an engine on the renewal it wrote.
     if (affected !== 1 || leaseExpiresAt <= new Date()) return false;
@@ -1040,6 +1046,21 @@ export class SessionOwnershipService {
       return null;
     }
     return owner;
+  }
+
+  /**
+   * Look up which node holds a session's stored auth credentials, used to route stopped/unowned
+   * start and delete requests to the pairing node's volume.
+   */
+  async findPairedNode(
+    sessionId: string,
+  ): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
+    const row = await this.sessions.findOne({
+      where: { id: sessionId },
+      select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
+    });
+    if (!row?.pairedNodeId) return null;
+    return row;
   }
 
   /**

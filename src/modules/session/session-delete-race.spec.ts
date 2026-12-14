@@ -76,7 +76,7 @@ describe('A session being deleted', () => {
   let service: SessionService;
   let lifecycle: SessionEngineLifecycle;
   let ownership: SessionOwnershipService;
-  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock };
+  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock; hasAuthCredentials: jest.Mock };
   let sessionId: string;
   let reachedBatch: ReturnType<typeof deferred>;
   let finishBatch: ReturnType<typeof deferred>;
@@ -91,6 +91,7 @@ describe('A session being deleted', () => {
     engineFactory = {
       create: jest.fn().mockImplementation(makeEngine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
     const values: Record<string, unknown> = {
       'session.nodeId': 'node-a',

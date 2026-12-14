@@ -140,6 +140,8 @@ function createMockSession(overrides: Partial<Session> = {}): Session {
     claimedAt: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     nodeUrl: null,
     createdAt: new Date(),
     updatedAt: new Date(),
@@ -292,6 +294,7 @@ describe('SessionService', () => {
     engineFactory = {
       create: jest.fn().mockReturnValue(mockEngine),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
 
     eventsGateway = {

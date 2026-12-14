@@ -33,6 +33,8 @@ describe('SessionController — create() response contract', () => {
     nodeUrl: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
   };
@@ -196,6 +198,8 @@ describe('SessionController — logout() audit + error forwarding contract', () 
     nodeUrl: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
   };
@@ -262,6 +266,8 @@ describe('SessionController — start/stop lifecycle', () => {
     nodeUrl: null,
     leaseExpiresAt: null,
     desiredState: null,
+    pairedNodeId: null,
+    pairedNodeUrl: null,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T01:00:00Z'),
   };
@@ -478,6 +484,8 @@ describe('SessionController findAll name filter', () => {
       nodeUrl: 'http://peer:2785',
       leaseExpiresAt: new Date(dbNow.getTime() + 60_000),
       desiredState: null,
+      pairedNodeId: null,
+      pairedNodeUrl: null,
       createdAt: dbNow,
       updatedAt: dbNow,
     };

@@ -183,7 +183,7 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       disconnect: jest.fn().mockResolvedValue(undefined),
       logout: jest.fn().mockResolvedValue(undefined),
     };
-    const factory = { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) };
+    const factory = { create: jest.fn(() => engine), purgeSessionData: jest.fn().mockResolvedValue(undefined) , hasAuthCredentials: jest.fn().mockReturnValue(true)};
     const events = {
       emitSessionStatus: jest.fn(),
       emitSessionDisconnected: jest.fn(),

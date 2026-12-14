@@ -76,6 +76,7 @@ function fixture() {
   const factory = {
     create: jest.fn(() => engine),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
 
   const errorStore = {

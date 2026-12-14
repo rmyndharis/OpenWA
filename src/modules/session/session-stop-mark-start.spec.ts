@@ -39,6 +39,7 @@ function fixture() {
       return engine;
     }),
     purgeSessionData: jest.fn().mockResolvedValue(undefined),
+    hasAuthCredentials: jest.fn().mockReturnValue(true),
   };
   const lifecycle = new SessionEngineLifecycle(
     repository as never,

@@ -85,7 +85,12 @@ import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.
 import { resolveJidCandidates } from '../../engine/identity/jid-candidates';
 import { chatKind, parseWaId, toNeutralJid } from '../../engine/identity/wa-id';
 import { Message, MessageDirection } from '../message/entities/message.entity';
-import { refuseLostDeleteClaim, ServerShuttingDownException, SessionStoppedException } from './session-engine-controls';
+import {
+  refuseLostDeleteClaim,
+  ServerShuttingDownException,
+  SessionCredentialsMissingException,
+  SessionStoppedException,
+} from './session-engine-controls';
 import { phoneKey } from './message-mutation-guard';
 import { ownAccountIds } from '../../engine/adapters/baileys-stored-chat-previews.service';
 // Type-only: the module binds this class to PLUGIN_SESSION_PORT with a `useExisting` alias, which
@@ -454,18 +459,33 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
   private async autoStartSessions(): Promise<void> {
     const sessions = await this.sessionRepository.find({ where: this.autoStartWhere() });
 
-    if (sessions.length === 0) return;
-
-    this.logger.log(`Auto-starting ${sessions.length} previously authenticated session(s)`, {
-      action: 'auto_start',
-      count: sessions.length,
+    const eligible = sessions.filter(session => {
+      if (session.phone && !this.hasLocalCredentials(session.id)) {
+        this.logger.warn(
+          `Auto-start skipped for session ${session.name}: stored auth credentials are not present on this node`,
+          {
+            sessionId: session.id,
+            pairedNodeId: session.pairedNodeId ?? undefined,
+            action: 'auto_start_skipped_no_credentials',
+          },
+        );
+        return false;
+      }
+      return true;
     });
 
-    for (let i = 0; i < sessions.length; i++) {
+    if (eligible.length === 0) return;
+
+    this.logger.log(`Auto-starting ${eligible.length} previously authenticated session(s)`, {
+      action: 'auto_start',
+      count: eligible.length,
+    });
+
+    for (let i = 0; i < eligible.length; i++) {
       // A shutdown landing mid-run must not launch anything further: onModuleDestroy tears down what
       // exists, and a browser launched after that point is never destroyed.
       if (this.stopping) {
-        this.logger.log(`Auto-start stopped at ${i} of ${sessions.length} session(s): shutting down`, {
+        this.logger.log(`Auto-start stopped at ${i} of ${eligible.length} session(s): shutting down`, {
           action: 'auto_start_aborted',
         });
         return;
@@ -474,12 +494,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const max = resolveMaxConcurrentSessions(this.configService);
       if (max !== null && !this.hasStartCapacity(max)) {
         this.logger.log(
-          `Auto-start stopped at ${i} of ${sessions.length} session(s): MAX_CONCURRENT_SESSIONS reached`,
+          `Auto-start stopped at ${i} of ${eligible.length} session(s): MAX_CONCURRENT_SESSIONS reached`,
           { action: 'auto_start_capacity_reached', max },
         );
         return;
       }
-      const session = sessions[i];
+      const session = eligible[i];
       try {
         await this.start(session.id);
         // A launch shutdown tore down mid-init is refused with ServerShuttingDownException (caught
@@ -498,7 +518,16 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
           action: 'auto_start_success',
         });
       } catch (error: unknown) {
-        if (error instanceof SessionStoppedException) {
+        if (error instanceof SessionCredentialsMissingException) {
+          this.logger.warn(
+            `Auto-start skipped for session ${session.name}: stored auth credentials are not present on this node`,
+            {
+              sessionId: session.id,
+              pairedNodeId: session.pairedNodeId ?? undefined,
+              action: 'auto_start_skipped_no_credentials',
+            },
+          );
+        } else if (error instanceof SessionStoppedException) {
           // Stopped after the scan read it; the start refused it, as it should.
           this.logger.log(`Auto-start skipped for session ${session.name}: stopped by an operator`, {
             sessionId: session.id,
@@ -522,7 +551,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       }
       // Throttle between sequential Chromium launches; no need to wait after the last one.
       // Skipped once shutdown began: onModuleDestroy awaits this loop, and the check above ends it.
-      if (i < sessions.length - 1 && !this.stopping) {
+      if (i < eligible.length - 1 && !this.stopping) {
         await setTimeout(AUTOSTART_THROTTLE_MS);
       }
     }
@@ -1145,10 +1174,34 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * the engine start is past its refusals. Boot auto-start and the takeover sweep never clear it, and
    * the engine start refuses them a row still marked stopped when it reads it.
    */
-  async start(id: string, { explicit = false }: { explicit?: boolean } = {}): Promise<Session> {
+  async start(
+    id: string,
+    { explicit = false, relink = false }: { explicit?: boolean; relink?: boolean } = {},
+  ): Promise<Session> {
     // Refused before the claim, the stop clear and the session:starting hook: none of them should run
     // for a start the exiting process will not keep.
     this.refuseIfShuttingDown();
+    // Refuse starting a linked session whose stored credentials belong to another node BEFORE
+    // claiming its row, so a peer pod never steals a lapsed lease or fires adoption side effects
+    // only to reject the launch. Skipped when local credentials exist (zero extra query on the
+    // normal path) or when the operator explicitly passed relink=true.
+    if (this.ownership && !relink && !this.hasLocalCredentials(id)) {
+      const ownership = this.ownership;
+      await this.checkedBefore('start', id, async () => {
+        const row = await this.sessionRepository.findOne({
+          where: { id },
+          select: { id: true, phone: true, pairedNodeId: true },
+        });
+        if (!row?.phone) return;
+        const foreignPaired = row.pairedNodeId != null && row.pairedNodeId !== ownership.nodeId;
+        if (!explicit || foreignPaired) {
+          if (await ownership.isHeldByOtherNode(id)) {
+            throw new ConflictException(`Session ${id} is running on another node`);
+          }
+          throw new SessionCredentialsMissingException(id, row.pairedNodeId);
+        }
+      });
+    }
     // At the cap, refused before the claim: the engine's own cap check runs after it, and its
     // refusal releases the claim to no node. A row nobody holds is never adopted by a peer, while a
     // lapsed lease left where it is gets taken over by one with room. The engine check stays the
@@ -1173,7 +1226,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     // Counted per start, so a duplicate start of the same id keeps the reservation after the first returns.
     this.startReservations.set(id, (this.startReservations.get(id) ?? 0) + 1);
     try {
-      return await this.claimAndStart(id, explicit);
+      return await this.claimAndStart(id, explicit, relink);
     } finally {
       const left = (this.startReservations.get(id) ?? 1) - 1;
       if (left > 0) {
@@ -1191,7 +1244,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (this.stopping) throw new ServerShuttingDownException();
   }
 
-  private async claimAndStart(id: string, explicit: boolean): Promise<Session> {
+  private async claimAndStart(id: string, explicit: boolean, relink = false): Promise<Session> {
     // Read before the claim, so a stop that lands while the claim is pending counts against this start.
     const stopRequestsBefore = this.stopRequestSeq;
     // Claimed before the engine is launched, never after: launching first and discovering the
@@ -1199,7 +1252,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (this.ownership) await this.claimForStart(id, this.ownership);
     let session: Session;
     try {
-      session = await this.startWithTransientRetry(id, explicit, stopRequestsBefore);
+      session = await this.startWithTransientRetry(id, explicit, relink, stopRequestsBefore);
     } catch (error) {
       await this.keepDownIfStoppedDuringStart(id, explicit, stopRequestsBefore);
       // A failed or refused start must not leave the claim here: until its lease lapsed, no other node
@@ -1251,7 +1304,12 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    * unbounded loop here would hold the concurrency slot hostage. HTTP-shaped refusals (409
    * not-ready, 4xx) are NOT transient - they propagate immediately.
    */
-  private async startWithTransientRetry(id: string, explicit: boolean, stopRequestsBefore: number): Promise<Session> {
+  private async startWithTransientRetry(
+    id: string,
+    explicit: boolean,
+    relink: boolean,
+    stopRequestsBefore: number,
+  ): Promise<Session> {
     // A stop that finished during the claim answered 200 and left the claim to this start; the engine's own
     // stop-mark check cannot tell its mark from a stale one, so the start is refused here.
     if (this.stoppedSince(id, stopRequestsBefore)) {
@@ -1261,7 +1319,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     this.refuseIfShuttingDown();
     const stoppedSince = (): boolean => this.stoppedSince(id, stopRequestsBefore);
     try {
-      return await this.engineLifecycle.start(id, { explicit, stoppedSince });
+      return await this.engineLifecycle.start(id, { explicit, relink, stoppedSince });
     } catch (error) {
       if (!isTransientLaunchFailure(error)) throw error;
       this.logger.warn(`Transient launch failure for session ${id}; retrying once`, {
@@ -1290,7 +1348,7 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
         }
         // And shutdown may have begun during the re-claim; the stop clear and the hook must not run.
         this.refuseIfShuttingDown();
-        return await this.engineLifecycle.start(id, { explicit, stoppedSince });
+        return await this.engineLifecycle.start(id, { explicit, relink, stoppedSince });
       } catch (retryError) {
         // The first attempt may have left FAILED, which the boot reset, auto-start and the takeover
         // sweep all skip, and shutdown refused the retry that would have overwritten it. Handed back
@@ -2437,6 +2495,11 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
    */
   getActiveSessionIds(): string[] {
     return [...this.startSlotsInUse()];
+  }
+
+  /** Whether this node's local auth volume holds persisted credentials for `id` under the active engine. */
+  hasLocalCredentials(id: string): boolean {
+    return this.engineLifecycle.hasLocalCredentials(id);
   }
 
   /** Whether this node has a MAX_CONCURRENT_SESSIONS slot free, counted exactly as the engine's cap check counts it. */

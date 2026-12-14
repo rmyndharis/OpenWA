@@ -44,6 +44,8 @@ const session = (overrides: Partial<Session> = {}): Session => ({
   claimedAt: null,
   leaseExpiresAt: null,
   desiredState: null,
+  pairedNodeId: null,
+  pairedNodeUrl: null,
   nodeUrl: null,
   createdAt: new Date(),
   updatedAt: new Date(),
@@ -90,7 +92,7 @@ describe('SessionEngineLifecycle races', () => {
   let lifecycle: SessionEngineLifecycle;
   let internals: Internals;
   let repository: { findOne: jest.Mock; update: jest.Mock; exists: jest.Mock };
-  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock };
+  let engineFactory: { create: jest.Mock; purgeSessionData: jest.Mock; hasAuthCredentials: jest.Mock };
   let webhookService: { dispatch: jest.Mock };
   let config: Record<string, unknown>;
   let dataSource: Record<string, unknown>;
@@ -108,6 +110,7 @@ describe('SessionEngineLifecycle races', () => {
     engineFactory = {
       create: jest.fn().mockImplementation(() => makeEngine()),
       purgeSessionData: jest.fn().mockResolvedValue(undefined),
+      hasAuthCredentials: jest.fn().mockReturnValue(true),
     };
     const module = await Test.createTestingModule({
       providers: [

@@ -106,6 +106,23 @@ export class Session {
   @Column({ type: 'varchar', length: 20, nullable: true })
   desiredState!: 'stopped' | 'deleting' | 'deleting-stopped' | null;
 
+  /**
+   * Node that holds this session's persisted WhatsApp auth credentials on its local volume.
+   * Written when the session reaches READY and cleared on logout or terminal unlink. Peers whose
+   * volume lacks the credentials use this to refuse accidental QR hijacks and to route explicit
+   * start/delete requests to the pairing node.
+   */
+  @Column({ type: 'varchar', length: 190, nullable: true })
+  pairedNodeId!: string | null;
+
+  /**
+   * HTTP base URL (from NODE_URL) of `pairedNodeId`, stored alongside it so peers can forward
+   * explicit POST /start and DELETE requests for a stopped or unowned session to the node whose
+   * volume holds its credentials.
+   */
+  @Column({ type: 'varchar', length: 2048, nullable: true })
+  pairedNodeUrl!: string | null;
+
   @CreateDateColumn()
   createdAt!: Date;
 

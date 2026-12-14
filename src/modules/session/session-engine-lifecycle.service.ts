@@ -532,7 +532,7 @@ export class SessionEngineLifecycle {
       forgetClaim: (id, ownsClaim) => this.ownership?.forget(id, ownsClaim),
       readAfterPhoneWrites: (id, read) => this.phoneWrites.readSettled(id, read),
       writePhone: (id, write) => this.phoneWrites.run(id, write),
-      prepareStart: (id, desiredState) => this.prepareStart(id, desiredState),
+      prepareStart: (id, desiredState, options) => this.prepareStart(id, desiredState, options),
       purgeAuthDirsIfDeleted: id => this.purgeAuthDirsIfDeleted(id),
       updateStatus: (id, status, options) =>
         this.updateStatus(id, status, {
@@ -556,8 +556,16 @@ export class SessionEngineLifecycle {
   // settlement profile the inline methods had (the Task-1 delegate rule above).
 
   /** Delegate: SessionEngineControls.start. */
-  start(id: string, options?: { explicit?: boolean; stoppedSince?: () => boolean }): Promise<Session> {
+  start(
+    id: string,
+    options?: { explicit?: boolean; relink?: boolean; stoppedSince?: () => boolean },
+  ): Promise<Session> {
     return this.controls.start(id, options);
+  }
+
+  /** Whether this node's local auth volume holds persisted credentials for `id` under the active engine. */
+  hasLocalCredentials(id: string): boolean {
+    return this.engineFactory.hasAuthCredentials(id);
   }
 
   /** Delegate: SessionEngineControls.stop. */
@@ -1255,9 +1263,12 @@ export class SessionEngineLifecycle {
         error: err instanceof Error ? err.message : String(err),
       });
     const statusLive = this.rows.begin(id, 'status');
+    const pairedAffinity = this.ownership
+      ? { pairedNodeId: this.ownership.nodeId, pairedNodeUrl: this.ownership.nodeUrl || null }
+      : {};
     const writeStatus = (): Promise<UpdateResult> => {
       const statusKept = this.rows.kept(id, 'status');
-      return this.sessionRepository.update(where, { status, connectedAt, lastActiveAt }).then(
+      return this.sessionRepository.update(where, { status, connectedAt, lastActiveAt, ...pairedAffinity }).then(
         result => {
           statusLive.end();
           const landed = (result as { affected?: number } | undefined)?.affected !== 0;
@@ -1265,7 +1276,7 @@ export class SessionEngineLifecycle {
           return result;
         },
         (error: unknown) => {
-          const times = { connectedAt: at.toISOString(), lastActiveAt: at.toISOString() };
+          const times = { connectedAt: at.toISOString(), lastActiveAt: at.toISOString(), ...pairedAffinity };
           this.rows.keepSet(id, 'status', status, error, { owners, with: times });
           statusLive.end();
           throw error;
@@ -1649,7 +1660,8 @@ export class SessionEngineLifecycle {
         const live = this.rows.begin(id, 'phone');
         const issue = (): Promise<void> => {
           const superseded = this.rows.kept(id, 'phone');
-          return this.sessionRepository.update(where, { phone: null }).then(
+          const patch = this.ownership ? { phone: null, pairedNodeId: null, pairedNodeUrl: null } : { phone: null };
+          return this.sessionRepository.update(where, patch).then(
             result => {
               live.end();
               if ((result as { affected?: number } | undefined)?.affected !== 0) {
@@ -1657,7 +1669,10 @@ export class SessionEngineLifecycle {
               }
             },
             (error: unknown) => {
-              this.rows.keepSet(id, 'phone', null, error, { owners: this.rows.owners() });
+              this.rows.keepSet(id, 'phone', null, error, {
+                owners: this.rows.owners(),
+                ...(this.ownership ? { with: { pairedNodeId: null, pairedNodeUrl: null } } : {}),
+              });
               live.end();
               throw error;
             },
@@ -1904,10 +1919,15 @@ export class SessionEngineLifecycle {
     }, delay);
   }
 
-  private prepareStart(id: string, desiredState: Session['desiredState']): Promise<boolean> {
-    if (this.ownership) return this.ownership.prepareStart(id, desiredState);
+  private prepareStart(
+    id: string,
+    desiredState: Session['desiredState'],
+    options?: { clearPairedNode?: boolean },
+  ): Promise<boolean> {
+    if (this.ownership) return this.ownership.prepareStart(id, desiredState, options);
+    const pairedClear = options?.clearPairedNode ? { pairedNodeId: null, pairedNodeUrl: null } : {};
     return this.sessionRepository
-      .update({ id, desiredState: desiredState ?? IsNull() }, { desiredState: null })
+      .update({ id, desiredState: desiredState ?? IsNull() }, { desiredState: null, ...pairedClear })
       .then(({ affected }) => affected !== 0);
   }
 

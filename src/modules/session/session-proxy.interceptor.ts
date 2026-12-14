@@ -336,21 +336,51 @@ export class SessionProxyInterceptor implements NestInterceptor {
       });
       throw new ServiceUnavailableException(`Session ${sessionId} could not be routed; nothing was done, retry`);
     }
-    if (!owner?.nodeId || owner.nodeId === this.ownership.nodeId) return next.handle();
-    if (!usesOwnershipLookup) {
-      const leaseLive = owner.leaseExpiresAt != null && owner.leaseExpiresAt > new Date();
-      if (!leaseLive) return next.handle();
+    const hasLiveOwner =
+      owner?.nodeId != null &&
+      (usesOwnershipLookup || (owner.leaseExpiresAt != null && owner.leaseExpiresAt > new Date()));
+
+    let targetNodeId: string | undefined;
+    let targetNodeUrl: string | undefined;
+    let fallbackIfNotDispatched = false;
+
+    if (hasLiveOwner) {
+      if (owner!.nodeId === this.ownership.nodeId) return next.handle();
+      targetNodeId = owner!.nodeId!;
+      targetNodeUrl = owner!.nodeUrl ?? undefined;
+    } else if (this.isPairedNodeRoute(request, sessionId)) {
+      let paired: Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null = null;
+      if (typeof this.ownership.findPairedNode === 'function') {
+        try {
+          paired = await this.ownership.findPairedNode(sessionId);
+        } catch (error) {
+          if (!(isTransientDbError(error) || isCanceledStatement(error))) throw error;
+          this.logger.warn('Could not look up the paired node of a session; nothing was routed or run', {
+            sessionId,
+            action: 'session_paired_lookup_failed',
+            error: error instanceof Error ? error.message : String(error),
+          });
+          throw new ServiceUnavailableException(`Session ${sessionId} could not be routed; nothing was done, retry`);
+        }
+      }
+      if (!paired?.pairedNodeId || paired.pairedNodeId === this.ownership.nodeId || !paired.pairedNodeUrl) {
+        return next.handle();
+      }
+      targetNodeId = paired.pairedNodeId;
+      targetNodeUrl = paired.pairedNodeUrl;
+      fallbackIfNotDispatched = true;
+    } else {
+      return next.handle();
     }
 
-    // One hop only — but never "execute anywhere": the hop marker is client-settable, so a request
-    // marked forwarded that still lands on a live non-owner (forged header, or ownership moved
-    // mid-flight) is refused rather than run here — a stop() on this node would write DISCONNECTED
-    // while the owner's engine stays up. A retry re-routes against fresh ownership data.
+    // One hop only, never "execute anywhere": the hop marker is client-settable, so a request
+    // marked forwarded that still lands on a non-owner (forged header, or ownership moved
+    // mid-flight) is refused rather than run here. A retry re-routes against fresh ownership data.
     if (request.headers[FORWARDED_HEADER]) {
       throw new ConflictException(`Session ${sessionId} is running on another node`);
     }
 
-    if (!owner.nodeUrl) return next.handle();
+    if (!targetNodeUrl) return next.handle();
 
     // Browser sessions are node-local on SQLite (main.sqlite), so forwarding a cookie-only request
     // would fail unauthenticated on the peer. When MAIN_DATABASE_TYPE=postgres, browser_sessions
@@ -368,19 +398,60 @@ export class SessionProxyInterceptor implements NestInterceptor {
       );
     }
 
-    await this.forward(
+    const outcome = await this.forward(
       request,
       context.switchToHttp().getResponse<Response>(),
-      owner.nodeId,
-      owner.nodeUrl,
+      targetNodeId,
+      targetNodeUrl,
       sharedMainDb && isCookieAuthenticated,
+      { fallbackIfNotDispatched },
     );
+    if (outcome === 'fallback') return next.handle();
     // The response has been written and ended here. Emit undefined rather than completing empty:
     // Nest resolves an interceptor's observable with `lastValueFrom`, which REJECTS on an empty one
     // (EmptyError) — every successful forward then travelled the unknown-exception path and logged
     // an ERROR stack, for a request that had in fact succeeded. Emitting leaves the already-sent
     // response untouched (verified end-to-end in session-proxy.e2e-spec).
     return of(undefined);
+  }
+
+  /**
+   * True for POST /sessions/:id/start (without relink=true) and DELETE /sessions/:id, the two
+   * operations that act on a stopped or unowned session's local auth volume and should route to
+   * its paired node when reachable.
+   */
+  private isPairedNodeRoute(request: Request, sessionId: string): boolean {
+    const method = request.method.toUpperCase();
+    if (method !== 'POST' && method !== 'DELETE') return false;
+    let parsed: URL;
+    try {
+      parsed = new URL(request.originalUrl || request.url || '/', 'http://localhost');
+    } catch {
+      return false;
+    }
+    const segments = parsed.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+    const decode = (segment: string): string => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    };
+    if (method === 'DELETE') {
+      return (
+        segments.length >= 2 &&
+        segments[segments.length - 2] === 'sessions' &&
+        decode(segments[segments.length - 1]) === sessionId
+      );
+    }
+    const isStart =
+      segments.length >= 3 &&
+      segments[segments.length - 3] === 'sessions' &&
+      decode(segments[segments.length - 2]) === sessionId &&
+      segments[segments.length - 1] === 'start';
+    if (!isStart) return false;
+    const relink = parsed.searchParams.get('relink')?.trim().toLowerCase();
+    return relink !== 'true' && relink !== '1';
   }
 
   private sessionIdOf(context: ExecutionContext, request: Request): string | undefined {
@@ -399,7 +470,8 @@ export class SessionProxyInterceptor implements NestInterceptor {
     ownerNodeId: string,
     ownerNodeUrl: string,
     forwardBrowserCookie = false,
-  ): Promise<void> {
+    options: { fallbackIfNotDispatched?: boolean } = {},
+  ): Promise<'relayed' | 'fallback'> {
     const timeoutMs = this.configService?.get<number>('session.proxyTimeoutMs', 60_000) ?? 60_000;
 
     const payload = prepareForwardPayload(request);
@@ -507,7 +579,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
         const body = Buffer.concat(held);
         if (body.length > 0) response.send(body);
         else response.end();
-        return;
+        return 'relayed';
       }
 
       // Too large to hold: the rest is relayed as it arrives, with the reader paused while the client is slow. The time
@@ -518,12 +590,13 @@ export class SessionProxyInterceptor implements NestInterceptor {
       if (response.destroyed) {
         // The client left while the answer was being read: only the owner's request is left to let go.
         await reader.cancel().catch(() => undefined);
-        return;
+        return 'relayed';
       }
       const length = upstream.headers.get('content-length');
       if (length && !upstream.headers.has('content-encoding')) response.setHeader('content-length', length);
       response.once('close', () => abort.abort());
       await pipeline(relayBody(reader, held), response);
+      return 'relayed';
     } catch (error) {
       // Duck-typed rather than `instanceof`: fetch rejects with a DOMException on timeout, and its
       // errors are not guaranteed to share this context's Error class.
@@ -543,7 +616,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
           });
         }
         response.destroy();
-        return;
+        return 'relayed';
       }
       // fetch reports every network failure as 'fetch failed'; the cause code (a TLS certificate
       // error, a DNS failure) is what tells the operator what went wrong.
@@ -553,6 +626,9 @@ export class SessionProxyInterceptor implements NestInterceptor {
         cause: code,
       });
       if (target === undefined || (typeof code === 'string' && NOT_DISPATCHED_CODES.has(code))) {
+        if (options.fallbackIfNotDispatched) {
+          return 'fallback';
+        }
         // Nothing reached the owner: 503 is the honest, retryable answer.
         response.status(503).json({
           statusCode: 503,
@@ -561,7 +637,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
             'check the owner node and its NODE_URL',
           error: 'Service Unavailable',
         });
-        return;
+        return 'relayed';
       }
       // Anything else may have happened after the request was sent (an unlisted error such as a TLS
       // handshake failure happens before it, but cannot be told apart), so the owner may have acted
@@ -578,6 +654,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
             'was sent; it may have been carried out there, check the owner node and its NODE_URL',
         error: timedOut ? 'Gateway Timeout' : 'Bad Gateway',
       });
+      return 'relayed';
     } finally {
       clearTimeout(timer);
     }
