@@ -175,6 +175,7 @@ export async function downloadMediaInPage(args: {
     WWebJS: { arrayBufferToBase64Async: (buffer: ArrayBuffer) => Promise<string> };
   };
   const collection = w.require('WAWebCollections').Msg;
+  const startedAt = Date.now();
   const msg = collection.get(args.msgId) || (await collection.getMessagesById([args.msgId]))?.messages?.[0];
   // REUPLOADING: the media expired and the phone is re-uploading it; it cannot be downloaded now.
   if (!msg || !msg.mediaData || msg.mediaData.mediaStage === 'REUPLOADING') return null;
@@ -276,10 +277,16 @@ export async function downloadMediaInPage(args: {
       mediaType = msg.type;
     }
     if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0) {
+      const remainingMs = args.timeoutMs - (Date.now() - startedAt);
+      if (remainingMs <= 0) {
+        timedOut = true;
+        controller.abort();
+        throw new Error('Inbound media download deadline exceeded before decrypt');
+      }
       abortTimer = setTimeout(() => {
         timedOut = true;
         controller.abort();
-      }, args.timeoutMs);
+      }, remainingMs);
     }
     let decrypted: ArrayBuffer;
     try {
@@ -308,6 +315,9 @@ export async function downloadMediaInPage(args: {
       });
     } finally {
       if (abortTimer !== undefined) clearTimeout(abortTimer);
+    }
+    if (overCapSize > 0) {
+      return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: overCapSize, data: '' };
     }
     const meta = { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: decrypted.byteLength };
     if (meta.sizeBytes > args.maxBytes) return { ...meta, data: '' };

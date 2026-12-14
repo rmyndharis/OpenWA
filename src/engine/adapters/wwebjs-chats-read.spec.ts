@@ -387,6 +387,38 @@ describe('the chat and group lists read the page walk', () => {
     ]);
   });
 
+  it('getGroups keeps non-empty groups when client.info has no self id while still skipping empty rosters', async () => {
+    const emptyLeft = {
+      id: { _serialized: '120370@g.us' },
+      formattedTitle: 'Left Empty',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const active = {
+      id: { _serialized: '120371@g.us' },
+      formattedTitle: 'Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '628111@c.us' }, isAdmin: true }],
+      },
+    };
+    const evaluate = jest.fn().mockResolvedValue([emptyLeft, active]);
+    const client = { info: {}, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120371@g.us', name: 'Active Group', participantsCount: 1, isAdmin: false, linkedParentJID: null },
+    ]);
+  });
+
   it('getGroups and getChats list a group the page walk served from local metadata', async () => {
     // Drive the real in-page walk, then hand its output to the delegates as page.evaluate would.
     const failing = {

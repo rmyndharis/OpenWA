@@ -584,7 +584,7 @@ export class WwebjsGroups {
           findPersistedLids,
           pageLookupState,
         );
-        if (!participantIds.some(id => matchesSelfId(id, selfIds))) {
+        if (selfIds.size > 0 && !participantIds.some(id => matchesSelfId(id, selfIds))) {
           continue;
         }
         isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
