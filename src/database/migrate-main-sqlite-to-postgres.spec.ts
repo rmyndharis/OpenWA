@@ -41,7 +41,7 @@ function createFakePostgresTarget() {
   const pluginKv = new Map<string, Record<string, unknown>>();
 
   const target: PostgresQueryTarget = {
-    query: jest.fn(async <T = unknown>(sql: string, params: unknown[] = []): Promise<T> => {
+    query: jest.fn(async (sql: string, params: unknown[] = []): Promise<unknown> => {
       if (sql.includes('INSERT INTO "api_keys"')) {
         const [
           id,
@@ -61,7 +61,7 @@ function createFakePostgresTarget() {
           updatedAt,
         ] = params;
         if (apiKeys.has(String(id)) || apiKeyHashes.has(String(keyHash))) {
-          return [] as unknown as T;
+          return [];
         }
         apiKeys.set(String(id), {
           id,
@@ -81,7 +81,7 @@ function createFakePostgresTarget() {
           updatedAt,
         });
         apiKeyHashes.add(String(keyHash));
-        return [{ id }] as unknown as T;
+        return [{ id }];
       }
 
       if (sql.includes('INSERT INTO "audit_logs"')) {
@@ -103,7 +103,7 @@ function createFakePostgresTarget() {
           createdAt,
         ] = params;
         if (auditLogs.has(String(id))) {
-          return [] as unknown as T;
+          return [];
         }
         auditLogs.set(String(id), {
           id,
@@ -122,26 +122,26 @@ function createFakePostgresTarget() {
           errorMessage,
           createdAt,
         });
-        return [{ id }] as unknown as T;
+        return [{ id }];
       }
 
       if (sql.includes('INSERT INTO "plugin_registry"')) {
         const [pluginId, entryJson, updatedAt] = params;
         if (pluginRegistry.has(String(pluginId))) {
-          return [] as unknown as T;
+          return [];
         }
         pluginRegistry.set(String(pluginId), { pluginId, entryJson, updatedAt });
-        return [{ pluginId }] as unknown as T;
+        return [{ pluginId }];
       }
 
       if (sql.includes('INSERT INTO "plugin_kv"')) {
         const [pluginId, storageKey, valueJson, byteSize, updatedAt] = params;
         const composite = `${String(pluginId)}\u0000${String(storageKey)}`;
         if (pluginKv.has(composite)) {
-          return [] as unknown as T;
+          return [];
         }
         pluginKv.set(composite, { pluginId, storageKey, valueJson, byteSize, updatedAt });
-        return [{ storageKey }] as unknown as T;
+        return [{ storageKey }];
       }
 
       throw new Error(`Unexpected SQL in fake PG target: ${sql}`);

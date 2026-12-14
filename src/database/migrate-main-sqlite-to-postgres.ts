@@ -38,7 +38,7 @@ export interface MainMigrationCounts {
 }
 
 export interface PostgresQueryTarget {
-  query: <T = unknown>(sql: string, parameters?: unknown[]) => Promise<T>;
+  query: (sql: string, parameters?: unknown[]) => Promise<unknown>;
 }
 
 export interface MigrateMainSqliteToPostgresOptions {
@@ -432,7 +432,6 @@ function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOpti
   const sourceGlob = (...segments: string[]): string => path.join(__dirname, ...segments).replace(/\\/g, '/');
 
   return {
-    name: 'main',
     type: 'postgres',
     schema,
     host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',

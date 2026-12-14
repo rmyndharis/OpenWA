@@ -543,7 +543,7 @@ describe('BuiltInFtsProvider (sqlite)', () => {
       const rebuildQueries: string[] = [];
       const runnerQuerySpy = jest
         .spyOn(runner, 'query')
-        .mockImplementation(async (sql: string, params?: unknown[]) => {
+        .mockImplementation(async (sql: string, params?: Parameters<typeof origRunnerQuery>[1]) => {
           if (/AS missing/.test(sql)) {
             return [{ missing: 1 }];
           }
