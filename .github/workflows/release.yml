@@ -527,14 +527,16 @@ jobs:
           images: ghcr.io/${{ github.repository }}
           # Only the labels (notably org.opencontainers.image.version, which release-tags reads)
           # are used here; `docker` computes the full multi-registry release tag set.
+          flavor: |
+            latest=false
           tags: |
             type=semver,pattern={{version}}
 
       - name: Name the image
         id: image
         env:
-          TAG: ${{ steps.meta.outputs.tags }}
-        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
+          REPO: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push by digest
         id: build
