@@ -95,12 +95,25 @@ test('desktop table uses fixed layout and compact padding so all columns fit ins
     '.api-keys-page .sessions-cell',
     '.api-keys-page .restriction-badge',
     '.api-keys-page .key-cell code',
+    '.api-keys-page .permission-badge',
+    '.api-keys-page .status-badge',
+    '.api-keys-page .last-used',
   ]) {
     const own = rules.find(r => r.media === '' && r.selectors.includes(sel));
     assert.ok(own, `expected base rule for ${sel}`);
     assert.equal(decl(own.body, 'max-width'), '100%', `${sel} must bound max-width to its column`);
+    assert.equal(decl(own.body, 'overflow'), 'hidden', `${sel} must clip overflowing localized text`);
     assert.equal(decl(own.body, 'text-overflow'), 'ellipsis', `${sel} must ellipsize rather than push column width`);
   }
+
+  const headerRule = rules.find(r => r.media === '' && r.selectors.includes(`${TABLE} thead tr.table-row.header th`));
+  assert.ok(headerRule, 'expected header cell rule');
+  assert.equal(decl(headerRule.body, 'overflow'), 'hidden', 'header cells must clip long localized headings');
+  assert.equal(
+    decl(headerRule.body, 'text-overflow'),
+    'ellipsis',
+    'header cells must ellipsize long localized headings',
+  );
 });
 
 test('the phone cards leave their action row where it is', () => {

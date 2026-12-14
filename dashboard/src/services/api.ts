@@ -1010,7 +1010,7 @@ async function requestBlob(
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
   };
 
-  const signal = callerSignal ?? buildRequestSignal(undefined, timeoutMs);
+  const signal = buildRequestSignal(callerSignal, timeoutMs);
   const response = await fetch(url, { credentials: 'include', headers, signal });
 
   if (!response.ok) {
@@ -1057,10 +1057,13 @@ function attemptDeleteSession(timeoutMs: number): Promise<DeleteSessionResult> {
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      controller.abort();
-      reject(new DOMException('Sign-out timed out', 'TimeoutError'));
-    }, Math.max(0, timeoutMs));
+    timer = setTimeout(
+      () => {
+        controller.abort();
+        reject(new DOMException('Sign-out timed out', 'TimeoutError'));
+      },
+      Math.max(0, timeoutMs),
+    );
   });
   return Promise.race([req, timeout])
     .then((response): DeleteSessionResult => {
@@ -1084,7 +1087,7 @@ function isTransientDeleteFailure(result: DeleteSessionResult): boolean {
 let pendingLogout: Promise<void> = Promise.resolve();
 
 export const authApi = {
-  createSession: async (apiKey: string, options?: { logoutWaitMs?: number }) => {
+  createSession: async (apiKey: string, options?: { logoutWaitMs?: number; timeoutMs?: number }) => {
     // Wait for any in-flight logout DELETE (bounded so a hung network cannot block sign-in forever)
     // so a slow Set-Cookie Max-Age=0 response cannot clear the freshly created session cookie on
     // rapid logout-then-relogin.
@@ -1092,6 +1095,7 @@ export const authApi = {
     return fetch(`${API_BASE_URL}/auth/session`, {
       method: 'POST',
       credentials: 'include',
+      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'X-API-Key': apiKey,
@@ -1099,10 +1103,11 @@ export const authApi = {
       },
     });
   },
-  getSession: () =>
+  getSession: (options?: { timeoutMs?: number }) =>
     fetch(`${API_BASE_URL}/auth/session`, {
       method: 'GET',
       credentials: 'include',
+      signal: buildRequestSignal(undefined, options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS),
       headers: {
         [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
       },
@@ -1345,14 +1350,14 @@ export const sessionApi = {
   // MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES; past that budget the payload arrives as the
   // `{ omitted: true, sizeBytes }` marker and the bytes are only reachable here. Served as an
   // attachment (Content-Disposition), so callers download it rather than rendering it inline.
-  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal) =>
-    requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal),
+  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal, timeoutMs?: number) =>
+    requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
   getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${enc(id)}/channels`),
   getChannelMessages: (id: string, channelId: string, limit = 50) =>
     request<ChannelMessage[]>(`/sessions/${enc(id)}/channels/${enc(channelId)}/messages?limit=${limit}`),
   getContactStatuses: (id: string) => request<{ statuses: StatusUpdate[] }>(`/sessions/${enc(id)}/status`),
-  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal) =>
-    requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal),
+  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal, timeoutMs?: number) =>
+    requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal, timeoutMs),
   postTextStatus: (
     id: string,
     text: string,
@@ -1627,7 +1632,11 @@ export const messageApi = {
     request<BatchCancelResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}/cancel`, {
       method: 'POST',
     }),
-  reply: (sessionId: string, data: { chatId: string; quotedMessageId: string; text: string }, idempotencyKey?: string) =>
+  reply: (
+    sessionId: string,
+    data: { chatId: string; quotedMessageId: string; text: string },
+    idempotencyKey?: string,
+  ) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/reply`, {
       method: 'POST',
       headers: idempotencyHeaders(idempotencyKey),

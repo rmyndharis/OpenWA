@@ -457,3 +457,126 @@ for (const status of [503, 408] as const) {
     }
   });
 }
+
+test('ChatComposer does not reuse a failed media+caption Idempotency-Key on a plain-text retry', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const calls: Array<{ path: string; key: string | null }> = [];
+  let failNext = true;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    calls.push({ path, key: new Headers(init?.headers).get('Idempotency-Key') });
+    if (failNext) {
+      failNext = false;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'upload failed' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'sent-text-1', timestamp: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function MediaRetryHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>({
+        file: new File(['img'], 'photo.png', { type: 'image/png' }),
+        base64: 'iVBORw0KGgo=',
+        mimetype: 'image/png',
+        filename: 'photo.png',
+      });
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(`${sessionId}\u0000${chatId}`, text, idempotencyKey);
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(MediaRetryHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    // 1. Send image + caption -> fails, attachment is cleared, caption text is restored.
+    fireEvent.change(field(), { target: { value: 'photo caption' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 1));
+    await waitFor(() => assert.equal(field().value, 'photo caption'));
+    assert.ok(calls[0].path.endsWith('/messages/send-image'));
+    assert.ok(calls[0].key);
+
+    // 2. Pressing Enter on the restored caption sends plain text with a FRESH Idempotency-Key.
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(calls.length, 2));
+    assert.ok(calls[1].path.endsWith('/messages/send-text'));
+    assert.ok(calls[1].key);
+    assert.notEqual(
+      calls[1].key,
+      calls[0].key,
+      'plain-text retry after failed media+caption send must not reuse the media Idempotency-Key',
+    );
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('ChatComposer treats 409 IDEMPOTENCY_OUTCOME_UNKNOWN as an uncertain send outcome', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          statusCode: 409,
+          code: 'IDEMPOTENCY_OUTCOME_UNKNOWN',
+          message: 'Previous attempt outcome is unknown',
+        }),
+        { status: 409, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+  }) as typeof fetch;
+
+  try {
+    const { container } = rtl.render(wrap(createElement(Harness)));
+    const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: 'retry unknown outcome' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    const toast = await waitFor(() => {
+      const el = document.querySelector('.toast-warning[role="alert"]');
+      assert.ok(el, 'expected warning alert toast on IDEMPOTENCY_OUTCOME_UNKNOWN');
+      return el;
+    });
+    assert.match(toast.textContent ?? '', /outcome uncertain/i);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});

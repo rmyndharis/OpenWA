@@ -262,3 +262,30 @@ test('a failed edit keeps the modal open with the server error and re-enables Ca
   fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 });
+
+test('an in-flight row toggle does not lock an open edit modal', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let releaseToggle!: () => void;
+  patchGate = new Promise<void>(resolve => {
+    releaseToggle = resolve;
+  });
+  renderInstances();
+
+  // Trigger a slow enable/disable toggle on the row.
+  fireEvent.click(await screen.findByTitle('Disable'));
+  // Open the Edit modal while the toggle PATCH is still pending.
+  fireEvent.click(await screen.findByTitle('Edit'));
+  const dialog = await screen.findByRole('dialog');
+
+  assert.equal(
+    within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled,
+    false,
+    'Cancel must stay enabled when only a row toggle is in flight',
+  );
+  assert.ok(within(dialog).queryByRole('button', { name: 'Close' }), 'Close button must remain visible');
+
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+
+  releaseToggle();
+});

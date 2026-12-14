@@ -2889,7 +2889,9 @@ test("after acknowledging '*', dropping and restoring the socket sends a second 
 
   await waitFor(() => {
     const wildcards = feedFrames().filter(
-      frame => (frame as { type?: string; sessionId?: string }).type === 'subscribe' && (frame as { sessionId?: string }).sessionId === '*',
+      frame =>
+        (frame as { type?: string; sessionId?: string }).type === 'subscribe' &&
+        (frame as { sessionId?: string }).sessionId === '*',
     );
     assert.equal(wildcards.length, 2, "expected a second '*' subscribe frame after reconnect");
   });

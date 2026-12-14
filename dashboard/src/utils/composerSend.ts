@@ -107,7 +107,8 @@ export function mintIdempotencyKey(): string {
  */
 export function isUncertainSendOutcome(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
-  const status = (err as Error & { status?: number }).status;
+  const { status, code } = err as Error & { status?: number; code?: string };
   if (status === 503 || status === 408 || status === 504) return true;
+  if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN') return true;
   return err.name === 'TimeoutError';
 }

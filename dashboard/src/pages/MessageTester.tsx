@@ -744,9 +744,7 @@ export function MessageTester() {
       }
 
       const idempotencyKey =
-        retrySendKeyRef.current?.fingerprint === sendFingerprint
-          ? retrySendKeyRef.current.key
-          : mintIdempotencyKey();
+        retrySendKeyRef.current?.fingerprint === sendFingerprint ? retrySendKeyRef.current.key : mintIdempotencyKey();
       retrySendKeyRef.current = null;
       let result: MessageResponse;
       try {

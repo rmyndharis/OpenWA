@@ -43,6 +43,8 @@
   padding: 0.875rem 0.625rem;
   text-align: start;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .api-keys-page .keys-table tbody tr.table-row td {
@@ -179,6 +181,11 @@
 }
 
 .api-keys-page .permission-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   font-size: 0.6875rem;
   padding: 0.25rem 0.5rem;
   background: rgba(59, 130, 246, 0.12);
@@ -783,10 +790,20 @@
 /* Status badges — must apply on DESKTOP too (they were stranded inside the mobile media query,
    leaving every Active/Revoked badge unstyled on wide screens). */
 .api-keys-page .last-used {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   white-space: nowrap;
 }
 
 .api-keys-page .status-badge {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
   font-size: 0.6875rem;
   padding: 0.25rem 0.5rem;
   border-radius: 9999px;

@@ -232,12 +232,7 @@ function ChatComposer({
   useImperativeHandle(
     composerHandleRef,
     () => ({
-      restoreDraftIfEmpty(
-        threadKey: string,
-        text: string,
-        idempotencyKey?: string,
-        quotedMessageId?: string,
-      ): boolean {
+      restoreDraftIfEmpty(threadKey: string, text: string, idempotencyKey?: string, quotedMessageId?: string): boolean {
         if (activeThreadKeyRef.current !== threadKey) return false;
         if (currentInputRef.current !== '') return false;
         currentInputRef.current = text;
@@ -665,14 +660,21 @@ function ChatComposer({
         if (closedAtSend && activeThreadKeyRef.current === threadKey && currentInputRef.current === '') {
           setSlashClosedFor(messageInput);
         }
-        if (!composerHandleRef && onSendFailed && activeThreadKeyRef.current === threadKey && currentInputRef.current === '') {
+        const retryKey = currentAttachment ? undefined : idempotencyKey;
+        if (
+          retryKey &&
+          !composerHandleRef &&
+          onSendFailed &&
+          activeThreadKeyRef.current === threadKey &&
+          currentInputRef.current === ''
+        ) {
           activeRetryKeysRef.current.set(threadKey, {
             text: messageInput,
             quotedMessageId: currentQuotedId,
-            key: idempotencyKey,
+            key: retryKey,
           });
         }
-        onSendFailed?.(selectedSessionId, activeChat.id, messageInput, idempotencyKey, currentQuotedId);
+        onSendFailed?.(selectedSessionId, activeChat.id, messageInput, retryKey, currentQuotedId);
       }
     } finally {
       setSendingByThread(prev => {

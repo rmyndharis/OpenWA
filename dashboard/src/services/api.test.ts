@@ -261,8 +261,10 @@ test('archived media forwards cancellation through fetch and the response body',
   assert.equal(options?.credentials, 'include');
   assert.equal((options?.headers as Record<string, string>)['X-Requested-With'], 'OpenWA-Dashboard');
   assert.equal((options?.headers as Record<string, string>)['X-API-Key'], undefined);
-  assert.equal(options?.signal, controller.signal);
+  assert.ok(options?.signal instanceof AbortSignal);
+  assert.equal(options.signal.aborted, false);
   controller.abort();
+  assert.equal(options.signal.aborted, true);
   await assert.rejects(bytes, { name: 'AbortError' });
 });
 
@@ -873,6 +875,64 @@ test('request() and getBatchStatus attach a default timeout signal and honor tim
   const hold = setTimeout(() => {}, 1_000);
   try {
     await assert.rejects(messageApi.getBatchStatus('s1', 'b1', { timeoutMs: 25 }), { name: 'TimeoutError' });
+  } finally {
+    clearTimeout(hold);
+  }
+});
+
+test('requestBlob composes caller AbortSignal with the default timeout so downloads cannot hang forever', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1', controller.signal, 25), {
+      name: 'TimeoutError',
+    });
+    assert.equal(controller.signal.aborted, false, 'timeout must not mutate caller controller');
+  } finally {
+    clearTimeout(hold);
+  }
+});
+
+test('authApi.createSession and getSession attach default timeout signals', async () => {
+  const { authApi } = await import('./api.ts');
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    seenSignals.push(init?.signal);
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  await authApi.createSession('k1', { logoutWaitMs: 0 });
+  await authApi.getSession();
+  assert.equal(seenSignals.length, 2);
+  for (const sig of seenSignals) {
+    assert.ok(sig instanceof AbortSignal, 'expected authApi request to carry a timeout AbortSignal');
+    assert.equal(sig.aborted, false);
+  }
+
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(authApi.getSession({ timeoutMs: 25 }), { name: 'TimeoutError' });
+    await assert.rejects(authApi.createSession('k1', { logoutWaitMs: 0, timeoutMs: 25 }), { name: 'TimeoutError' });
   } finally {
     clearTimeout(hold);
   }

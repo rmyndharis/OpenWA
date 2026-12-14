@@ -24,7 +24,8 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
   const { data: instances = [], isLoading, isError } = usePluginInstancesQuery(pluginId, true);
   const createM = useCreateInstanceMutation(pluginId);
   const regenM = useRegenerateInstanceSecretMutation(pluginId);
-  const updateM = useUpdateInstanceMutation(pluginId);
+  const toggleM = useUpdateInstanceMutation(pluginId);
+  const editM = useUpdateInstanceMutation(pluginId);
   const deleteM = useDeleteInstanceMutation(pluginId);
 
   const [showForm, setShowForm] = useState(false);
@@ -89,7 +90,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
 
   const toggleEnabled = async (inst: InstanceView) => {
     try {
-      await updateM.mutateAsync({ instanceId: inst.instanceId, body: { enabled: !inst.enabled } });
+      await toggleM.mutateAsync({ instanceId: inst.instanceId, body: { enabled: !inst.enabled } });
       toast.success(t('plugins.instances.toasts.updated'), inst.instanceId);
     } catch (err) {
       toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
@@ -115,7 +116,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
   };
 
   const submitEdit = async () => {
-    if (!editing || updateM.isPending) return;
+    if (!editing || editM.isPending) return;
     const visit = editVisit.current;
     const instanceId = editing.instanceId;
     const parsed = parseInstanceConfig(editForm.config);
@@ -124,7 +125,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
       return;
     }
     try {
-      await updateM.mutateAsync({
+      await editM.mutateAsync({
         instanceId,
         // Blank means all sessions (null, or omitted when already unscoped). Never '': the API rejects it.
         body: { sessionScope: parseEditScope(editing.sessionScope, editForm.sessionScope), config: parsed.value ?? {} },
@@ -369,21 +370,17 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
       {editing && (
         <Modal
           open
-          onClose={updateM.isPending ? () => {} : closeEdit}
-          hideCloseButton={updateM.isPending}
+          onClose={editM.isPending ? () => {} : closeEdit}
+          hideCloseButton={editM.isPending}
           title={t('plugins.instances.edit.title', { id: editing.instanceId })}
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={closeEdit} disabled={updateM.isPending}>
+              <button className="btn-secondary" onClick={closeEdit} disabled={editM.isPending}>
                 {t('common.cancel')}
               </button>
-              <button className="btn-primary" onClick={() => void submitEdit()} disabled={updateM.isPending}>
-                {updateM.isPending ? (
-                  <Loader2 className="animate-spin" size={16} />
-                ) : (
-                  t('plugins.instances.actions.save')
-                )}
+              <button className="btn-primary" onClick={() => void submitEdit()} disabled={editM.isPending}>
+                {editM.isPending ? <Loader2 className="animate-spin" size={16} /> : t('plugins.instances.actions.save')}
               </button>
             </>
           }
@@ -393,7 +390,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
             id="pi-6"
             type="text"
             value={editForm.sessionScope}
-            disabled={updateM.isPending}
+            disabled={editM.isPending}
             placeholder={t('plugins.instances.form.sessionScopePlaceholder')}
             onChange={e => setEditForm({ ...editForm, sessionScope: e.target.value })}
           />
@@ -402,7 +399,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
             id="pi-7"
             className="pi-json"
             value={editForm.config}
-            disabled={updateM.isPending}
+            disabled={editM.isPending}
             placeholder={t('plugins.instances.form.configPlaceholder')}
             onChange={e => setEditForm({ ...editForm, config: e.target.value })}
           />

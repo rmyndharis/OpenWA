@@ -181,7 +181,10 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   const imageMessages = useMemo(
     () =>
       messages.filter(
-        m => !m.metadata?.hdCopyOf && (m.type === 'image' || m.type === 'sticker') && Boolean(getMediaSrc(m.metadata?.media)),
+        m =>
+          !m.metadata?.hdCopyOf &&
+          (m.type === 'image' || m.type === 'sticker') &&
+          Boolean(getMediaSrc(m.metadata?.media)),
       ),
     [messages],
   );

@@ -652,11 +652,14 @@ export function ApiKeys() {
         columnHelper.accessor('role', {
           header: () => t('apiKeys.columns.role'),
           // The list keys on the API value; the badge names it as the role selects below do.
-          cell: info => (
-            <span className="permission-badge">
-              {t(`apiKeys.roles.${info.getValue()}`, { defaultValue: info.getValue() })}
-            </span>
-          ),
+          cell: info => {
+            const label = t(`apiKeys.roles.${info.getValue()}`, { defaultValue: info.getValue() });
+            return (
+              <span className="permission-badge" title={label}>
+                {label}
+              </span>
+            );
+          },
         }),
         columnHelper.accessor('allowedSessions', {
           id: 'sessions',
@@ -714,7 +717,11 @@ export function ApiKeys() {
                 ? t('apiKeys.restrictions.expired', { date })
                 : t('apiKeys.restrictions.expires', { date });
               badges.push(
-                <span key="expiry" className={`restriction-badge ${isExpired(expiresAt) ? 'expired' : ''}`} title={label}>
+                <span
+                  key="expiry"
+                  className={`restriction-badge ${isExpired(expiresAt) ? 'expired' : ''}`}
+                  title={label}
+                >
                   {label}
                 </span>,
               );
@@ -731,9 +738,10 @@ export function ApiKeys() {
           cell: info => {
             // A revoked key reads as revoked; an active one past its expiry is refused just the same.
             const status = !info.getValue() ? 'revoked' : isExpired(info.row.original.expiresAt) ? 'expired' : 'active';
+            const label = t(`apiKeys.statuses.${status}`);
             return (
-              <span className={`status-badge ${status === 'active' ? 'active' : 'inactive'}`}>
-                {t(`apiKeys.statuses.${status}`)}
+              <span className={`status-badge ${status === 'active' ? 'active' : 'inactive'}`} title={label}>
+                {label}
               </span>
             );
           },
@@ -741,11 +749,14 @@ export function ApiKeys() {
         columnHelper.accessor('lastUsedAt', {
           id: 'lastUsed',
           header: () => t('apiKeys.columns.lastUsed'),
-          cell: info => (
-            <span className="last-used">
-              {info.getValue() ? new Date(info.getValue()!).toLocaleDateString() : t('common.never')}
-            </span>
-          ),
+          cell: info => {
+            const label = info.getValue() ? new Date(info.getValue()!).toLocaleDateString() : t('common.never');
+            return (
+              <span className="last-used" title={label}>
+                {label}
+              </span>
+            );
+          },
         }),
         columnHelper.display({
           id: 'actions',
@@ -1079,11 +1090,20 @@ export function ApiKeys() {
               <thead>
                 {table.getHeaderGroups().map(headerGroup => (
                   <tr key={headerGroup.id} className="table-row header">
-                    {headerGroup.headers.map(header => (
-                      <th key={header.id} className={`col-${header.column.id}`}>
-                        {header.isPlaceholder ? null : flexRender(header.column.columnDef.header, header.getContext())}
-                      </th>
-                    ))}
+                    {headerGroup.headers.map(header => {
+                      const content = header.isPlaceholder
+                        ? null
+                        : flexRender(header.column.columnDef.header, header.getContext());
+                      return (
+                        <th
+                          key={header.id}
+                          className={`col-${header.column.id}`}
+                          title={typeof content === 'string' ? content : undefined}
+                        >
+                          {content}
+                        </th>
+                      );
+                    })}
                   </tr>
                 ))}
               </thead>
