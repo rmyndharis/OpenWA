@@ -80,7 +80,11 @@ function fixture(afterInit: AfterInit) {
   };
   const ownershipRepository = {
     createQueryBuilder: () => claimQuery,
-    update: jest.fn().mockResolvedValue({ affected: 1 }),
+    update: jest.fn((where: unknown, patch: Partial<Session>) => {
+      const hit = matches(where);
+      if (hit) Object.assign(row!, patch);
+      return Promise.resolve({ affected: hit ? 1 : 0 });
+    }),
     findOne: jest.fn(() => Promise.resolve(row ? { ...row } : null)),
   };
   const ownership = new SessionOwnershipService(
@@ -193,12 +197,53 @@ describe('a launch retired because a peer claimed its session', () => {
   });
 });
 
+describe('a launch whose own lease lapsed while uncontested renews once instead of retiring', () => {
+  it.each(['start()', 'executeReconnect()'] as const)(
+    '%s renews an uncontested lapsed own claim and keeps the engine running',
+    async path => {
+      const f = fixture('own-lease-lapsed');
+      await expect(f.ownership.claim(ID)).resolves.toBe(true);
+
+      if (path === 'start()') {
+        await f.lifecycle.start(ID, { explicit: true });
+      } else {
+        const state = reconnectState();
+        f.states().set(ID, state);
+        await f.reconnect(state);
+      }
+
+      expect(f.engine.destroy).not.toHaveBeenCalled();
+      expect(f.registry.has(ID)).toBe(true);
+      expect(f.row()?.leaseExpiresAt?.getTime()).toBeGreaterThan(Date.now());
+      expect(f.announced(SessionStatus.DISCONNECTED)).toBe(0);
+    },
+  );
+
+  it.each(['start()', 'executeReconnect()'] as const)(
+    '%s retires cleanly when the conditional own-lease renewal affects 0 rows',
+    async path => {
+      const f = fixture('own-lease-lapsed');
+      await expect(f.ownership.claim(ID)).resolves.toBe(true);
+      jest.spyOn(f.ownership, 'renewOwnClaimIfUncontested').mockResolvedValueOnce(false);
+
+      if (path === 'start()') {
+        await f.lifecycle.start(ID, { explicit: true });
+      } else {
+        const state = reconnectState();
+        f.states().set(ID, state);
+        await f.reconnect(state);
+      }
+
+      expect(f.engine.destroy).toHaveBeenCalled();
+      expect(f.registry.has(ID)).toBe(false);
+      expect(f.row()?.status).toBe(SessionStatus.DISCONNECTED);
+      expect(f.announced(SessionStatus.DISCONNECTED)).toBe(1);
+    },
+  );
+});
+
 describe('a launch retired on a row that is still this node or nobody', () => {
-  // A launch retired on its OWN lapsed lease (nobody took the row) still settles the row to DISCONNECTED,
-  // so it does not keep reading READY or INITIALIZING with no engine.
   it.each([
-    ['start()', 'own-lease-lapsed'],
-    ['executeReconnect()', 'own-lease-lapsed'],
     ['start()', 'peer-stopped'],
     ['executeReconnect()', 'peer-stopped'],
   ] as const)('%s settles the row to DISCONNECTED when it reads %s', async (path, afterInit) => {
@@ -234,7 +279,7 @@ describe('a launch retired on a row that is still this node or nobody', () => {
   // The engine is already gone when the status write runs, so a database that fails it must not turn the
   // retirement into a failed start: the start answers with the row it can read, as before.
   it('start(): still answers when the status write of the retirement fails', async () => {
-    const f = fixture('own-lease-lapsed');
+    const f = fixture('peer-stopped');
     const update = f.repository.update.getMockImplementation()!;
     f.repository.update.mockImplementation((where: unknown, patch: Partial<Session>) =>
       Array.isArray(where) ? Promise.reject(new Error('database unavailable')) : update(where, patch),

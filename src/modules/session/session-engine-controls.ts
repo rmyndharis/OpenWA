@@ -381,6 +381,8 @@ export class SessionEngineControls {
    * was already set when it began for a stale one and clears it.
    */
   private readonly deleting = new Map<string, number>();
+  /** Orphan teardowns awaiting destroyWithEscalation; refuses overlapping start() until settled. */
+  private readonly orphanTeardownsInFlight = new Set<string>();
 
   constructor(private readonly host: SessionEngineControlsHost) {
     this.sessionRepository = host.sessionRepository;
@@ -565,6 +567,9 @@ export class SessionEngineControls {
       // session (the engine would outlive the row). Checked here, with no await before the clear.
       if (this.deleting.has(id)) {
         throw new SessionStoppedException(`Session ${id} is being deleted`);
+      }
+      if (this.orphanTeardownsInFlight.has(id)) {
+        throw new SessionStoppedException(`Session ${id} is shutting down an orphaned engine`);
       }
 
       // A fresh start intentionally (re-)creates the engine — clear any stale stop/delete mark, but
@@ -1644,6 +1649,7 @@ export class SessionEngineControls {
           notRunning.push(id);
           return;
         }
+        this.orphanTeardownsInFlight.add(id);
         try {
           // Evict from the live registry before teardown settles so concurrent callers stop seeing
           // or reusing the departing engine immediately.
@@ -1663,6 +1669,8 @@ export class SessionEngineControls {
           });
           this.engines.deleteIfLive(id, engine);
           failed.push(id);
+        } finally {
+          this.orphanTeardownsInFlight.delete(id);
         }
       }),
     );

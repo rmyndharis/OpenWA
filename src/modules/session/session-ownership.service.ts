@@ -1094,6 +1094,41 @@ export class SessionOwnershipService {
   }
 
   /**
+   * Conditionally extend this node's own lapsed lease when no peer has taken over and no stop or
+   * delete record stands (`nodeId = me AND desiredState IS NULL`). Returns true when the conditional
+   * UPDATE matched and renewed the lease, false when ownership or desiredState changed (or this
+   * process no longer holds the session in memory).
+   */
+  async renewOwnClaimIfUncontested(sessionId: string): Promise<boolean> {
+    if (!this.owned.has(sessionId)) return false;
+    if (this.isPostgres) {
+      const updated = await this.sessions
+        .createQueryBuilder()
+        .update(Session)
+        .set({ leaseExpiresAt: () => PG_EXPIRY_UTC })
+        .where('id = :id', { id: sessionId })
+        .andWhere('"nodeId" = :me', { me: this.nodeId })
+        .andWhere('"desiredState" IS NULL')
+        .setParameter('ttlMs', this.leaseTtlMs)
+        .returning('"id", "leaseExpiresAt"')
+        .execute();
+      if ((updated.affected ?? 0) !== 1) return false;
+      const returned = returnedLeaseRows(updated.raw)[0]?.leaseExpiresAt;
+      if (returned !== undefined) this.lastSeenLease.set(sessionId, returned);
+      else this.lastSeenLease.delete(sessionId);
+      return true;
+    }
+    const leaseExpiresAt = new Date(Date.now() + this.leaseTtlMs);
+    const { affected } = await this.sessions.update(
+      { id: sessionId, nodeId: this.nodeId, desiredState: IsNull() },
+      { leaseExpiresAt },
+    );
+    if (affected !== 1) return false;
+    this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
+    return true;
+  }
+
+  /**
    * Where-clause operator matching rows whose lease expired more than `graceMs` ago.
    * Uses PostgreSQL DB clock on Postgres and `LessThan(goneBefore)` on SQLite.
    */

@@ -1940,20 +1940,22 @@ export class SessionEngineLifecycle {
     if (this.stoppingSessions.has(id)) {
       return true;
     }
-    if (this.ownership?.isPostgres) {
-      return !(await this.ownership.hasLiveOwnClaim(id));
+    if (this.ownership) {
+      if (this.ownership.isPostgres) {
+        if (await this.ownership.hasLiveOwnClaim(id)) return false;
+        return !(await this.ownership.renewOwnClaimIfUncontested(id));
+      }
+      const session = await this.sessionRepository.findOne({ where: { id } });
+      if (session == null || !!session.desiredState || session.nodeId !== this.ownership.nodeId) {
+        return true;
+      }
+      if (session.leaseExpiresAt != null && session.leaseExpiresAt > new Date()) {
+        return false;
+      }
+      return !(await this.ownership.renewOwnClaimIfUncontested(id));
     }
     const session = await this.sessionRepository.findOne({ where: { id } });
-    return (
-      session == null ||
-      !!session.desiredState ||
-      !!(
-        this.ownership &&
-        (session.nodeId !== this.ownership.nodeId ||
-          session.leaseExpiresAt == null ||
-          session.leaseExpiresAt <= new Date())
-      )
-    );
+    return session == null || !!session.desiredState;
   }
 
   /**

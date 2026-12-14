@@ -1196,6 +1196,30 @@ describe('SessionOwnershipService', () => {
       expect(cutoffOp.objectLiteralParameters?.graceMs).toBe(120_000);
     });
 
+    it('renewOwnClaimIfUncontested conditionally renews on PG DB clock only while owned and desiredState IS NULL', async () => {
+      const { svc, queries } = pgHarness({
+        onExecute: qb => {
+          if (allWhereSql(qb).includes('"desiredState" IS NULL')) {
+            return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:01:00.000' }] };
+          }
+          return { affected: 1, raw: [{ id: 's1', leaseExpiresAt: '2030-01-01 00:00:00.000' }] };
+        },
+      });
+      await expect(svc.claim('s1')).resolves.toBe(true);
+      queries.length = 0;
+
+      await expect(svc.renewOwnClaimIfUncontested('s1')).resolves.toBe(true);
+      expect(queries).toHaveLength(1);
+      expect(allWhereSql(queries[0])).toContain('"nodeId" = :me');
+      expect(allWhereSql(queries[0])).toContain('"desiredState" IS NULL');
+      expect(hasDateParam(queries[0])).toBe(false);
+
+      // Returns false without querying when this process does not own the session in memory.
+      queries.length = 0;
+      await expect(svc.renewOwnClaimIfUncontested('not-owned')).resolves.toBe(false);
+      expect(queries).toHaveLength(0);
+    });
+
     it('keeps noteForeignRenewals quiet on PostgreSQL when node clock is skewed +120s ahead or -120s behind DB time', async () => {
       // Simulate DB clock lagging 120s behind app clock: on each update DB writes dbNow + 60s.
       let dbNow = Date.now() - 120_000;
