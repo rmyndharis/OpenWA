@@ -10,6 +10,7 @@ import {
 } from './baileys-chat-state-store.service';
 import { resolveNonNegativeIntEnv } from '../../config/configuration';
 import { baileysChatJid, baileysMessageText, droppedMessageTime } from './baileys-message-mapper';
+import { toUnixSeconds, type BaileysTimestamp } from './baileys-history';
 import type { StoredChatPreview } from './baileys-stored-chat-previews.service';
 
 /** A message of a chat that shows something, by the time it was stamped. */
@@ -3288,10 +3289,7 @@ export class BaileysSessionStore {
     return c ? [c.name, c.verifiedName, c.notify].map(name => this.realName(id, name)).find(Boolean) : undefined;
   }
 
-  private toUnixSeconds(ts: number | { toNumber(): number } | null | undefined): number {
-    if (ts == null) {
-      return 0;
-    }
-    return typeof ts === 'number' ? ts : ts.toNumber();
+  private toUnixSeconds(ts: BaileysTimestamp): number {
+    return toUnixSeconds(ts, 0);
   }
 }

@@ -65,35 +65,55 @@ export interface BaileysHistoryHost {
   getStoredWriteGeneration?(): number;
 }
 
+const TWO_PWR_32 = 0x100000000;
+
 /**
- * Baileys timestamps are `number | Long`; normalize to unix seconds.
- *
- * A third shape reaches here that the proto type does not admit: a decimal STRING. The library
- * decodes a message off the wire with `messageTimestamp` as a Long, and a Long serializes to its
- * decimal string, so a message read back out of `baileys_messages` (a JSON round trip) carries a
- * string where the type says number. Not EVERY stored message does: one persisted straight from a
- * send return was built in process with a plain number and round-trips as one. Delete-for-me and
- * edit both read this field off a stored message, so without the string arm they threw
- * `ts.toNumber is not a function` for any message that had come off the wire.
+ * Timestamp shapes produced by Baileys protobuf messages and JSON/BufferJSON round-trips:
+ * plain numbers, decimal strings, `Long` instances (`.toNumber()`), and plain `{ low, high, unsigned }`
+ * objects left when a `Long` is serialized without `.toNumber()` (e.g. placeholder-resent messages).
+ */
+export type BaileysTimestamp =
+  | number
+  | string
+  | { toNumber(): number }
+  | { low: number; high: number; unsigned?: boolean }
+  | null
+  | undefined;
+
+/**
+ * Normalize a Baileys timestamp (`number`, decimal `string`, `Long`, or plain `{ low, high, unsigned }`
+ * object from a JSON/BufferJSON round-trip) to unix seconds.
  *
  * Never answers NaN or Infinity, from any arm: a timestamp is not worth failing an operation over,
  * but a non-finite one poisons every arithmetic consumer downstream and would reach the wire. An
- * unusable value falls back to now, like an absent one.
+ * absent or unusable value falls back to `fallback` when provided, or current unix seconds otherwise.
  */
-export function toUnixSeconds(ts: number | string | { toNumber(): number } | null | undefined): number {
-  const now = (): number => Math.floor(Date.now() / 1000);
+export function toUnixSeconds(ts: BaileysTimestamp, fallback?: number): number {
+  const defaultValue = (): number => (fallback !== undefined ? fallback : Math.floor(Date.now() / 1000));
   if (ts == null) {
-    return now();
+    return defaultValue();
   }
   if (typeof ts === 'number') {
-    return Number.isFinite(ts) ? ts : now();
+    return Number.isFinite(ts) ? ts : defaultValue();
   }
   if (typeof ts === 'string') {
+    if (ts.trim() === '') return defaultValue();
     const parsed = Number(ts);
-    return Number.isFinite(parsed) ? parsed : now();
+    return Number.isFinite(parsed) ? parsed : defaultValue();
   }
-  const converted = ts.toNumber();
-  return Number.isFinite(converted) ? converted : now();
+  if (typeof ts === 'object') {
+    if ('toNumber' in ts && typeof ts.toNumber === 'function') {
+      const converted = ts.toNumber();
+      return Number.isFinite(converted) ? converted : defaultValue();
+    }
+    if ('low' in ts && 'high' in ts && typeof ts.low === 'number' && typeof ts.high === 'number') {
+      if (!Number.isFinite(ts.low) || !Number.isFinite(ts.high)) return defaultValue();
+      const high = ts.unsigned ? ts.high >>> 0 : ts.high | 0;
+      const converted = high * TWO_PWR_32 + (ts.low >>> 0);
+      return Number.isFinite(converted) ? converted : defaultValue();
+    }
+  }
+  return defaultValue();
 }
 
 /**
