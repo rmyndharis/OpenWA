@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Baileys engine: upgrade `@whiskeysockets/baileys` 7.1.1 to 7.2.0 (`libsignal` 7.0.0 to 7.0.1, `baileys-core` 0.6.1, `protococktail` 3.x), retire `scripts/patch-baileys-ciphertext-retry.js` (now upstream), narrow `scripts/patch-baileys-pairing.js` to the QR-timer and closed-socket guards in `socket.js`, adapt `scripts/patch-baileys-status-ack.js` to the new `handleStatus` shape, and add `listIds` to `useAtomicMultiFileAuthState` for `message-secret` cleanup.
 - Plugins: migrate local KV storage in `PluginStorageService` to per-plugin-queued async `fs.promises`, drain writes on teardown/uninstall, enforce symlink/realpath containment, and bound `PluginWorkerHost` `storage.*` queues with webhook timeout eviction.
 - Image: strip global `npm`, `npx`, and `corepack` from the production stage and remove all 22 `node-tar` `.trivyignore` entries.
 - Compose: pin `postgres:16-alpine` and `redis:7-alpine` by multi-arch digest in `docker-compose.yml` and cap `/tmp` tmpfs mounts to `512m` (`rw,noexec,nosuid,size=512m`).
@@ -56,6 +57,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - WebSocket & MCP: short-circuit in-flight `subscribe` re-validation on evicted sockets before emitting, disconnecting, or joining rooms, and enforce `groupId` length caps on group write tools.
 - Docker & Storage: enforce `STORAGE_IMPORT_MAX_BYTES` and `STORAGE_IMPORT_MAX_TOTAL_BYTES` on non-regular tar entries during archive import, canonicalize `SESSION_DATA_PATH` with `cd -P` before clearing Chromium `Singleton*` locks in `docker-entrypoint.sh`, and use `lstat` when sweeping stale import temp directories.
+
+### Dependencies
+
+- Update `helmet` to 9.0.0, `@aws-sdk/client-s3` to 3.1188.0 and `bullmq` to 6.7.13 in the gateway.
+- Update `@fontsource-variable/*` fonts to 5.3.1, `@tanstack/react-query` to 5.108.7 and `lucide-react` to 1.89.0 in the dashboard bundle.
+- Update `vite` to 8.4.2 and `jsdom` to 31.1.0 in the dashboard, `eslint-config-prettier` to 10.2.0 in the gateway, and `@types/node` to 22.20.8 and `typescript-eslint` to 8.75.0 in both; these are build, lint and test tooling only.
+- Update `guzzlehttp/guzzle` to 8.6.5 in the PHP SDK lockfile (closing `GHSA-q8xj-qg45-4pvq`) and `maven-surefire-plugin` to 3.7.0 in the Java SDK; these touch development and test setups only.
 
 ## [0.37.0] - 2026-12-11
 

@@ -71,6 +71,23 @@ async function writeFileAtomic(file: string, data: string): Promise<void> {
 
 const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
 
+/** Record types whose name is a prefix of another type's name (`${type}-${id}.json`). */
+const TYPES_WITH_PREFIX_COLLISIONS: readonly string[] = ['sender-key', 'sender-key-memory'];
+
+const fixFileName = (file: string): string => file.replace(/[/\\]/g, '__').replace(/:/g, '-');
+
+/**
+ * Reverse {@link fixFileName} for the two key types whose ids contain mangled characters,
+ * matching Baileys' `useMultiFileAuthState`: `sender-key` uses `::` (`--`) and
+ * `app-state-sync-key` uses base64 `/` (`__`). All other types (`message-secret`, `session`,
+ * `tctoken` including `__index`, etc.) are returned unchanged.
+ */
+function decodeIdForType(type: string, encodedId: string): string {
+  if (type === 'sender-key') return encodedId.replace(/--/g, '::');
+  if (type === 'app-state-sync-key') return encodedId.replace(/__/g, '/');
+  return encodedId;
+}
+
 /**
  * Baileys' multi-file auth state (same folder layout and file names as its useMultiFileAuthState,
  * so existing auth dirs load unchanged) with two differences: every write is atomic, and a
@@ -85,7 +102,7 @@ export async function useAtomicMultiFileAuthState(
 ): Promise<{ state: AuthenticationState; saveCreds: () => Promise<void>; close: () => Promise<void> }> {
   const { BufferJSON, proto, initAuthCreds } = lib;
   // A backslash separates path parts on Windows, as a slash does everywhere.
-  const filePath = (file: string): string => path.join(folder, file.replace(/[/\\]/g, '__').replace(/:/g, '-'));
+  const filePath = (file: string): string => path.join(folder, fixFileName(file));
   let closed = false;
   const inFlight = new Set<Promise<unknown>>();
   const track = <T>(work: Promise<T>): Promise<T> => {
@@ -175,6 +192,28 @@ export async function useAtomicMultiFileAuthState(
     return initAuthCreds();
   });
 
+  async function* iterateType(type: keyof SignalDataTypeMap): AsyncGenerator<{ id: string; filename: string }> {
+    if (closed) return;
+    let entries: string[];
+    try {
+      entries = await track(fsp.readdir(folder));
+    } catch (err) {
+      if (isMissing(err)) return;
+      throw err;
+    }
+    const prefix = `${fixFileName(String(type))}-`;
+    const longerPrefixes = TYPES_WITH_PREFIX_COLLISIONS.filter(
+      other => other !== type && other.startsWith(`${String(type)}-`),
+    ).map(other => `${fixFileName(other)}-`);
+    for (const filename of entries) {
+      if (closed) return;
+      if (!filename.startsWith(prefix) || !filename.endsWith('.json')) continue;
+      if (longerPrefixes.some(p => filename.startsWith(p))) continue;
+      const encodedId = filename.slice(prefix.length, -'.json'.length);
+      yield { id: decodeIdForType(String(type), encodedId), filename };
+    }
+  }
+
   return {
     state: {
       creds,
@@ -203,6 +242,22 @@ export async function useAtomicMultiFileAuthState(
             }
           }
           await Promise.all(tasks);
+        },
+        listIds: async function* (type) {
+          for await (const entry of iterateType(type)) {
+            yield entry.id;
+          }
+        },
+        list: async function* <T extends keyof SignalDataTypeMap>(type: T) {
+          for await (const entry of iterateType(type)) {
+            let value = await readKey(entry.filename);
+            if (type === 'app-state-sync-key' && value) {
+              value = proto.Message.AppStateSyncKeyData.fromObject(value);
+            }
+            if (value !== null && value !== undefined) {
+              yield [entry.id, value as SignalDataTypeMap[T]];
+            }
+          }
         },
       },
     },
