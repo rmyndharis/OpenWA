@@ -18,6 +18,7 @@ import { CHAT_SCOPED_KEY } from '../auth/decorators/auth.decorators';
 import type { ApiKey } from '../auth/entities/api-key.entity';
 import type { SendBulkMessageDto } from './dto/bulk-message.dto';
 import type { Response } from 'express';
+import { applyGlobalValidation } from '../../config/app-validation';
 
 describe('MessageController - message-time selection', () => {
   const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0, unknownTimestampTotal: 0 });
@@ -609,7 +610,7 @@ describe('MessageController - malformed scalar query filters', () => {
     expect(getMessages).not.toHaveBeenCalled();
   });
 
-  it('rejects repeated query parameters over HTTP with 400 instead of 500', async () => {
+  it('rejects repeated and NUL query parameters over HTTP with global validation enabled', async () => {
     const getMessages = jest.fn().mockResolvedValue({ messages: [], total: 0 });
     const moduleRef = await Test.createTestingModule({
       controllers: [MessageController],
@@ -621,18 +622,29 @@ describe('MessageController - malformed scalar query filters', () => {
       ],
     }).compile();
     const app = moduleRef.createNestApplication();
+    applyGlobalValidation(app);
     await app.init();
     try {
-      await request(app.getHttpServer() as Server)
-        .get('/sessions/s1/messages?after=a&after=b')
-        .expect(400);
-      await request(app.getHttpServer() as Server)
-        .get('/sessions/s1/messages?chatId=a@c.us&chatId=b@c.us')
-        .expect(400);
-      await request(app.getHttpServer() as Server)
-        .get('/sessions/s1/messages?from=a@c.us&from=b@c.us')
-        .expect(400);
+      for (const query of [
+        'after=a&after=b',
+        'after=a%00b',
+        'chatId=a@c.us&chatId=b@c.us',
+        'chatId=a%00b@c.us',
+        'from=a@c.us&from=b@c.us',
+        'from=a%00b@c.us',
+        'messageId=wa-1&messageId=wa-2',
+        'messageId=wa%001',
+      ]) {
+        await request(app.getHttpServer() as Server)
+          .get(`/api/sessions/s1/messages?${query}`)
+          .expect(400);
+      }
       expect(getMessages).not.toHaveBeenCalled();
+
+      await request(app.getHttpServer() as Server)
+        .get('/api/sessions/s1/messages?chatId=a@c.us&from=b@c.us&after=cursor-1&messageId=wa-1')
+        .expect(200);
+      expect(getMessages).toHaveBeenCalledTimes(1);
     } finally {
       await app.close();
     }
