@@ -9,7 +9,23 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { FakeChatStateStore, lib, quiet, startSession, until } from './support/baileys-session.mjs';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { createRequire } from 'node:module';
+import {
+  FakeChatStateStore,
+  lib,
+  memoryMessageStore,
+  quiet,
+  startSession,
+  until,
+  wireMessage,
+} from './support/baileys-session.mjs';
+
+const require = createRequire(import.meta.url);
+const { BaileysAdapter } = require('../../dist/engine/adapters/baileys.adapter.js');
 
 const GROUP = '120363000000000001@g.us';
 const OTHER_GROUP = '120363000000000002@g.us';
@@ -346,3 +362,88 @@ for (const [label, chunk, steps, [muted, archived], told] of [
       told.map(change => ({ chatId: PEER_CHAT_LISTED, ...change })),
     );
   });
+
+/**
+ * Baileys' autoConnect end() emits connection.update('close') and immediately calls ev.destroy()
+ * without flushing buffered events. Over a real makeWASocket dialing a closed loopback port (so
+ * Baileys' own end() runs on ECONNREFUSED), buffered offline messages must survive transient close
+ * because the adapter's close handler flushes the event buffer before ev.destroy() runs.
+ */
+test('buffered offline messages survive a transient close through real makeWASocket end()', async t => {
+  const probe = net.createServer();
+  await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+
+  const authDir = fs.mkdtempSync(path.join(os.tmpdir(), 'openwa-real-end-flush-'));
+  const messageStore = memoryMessageStore();
+  const delivered = [];
+  const adapter = new BaileysAdapter({
+    sessionId: 'real-end-flush',
+    dbSessionId: 'db-real-end-flush',
+    authDir,
+    messageStore,
+  });
+  t.after(async () => {
+    await adapter.destroy();
+    fs.rmSync(authDir, { recursive: true, force: true });
+  });
+
+  // Seed logged-in credentials so real makeWASocket activates ev.buffer() in startConnection().
+  const creds = {
+    ...lib.initAuthCreds(),
+    me: { id: '6280000000000:3@s.whatsapp.net', lid: '99999999999999:3@lid', name: 'Gateway' },
+    account: { details: lib.proto.ADVDeviceIdentity.encode({ rawId: 1, timestamp: 1_700_000_000, keyIndex: 1 }).finish() },
+  };
+  fs.mkdirSync(adapter.authPath, { recursive: true });
+  fs.writeFileSync(path.join(adapter.authPath, 'creds.json'), JSON.stringify(creds, lib.BufferJSON.replacer));
+
+  let createdSock;
+  let sawConnectingBuffered = false;
+  let sawClose = false;
+  const offlineMsg = wireMessage({
+    id: 'OFFLINE-TRANSIENT-CLOSE-1',
+    chat: PEER_CHAT,
+    at: 1_700_000_000,
+    message: { conversation: 'survived transient drop' },
+  });
+
+  adapter.lifecycle.lib = {
+    ...lib,
+    default: config => {
+      const sock = lib.default({
+        ...config,
+        waWebSocketUrl: `ws://127.0.0.1:${port}`,
+        logger: quiet,
+      });
+      createdSock = sock;
+      sock.ev.on('connection.update', update => {
+        if (update.connection === 'connecting' && !sawConnectingBuffered) {
+          sawConnectingBuffered = sock.ev.isBuffering();
+          // Queue an offline message while Baileys' own startup buffer is active.
+          sock.ev.emit('messages.upsert', { messages: [offlineMsg], type: 'append' });
+          assert.equal(delivered.length, 0, 'message must remain buffered before close');
+        }
+        if (update.connection === 'close') {
+          sawClose = true;
+        }
+      });
+      return sock;
+    },
+  };
+
+  await adapter.initialize({
+    onMessage: msg => delivered.push(msg),
+    onMessageCreate: () => undefined,
+  });
+
+  await until(
+    () => sawClose && delivered.length >= 1 && messageStore.rows.has('OFFLINE-TRANSIENT-CLOSE-1'),
+    'buffered offline message flushed when real makeWASocket end() ran on ECONNREFUSED',
+    5_000,
+  );
+  assert.equal(sawConnectingBuffered, true);
+  assert.equal(createdSock.ev.isBuffering(), false);
+  assert.equal(delivered[0].id, 'OFFLINE-TRANSIENT-CLOSE-1');
+  assert.equal(delivered[0].body, 'survived transient drop');
+});

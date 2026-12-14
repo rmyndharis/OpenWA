@@ -1351,9 +1351,25 @@ export class BaileysLifecycle {
       }
 
       // Every other close (408/411/428/500/503/515/undefined) is transient: reconnect with capped
-      // backoff and NO attempt ceiling — a long network outage must
-      // not kill the session. The counter resets on a scan, when a QR window runs out, and via the
-      // stability window below.
+      // backoff and NO attempt ceiling, because a long network outage must not kill the session.
+      // Baileys end() (used under autoConnect: true) emits connection.update('close') and then calls
+      // ev.destroy() without flushing buffered events, unlike closeConnection(). Release any events
+      // buffered during post-connect catch-up before ev.destroy() discards them and before status leaves READY.
+      if (sock.ev.isBuffering?.()) {
+        try {
+          sock.ev.flush?.();
+        } catch (error) {
+          this.host.logger.warn('Failed to flush buffered Baileys events on transient close', {
+            sessionId: this.host.config.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        if (this.intentionalClose || this.sock !== sock) {
+          return;
+        }
+      }
+
+      // The counter resets on a scan, when a QR window runs out, and via the stability window below.
       // Do NOT fire onDisconnected here; this is a transient drop, not a terminal disconnect.
       // The code alone does not say what failed (a 428 ends a QR wait, an unanswered login and a
       // day-old session alike), so the line also says how far this connection had got and for how long.
