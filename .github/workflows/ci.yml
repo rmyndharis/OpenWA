@@ -185,7 +185,7 @@ jobs:
     # connects. Mirrors the test-postgres job's service pattern; the image pin matches docker-compose.yml.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -445,16 +445,16 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: helm lint
-        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 lint /charts/openwa
+        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b lint /charts/openwa
 
       # Two value sets: the defaults an operator gets, and every optional resource switched on, so a
       # template that only breaks under a toggle cannot pass unnoticed.
       - name: helm template
         run: |
           mkdir -p rendered
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa > rendered/default.yaml
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa \
             --set ingress.enabled=true \
             --set podDisruptionBudget.enabled=true \
@@ -464,7 +464,7 @@ jobs:
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.
       - name: Validate rendered manifests
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0 \
+          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml
 
       # The three steps above all ask whether the chart renders into schema-valid YAML. This one asks
@@ -480,7 +480,7 @@ jobs:
           docker compose -f docker-compose.dev.yml config --quiet
 
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
   build:
     name: Build
@@ -562,13 +562,45 @@ jobs:
           tags: |
             type=sha,prefix=
 
-      # The registry wants a lower-case name and the repository's name is not. The metadata step has
-      # already written the name that way into the tag, so the image is whatever precedes its colon.
+      # Derive the lowercase GHCR image name directly from github.repository rather than slicing
+      # metadata-action output, matching release.yml so multi-line tag output can never break it.
       - name: Name the image
         id: image
         env:
-          TAG: ${{ steps.meta.outputs.tags }}
-        run: echo "name=${TAG%:*}" >> "$GITHUB_OUTPUT"
+          REPO: ${{ github.repository }}
+        run: echo "name=ghcr.io/${REPO,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Read package version for release metadata check
+        id: pkg
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
+      # Exercises release.yml's multi-line semver metadata-action tag rules on every PR so
+      # multi-line tag outputs and lowercase image name handling are verified before tag time.
+      - name: Verify release metadata rules
+        id: release_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: |
+            ghcr.io/${{ github.repository }}
+            docker.io/rmyndharis/openwa
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}},value=${{ steps.pkg.outputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ steps.pkg.outputs.version }},enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+            type=raw,value=latest,enable=${{ !contains(steps.pkg.outputs.version, '-') }}
+
+      - name: Verify release image name and multi-line tags
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
+          TAGS: ${{ steps.release_meta.outputs.tags }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9._/-]+$ ]] || { echo "::error::invalid lowercase image name: $IMAGE"; exit 1; }
+          printf '%s\n' "$TAGS" | grep -Fxq "${IMAGE}:${VERSION}" || { echo "::error::expected ${IMAGE}:${VERSION} in release metadata tags"; exit 1; }
+          tag_count="$(printf '%s\n' "$TAGS" | grep -c .)"
+          [ "$tag_count" -ge 2 ] || { echo "::error::expected multi-line release metadata tags, got $tag_count"; exit 1; }
 
       - name: Build and optionally push by digest
         id: build
@@ -683,6 +715,7 @@ jobs:
       # whose commit has been superseded leaves the branch tag to the newer run.
       - name: Tag the image, and move the branch tag when it is still the branch head
         env:
+          REPO: ${{ github.repository }}
           SHA_TAG: ${{ steps.meta.outputs.tags }}
           DIGEST_AMD64: ${{ needs.docker.outputs.digest_amd64 }}
           DIGEST_ARM64: ${{ needs.docker.outputs.digest_arm64 }}
@@ -691,7 +724,7 @@ jobs:
           for digest in "$DIGEST_AMD64" "$DIGEST_ARM64"; do
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::a build reported no image digest"; exit 1; }
           done
-          image="${SHA_TAG%:*}"
+          image="ghcr.io/${REPO,,}"
           sources=("${image}@${DIGEST_AMD64}" "${image}@${DIGEST_ARM64}")
           archs="$(docker buildx imagetools create --dry-run "${sources[@]}" | jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")')"
           [ "$archs" = "amd64,arm64" ] || { echo "::error::the two images make an index of ${archs:-no linux image}, not of amd64 and arm64"; exit 1; }

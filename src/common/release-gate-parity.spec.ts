@@ -148,8 +148,11 @@ describe('release gate jobs can stop the publish jobs', () => {
   const needsOf = (job: GateJob): string[] => (typeof job.needs === 'string' ? [job.needs] : (job.needs ?? []));
   // A job with a condition of its own (always(), failure(), ...) or continue-on-error can run, and
   // succeed, after one of its needs failed, so its needs say nothing about whether it ran on a green tree.
+  // A pure event-name guard (`github.event_name == 'push'`) retains GitHub Actions' implicit `success()`
+  // gate (never running if any upstream need failed or was skipped), so it is not soft.
+  const PUSH_ONLY_IF = "github.event_name == 'push'";
   const isSoft = (job: GateJob | undefined): boolean =>
-    job?.if !== undefined || job?.['continue-on-error'] !== undefined;
+    (job?.if !== undefined && job.if !== PUSH_ONLY_IF) || job?.['continue-on-error'] !== undefined;
   // What a job can only run after: its needs, and theirs wherever the job in between is not soft.
   const closure = (start: string): Set<string> => {
     const seen = new Set<string>();
@@ -285,8 +288,84 @@ describe('release gate jobs can stop the publish jobs', () => {
   it.each(PUBLISHERS)('%s has no condition of its own that lets it run after a failed gate', publisher => {
     const job = jobs()[publisher];
     expect(job).toBeDefined();
-    expect(job.if).toBeUndefined();
+    if (publisher === 'docker') {
+      expect(job.if).toBeUndefined();
+    } else {
+      // promote and release must never run on workflow_dispatch rehearsals, while keeping implicit success().
+      expect(job.if).toBe(PUSH_ONLY_IF);
+    }
     expect(job['continue-on-error']).toBeUndefined();
+  });
+
+  it('workflow_dispatch dry-run can never reach promote, verify-published, or release and cleans up staging', () => {
+    const raw = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
+      on?: { workflow_dispatch?: { inputs?: { dry_run?: { default?: unknown; type?: string } } } };
+      jobs?: Record<string, GateJob>;
+    };
+    expect(raw.on?.workflow_dispatch?.inputs?.dry_run).toMatchObject({ type: 'boolean', default: true });
+    expect(raw.jobs?.promote?.if).toBe(PUSH_ONLY_IF);
+    expect(raw.jobs?.release?.if).toBe(PUSH_ONLY_IF);
+    expect(raw.jobs?.['verify-published']?.if).toBe("always() && needs.promote.result == 'success'");
+    const cleanupStep = (raw.jobs?.['cleanup-staging']?.steps ?? []).find(step =>
+      (step.name ?? '').includes('Remove the staging tag'),
+    );
+    const cleanupIf = typeof cleanupStep?.if === 'string' ? cleanupStep.if : '';
+    expect(cleanupIf).toContain("github.event_name == 'workflow_dispatch'");
+    expect(cleanupIf).toContain("needs.promote.result == 'skipped'");
+  });
+
+  it.each(['ci.yml', 'release.yml'])('%s digest-pins all service and helper container images', file => {
+    type ServiceWorkflow = {
+      jobs?: Record<string, { services?: Record<string, { image?: string }>; steps?: GateStep[] }>;
+    };
+    const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, file), 'utf8')) as ServiceWorkflow;
+    const unpinned: string[] = [];
+    for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+      for (const [svcName, svc] of Object.entries(job.services ?? {})) {
+        if (!/@sha256:[0-9a-f]{64}$/.test(svc.image ?? '')) {
+          unpinned.push(`${jobName}.services.${svcName}: ${String(svc.image)}`);
+        }
+      }
+      for (const step of job.steps ?? []) {
+        const run = executableLinesConservative(step.run ?? '');
+        for (const match of run.matchAll(
+          /\b(?:alpine\/helm|ghcr\.io\/yannh\/kubeconform|rhysd\/actionlint):[^\s\\]+/g,
+        )) {
+          if (!/@sha256:[0-9a-f]{64}$/.test(match[0])) {
+            unpinned.push(`${jobName} (${step.name ?? 'step'}): ${match[0]}`);
+          }
+        }
+      }
+    }
+    expect(unpinned).toEqual([]);
+  });
+
+  it('codeql.yml pins all actions to 40-hex SHAs with minimal job-scoped permissions', () => {
+    type CodeqlWorkflow = {
+      permissions?: Record<string, string>;
+      jobs?: Record<
+        string,
+        {
+          permissions?: Record<string, string>;
+          strategy?: { matrix?: { include?: Array<{ language: string }> } };
+          steps?: Array<{ uses?: string }>;
+        }
+      >;
+    };
+    const codeql = yaml.load(fs.readFileSync(path.join(workflowDir, 'codeql.yml'), 'utf8')) as CodeqlWorkflow;
+    expect(codeql.permissions).toEqual({ contents: 'read' });
+    const analyze = codeql.jobs?.analyze;
+    expect(analyze).toBeDefined();
+    expect(analyze?.permissions).toEqual({
+      actions: 'read',
+      contents: 'read',
+      'security-events': 'write',
+    });
+    const languages = (analyze?.strategy?.matrix?.include ?? []).map(entry => entry.language).sort();
+    expect(languages).toEqual(['go', 'java-kotlin', 'javascript-typescript', 'python']);
+    const uses = (analyze?.steps ?? []).map(step => step.uses).filter(Boolean) as string[];
+    expect(uses.length).toBeGreaterThanOrEqual(3);
+    expect(uses.filter(u => !/^[^@\s]+@[0-9a-f]{40}$/.test(u))).toEqual([]);
   });
 
   it.each(PUBLISHERS)('%s waits, directly or through unconditional jobs, for every gate job', publisher => {

@@ -3,6 +3,13 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Rehearse build, smoke, scan, and tag resolution on a staging tag without promoting or creating a GitHub Release'
+        type: boolean
+        required: false
+        default: true
 
 # Serialize ALL release runs in one global group, deliberately not a per-tag group
 # (`release-${{ github.ref_name }}`). The mutable channels (the X.Y minor tag and `latest`)
@@ -67,8 +74,18 @@ jobs:
       - name: Verify tag matches package.json version
         env:
           TAG: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$DRY_RUN" != "true" ]; then
+              echo "::error::workflow_dispatch only supports dry_run=true rehearsals; push a v* tag on main to cut a real release."
+              exit 1
+            fi
+            echo "Dry-run dispatch on '$TAG'; rehearsing against package.json version $PKG_VERSION"
+            exit 0
+          fi
           TAG_VERSION="${TAG#v}"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
             echo "::error::Tag '$TAG' (version '$TAG_VERSION') does not match package.json version '$PKG_VERSION'. Bump package.json or fix the tag before releasing."
@@ -157,7 +174,7 @@ jobs:
     # verified less than the branch it came from.
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         ports:
           - 6379:6379
         options: >-
@@ -394,16 +411,16 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
 
       - name: helm lint
-        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 lint /charts/openwa
+        run: docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b lint /charts/openwa
 
       # Two value sets: the defaults an operator gets, and every optional resource switched on, so a
       # template that only breaks under a toggle cannot pass unnoticed.
       - name: helm template
         run: |
           mkdir -p rendered
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa > rendered/default.yaml
-          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3 \
+          docker run --rm -v "$PWD/charts:/charts:ro" alpine/helm:4.2.3@sha256:b97ba4f9b27fe7af16ee3d37e6815783c9d4a51289b6240a9024ec471611ae9b \
             template ci /charts/openwa \
             --set ingress.enabled=true \
             --set podDisruptionBudget.enabled=true \
@@ -413,7 +430,7 @@ jobs:
       # without it the toggled render exits 1 on a resource whose schema is not in the catalogue.
       - name: Validate rendered manifests
         run: |
-          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0 \
+          docker run --rm -v "$PWD/rendered:/w:ro" ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e \
             -strict -ignore-missing-schemas -summary /w/default.yaml /w/toggled.yaml
 
       # What the rendered chart would DO in a cluster, which neither helm lint nor kubeconform can
@@ -430,7 +447,7 @@ jobs:
           docker compose -f docker-compose.dev.yml config --quiet
 
       - name: actionlint
-        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color
 
   build:
     name: Build
@@ -463,6 +480,7 @@ jobs:
     name: GitHub Release
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    if: github.event_name == 'push'
     permissions:
       contents: write
     # Gate the public Release on every CI-strength job AND a successfully built+pushed image that
@@ -517,10 +535,11 @@ jobs:
           draft: false
           # Same rule as the image channels below: any tag with a '-' suffix is a prerelease, so a
           # tag kept off X.Y and latest can never become GitHub's "Latest" release either. A stable
-          # release that did not take the `latest` image channel (a patch to an older line) is not
-          # marked Latest, which the in-app update check reads. release-tags is false for both.
+          # release that did not take the `latest` image channel (a patch to an older line, or a
+          # re-run after a newer release moved `latest`) is not marked Latest, which the in-app
+          # update check reads.
           prerelease: ${{ contains(github.ref_name, '-') }}
-          make_latest: ${{ needs.release-tags.outputs.latest }}
+          make_latest: ${{ needs.promote.outputs.latest }}
 
   # ──── Docker Image with Version Tag ───────────────────────────────
   # Builds each architecture natively on its own runner (no QEMU emulation) and pushes each leg
@@ -554,6 +573,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Read package version
+        id: pkg
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
@@ -564,7 +587,7 @@ jobs:
           flavor: |
             latest=false
           tags: |
-            type=semver,pattern={{version}}
+            type=semver,pattern={{version}},value=${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.pkg.outputs.version) || github.ref_name }}
 
       - name: Name the image
         id: image
@@ -628,6 +651,12 @@ jobs:
       tags: ${{ steps.meta.outputs.tags }}
       version: ${{ steps.meta.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Read package version
+        id: pkg
+        run: echo "version=$(jq -er .version package.json)" >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
@@ -648,12 +677,12 @@ jobs:
             ghcr.io/${{ github.repository }}
             docker.io/rmyndharis/openwa
           tags: |
-            type=semver,pattern={{version}}
+            type=semver,pattern={{version}},value=${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.pkg.outputs.version) || github.ref_name }}
             # The mutable channels (X.Y, latest) are disabled for prereleases, meaning any tag with
             # a '-' suffix (rc, beta, alpha or any other): such a build must never become what
             # `docker pull openwa:0.11` or `:latest` resolves to.
             # The exact prerelease tag ({{version}}) is still published.
-            type=semver,pattern={{major}}.{{minor}},enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.pkg.outputs.version) || github.ref_name }},enable=${{ !contains(github.ref_name, '-') }}
             type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
 
       # Publish under a throwaway staging tag ONLY. The release tags (X.Y.Z, X.Y, latest) are
@@ -871,6 +900,7 @@ jobs:
       - name: Select release tags without moving newer channels
         id: select
         env:
+          EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           VERSION: ${{ needs.docker.outputs.version }}
           TAGS: ${{ needs.docker.outputs.tags }}
@@ -958,8 +988,12 @@ jobs:
               # The same digest is this run's own build, promoted again by "Re-run failed jobs".
               current="$(tag_digest "$tag")"
               if [ "$current" != absent ] && [ "$current" != "$EXPECTED_DIGEST" ]; then
-                echo "::error::$tag is already published as $current, not this run's $EXPECTED_DIGEST. Release a new version instead of re-running this tag."
-                exit 1
+                if [ "${EVENT_NAME:-push}" = "workflow_dispatch" ]; then
+                  echo "::notice::[dry-run] $tag is already published as $current; continuing rehearsal without publishing"
+                else
+                  echo "::error::$tag is already published as $current, not this run's $EXPECTED_DIGEST. Release a new version instead of re-running this tag."
+                  exit 1
+                fi
               fi
             fi
             selected+=("$tag")
@@ -991,11 +1025,15 @@ jobs:
     name: Promote image to release tags
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    if: github.event_name == 'push'
     permissions:
       packages: write
       id-token: write
       attestations: write
     needs: [docker, boot-smoke, image-scan, release-tags]
+    outputs:
+      tags: ${{ steps.tag.outputs.tags }}
+      latest: ${{ steps.tag.outputs.latest }}
     steps:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
@@ -1033,10 +1071,13 @@ jobs:
           subject-digest: ${{ needs.docker.outputs.digest }}
 
       - name: Tag the smoke-tested image with the release tags
+        id: tag
         env:
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
+          VERSION: ${{ needs.docker.outputs.version }}
           TAGS: ${{ needs.release-tags.outputs.tags }}
+          INITIAL_LATEST: ${{ needs.release-tags.outputs.latest }}
           EXPECTED_DIGEST: ${{ needs.docker.outputs.digest }}
         run: |
           set -euo pipefail
@@ -1049,9 +1090,14 @@ jobs:
             echo "::error::staging digest $actual != build digest $EXPECTED_DIGEST — refusing to promote untested content"
             exit 1
           fi
+          stable='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
           # One tag per line. A here-string rather than a pipe, so the loop runs in this shell and
           # `set -e` actually aborts the step on a failed promotion instead of the pipeline
           # swallowing it.
+          promoted_tags=()
+          latest="$INITIAL_LATEST"
           promoted=0
           while IFS= read -r tag; do
             [ -n "$tag" ] || continue
@@ -1060,6 +1106,32 @@ jobs:
             if [[ "$REF_NAME" == *-* ]] && [[ "$tag" =~ :[0-9]+\.[0-9]+$ ]]; then
               echo "skipping $tag — minor tags are not promoted from a prerelease"
               continue
+            fi
+            # Re-check the live registry channel immediately before moving `latest` or an `X.Y`
+            # minor channel so "Re-run failed jobs" after a newer release can never regress a
+            # channel backwards using cached release-tags output.
+            channel="${tag##*:}"
+            if [[ "$channel" = latest || "$channel" =~ ^[0-9]+\.[0-9]+$ ]]; then
+              if [[ ! "$VERSION" =~ $stable ]]; then
+                echo "::error::cannot compare channel $tag against non-stable release version '$VERSION'"
+                exit 1
+              fi
+              if live_config="$(docker buildx imagetools inspect "$tag" --format '{{json .Image}}' 2>"$work/inspect.err")"; then
+                live_version="$(jq -er '[.["linux/amd64"].config.Labels["org.opencontainers.image.version"], ((.["linux/arm64"] // .["linux/arm64/v8"]).config.Labels["org.opencontainers.image.version"])] | if all(.[]; type == "string") and (unique | length) == 1 then .[0] else error("missing or inconsistent platform versions") end' <<< "$live_config")" || { echo "::error::$tag has no consistent version label on both platforms before promotion"; exit 1; }
+                if [[ ! "$live_version" =~ $stable ]]; then
+                  echo "::error::$tag has no stable release version identity before promotion"
+                  exit 1
+                fi
+                if [ "$(printf '%s\n' "$VERSION" "$live_version" | LC_ALL=C sort -V | tail -n 1)" != "$VERSION" ]; then
+                  echo "::warning::skipping $tag: live channel already serves newer release $live_version"
+                  [ "$channel" != latest ] || latest=false
+                  continue
+                fi
+              elif ! grep -iEq 'not found|manifest unknown|name unknown' "$work/inspect.err"; then
+                echo "::error::cannot inspect live channel $tag before promotion"
+                cat "$work/inspect.err" >&2
+                exit 1
+              fi
             fi
             echo "promoting -> $tag"
             docker buildx imagetools create --tag "$tag" "$staging"
@@ -1070,12 +1142,19 @@ jobs:
               echo "::error::$tag resolved to $promoted_digest after promotion, expected $EXPECTED_DIGEST"
               exit 1
             fi
+            promoted_tags+=("$tag")
             promoted=$((promoted + 1))
           done <<< "$TAGS"
           if [ "$promoted" -eq 0 ]; then
             echo "::error::no release tags were produced by metadata-action — nothing was promoted"
             exit 1
           fi
+          {
+            echo 'tags<<PROMOTED_TAGS'
+            printf '%s\n' "${promoted_tags[@]}"
+            echo 'PROMOTED_TAGS'
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
           echo "promoted $promoted tag(s), all digest-identical to the tested build"
 
       - name: Verify the release tag resolves and is multi-arch
@@ -1116,14 +1195,15 @@ jobs:
     if: always()
     permissions:
       packages: write
-    needs: [docker, boot-smoke, image-scan, promote]
+    needs: [docker, boot-smoke, image-scan, release-tags, promote]
     steps:
       - name: Remove the staging tag (only when it is alone on its version)
         # Only when promote never ran: once it has started re-pointing tags, the version can carry
         # release tags that a stale read does not list yet. A failed or cancelled promote leaves the
-        # stray staging tag behind, the same retention as the happy path. And only when the docker job
-        # did not succeed: a gate that failed on top of a good staging image is re-run against it.
-        if: needs.promote.result == 'skipped' && needs.docker.result != 'success'
+        # stray staging tag behind, the same retention as the happy path. On tag pushes, keep the
+        # staging tag when docker succeeded so a failed gate can be re-run against it; on
+        # workflow_dispatch dry-runs, always clean up the staging-only version.
+        if: needs.promote.result == 'skipped' && (needs.docker.result != 'success' || github.event_name == 'workflow_dispatch')
         # Best-effort: a failed tidy-up must not turn an otherwise successful release red.
         continue-on-error: true
         env:
@@ -1183,7 +1263,7 @@ jobs:
       # Deliberately NO docker/login-action here. Authenticating would defeat the purpose.
       - name: Resolve every promoted tag without credentials
         env:
-          TAGS: ${{ needs.release-tags.outputs.tags }}
+          TAGS: ${{ needs.promote.outputs.tags }}
           EXPECTED_DIGEST: ${{ needs.docker.outputs.digest }}
           GH_TOKEN: ${{ github.token }}
         run: |

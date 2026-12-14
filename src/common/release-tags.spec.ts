@@ -47,6 +47,8 @@ describe('release.yml release-tags', () => {
     digests?: Record<string, string>;
     /** The digest this run built. */
     built?: string;
+    /** Trigger event name (defaults to 'push'; pass 'workflow_dispatch' for dry-run rehearsals). */
+    eventName?: string;
     registry?: Registry;
   };
 
@@ -112,6 +114,7 @@ describe('release.yml release-tags', () => {
         env: {
           PATH: `${bin}:${process.env.PATH}`,
           FAKE_DIR: fake,
+          EVENT_NAME: scenario.eventName ?? 'push',
           REF_NAME: scenario.refName,
           VERSION: scenario.version,
           TAGS: scenario.tags.join('\n'),
@@ -247,6 +250,19 @@ describe('release.yml release-tags', () => {
       expect(result.output).toContain(`::error::${pre[0]} is already published as ${OTHER}`);
       expect(result.tags).toEqual([]);
     });
+
+    it('allows dry-run workflow_dispatch rehearsals when the exact tag is already published', () => {
+      const result = run({
+        eventName: 'workflow_dispatch',
+        refName: 'main',
+        version: '0.27.0',
+        tags,
+        images: published,
+        digests: { [`${GHCR}:0.27.0`]: OTHER, [`${HUB}:0.27.0`]: OTHER },
+      });
+      expect(result.status).toBe(0);
+      expect(result.output).toContain('[dry-run]');
+    });
   });
 
   describe('fails the release rather than guess, naming what it could not read', () => {
@@ -318,11 +334,166 @@ describe('release.yml release-tags', () => {
     });
   });
 
-  it('hands the GitHub Release the decision, which is false for a prerelease and an older line', () => {
+  it('hands the GitHub Release the decision through promote, which stays false for prereleases and stale channels', () => {
     const release = workflow.jobs.release;
+    const promote = workflow.jobs.promote;
     const publish = release.steps!.find(step => step.name === 'Create GitHub Release')!;
     expect(release.needs).toContain('release-tags');
+    expect(release.needs).toContain('promote');
     expect(workflow.jobs['release-tags'].outputs?.latest).toBe('${{ steps.select.outputs.latest }}');
-    expect(publish.with?.make_latest).toBe('${{ needs.release-tags.outputs.latest }}');
+    expect(promote.outputs?.latest).toBe('${{ steps.tag.outputs.latest }}');
+    expect(promote.outputs?.tags).toBe('${{ steps.tag.outputs.tags }}');
+    expect(publish.with?.make_latest).toBe('${{ needs.promote.outputs.latest }}');
+  });
+
+  describe('promote live channel re-check before re-pointing mutable tags', () => {
+    const promoteTagStep = workflow.jobs.promote.steps!.find(
+      step => step.name === 'Tag the smoke-tested image with the release tags',
+    )!;
+    const runPromote = (opts: {
+      refName: string;
+      version: string;
+      tags: string[];
+      initialLatest?: 'true' | 'false';
+      liveImages?: Record<string, string>;
+      inspectErrors?: Record<string, string>;
+    }): { status: number; output: string; created: string[]; tags: string[]; latest: string } => {
+      const directory = mkdtempSync(join(tmpdir(), 'openwa-promote-'));
+      try {
+        const bin = join(directory, 'bin');
+        const fake = join(directory, 'fake');
+        const createdFile = join(directory, 'created');
+        const outputFile = join(directory, 'github-output');
+        mkdirSync(bin);
+        mkdirSync(join(fake, 'image'), { recursive: true });
+        mkdirSync(join(fake, 'err'), { recursive: true });
+        writeFileSync(createdFile, '');
+        writeFileSync(outputFile, '');
+        writeFileSync(
+          join(bin, 'docker'),
+          [
+            '#!/bin/bash',
+            'if [ "$1 $2 $3" = "buildx imagetools create" ]; then',
+            '  echo "$5" >> "$CREATED_FILE"',
+            '  exit 0',
+            'fi',
+            'if [ "$1 $2 $3" = "buildx imagetools inspect" ]; then',
+            '  if [ "$6" = "{{.Manifest.Digest}}" ]; then',
+            '    echo "$EXPECTED_DIGEST"',
+            '    exit 0',
+            '  fi',
+            '  key="$(printf %s "$4" | tr "/:" "__")"',
+            '  if [ -f "$FAKE_DIR/image/$key" ]; then',
+            '    exec cat "$FAKE_DIR/image/$key"',
+            '  fi',
+            '  if [ -f "$FAKE_DIR/err/$key" ]; then',
+            '    cat "$FAKE_DIR/err/$key" >&2',
+            '    exit 1',
+            '  fi',
+            '  echo "ERROR: $4: not found" >&2',
+            '  exit 1',
+            'fi',
+            'echo "unexpected docker $*" >&2',
+            'exit 2',
+          ].join('\n'),
+        );
+        chmodSync(join(bin, 'docker'), 0o755);
+        for (const [tag, json] of Object.entries(opts.liveImages ?? {})) {
+          writeFileSync(join(fake, 'image', tag.replace(/[/:]/g, '_')), json);
+        }
+        for (const [tag, msg] of Object.entries(opts.inspectErrors ?? {})) {
+          writeFileSync(join(fake, 'err', tag.replace(/[/:]/g, '_')), `${msg}\n`);
+        }
+        const bash = 'bash';
+        const supportsCaseMod = spawnSync(bash, ['-c', 'x=A; [ "${x,,}" = a ]']).status === 0;
+        let script = promoteTagStep.run!.replace(/\$\{\{\s*github\.run_id\s*\}\}/g, '4242');
+        if (!supportsCaseMod) {
+          // macOS ships bash 3.2 without ${VAR,,}; emulate lowercasing only when host bash lacks it.
+          script = script.replace(/\$\{REPO,,\}/g, "$(printf '%s' \"$REPO\" | tr '[:upper:]' '[:lower:]')");
+        }
+        const result = spawnSync(bash, ['-e', '-c', script], {
+          cwd: directory,
+          encoding: 'utf8',
+          timeout: 20000,
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            FAKE_DIR: fake,
+            CREATED_FILE: createdFile,
+            REPO: 'Example/OpenWA',
+            REF_NAME: opts.refName,
+            VERSION: opts.version,
+            TAGS: opts.tags.join('\n'),
+            INITIAL_LATEST: opts.initialLatest ?? 'true',
+            EXPECTED_DIGEST: BUILT,
+            GITHUB_OUTPUT: outputFile,
+          },
+        });
+        const out = readFileSync(outputFile, 'utf8');
+        const block = /^tags<<PROMOTED_TAGS\n([\s\S]*?)\nPROMOTED_TAGS$/m.exec(out);
+        return {
+          status: result.status ?? -1,
+          output: `${result.stdout}${result.stderr}`,
+          created: readFileSync(createdFile, 'utf8').split('\n').filter(Boolean),
+          tags: block ? block[1].split('\n') : [],
+          latest: /^latest=(.*)$/m.exec(out)?.[1] ?? '',
+        };
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    };
+
+    it('promotes all selected tags when live channels are absent or older', () => {
+      const tags = stableTags('0.28.0', '0.28');
+      const res = runPromote({
+        refName: 'v0.28.0',
+        version: '0.28.0',
+        tags,
+        liveImages: { [`${GHCR}:latest`]: image('0.27.0'), [`${HUB}:latest`]: image('0.27.0') },
+      });
+      expect(res).toMatchObject({ status: 0, created: tags, tags, latest: 'true' });
+    });
+
+    it('skips latest and minor channels that moved ahead before a failed-job re-run of promote', () => {
+      const tags = stableTags('0.28.0', '0.28');
+      const res = runPromote({
+        refName: 'v0.28.0',
+        version: '0.28.0',
+        tags,
+        initialLatest: 'true',
+        liveImages: {
+          [`${GHCR}:latest`]: image('0.29.0'),
+          [`${HUB}:latest`]: image('0.29.0'),
+          [`${GHCR}:0.28`]: image('0.28.1'),
+          [`${HUB}:0.28`]: image('0.28.0'),
+        },
+      });
+      expect(res.status).toBe(0);
+      expect(res.created).toEqual([`${GHCR}:0.28.0`, `${HUB}:0.28.0`, `${HUB}:0.28`]);
+      expect(res.tags).toEqual([`${GHCR}:0.28.0`, `${HUB}:0.28.0`, `${HUB}:0.28`]);
+      expect(res.latest).toBe('false');
+      expect(res.output).toContain(`skipping ${GHCR}:latest: live channel already serves newer release 0.29.0`);
+      expect(res.output).toContain(`skipping ${GHCR}:0.28: live channel already serves newer release 0.28.1`);
+    });
+
+    it('fails closed when a live channel cannot be inspected due to a registry error or inconsistent labels', () => {
+      const tags = stableTags('0.28.0', '0.28');
+      const netErr = runPromote({
+        refName: 'v0.28.0',
+        version: '0.28.0',
+        tags,
+        inspectErrors: { [`${GHCR}:latest`]: 'ERROR: 500 Internal Server Error' },
+      });
+      expect(netErr.status).not.toBe(0);
+      expect(netErr.output).toContain(`cannot inspect live channel ${GHCR}:latest`);
+
+      const badLabel = runPromote({
+        refName: 'v0.28.0',
+        version: '0.28.0',
+        tags,
+        liveImages: { [`${GHCR}:latest`]: image('0.28.0', '0.27.0') },
+      });
+      expect(badLabel.status).not.toBe(0);
+      expect(badLabel.output).toContain('no consistent version label on both platforms');
+    });
   });
 });
