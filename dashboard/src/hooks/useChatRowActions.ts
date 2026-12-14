@@ -16,6 +16,7 @@ import type { ChatRowActions } from '../components/chats/chatActionItems';
 import type { MuteDuration } from '../components/chats/ChatDialogs';
 import { useToastActions } from './useToast';
 import { messagesQueryKey } from './useChatMessages';
+import { resolvedPhoneQuery } from './useResolvedPhone';
 import { readKey, type ChatsSessionList } from './useChatsSessionList';
 import type { ChatMarkReadState } from './useChatMarkRead';
 
@@ -216,7 +217,7 @@ export function useChatRowActions({
   });
   const resolvedPhoneOf = (chat: Chat): string | null | undefined => {
     const cached = selectedSessionId
-      ? queryClient.getQueryData<unknown>(['resolvedPhone', selectedSessionId, chat.id])
+      ? queryClient.getQueryData<unknown>(resolvedPhoneQuery(selectedSessionId, chat.id).queryKey)
       : undefined;
     if (typeof cached === 'string') return cached;
     if (chat.id === activeChat?.id && typeof resolvedPhoneData === 'string') return resolvedPhoneData;

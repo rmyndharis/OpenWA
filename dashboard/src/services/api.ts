@@ -491,6 +491,7 @@ export interface EngineHistoryMessage {
     sizeBytes?: number;
   };
   poll?: { name: string; options: string[]; allowMultipleAnswers: boolean };
+  hdCopyOf?: string;
   quotedMessage?: { id: string; body: string };
   location?: { latitude: number; longitude: number; description?: string; address?: string; url?: string };
   /** Present on `order` messages only: the placed cart, plus the single-order token for its items. */
@@ -937,19 +938,38 @@ async function handleErrorResponse<T>(response: Response, sentActorId: string | 
   throw err;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DATA_MIGRATION_TIMEOUT_MS = 300_000;
+
+function buildRequestSignal(
+  callerSignal?: AbortSignal | null,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): AbortSignal | undefined {
+  const timeoutSignal =
+    timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  if (callerSignal && timeoutSignal) {
+    return typeof AbortSignal.any === 'function' ? AbortSignal.any([callerSignal, timeoutSignal]) : callerSignal;
+  }
+  return callerSignal ?? timeoutSignal;
+}
+
+async function request<T>(endpoint: string, options: RequestInit & { timeoutMs?: number } = {}): Promise<T> {
   const url = `${API_BASE_URL}${endpoint}`;
   const sentActorId = getActiveApiKeyId();
+  const { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, signal: callerSignal, ...fetchOptions } = options;
 
   // For FormData (file uploads) let the browser set multipart/form-data + boundary itself.
-  const isFormData = options.body instanceof FormData;
+  const isFormData = fetchOptions.body instanceof FormData;
   const headers: HeadersInit = {
     ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
-    ...options.headers,
+    ...fetchOptions.headers,
   };
 
-  const response = await fetch(url, { ...options, credentials: 'include', headers });
+  const signal = buildRequestSignal(callerSignal, timeoutMs);
+  const response = await fetch(url, { ...fetchOptions, credentials: 'include', headers, signal });
 
   if (!response.ok) {
     return handleErrorResponse<T>(response, sentActorId);
@@ -963,11 +983,12 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 }
 
 /** Like {@link request} but returns the raw response text, e.g. a plugin's HTML config-UI bundle. */
-async function requestText(endpoint: string): Promise<string> {
+async function requestText(endpoint: string, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS): Promise<string> {
   const sentActorId = getActiveApiKeyId();
   const response = await fetch(`${API_BASE_URL}${endpoint}`, {
     credentials: 'include',
     headers: { [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE },
+    signal: buildRequestSignal(undefined, timeoutMs),
   });
 
   if (!response.ok) {
@@ -978,7 +999,11 @@ async function requestText(endpoint: string): Promise<string> {
 }
 
 /** Like {@link request} but returns a Blob, e.g. for status media downloads. */
-async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob> {
+async function requestBlob(
+  endpoint: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+): Promise<Blob> {
   const url = `${API_BASE_URL}${endpoint}`;
   const sentActorId = getActiveApiKeyId();
 
@@ -986,6 +1011,7 @@ async function requestBlob(endpoint: string, signal?: AbortSignal): Promise<Blob
     [DASHBOARD_CSRF_HEADER]: DASHBOARD_CSRF_HEADER_VALUE,
   };
 
+  const signal = callerSignal ?? buildRequestSignal(undefined, timeoutMs);
   const response = await fetch(url, { credentials: 'include', headers, signal });
 
   if (!response.ok) {
@@ -1594,8 +1620,10 @@ export const messageApi = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  getBatchStatus: (sessionId: string, batchId: string) =>
-    request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`),
+  getBatchStatus: (sessionId: string, batchId: string, options?: { timeoutMs?: number }) =>
+    request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`, {
+      timeoutMs: options?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS,
+    }),
   cancelBatch: (sessionId: string, batchId: string) =>
     request<BatchCancelResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}/cancel`, {
       method: 'POST',
@@ -1692,7 +1720,11 @@ export const infraApi = {
   // their media is not, a state a restored archive cannot express, since the omitted marker is the
   // same one media skipped on the way in gets.
   exportData: (includePluginSecrets = false) =>
-    requestBlob(includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data'),
+    requestBlob(
+      includePluginSecrets ? '/infra/export-data?includePluginSecrets=true' : '/infra/export-data',
+      undefined,
+      DATA_MIGRATION_TIMEOUT_MS,
+    ),
   // 200 contract includes the orphan-engine reconciliation result (restartRequired / notices /
   // stopped+failed ids). 409 has several causes and the error's `code` distinguishes them:
   // IMPORT_WOULD_ORPHAN_ENGINES (live engines exist for sessions the backup would remove; the
@@ -1717,6 +1749,7 @@ export const infraApi = {
     }>('/infra/import-data', {
       method: 'POST',
       body: JSON.stringify({ tables, ...options }),
+      timeoutMs: DATA_MIGRATION_TIMEOUT_MS,
     }),
 };
 

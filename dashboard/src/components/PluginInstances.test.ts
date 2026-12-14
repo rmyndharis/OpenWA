@@ -38,6 +38,9 @@ const MINTED = {
 const calls: { method: string; path: string; body?: unknown }[] = [];
 // When set, a create or a secret regenerate answers only once this settles.
 let mintGate: Promise<void> | null = null;
+// When set, a PATCH update answers only once this settles (and rejects if patchError is set).
+let patchGate: Promise<void> | null = null;
+let patchError: string | null = null;
 
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
@@ -46,7 +49,11 @@ function installFetchStub(): void {
     const method = init?.method ?? 'GET';
     calls.push({ method, path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
     if (method === 'GET' && path === BASE) return Promise.resolve(jsonResponse([BOUND]));
-    if (method === 'PATCH' && path === `${BASE}/acct1`) return Promise.resolve(jsonResponse(BOUND));
+    if (method === 'PATCH' && path === `${BASE}/acct1`) {
+      return (patchGate ?? Promise.resolve()).then(() =>
+        patchError ? jsonResponse({ message: patchError }, 500) : jsonResponse(BOUND),
+      );
+    }
     if (method === 'POST' && path === BASE) {
       return (mintGate ?? Promise.resolve()).then(() => jsonResponse(MINTED, 201));
     }
@@ -79,6 +86,8 @@ afterEach(() => {
   queryClient = undefined;
   calls.length = 0;
   mintGate = null;
+  patchGate = null;
+  patchError = null;
 });
 
 function renderInstances(): void {
@@ -210,4 +219,46 @@ test('invalid instance secrets show the matching localized length guidance', asy
     queryClient?.clear();
     await i18n.changeLanguage('en');
   }
+});
+
+test('the edit modal locks Close, Cancel, Escape, and inputs while an update is pending', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  let release: () => void = () => {};
+  patchGate = new Promise<void>(resolve => (release = resolve));
+  renderInstances();
+
+  fireEvent.click(await screen.findByTitle('Edit'));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.change(within(dialog).getByLabelText('Session scope (optional)'), { target: { value: 'sess-b' } });
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  await waitFor(() => {
+    assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  });
+  assert.equal(
+    within(dialog).queryByRole('button', { name: 'Close' }) === null,
+    true,
+    'close button must hide while saving',
+  );
+  assert.equal((within(dialog).getByLabelText('Session scope (optional)') as HTMLInputElement).disabled, true);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  assert.ok(screen.queryByRole('dialog'), 'Escape must not close the edit modal while saving');
+
+  release();
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+});
+
+test('a failed edit keeps the modal open with the server error and re-enables Cancel', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  patchError = 'Update rejected by gateway';
+  renderInstances();
+
+  fireEvent.click(await screen.findByTitle('Edit'));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+  await within(dialog).findByText('Update rejected by gateway');
+  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, false);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 });

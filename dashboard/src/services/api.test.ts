@@ -836,3 +836,44 @@ test('keyed messageApi sends attach Idempotency-Key when supplied and omit it ot
     { path: '/sessions/s1/messages/click-button', key: 'idem-9' },
   ]);
 });
+
+test('request() and getBatchStatus attach a default timeout signal and honor timeoutMs override', async () => {
+  const { messageApi, infraApi, DEFAULT_REQUEST_TIMEOUT_MS, DATA_MIGRATION_TIMEOUT_MS } = await import('./api.ts');
+  assert.equal(DEFAULT_REQUEST_TIMEOUT_MS, 30_000);
+  assert.ok(DATA_MIGRATION_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
+
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    seenSignals.push(init?.signal);
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  await sessionApi.get('s1');
+  await messageApi.getBatchStatus('s1', 'b1');
+  await infraApi.exportData();
+  await infraApi.importData({});
+
+  assert.equal(seenSignals.length, 4);
+  for (const sig of seenSignals) {
+    assert.ok(sig instanceof AbortSignal, 'expected request to carry a timeout AbortSignal');
+    assert.equal(sig.aborted, false);
+  }
+
+  // A hung getBatchStatus aborts cleanly when its timeout elapses.
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(messageApi.getBatchStatus('s1', 'b1', { timeoutMs: 25 }), { name: 'TimeoutError' });
+  } finally {
+    clearTimeout(hold);
+  }
+});

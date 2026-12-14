@@ -179,7 +179,10 @@ export function useChatDraftsAndMedia({ selectedSessionId, activeChat, messages 
   // too, see ArchivedMediaPreview). `getMediaSrc` reconstructs a usable src
   // from either a base64 payload or a URL: the ChatMessageView shape stores both in `data`.
   const imageMessages = useMemo(
-    () => messages.filter(m => (m.type === 'image' || m.type === 'sticker') && Boolean(getMediaSrc(m.metadata?.media))),
+    () =>
+      messages.filter(
+        m => !m.metadata?.hdCopyOf && (m.type === 'image' || m.type === 'sticker') && Boolean(getMediaSrc(m.metadata?.media)),
+      ),
     [messages],
   );
   const imageMedia = useMemo<LightboxItem[]>(

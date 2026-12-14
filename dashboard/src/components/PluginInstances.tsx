@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertTriangle } from 'lucide-react';
 import type { InstanceView, MintedInstance } from '../services/api';
@@ -96,7 +96,10 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
     }
   };
 
+  const editVisit = useRef<object | null>(null);
+
   const openEdit = (inst: InstanceView) => {
+    editVisit.current = {};
     setEditing(inst);
     setEditForm({
       sessionScope: inst.sessionScope ?? '',
@@ -105,8 +108,16 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
     setEditError(null);
   };
 
+  const closeEdit = () => {
+    editVisit.current = null;
+    setEditing(null);
+    setEditError(null);
+  };
+
   const submitEdit = async () => {
-    if (!editing) return;
+    if (!editing || updateM.isPending) return;
+    const visit = editVisit.current;
+    const instanceId = editing.instanceId;
     const parsed = parseInstanceConfig(editForm.config);
     if (!parsed.ok) {
       setEditError(t('plugins.instances.errors.invalidJson'));
@@ -114,14 +125,14 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
     }
     try {
       await updateM.mutateAsync({
-        instanceId: editing.instanceId,
+        instanceId,
         // Blank means all sessions (null, or omitted when already unscoped). Never '': the API rejects it.
         body: { sessionScope: parseEditScope(editing.sessionScope, editForm.sessionScope), config: parsed.value ?? {} },
       });
-      setEditing(null);
-      toast.success(t('plugins.instances.toasts.updated'), editing.instanceId);
+      if (editVisit.current === visit) closeEdit();
+      toast.success(t('plugins.instances.toasts.updated'), instanceId);
     } catch (err) {
-      setEditError((err as Error).message);
+      if (editVisit.current === visit) setEditError((err as Error).message);
     }
   };
 
@@ -354,16 +365,17 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
         </Modal>
       )}
 
-      {/* Edit modal — sessionScope + config */}
+      {/* Edit modal: sessionScope + config */}
       {editing && (
         <Modal
           open
-          onClose={() => setEditing(null)}
+          onClose={updateM.isPending ? () => {} : closeEdit}
+          hideCloseButton={updateM.isPending}
           title={t('plugins.instances.edit.title', { id: editing.instanceId })}
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setEditing(null)}>
+              <button className="btn-secondary" onClick={closeEdit} disabled={updateM.isPending}>
                 {t('common.cancel')}
               </button>
               <button className="btn-primary" onClick={() => void submitEdit()} disabled={updateM.isPending}>
@@ -381,6 +393,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
             id="pi-6"
             type="text"
             value={editForm.sessionScope}
+            disabled={updateM.isPending}
             placeholder={t('plugins.instances.form.sessionScopePlaceholder')}
             onChange={e => setEditForm({ ...editForm, sessionScope: e.target.value })}
           />
@@ -389,6 +402,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
             id="pi-7"
             className="pi-json"
             value={editForm.config}
+            disabled={updateM.isPending}
             placeholder={t('plugins.instances.form.configPlaceholder')}
             onChange={e => setEditForm({ ...editForm, config: e.target.value })}
           />
