@@ -177,6 +177,8 @@ export class InfraStatusController {
     const dbConnected = mainDbConnected && dataDbConnected;
     const dbType = this.configService.get<string>('dataDatabase.type', 'sqlite');
     const dbHost = this.configService.get<string>('dataDatabase.host', 'localhost');
+    const mainDbType = this.configService.get<string>('database.type', 'sqlite');
+    const mainDbHost = this.configService.get<string>('database.host', 'localhost');
 
     const redisHost = process.env.REDIS_HOST || this.configService.get<string>('redis.host', 'localhost');
     const redisPort = parseInt(process.env.REDIS_PORT || '', 10) || this.configService.get<number>('redis.port', 6379);
@@ -232,8 +234,11 @@ export class InfraStatusController {
       ? await this.dockerService.getRunningBuiltinServices()
       : null;
     const savedBuiltin = this.readSavedBuiltinFlags();
+    const dataTargetsBundledDb =
+      namesBundledContainer('postgres', dbHost) && !(dbType !== 'postgres' && mainDbType === 'postgres');
+    const mainTargetsBundledDb = mainDbType === 'postgres' && namesBundledContainer('postgres', mainDbHost);
     const dbBuiltIn =
-      (running ? !!running.database : savedBuiltin.database) && namesBundledContainer('postgres', dbHost);
+      (running ? !!running.database : savedBuiltin.database) && (dataTargetsBundledDb || mainTargetsBundledDb);
     const redisBuiltIn = (running ? !!running.cache : savedBuiltin.cache) && namesBundledContainer('redis', redisHost);
     const storageBuiltIn =
       (running ? !!running.storage : savedBuiltin.storage) && namesBundledContainer('minio', s3Endpoint);

@@ -620,3 +620,175 @@ describe.each([
     expect(ctx.updates).not.toHaveProperty(key);
   });
 });
+
+describe('split-DB MAIN_DATABASE_TYPE=postgres preservation', () => {
+  const mainKeys = [
+    'MAIN_DATABASE_TYPE',
+    'MAIN_DATABASE_HOST',
+    'MAIN_DATABASE_PORT',
+    'MAIN_DATABASE_USERNAME',
+    'MAIN_DATABASE_PASSWORD',
+    'MAIN_DATABASE_SCHEMA',
+  ];
+  let savedMain: Record<string, string | undefined>;
+
+  const pinMain = (vars: Record<string, string>) => {
+    Object.assign(process.env, vars);
+    recordOsEnvKeys(vars);
+    recordPinnedEnvKeys(vars);
+  };
+
+  beforeEach(() => {
+    savedMain = Object.fromEntries(mainKeys.map(k => [k, process.env[k]]));
+    for (const k of mainKeys) delete process.env[k];
+  });
+
+  afterEach(() => {
+    for (const k of mainKeys) {
+      if (savedMain[k] === undefined) delete process.env[k];
+      else process.env[k] = savedMain[k];
+    }
+  });
+
+  it('preserves POSTGRES_BUILTIN=true and postgres profile when data switches to sqlite while main targets bundled postgres', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres', MAIN_DATABASE_HOST: 'postgres' });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      POSTGRES_BUILTIN: 'true',
+      DATABASE_HOST: 'postgres',
+      DATABASE_NAME: 'openwa',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.DATABASE_TYPE).toBe('sqlite');
+    expect(saved.POSTGRES_BUILTIN).toBe('true');
+    expect(saved.DATABASE_NAME).toBeUndefined();
+    expect(ctx.profiles).toEqual(['postgres']);
+  });
+
+  it('preserves POSTGRES_BUILTIN=true when data switches to external postgres while main targets bundled postgres', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres', MAIN_DATABASE_HOST: 'openwa-postgres' });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      POSTGRES_BUILTIN: 'true',
+      DATABASE_HOST: 'postgres',
+      DATABASE_PASSWORD: 'openwa',
+    };
+    const ctx = context();
+
+    applyDatabaseSection(
+      {
+        type: 'postgres',
+        builtIn: false,
+        host: 'rds-data.internal',
+        username: 'app',
+        password: 'StrongDataPassword123!',
+      },
+      existing,
+      ctx,
+    );
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.POSTGRES_BUILTIN).toBe('true');
+    expect(saved.DATABASE_HOST).toBe('rds-data.internal');
+    expect(ctx.profiles).toEqual(['postgres']);
+  });
+
+  it('preserves POSTGRES_BUILTIN=true when main leaves hosts unset without an external pin', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres' });
+    const existing = { DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'true' };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    expect(savedValues(existing, ctx).POSTGRES_BUILTIN).toBe('true');
+    expect(ctx.profiles).toEqual(['postgres']);
+  });
+
+  it('resets POSTGRES_BUILTIN to false when main targets an external host and data switches to sqlite', () => {
+    pinMain({
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: 'rds-main.internal',
+      MAIN_DATABASE_USERNAME: 'main_user',
+      MAIN_DATABASE_PASSWORD: 'StrongMainPassword123!',
+    });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      POSTGRES_BUILTIN: 'true',
+      DATABASE_HOST: 'postgres',
+      DATABASE_PORT: '5432',
+      DATABASE_USERNAME: 'openwa',
+      DATABASE_PASSWORD: 'openwa',
+      DATABASE_NAME: 'openwa',
+      POSTGRES_SCHEMA: 'custom_schema',
+      DATABASE_POOL_SIZE: '20',
+      DATABASE_SSL: 'true',
+      DATABASE_SSL_REJECT_UNAUTHORIZED: 'false',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.POSTGRES_BUILTIN).toBe('false');
+    expect(ctx.profiles).toEqual([]);
+    // Overridden keys and SQLite-incompatible DATABASE_NAME are dropped; inherited keys stay.
+    expect(saved.DATABASE_NAME).toBeUndefined();
+    expect(saved.DATABASE_HOST).toBeUndefined();
+    expect(saved.DATABASE_USERNAME).toBeUndefined();
+    expect(saved.DATABASE_PASSWORD).toBeUndefined();
+    expect(saved.DATABASE_PORT).toBe('5432');
+    expect(saved.POSTGRES_SCHEMA).toBe('custom_schema');
+    expect(saved.DATABASE_POOL_SIZE).toBe('20');
+    expect(saved.DATABASE_SSL).toBe('true');
+    expect(saved.DATABASE_SSL_REJECT_UNAUTHORIZED).toBe('false');
+  });
+
+  it('keeps all inherited DATABASE_* keys when MAIN_DATABASE_TYPE=postgres has no MAIN_DATABASE_* overrides', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres' });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      POSTGRES_BUILTIN: 'true',
+      DATABASE_HOST: 'postgres',
+      DATABASE_PORT: '5432',
+      DATABASE_USERNAME: 'openwa',
+      DATABASE_PASSWORD: 'openwa',
+      DATABASE_NAME: 'openwa',
+      POSTGRES_SCHEMA: 'main_schema',
+      DATABASE_POOL_SIZE: '15',
+      DATABASE_SSL: 'false',
+      DATABASE_SSL_REJECT_UNAUTHORIZED: 'true',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    expect(savedValues(existing, ctx)).toEqual({
+      DATABASE_TYPE: 'sqlite',
+      POSTGRES_BUILTIN: 'true',
+      DATABASE_HOST: 'postgres',
+      DATABASE_PORT: '5432',
+      DATABASE_USERNAME: 'openwa',
+      DATABASE_PASSWORD: 'openwa',
+      POSTGRES_SCHEMA: 'main_schema',
+      DATABASE_POOL_SIZE: '15',
+      DATABASE_SSL: 'false',
+      DATABASE_SSL_REJECT_UNAUTHORIZED: 'true',
+    });
+    expect(ctx.profiles).toEqual(['postgres']);
+  });
+
+  it('does not add postgres to profiles when main targets postgres without POSTGRES_BUILTIN=true', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres', MAIN_DATABASE_HOST: 'postgres' });
+    const existing = { DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'false' };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    expect(savedValues(existing, ctx).POSTGRES_BUILTIN).toBe('false');
+    expect(ctx.profiles).toEqual([]);
+  });
+});

@@ -369,6 +369,65 @@ describe('importFromStream writes regular files only', () => {
     expect(written.get('status/a.jpg')?.toString()).toBe('jpeg!!');
     expect(result).toEqual({ imported: 1, failed: 0 });
   });
+
+  it('enforces per-entry and total byte caps while draining non-regular symlink entries with a crafted payload', async () => {
+    const buildCraftedSymlinkTarGz = async (entries: Array<{ name: string; bytes: number }>): Promise<Buffer> => {
+      const pack = tar.pack();
+      for (const e of entries) {
+        pack.entry({ name: e.name }, Buffer.alloc(e.bytes, 0x61));
+      }
+      pack.finalize();
+      const rawTar = await new Promise<Buffer>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        pack
+          .on('data', (c: Buffer) => chunks.push(c))
+          .on('end', () => resolve(Buffer.concat(chunks)))
+          .on('error', reject);
+      });
+      // Patch every tar entry header's typeflag (byte 156) from '0' (file) to '2' (symlink) and
+      // recompute its octal header checksum (bytes 148..155) so tar-stream streams the crafted body.
+      let offset = 0;
+      for (const e of entries) {
+        rawTar[offset + 156] = '2'.charCodeAt(0);
+        rawTar.fill(0x20, offset + 148, offset + 156);
+        let sum = 0;
+        for (let i = 0; i < 512; i++) sum += rawTar[offset + i];
+        rawTar.write(`${sum.toString(8).padStart(6, '0')}\0 `, offset + 148, 8, 'ascii');
+        const bodyBlocks = Math.ceil(e.bytes / 512) * 512;
+        offset += 512 + bodyBlocks;
+      }
+      return gzipSync(rawTar);
+    };
+
+    const prevEntry = process.env.STORAGE_IMPORT_MAX_BYTES;
+    const prevTotal = process.env.STORAGE_IMPORT_MAX_TOTAL_BYTES;
+    try {
+      process.env.STORAGE_IMPORT_MAX_BYTES = '32';
+      process.env.STORAGE_IMPORT_MAX_TOTAL_BYTES = '1024';
+      const overEntry = await buildCraftedSymlinkTarGz([{ name: 'bomb-link', bytes: 64 }]);
+      const putFile = jest.fn().mockResolvedValue(undefined);
+      await expect(importFromStream(Readable.from([overEntry]), putFile, makeLogger() as never)).rejects.toThrow(
+        /32-byte per-entry cap \(STORAGE_IMPORT_MAX_BYTES\)/,
+      );
+      expect(putFile).not.toHaveBeenCalled();
+
+      process.env.STORAGE_IMPORT_MAX_BYTES = '100';
+      process.env.STORAGE_IMPORT_MAX_TOTAL_BYTES = '100';
+      const overTotal = await buildCraftedSymlinkTarGz([
+        { name: 'sym-1', bytes: 64 },
+        { name: 'sym-2', bytes: 64 },
+      ]);
+      await expect(importFromStream(Readable.from([overTotal]), putFile, makeLogger() as never)).rejects.toThrow(
+        /100-byte total cap \(STORAGE_IMPORT_MAX_TOTAL_BYTES\)/,
+      );
+      expect(putFile).not.toHaveBeenCalled();
+    } finally {
+      if (prevEntry === undefined) delete process.env.STORAGE_IMPORT_MAX_BYTES;
+      else process.env.STORAGE_IMPORT_MAX_BYTES = prevEntry;
+      if (prevTotal === undefined) delete process.env.STORAGE_IMPORT_MAX_TOTAL_BYTES;
+      else process.env.STORAGE_IMPORT_MAX_TOTAL_BYTES = prevTotal;
+    }
+  });
 });
 
 describe('importFromStream reports partial counts on an abort', () => {
