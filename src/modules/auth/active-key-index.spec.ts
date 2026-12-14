@@ -1,7 +1,9 @@
 import { createHash, createHmac } from 'crypto';
 import { Repository } from 'typeorm';
-import { ActiveKeyIndex } from './active-key-index';
+import { AUTH_INDEX_INVALIDATION_CHANNEL, ActiveKeyIndex } from './active-key-index';
+import type { CacheService } from '../../common/cache/cache.service';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
+import type { BrowserSession } from './entities/browser-session.entity';
 
 const sha = (key: string) => createHash('sha256').update(key).digest('hex');
 
@@ -293,6 +295,281 @@ describe('ActiveKeyIndex', () => {
       // ActiveKeyIndex.load() filters out expired rows at query time (expiresAt > now).
       const findCalls = sessionRepo.find.mock.calls as Array<Array<{ where?: { expiresAt?: unknown } }>>;
       expect(findCalls[0]?.[0]?.where?.expiresAt).toBeDefined();
+    } finally {
+      index.onModuleDestroy();
+    }
+  });
+
+  it('subscribes and awaits awaitSubscribed() before the initial DB SELECT on shared Postgres + Redis', async () => {
+    const order: string[] = [];
+    const keyRepo = {
+      manager: { connection: { options: { type: 'postgres' } } },
+      find: jest.fn().mockImplementation(() => {
+        order.push('db.find');
+        return Promise.resolve([row('k1', { id: 'key-1' })]);
+      }),
+    };
+    const sessionRepo = {
+      find: jest.fn().mockResolvedValue([]),
+    };
+    const unsubscribe = jest.fn();
+    let resolveAwaitSubscribed!: (ok: boolean) => void;
+    const cacheService = {
+      isEnabled: jest.fn().mockReturnValue(true),
+      subscribe: jest.fn().mockImplementation((channel: string) => {
+        order.push(`subscribe:${channel}`);
+        return unsubscribe;
+      }),
+      awaitSubscribed: jest.fn().mockImplementation((channel: string) => {
+        order.push(`awaitSubscribed:start:${channel}`);
+        return new Promise<boolean>(resolve => {
+          resolveAwaitSubscribed = ok => {
+            order.push(`awaitSubscribed:done:${channel}`);
+            resolve(ok);
+          };
+        });
+      }),
+      publish: jest.fn().mockResolvedValue(true),
+    };
+
+    const index = new ActiveKeyIndex(
+      keyRepo as unknown as Repository<ApiKey>,
+      sessionRepo as unknown as Repository<BrowserSession>,
+      cacheService as unknown as CacheService,
+    );
+
+    const boot = index.onApplicationBootstrap();
+    await Promise.resolve();
+    // Initial SELECT must NOT start before awaitSubscribed resolves
+    expect(keyRepo.find).not.toHaveBeenCalled();
+
+    resolveAwaitSubscribed(true);
+    await boot;
+    index.onModuleDestroy();
+
+    expect(order).toEqual([
+      `subscribe:${AUTH_INDEX_INVALIDATION_CHANNEL}`,
+      `awaitSubscribed:start:${AUTH_INDEX_INVALIDATION_CHANNEL}`,
+      `awaitSubscribed:done:${AUTH_INDEX_INVALIDATION_CHANNEL}`,
+      'db.find',
+    ]);
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('immediately evicts multiple session token hashes via evictTokenHashes locally and on remote invalidations', async () => {
+    const keyRow = { id: 'key-1', ...row('k1') };
+    const tokA = 'cap-evicted-a';
+    const tokB = 'cap-evicted-b';
+    const tokKeep = 'cap-kept-c';
+    const hashA = sha(tokA);
+    const hashB = sha(tokB);
+    const hashKeep = sha(tokKeep);
+
+    let sessionRows = [
+      { tokenHash: hashA, apiKeyId: 'key-1', expiresAt: new Date(Date.now() + 60_000), revokedAt: null },
+      { tokenHash: hashB, apiKeyId: 'key-1', expiresAt: new Date(Date.now() + 60_000), revokedAt: null },
+      { tokenHash: hashKeep, apiKeyId: 'key-1', expiresAt: new Date(Date.now() + 60_000), revokedAt: null },
+    ];
+    let releaseReload: (() => void) | undefined;
+    const keyRepo = {
+      manager: { connection: { options: { type: 'postgres' } } },
+      find: jest.fn().mockImplementation(async () => {
+        if (releaseReload) {
+          await new Promise<void>(resolve => {
+            const done = releaseReload;
+            releaseReload = undefined;
+            setTimeout(() => {
+              done?.();
+              resolve();
+            }, 0);
+          });
+        }
+        return [keyRow];
+      }),
+    };
+    const sessionRepo = {
+      find: jest.fn().mockImplementation(() => Promise.resolve(sessionRows)),
+    };
+
+    let subscriberCb: ((message: string) => void) | undefined;
+    const cacheService = {
+      isEnabled: jest.fn().mockReturnValue(true),
+      subscribe: jest.fn().mockImplementation((_channel: string, cb: (msg: string) => void) => {
+        subscriberCb = cb;
+        return jest.fn();
+      }),
+      awaitSubscribed: jest.fn().mockResolvedValue(true),
+      publish: jest.fn().mockResolvedValue(true),
+    };
+
+    const index = new ActiveKeyIndex(
+      keyRepo as unknown as Repository<ApiKey>,
+      sessionRepo as unknown as Repository<BrowserSession>,
+      cacheService as unknown as CacheService,
+    );
+    await index.onApplicationBootstrap();
+    try {
+      expect(index.recognise({ cookie: `openwa_session=${tokA}` }, '10.0.0.1', '/api/sessions')).toBe(sha('k1'));
+      expect(index.recognise({ cookie: `openwa_session=${tokB}` }, '10.0.0.1', '/api/sessions')).toBe(sha('k1'));
+      expect(index.recognise({ cookie: `openwa_session=${tokKeep}` }, '10.0.0.1', '/api/sessions')).toBe(sha('k1'));
+
+      // Block reload completion so we prove immediate eviction happened before the DB reload finishes
+      let holdReload!: () => void;
+      keyRepo.find.mockImplementationOnce(
+        () =>
+          new Promise(resolve => {
+            holdReload = () => resolve([keyRow]);
+          }),
+      );
+      sessionRows = [sessionRows[2]];
+
+      // Remote peer broadcasts evictTokenHashes for tokA and tokB
+      subscriberCb?.(
+        JSON.stringify({
+          origin: 'peer-replica',
+          reason: 'browser_session',
+          evictTokenHashes: [hashA, hashB],
+        }),
+      );
+
+      // Evicted synchronously before the background DB reload completes; kept session remains recognised
+      expect(index.recognise({ cookie: `openwa_session=${tokA}` }, '10.0.0.1', '/api/sessions')).toBeUndefined();
+      expect(index.recognise({ cookie: `openwa_session=${tokB}` }, '10.0.0.1', '/api/sessions')).toBeUndefined();
+      expect(index.recognise({ cookie: `openwa_session=${tokKeep}` }, '10.0.0.1', '/api/sessions')).toBe(sha('k1'));
+      expect(cacheService.publish).not.toHaveBeenCalled();
+
+      holdReload();
+      await (index as unknown as { loading?: Promise<void> }).loading;
+
+      // Local invalidate() also immediately evicts and publishes evictTokenHashes
+      index.invalidate({ reason: 'browser_session', evictTokenHashes: [hashKeep] });
+      expect(index.recognise({ cookie: `openwa_session=${tokKeep}` }, '10.0.0.1', '/api/sessions')).toBeUndefined();
+      expect(cacheService.publish).toHaveBeenCalledWith(
+        AUTH_INDEX_INVALIDATION_CHANNEL,
+        expect.stringContaining(`"evictTokenHashes":["${hashKeep}"]`),
+      );
+    } finally {
+      index.onModuleDestroy();
+    }
+  });
+
+  it('does not let an in-flight load() resurrect a key evicted by invalidate() while the DB read was pending', async () => {
+    const adminRow = row('k-admin', { id: 'key-admin', role: ApiKeyRole.ADMIN });
+    const otherRow = row('k-other', { id: 'key-other', role: ApiKeyRole.VIEWER });
+    let dbRows: Row[] = [adminRow, otherRow];
+    let releaseStaleLoad!: (rows: Row[]) => void;
+    let loadCalls = 0;
+
+    const { index, find } = indexOver(() => {
+      loadCalls++;
+      if (loadCalls === 2) {
+        const staleSnapshot = [...dbRows];
+        return new Promise<Row[]>(resolve => {
+          releaseStaleLoad = () => resolve(staleSnapshot);
+        });
+      }
+      return Promise.resolve([...dbRows]);
+    });
+
+    await index.onApplicationBootstrap();
+    try {
+      expect(index.isUnrestrictedAdmin({ 'x-api-key': 'k-admin' }, '192.0.2.1')).toBe(true);
+
+      // Start background load #2 which reads stale pre-revocation state.
+      index.refreshSoon();
+      await Promise.resolve();
+
+      // Revoke k-admin in DB and call invalidate() while load #2 is still awaiting DB.
+      dbRows = [otherRow];
+      index.invalidate({ reason: 'api_key', evictApiKeyId: 'key-admin' });
+      expect(index.recognise({ 'x-api-key': 'k-admin' }, '192.0.2.1')).toBeUndefined();
+
+      // Stale load #2 resolves with k-admin still present: it must NOT resurrect k-admin, and must trigger load #3.
+      releaseStaleLoad([adminRow, otherRow]);
+      await (index as unknown as { loading?: Promise<void> }).loading;
+
+      expect(find).toHaveBeenCalledTimes(3);
+      expect(index.recognise({ 'x-api-key': 'k-admin' }, '192.0.2.1')).toBeUndefined();
+      expect(index.isUnrestrictedAdmin({ 'x-api-key': 'k-admin' }, '192.0.2.1')).toBe(false);
+      expect(index.recognise({ 'x-api-key': 'k-other' }, '192.0.2.1')).toBe(sha('k-other'));
+    } finally {
+      index.onModuleDestroy();
+    }
+  });
+
+  it('does not let an in-flight browserSessionRepository read resurrect a session evicted via remote invalidation', async () => {
+    const keyRow = { id: 'key-1', ...row('k1') };
+    const tokRevoked = 'sess-revoked';
+    const tokAlive = 'sess-alive';
+    const hashRevoked = sha(tokRevoked);
+    const hashAlive = sha(tokAlive);
+
+    let liveSessions = [
+      { tokenHash: hashRevoked, apiKeyId: 'key-1', expiresAt: new Date(Date.now() + 60_000), revokedAt: null },
+      { tokenHash: hashAlive, apiKeyId: 'key-1', expiresAt: new Date(Date.now() + 60_000), revokedAt: null },
+    ];
+    let releaseStaleSessions!: () => void;
+    let sessionFindCalls = 0;
+
+    const keyRepo = {
+      manager: { connection: { options: { type: 'postgres' } } },
+      find: jest.fn(() => Promise.resolve([keyRow])),
+    };
+    const sessionRepo = {
+      find: jest.fn(() => {
+        sessionFindCalls++;
+        if (sessionFindCalls === 2) {
+          const stale = [...liveSessions];
+          return new Promise(resolve => {
+            releaseStaleSessions = () => resolve(stale);
+          });
+        }
+        return Promise.resolve([...liveSessions]);
+      }),
+    };
+
+    let subscriberCb: ((message: string) => void) | undefined;
+    const cacheService = {
+      isEnabled: jest.fn().mockReturnValue(true),
+      subscribe: jest.fn((_channel: string, cb: (msg: string) => void) => {
+        subscriberCb = cb;
+        return jest.fn();
+      }),
+      awaitSubscribed: jest.fn().mockResolvedValue(true),
+      publish: jest.fn().mockResolvedValue(true),
+    };
+
+    const index = new ActiveKeyIndex(
+      keyRepo as unknown as Repository<ApiKey>,
+      sessionRepo as unknown as Repository<BrowserSession>,
+      cacheService as unknown as CacheService,
+    );
+    await index.onApplicationBootstrap();
+    try {
+      // Trigger reload #2 and wait until it is paused inside browserSessionRepository.find().
+      index.refreshSoon();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(sessionFindCalls).toBe(2);
+
+      // Peer replica revokes tokRevoked and broadcasts invalidation while sessionRepo.find() is in flight.
+      liveSessions = [liveSessions[1]];
+      subscriberCb?.(
+        JSON.stringify({
+          origin: 'peer-replica',
+          reason: 'browser_session',
+          evictTokenHash: hashRevoked,
+        }),
+      );
+      expect(index.recognise({ cookie: `openwa_session=${tokRevoked}` }, '10.0.0.1', '/api/sessions')).toBeUndefined();
+
+      // Release stale session query; tokRevoked must stay evicted while follow-up load #3 refreshes cleanly.
+      releaseStaleSessions();
+      await (index as unknown as { loading?: Promise<void> }).loading;
+
+      expect(sessionFindCalls).toBe(3);
+      expect(index.recognise({ cookie: `openwa_session=${tokRevoked}` }, '10.0.0.1', '/api/sessions')).toBeUndefined();
+      expect(index.recognise({ cookie: `openwa_session=${tokAlive}` }, '10.0.0.1', '/api/sessions')).toBe(sha('k1'));
     } finally {
       index.onModuleDestroy();
     }

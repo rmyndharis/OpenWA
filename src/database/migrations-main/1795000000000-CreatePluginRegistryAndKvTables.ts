@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `plugin_registry` and `plugin_kv` on the main connection so multi-replica PostgreSQL
@@ -34,7 +35,7 @@ export class CreatePluginRegistryAndKvTables1795000000000 implements MigrationIn
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP TABLE IF EXISTS "plugin_kv"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "plugin_registry"`);
+    await dropTableIfExists(queryRunner, 'plugin_kv');
+    await dropTableIfExists(queryRunner, 'plugin_registry');
   }
 }

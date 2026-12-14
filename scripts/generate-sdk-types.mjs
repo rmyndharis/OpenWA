@@ -343,34 +343,48 @@ function dedupe(list) {
   return [...new Set(list)];
 }
 
-function hasTopLevelUnion(typeText) {
+function splitTopLevelUnion(typeText) {
+  const parts = [];
+  let start = 0;
   let depth = 0;
-  let inSingle = false;
+  let quote = null;
   let escaped = false;
   for (let i = 0; i < typeText.length; i++) {
     const ch = typeText[i];
-    if (inSingle) {
+    if (quote) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
-      else if (ch === "'") inSingle = false;
+      else if (ch === quote) quote = null;
       continue;
     }
-    if (ch === "'") {
-      inSingle = true;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
       continue;
     }
     if (ch === '(' || ch === '{' || ch === '[' || ch === '<') depth++;
     else if (ch === ')' || ch === '}' || ch === ']' || ch === '>') depth--;
-    else if (ch === '|' && depth === 0) return true;
+    else if (ch === '|' && depth === 0) {
+      parts.push(typeText.slice(start, i).trim());
+      start = i + 1;
+    }
   }
-  return false;
+  parts.push(typeText.slice(start).trim());
+  return parts;
+}
+
+function hasTopLevelUnion(typeText) {
+  return splitTopLevelUnion(typeText).length > 1;
+}
+
+function hasTopLevelNull(typeText) {
+  return splitTopLevelUnion(typeText).includes('null');
 }
 
 function tsTypeOf(node, exposedSet) {
   if (!node || typeof node !== 'object') return 'unknown';
 
   const nullable = node.nullable === true;
-  const wrapNullable = base => (nullable && !base.split(' | ').includes('null') ? `${base} | null` : base);
+  const wrapNullable = base => (nullable && !hasTopLevelNull(base) ? `${base} | null` : base);
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
@@ -379,7 +393,7 @@ function tsTypeOf(node, exposedSet) {
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
     if (node.allOf.length === 1) {
-      return wrapNullable(tsTypeOf(node.allOf[0], exposedSet));
+      return tsTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true }, exposedSet);
     }
     const parts = node.allOf.map(n => {
       const rendered = tsTypeOf(n, exposedSet);
@@ -388,8 +402,9 @@ function tsTypeOf(node, exposedSet) {
     return wrapNullable(parts.join(' & '));
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
-    const branches = (node.oneOf ?? node.anyOf).map(n => tsTypeOf(n, exposedSet));
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
+    const branches = union.map(n => tsTypeOf(n, exposedSet));
     const unique = dedupe(branches);
     return wrapNullable(unique.join(' | '));
   }
@@ -397,7 +412,8 @@ function tsTypeOf(node, exposedSet) {
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
     const members = node.enum.filter(v => v !== null).map(formatTsLiteral);
-    const base = members.length > 0 ? members.join(' | ') : 'never';
+    if (members.length === 0) return hasNull ? 'null' : 'never';
+    const base = members.join(' | ');
     return hasNull ? `${base} | null` : base;
   }
 
@@ -425,6 +441,7 @@ function tsTypeOf(node, exposedSet) {
     return wrapNullable('Record<string, unknown>');
   }
 
+  if (node.type === 'null') return 'null';
   if (node.type === 'string') return wrapNullable('string');
   if (node.type === 'integer' || node.type === 'number') return wrapNullable('number');
   if (node.type === 'boolean') return wrapNullable('boolean');
@@ -502,7 +519,7 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
 
   const nullable = node.nullable === true;
   const wrapNullable = base => {
-    if (!nullable) return base;
+    if (!nullable || base === 'None' || base.startsWith('Optional[')) return base;
     usedTyping.add('Optional');
     return `Optional[${base}]`;
   };
@@ -519,28 +536,62 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
     if (node.allOf.length === 1) {
-      return wrapNullable(pyTypeOf(node.allOf[0], exposedSet, definedFunctionalNames, isFunctional, usedTyping));
+      return pyTypeOf(
+        { ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true },
+        exposedSet,
+        definedFunctionalNames,
+        isFunctional,
+        usedTyping,
+      );
     }
     usedTyping.add('Any');
     return wrapNullable('dict[str, Any]');
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
     const branches = dedupe(
-      (node.oneOf ?? node.anyOf).map(n => pyTypeOf(n, exposedSet, definedFunctionalNames, isFunctional, usedTyping)),
+      union.map(n => pyTypeOf(n, exposedSet, definedFunctionalNames, isFunctional, usedTyping)),
     );
-    if (branches.length === 1) return wrapNullable(branches[0]);
+    const hasNone = branches.includes('None');
+    const nonNone = branches.filter(b => b !== 'None');
+    if (nonNone.length === 0) return 'None';
+    if (nonNone.length === 1) {
+      const single = nonNone[0];
+      if (hasNone || nullable) {
+        if (single.startsWith('Optional[')) return single;
+        usedTyping.add('Optional');
+        return `Optional[${single}]`;
+      }
+      return single;
+    }
     usedTyping.add('Union');
-    return wrapNullable(`Union[${branches.join(', ')}]`);
+    const joined = `Union[${nonNone.join(', ')}]`;
+    if (hasNone || nullable) {
+      usedTyping.add('Optional');
+      return `Optional[${joined}]`;
+    }
+    return joined;
   }
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
-    const members = node.enum.filter(v => v !== null).map(formatPyLiteral);
-    if (members.length === 0) {
-      usedTyping.add('Any');
-      return hasNull ? wrapNullable('Any') : 'Any';
+    const nonNull = node.enum.filter(v => v !== null);
+    if (nonNull.length === 0) {
+      return 'None';
     }
+    const literalSafe = nonNull.every(
+      v => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v)),
+    );
+    if (!literalSafe) {
+      const base = nonNull.every(v => typeof v === 'number') ? 'float' : (usedTyping.add('Any'), 'Any');
+      if (hasNull) {
+        usedTyping.add('Optional');
+        return `Optional[${base}]`;
+      }
+      return base;
+    }
+    const members = nonNull.map(formatPyLiteral);
     usedTyping.add('Literal');
     const lit = `Literal[${members.join(', ')}]`;
     if (hasNull) {
@@ -564,6 +615,7 @@ function pyTypeOf(node, exposedSet, definedFunctionalNames, isFunctional, usedTy
     return wrapNullable('dict[str, Any]');
   }
 
+  if (node.type === 'null') return 'None';
   if (node.type === 'string') return wrapNullable('str');
   if (node.type === 'integer') return wrapNullable('int');
   if (node.type === 'number') return wrapNullable('float');
@@ -671,76 +723,159 @@ export function renderPythonSchemas(openapi, schemaNames, vocabs) {
   return `${header.join('\n')}\n\n${body.join('\n')}\n`;
 }
 
-function goTypeOf(node, exposedSet, { optional = false } = {}) {
+const GO_NULLABLE_PREAMBLE = [
+  'import (',
+  '\t"bytes"',
+  '\t"encoding/json"',
+  ')',
+  '',
+  'type openAPINullableValue[T any] struct {',
+  '\tNull  bool',
+  '\tValue T',
+  '}',
+  '',
+  '// OpenAPINullable represents an optional nullable OpenAPI field with three states:',
+  '// absent (zero value, omitted by encoding/json omitempty), explicit null (OpenAPINull),',
+  '// or a value (OpenAPIValue). Backed by a 0-or-1 element slice so encoding/json honors',
+  '// omitempty when unset and invokes UnmarshalJSON for explicit null on struct fields.',
+  'type OpenAPINullable[T any] []openAPINullableValue[T]',
+  '',
+  '// OpenAPINull returns an explicit JSON null value for an optional nullable field.',
+  'func OpenAPINull[T any]() OpenAPINullable[T] {',
+  '\treturn OpenAPINullable[T]{{Null: true}}',
+  '}',
+  '',
+  '// OpenAPIValue returns a concrete value for an optional nullable field.',
+  'func OpenAPIValue[T any](v T) OpenAPINullable[T] {',
+  '\treturn OpenAPINullable[T]{{Value: v}}',
+  '}',
+  '',
+  '// IsSet reports whether the field was populated with either null or a concrete value.',
+  'func (n OpenAPINullable[T]) IsSet() bool { return len(n) > 0 }',
+  '',
+  '// IsNull reports whether the field was explicitly set to JSON null.',
+  'func (n OpenAPINullable[T]) IsNull() bool { return len(n) > 0 && n[0].Null }',
+  '',
+  '// Get returns the wrapped value and true when set to a non-null value.',
+  'func (n OpenAPINullable[T]) Get() (T, bool) {',
+  '\tif len(n) == 0 || n[0].Null {',
+  '\t\tvar zero T',
+  '\t\treturn zero, false',
+  '\t}',
+  '\treturn n[0].Value, true',
+  '}',
+  '',
+  '// MarshalJSON encodes either JSON null or the wrapped value.',
+  'func (n OpenAPINullable[T]) MarshalJSON() ([]byte, error) {',
+  '\tif len(n) == 0 || n[0].Null {',
+  '\t\treturn []byte("null"), nil',
+  '\t}',
+  '\treturn json.Marshal(n[0].Value)',
+  '}',
+  '',
+  '// UnmarshalJSON decodes either JSON null or the wrapped value.',
+  'func (n *OpenAPINullable[T]) UnmarshalJSON(data []byte) error {',
+  '\tif bytes.Equal(bytes.TrimSpace(data), []byte("null")) {',
+  '\t\t*n = OpenAPINull[T]()',
+  '\t\treturn nil',
+  '\t}',
+  '\tvar v T',
+  '\tif err := json.Unmarshal(data, &v); err != nil {',
+  '\t\treturn err',
+  '\t}',
+  '\t*n = OpenAPIValue(v)',
+  '\treturn nil',
+  '}',
+];
+
+function goTypeOf(node, exposedSet, { optional = false, state = null } = {}) {
   if (!node || typeof node !== 'object') return 'any';
 
   const nullable = node.nullable === true;
-  const ptrIfNeeded = (base, isNillable) => ((optional || nullable) && !isNillable ? `*${base}` : base);
+  const wrapNullable = base => {
+    if (state) state.usesNullable = true;
+    return `OpenAPINullable[${base}]`;
+  };
+  const wrapField = (base, { hasNull = nullable, nillable = false } = {}) => {
+    if (optional && hasNull) return wrapNullable(base);
+    if (optional) return `*${base}`;
+    if (hasNull && !nillable) return `*${base}`;
+    return base;
+  };
+  const wrapAny = (hasNull = nullable) => (optional && hasNull ? wrapNullable('any') : 'any');
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
     if (target && exposedSet.has(target)) {
-      return ptrIfNeeded(`OpenAPI${target}`, false);
+      return wrapField(`OpenAPI${target}`);
     }
-    return 'any';
+    return wrapAny();
   }
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
     if (node.allOf.length === 1) {
-      return goTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0].nullable }, exposedSet, { optional });
+      return goTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true }, exposedSet, {
+        optional,
+        state,
+      });
     }
-    return 'map[string]any';
+    return wrapField('map[string]any', { nillable: true });
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
-    return 'any';
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
+    const unionHasNull =
+      nullable || union.some(b => b && typeof b === 'object' && (b.type === 'null' || b.nullable === true));
+    return wrapAny(unionHasNull);
   }
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const nonNull = node.enum.filter(v => v !== null);
-    if (nonNull.length === 0) return 'any';
     const hasNull = nullable || node.enum.includes(null);
-    if (nonNull.every(v => typeof v === 'string')) return (optional || hasNull) ? '*string' : 'string';
+    if (nonNull.length === 0) return wrapAny(hasNull);
+    if (nonNull.every(v => typeof v === 'string')) return wrapField('string', { hasNull });
     if (nonNull.every(v => typeof v === 'number' && Number.isInteger(v))) {
-      return (optional || hasNull) ? '*int64' : 'int64';
+      return wrapField('int64', { hasNull });
     }
-    if (nonNull.every(v => typeof v === 'number')) return (optional || hasNull) ? '*float64' : 'float64';
-    if (nonNull.every(v => typeof v === 'boolean')) return (optional || hasNull) ? '*bool' : 'bool';
-    return 'any';
+    if (nonNull.every(v => typeof v === 'number')) return wrapField('float64', { hasNull });
+    if (nonNull.every(v => typeof v === 'boolean')) return wrapField('bool', { hasNull });
+    return wrapAny(hasNull);
   }
 
   if (node.type === 'array') {
-    const elem = goTypeOf(node.items, exposedSet, { optional: false });
-    return `[]${elem}`;
+    const elem = goTypeOf(node.items, exposedSet, { optional: false, state });
+    return wrapField(`[]${elem}`, { nillable: true });
   }
 
   if (node.type === 'object' || node.properties || node.additionalProperties !== undefined) {
     if (node.additionalProperties && typeof node.additionalProperties === 'object') {
-      const val = goTypeOf(node.additionalProperties, exposedSet, { optional: false });
-      return `map[string]${val}`;
+      const val = goTypeOf(node.additionalProperties, exposedSet, { optional: false, state });
+      return wrapField(`map[string]${val}`, { nillable: true });
     }
-    return 'map[string]any';
+    return wrapField('map[string]any', { nillable: true });
   }
 
-  if (node.type === 'string') return ptrIfNeeded('string', false);
-  if (node.type === 'integer') return ptrIfNeeded('int64', false);
-  if (node.type === 'number') return ptrIfNeeded('float64', false);
-  if (node.type === 'boolean') return ptrIfNeeded('bool', false);
-  return 'any';
+  if (node.type === 'null') return wrapAny(true);
+  if (node.type === 'string') return wrapField('string');
+  if (node.type === 'integer') return wrapField('int64');
+  if (node.type === 'number') return wrapField('float64');
+  if (node.type === 'boolean') return wrapField('bool');
+  return wrapAny();
 }
 
 export function renderGoSchemas(openapi, schemaNames) {
   const exposedSet = new Set(schemaNames);
   const schemas = openapi.components.schemas;
-  const lines = [`// ${GENERATED_BANNER}`, `// ${SOURCE_BANNER}`, '', 'package openwa'];
+  const state = { usesNullable: false };
+  const structLines = [];
 
   for (const name of schemaNames) {
     const schema = schemas[name];
     const req = new Set(schema?.required ?? []);
     const props = Object.entries(schema?.properties ?? {});
-    lines.push('');
+    structLines.push('');
     if (props.length === 0) {
-      lines.push(`type OpenAPI${name} struct{}`);
+      structLines.push(`type OpenAPI${name} struct{}`);
       continue;
     }
 
@@ -754,21 +889,25 @@ export function renderGoSchemas(openapi, schemaNames) {
       }
       usedFieldNames.add(fieldName);
       const optional = !req.has(propName);
-      const fieldType = goTypeOf(propSchema, exposedSet, { optional });
+      const fieldType = goTypeOf(propSchema, exposedSet, { optional, state });
       const tag = optional ? `\`json:"${propName},omitempty"\`` : `\`json:"${propName}"\``;
       return { fieldName, fieldType, tag };
     });
 
     const maxName = Math.max(...rows.map(r => r.fieldName.length));
     const maxType = Math.max(...rows.map(r => r.fieldType.length));
-    lines.push(`type OpenAPI${name} struct {`);
+    structLines.push(`type OpenAPI${name} struct {`);
     for (const row of rows) {
-      lines.push(`\t${row.fieldName.padEnd(maxName, ' ')} ${row.fieldType.padEnd(maxType, ' ')} ${row.tag}`);
+      structLines.push(`\t${row.fieldName.padEnd(maxName, ' ')} ${row.fieldType.padEnd(maxType, ' ')} ${row.tag}`);
     }
-    lines.push('}');
+    structLines.push('}');
   }
 
-  lines.push('');
+  const lines = [`// ${GENERATED_BANNER}`, `// ${SOURCE_BANNER}`, '', 'package openwa'];
+  if (state.usesNullable) {
+    lines.push('', ...GO_NULLABLE_PREAMBLE);
+  }
+  lines.push(...structLines, '');
   return lines.join('\n');
 }
 
@@ -786,7 +925,8 @@ function javaTypeOf(node, exposedSet, imports) {
     return 'Map<String, Object>';
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
     return 'Object';
   }
 
@@ -895,7 +1035,7 @@ function phpTypeOf(node, exposedSet) {
   if (!node || typeof node !== 'object') return 'mixed';
 
   const nullable = node.nullable === true;
-  const wrapNullable = base => (nullable && !base.split('|').includes('null') ? `${base}|null` : base);
+  const wrapNullable = base => (nullable && base !== 'mixed' && !hasTopLevelNull(base) ? `${base}|null` : base);
 
   if (typeof node.$ref === 'string') {
     const target = refSchemaName(node.$ref);
@@ -903,19 +1043,31 @@ function phpTypeOf(node, exposedSet) {
   }
 
   if (Array.isArray(node.allOf) && node.allOf.length > 0) {
-    if (node.allOf.length === 1) return wrapNullable(phpTypeOf(node.allOf[0], exposedSet));
+    if (node.allOf.length === 1) {
+      return phpTypeOf({ ...node.allOf[0], nullable: nullable || node.allOf[0]?.nullable === true }, exposedSet);
+    }
     return wrapNullable('array<string, mixed>');
   }
 
-  if (Array.isArray(node.oneOf) || Array.isArray(node.anyOf)) {
-    const branches = dedupe((node.oneOf ?? node.anyOf).map(n => phpTypeOf(n, exposedSet)));
+  const union = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null;
+  if (union && union.length > 0) {
+    const branches = dedupe(union.map(n => phpTypeOf(n, exposedSet)));
     return wrapNullable(branches.join('|'));
   }
 
   if (Array.isArray(node.enum) && node.enum.length > 0) {
     const hasNull = nullable || node.enum.includes(null);
-    const members = node.enum.filter(v => v !== null).map(phpLiteral);
-    const base = members.length > 0 ? members.join('|') : 'mixed';
+    const nonNull = node.enum.filter(v => v !== null);
+    if (nonNull.length === 0) return 'null';
+    const literalSafe = nonNull.every(
+      v => typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isInteger(v)),
+    );
+    if (!literalSafe) {
+      const base = nonNull.every(v => typeof v === 'number') ? 'int|float' : 'mixed';
+      return hasNull && base !== 'mixed' ? `${base}|null` : base;
+    }
+    const members = nonNull.map(phpLiteral);
+    const base = members.join('|');
     return hasNull ? `${base}|null` : base;
   }
 
@@ -932,12 +1084,16 @@ function phpTypeOf(node, exposedSet) {
       });
       return wrapNullable(`array{${fields.join(', ')}}`);
     }
+    if (node.additionalProperties === false) {
+      return wrapNullable('array{}');
+    }
     if (node.additionalProperties && typeof node.additionalProperties === 'object') {
       return wrapNullable(`array<string, ${phpTypeOf(node.additionalProperties, exposedSet)}>`);
     }
     return wrapNullable('array<string, mixed>');
   }
 
+  if (node.type === 'null') return 'null';
   if (node.type === 'string') return wrapNullable('string');
   if (node.type === 'integer') return wrapNullable('int');
   if (node.type === 'number') return wrapNullable('int|float');
@@ -1034,6 +1190,11 @@ export function computeOutputs(rootDir = REPO_ROOT) {
   jsTypes = replaceGeneratedBlock(jsTypes, 'ApiKeyCapability', renderTsUnion('ApiKeyCapability', vocabs.ApiKeyCapability));
   jsTypes = replaceGeneratedBlock(jsTypes, 'ChatKind', renderTsUnion('ChatKind', vocabs.ChatKind, { inline: true }));
   jsTypes = replaceGeneratedBlock(jsTypes, 'SessionStatus', renderTsUnion('SessionStatus', vocabs.SessionStatus));
+  jsTypes = replaceGeneratedBlock(
+    jsTypes,
+    'PinDurationSeconds',
+    renderTsUnion('PinDurationSeconds', vocabs.PinDurationSeconds, { inline: true }),
+  );
   jsTypes = replaceGeneratedBlock(jsTypes, 'MessageType', renderTsUnion('MessageType', vocabs.MessageType));
   jsTypes = replaceGeneratedBlock(jsTypes, 'WebhookEvent', renderTsUnion('WebhookEvent', vocabs.WebhookEvent));
   jsTypes = replaceGeneratedBlock(
@@ -1041,6 +1202,7 @@ export function computeOutputs(rootDir = REPO_ROOT) {
     'WebhookDeliveryEvent',
     renderTsUnion('WebhookDeliveryEvent', vocabs.WebhookDeliveryEvent),
   );
+  jsTypes = replaceGeneratedBlock(jsTypes, 'StatusFont', renderTsUnion('StatusFont', vocabs.StatusFont, { inline: true }));
 
   let pyTypes = read('sdk/python/openwa/types.py');
   pyTypes = replaceGeneratedBlock(

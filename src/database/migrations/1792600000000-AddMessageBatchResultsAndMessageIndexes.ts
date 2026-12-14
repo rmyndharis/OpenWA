@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `message_batch_results` for O(1) per-item bulk result persistence and adds composite
@@ -13,7 +14,7 @@ export class AddMessageBatchResultsAndMessageIndexes1792600000000 implements Mig
   name = 'AddMessageBatchResultsAndMessageIndexes1792600000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    if (queryRunner.dataSource.options.type === 'postgres') {
+    if ((queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres') {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
 
@@ -41,12 +42,12 @@ export class AddMessageBatchResultsAndMessageIndexes1792600000000 implements Mig
         `CREATE INDEX IF NOT EXISTS "IDX_messages_mediaPath_createdAt_id" ` +
           `ON "messages" ("createdAt", "id") WHERE "mediaPath" IS NOT NULL`,
       );
-      await queryRunner.query(`DROP INDEX IF EXISTS "IDX_befd307485dbf0559d17e4a4d2"`);
+      await dropIndexIfExists(queryRunner, 'IDX_befd307485dbf0559d17e4a4d2');
     }
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    const isPostgres = queryRunner.dataSource.options.type === 'postgres';
+    const isPostgres = (queryRunner.dataSource ?? queryRunner.connection).options.type === 'postgres';
     if (isPostgres) {
       await queryRunner.query('SET LOCAL statement_timeout = 0');
     }
@@ -108,11 +109,11 @@ export class AddMessageBatchResultsAndMessageIndexes1792600000000 implements Mig
 
     if (await queryRunner.hasTable('messages')) {
       await queryRunner.query(`CREATE INDEX IF NOT EXISTS "IDX_befd307485dbf0559d17e4a4d2" ON "messages" ("status")`);
-      await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_mediaPath_createdAt_id"`);
-      await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_sessionId_chatId_direction_createdAt"`);
-      await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_createdAt_direction_sessionId"`);
+      await dropIndexIfExists(queryRunner, 'IDX_messages_mediaPath_createdAt_id');
+      await dropIndexIfExists(queryRunner, 'IDX_messages_sessionId_chatId_direction_createdAt');
+      await dropIndexIfExists(queryRunner, 'IDX_messages_createdAt_direction_sessionId');
     }
 
-    await queryRunner.query(`DROP TABLE IF EXISTS "message_batch_results"`);
+    await dropTableIfExists(queryRunner, 'message_batch_results');
   }
 }

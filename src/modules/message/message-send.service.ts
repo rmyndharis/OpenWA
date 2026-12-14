@@ -1650,7 +1650,7 @@ export class MessageSendService {
       if (!updated.affected) {
         updated = await this.messageRepository.update({ id: rowId, sessionId, status: MessageStatus.FAILED }, sent);
       }
-      const row = await this.messageRepository.findOne({ where: { id: rowId } });
+      const row = await this.messageRepository.findOne({ where: { id: rowId }, select: this.allMessageColumns() });
       // The try that landed the write announced nothing, so the row is announced now; not an echo's twin, whose settle
       // announces what survives (keepAsEchoTwin, or the reaper's sweep in reconcileEchoTwins when that one failed).
       if (row && (updated.affected || !row.echoOf)) this.emitPersisted(sessionId, row);
@@ -1774,6 +1774,35 @@ export class MessageSendService {
     }
   }
 
+  /** Select every Message column, including `select: false` columns (`echoOf`, `engineRef`). */
+  private allMessageColumns(): FindOptionsSelect<Message> {
+    const columns = this.messageRepository.metadata?.columns;
+    if (columns?.length) {
+      return Object.fromEntries(columns.map(column => [column.propertyName, true]));
+    }
+    return {
+      id: true,
+      sessionId: true,
+      waMessageId: true,
+      chatId: true,
+      chatName: true,
+      author: true,
+      engineRef: true,
+      echoOf: true,
+      from: true,
+      to: true,
+      body: true,
+      type: true,
+      direction: true,
+      timestamp: true,
+      metadata: true,
+      mediaPath: true,
+      mediaMimetype: true,
+      status: true,
+      createdAt: true,
+    };
+  }
+
   /**
    * The pending reaper's pass over API sends whose merge onto the echo row was left (see settleEchoTwin): the rows
    * with `echoOf` stored before `before`, oldest first, at most `limit`, until `stopped`. Resolves how many settled.
@@ -1784,9 +1813,7 @@ export class MessageSendService {
     stopped: () => boolean = () => false,
     excludedSessionIds: readonly string[] = [],
   ): Promise<number> {
-    const columns = Object.fromEntries(
-      this.messageRepository.metadata.columns.map(column => [column.propertyName, true]),
-    ) as FindOptionsSelect<Message>;
+    const columns = this.allMessageColumns();
     const excluded = excludedSessionIds.length > 0 ? [...new Set(excludedSessionIds)] : [];
     const options: FindManyOptions<Message> = {
       where: {

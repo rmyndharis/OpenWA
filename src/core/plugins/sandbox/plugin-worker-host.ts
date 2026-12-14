@@ -1347,10 +1347,17 @@ export class PluginWorkerHost {
         expiresAt: Date.now() + WEBHOOK_SEND_DEDUP_TTL_MS,
         hasResolved: false,
       };
-      const tracked = execute().then(
+      let work: Promise<unknown>;
+      try {
+        work = execute();
+      } catch (err) {
+        work = Promise.reject(err instanceof Error ? err : new Error(String(err)));
+      }
+      const tracked = work.then(
         value => {
           record.hasResolved = true;
           record.value = value;
+          record.expiresAt = Date.now() + WEBHOOK_SEND_DEDUP_TTL_MS;
           record.pending = undefined;
           return value;
         },
@@ -1368,14 +1375,18 @@ export class PluginWorkerHost {
       return tracked;
     };
 
-    const existing = this.webhookSendDedups.get(dedupKey);
-    if (existing && existing.expiresAt > now) {
-      if (existing.hasResolved) return Promise.resolve(existing.value);
-      if (existing.pending) {
-        return existing.pending.catch(() => startFresh());
+    const joinOrStart = (canRetry: boolean): Promise<unknown> => {
+      const currentNow = Date.now();
+      const existing = this.webhookSendDedups.get(dedupKey);
+      if (existing && (existing.pending || existing.expiresAt > currentNow)) {
+        if (existing.hasResolved) return Promise.resolve(existing.value);
+        if (existing.pending) {
+          return canRetry ? existing.pending.catch(() => joinOrStart(false)) : existing.pending;
+        }
       }
-    }
-    return startFresh();
+      return startFresh();
+    };
+    return joinOrStart(true);
   }
 
   /**

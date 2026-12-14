@@ -7,8 +7,10 @@
  *   1. `npm ci` inside dashboard/ when dashboard/ exists (unless `OPENWA_SKIP_DASHBOARD_POSTINSTALL`
  *      is `1` or `true` for backend-only CI jobs): the dashboard carries its own lockfile and
  *      the root install would otherwise leave it without dependencies. We invoke `npm ci` directly
- *      via `process.execPath` and `npm_execpath` when present (avoiding `shell: true`, falling back
- *      to `npm` / `npm.cmd` only when `npm_execpath` is absent) with any `npm_config_allow_scripts`
+ *      via `process.execPath` and `npm_execpath` when `npm_execpath` points to `npm-cli.*`
+ *      (avoiding `shell: true`, falling back to `npm` / `npm.cmd` when `npm_execpath` is absent
+ *      or points to another package manager such as pnpm, yarn, or bun) with any
+ *      `npm_config_allow_scripts`
  *      environment variable stripped so that npm 11 does not reject `allow-scripts=true` from user
  *      `.npmrc` with EALLOWSCRIPTS. A failure here MUST abort the install: the old inline hook
  *      swallowed spawnSync's exit status, so a red dashboard install still reported `npm install`
@@ -86,7 +88,7 @@ function shouldSkipDashboardInstall(env) {
 
 function dashboardInstallStep(root, cleanEnv, platform = process.platform) {
   const cwd = path.join(root, 'dashboard');
-  if (cleanEnv.npm_execpath && /\.[cm]?js$/i.test(cleanEnv.npm_execpath)) {
+  if (cleanEnv.npm_execpath && /(?:^|[\\/])npm-cli\.[cm]?js$/i.test(cleanEnv.npm_execpath)) {
     return {
       name: 'dashboard dependencies (npm ci)',
       command: process.execPath,

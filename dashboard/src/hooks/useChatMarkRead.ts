@@ -212,7 +212,7 @@ export function useChatMarkRead({
     for (const key of leftUnseen) {
       const [sessionId, chatId] = key.split('\u0000');
       const unread = unreadAtOpen.get(key) ?? 0;
-      if (sessionId === selectedSessionId && unread > 0) markRowUnread(chatId, unread);
+      if (sessionId === selectedSessionId && unread !== 0) markRowUnread(chatId, unread);
     }
     leftUnseen.clear();
   }, [leftUnseenTick, leftUnseen, unreadAtOpen, selectedSessionId, markRowUnread]);
@@ -225,7 +225,7 @@ export function useChatMarkRead({
     const key = readKey(selectedSessionId, activeChat.id);
     if (messagesError && threadUnseen(queryClient, selectedSessionId, activeChat.id)) {
       const opened = unreadAtOpen.get(key) ?? 0;
-      if (opened > 0) markRowUnread(activeChat.id, opened);
+      if (opened !== 0) markRowUnread(activeChat.id, opened);
       return;
     }
     if (messagesError || !withheldReads.delete(key)) return;

@@ -286,11 +286,15 @@ export class BaileysPollEventResponses {
     const encPayload = bytesOf(encrypted?.encPayload);
     const encIv = bytesOf(encrypted?.encIv);
     if (!eventKey?.id || !encPayload || !encIv) return;
+    const clears = this.host.accountClears?.();
     let stored: WAMessage | null;
     try {
       stored = await this.guard.readStoredMessage(eventKey.id, 'reading the event an RSVP answers', true);
     } catch (error) {
-      if (error instanceof StoreUnreadable) return keepUnreadFor(this.host, msg, opts, error.cause, eventKey.id);
+      if (error instanceof StoreUnreadable) {
+        if (clears === this.host.accountClears?.()) keepUnreadFor(this.host, msg, opts, error.cause, eventKey.id);
+        return;
+      }
       throw error;
     }
     const eventEncKey = messageSecretOf(stored?.message);

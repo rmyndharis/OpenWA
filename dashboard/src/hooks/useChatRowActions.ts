@@ -3,7 +3,13 @@ import type { Dispatch, RefObject, SetStateAction } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { sessionApi, contactApi, type Chat } from '../services/api';
-import { contactKey, phoneContactId, savedContactKeySet, type ChatListFilter } from '../utils/chatFilters';
+import {
+  addressbookContactId,
+  findBlockedContactId,
+  isSavedChatContact,
+  savedContactKeySet,
+  type ChatListFilter,
+} from '../utils/chatFilters';
 import { chatTitle } from '../utils/formatPhone';
 import { CHAT_FLAGS_CHANNEL, chatFlagsChange, readChatFlagsChange } from '../utils/messageAlerts';
 import type { ChatRowActions } from '../components/chats/chatActionItems';
@@ -208,15 +214,22 @@ export function useChatRowActions({
     staleTime: 60_000,
     retry: false,
   });
-  const isBlocked = (chat: Chat) =>
-    (blockedQuery.data ?? []).some(id => id === chat.id || id.split('@')[0] === chat.id.split('@')[0]);
+  const resolvedPhoneOf = (chat: Chat): string | null | undefined => {
+    const cached = selectedSessionId
+      ? queryClient.getQueryData<unknown>(['resolvedPhone', selectedSessionId, chat.id])
+      : undefined;
+    if (typeof cached === 'string') return cached;
+    if (chat.id === activeChat?.id && typeof resolvedPhoneData === 'string') return resolvedPhoneData;
+    return undefined;
+  };
+
+  const blockedIdOf = (chat: Chat) => findBlockedContactId(chat, blockedQuery.data, resolvedPhoneOf(chat));
+  const isBlocked = (chat: Chat) => blockedIdOf(chat) !== null;
 
   // The address book is keyed by phone number, so a contact can be saved only under a phone-based id: the
-  // chat's own when it has one, else, for the open chat, the number the engine resolved for its @lid. The
-  // digits of a @lid are no phone number and are never used as one.
-  const addressbookIdOf = (chat: Chat): string | null =>
-    phoneContactId(chat.id) ??
-    (chat.id === activeChat?.id && resolvedPhoneData ? `${resolvedPhoneData.replace(/\D/g, '')}@c.us` : null);
+  // chat's own when it has one, else its mapped chat.phone, else any cached number the engine
+  // resolved for its @lid. The digits of a @lid are no phone number and are never used as one.
+  const addressbookIdOf = (chat: Chat): string | null => addressbookContactId(chat, resolvedPhoneOf(chat));
 
   const handleTogglePin = (chat: Chat) => {
     const sessionId = selectedSessionId;
@@ -291,7 +304,7 @@ export function useChatRowActions({
   const handleUnblock = (chat: Chat) => {
     const sessionId = selectedSessionId;
     return contactApi
-      .unblock(sessionId, chat.id)
+      .unblock(sessionId, blockedIdOf(chat) ?? chat.id)
       .then(expectSuccess)
       .then(() => {
         showSuccessToast(t('chats.rowActions.unblocked', { name: chatTitle(chat) }));
@@ -300,7 +313,7 @@ export function useChatRowActions({
       .catch(failWith('chats.rowActions.blockFailed'));
   };
 
-  const isSavedContact = (chat: Chat) => savedContactKeys?.has(contactKey(chat.id)) ?? false;
+  const isSavedContact = (chat: Chat) => isSavedChatContact(chat, savedContactKeys, resolvedPhoneOf(chat));
 
   const rowActions: ChatRowActions = {
     // Only what a key that can write offers reads the address book (Save or Rename); a read-only menu has no such entry.
@@ -384,6 +397,7 @@ export function useChatRowActions({
     contactsQuery,
     savedContactKeys,
     contactsFailed,
+    resolvedPhoneOf,
     rowActions,
     renameChat,
     groupDialogChat,

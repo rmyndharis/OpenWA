@@ -173,6 +173,26 @@ describe('TemplateService', () => {
       expect(repository.findOne).not.toHaveBeenCalled();
     });
 
+    it('should guard NUL in sessionId across all template operations without querying the database', async () => {
+      const badSessionId = 'sess-1\u0000';
+      await expect(service.create(badSessionId, { name: 'n', body: 'b' })).rejects.toThrow(NotFoundException);
+      await expect(service.findBySession(badSessionId)).resolves.toEqual([]);
+      await expect(service.findOne(badSessionId, 'tpl-uuid-1')).rejects.toThrow(NotFoundException);
+      await expect(service.resolve(badSessionId, { templateId: 'tpl-uuid-1' })).rejects.toThrow(NotFoundException);
+      await expect(service.resolve(badSessionId, { templateName: 'order-confirmation' })).rejects.toThrow(
+        NotFoundException,
+      );
+      await expect(service.update(badSessionId, 'tpl-uuid-1', { body: 'x' })).rejects.toThrow(NotFoundException);
+      await expect(service.delete(badSessionId, 'tpl-uuid-1')).rejects.toThrow(NotFoundException);
+
+      expect(sessionRepository.exists).not.toHaveBeenCalled();
+      expect(repository.find).not.toHaveBeenCalled();
+      expect(repository.findOne).not.toHaveBeenCalled();
+      expect(repository.save).not.toHaveBeenCalled();
+      expect(repository.update).not.toHaveBeenCalled();
+      expect(repository.remove).not.toHaveBeenCalled();
+    });
+
     // A malformed request, not a missing resource: a client reading 404 as "template deleted" would
     // take the wrong branch.
     it('should throw BadRequestException when neither id nor name is provided', async () => {

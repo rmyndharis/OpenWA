@@ -11,16 +11,27 @@ const CACHE_COMMAND_TIMEOUT_MS = 2000;
 /** Max time to await a graceful `redis.quit()` on shutdown before force-disconnecting (see onModuleDestroy). */
 export const CACHE_QUIT_TIMEOUT_MS = 2000;
 
+/**
+ * How often the dedicated pub/sub subscriber is pinged while ready. Because a pub/sub socket only
+ * receives, a silently dropped NAT/proxy flow would otherwise linger until TCP keepalive gives up.
+ */
+export const SUBSCRIBER_PING_INTERVAL_MS = 15_000;
+
+/** Max time the dedicated pub/sub subscriber socket may stay silent after a write before ioredis drops and reconnects it. */
+export const SUBSCRIBER_SOCKET_TIMEOUT_MS = 30_000;
+
 @Injectable()
 export class CacheService implements OnModuleDestroy {
   private readonly logger = createLogger('CacheService');
   private redis: Redis | null = null;
   private subscriber: Redis | null = null;
+  private subscriberPingTimer: ReturnType<typeof setInterval> | undefined;
   private subscriberHadReady = false;
   private subscriberHadDisconnect = false;
   private readonly channelListeners = new Map<string, Set<(message: string) => void>>();
   private readonly reconnectListeners = new Set<() => void>();
-  private readonly pendingSubscribes = new Map<string, Promise<unknown>>();
+  private readonly pendingSubscribes = new Map<string, Promise<boolean>>();
+  private readonly destroyWaiters = new Set<() => void>();
   private destroyed = false;
   private readonly enabled: boolean;
 
@@ -95,6 +106,7 @@ export class CacheService implements OnModuleDestroy {
       db: resolveNonNegativeIntEnv(process.env.REDIS_CACHE_DB, 1),
       lazyConnect: true,
       maxRetriesPerRequest: null,
+      socketTimeout: SUBSCRIBER_SOCKET_TIMEOUT_MS,
       retryStrategy: times => Math.min(times * 500, 5000),
     });
 
@@ -126,9 +138,17 @@ export class CacheService implements OnModuleDestroy {
       const shouldResync = this.subscriberHadReady || this.subscriberHadDisconnect;
       this.subscriberHadReady = true;
       this.subscriberHadDisconnect = false;
-      const resubscribes: Promise<unknown>[] = [];
+      const resubscribes: Promise<boolean>[] = [];
       for (const channel of this.channelListeners.keys()) {
-        const sub = subscriber.subscribe(channel).catch(() => undefined);
+        const sub = subscriber.subscribe(channel).then(
+          () => true,
+          () => {
+            if (!this.destroyed) {
+              this.subscriberHadDisconnect = true;
+            }
+            return false;
+          },
+        );
         this.pendingSubscribes.set(channel, sub);
         resubscribes.push(sub);
       }
@@ -147,7 +167,17 @@ export class CacheService implements OnModuleDestroy {
     });
 
     this.subscriber = subscriber;
-    subscriber.connect().catch(() => undefined);
+    this.subscriberPingTimer = setInterval(() => {
+      if (!this.destroyed && this.subscriber?.status === 'ready') {
+        void this.subscriber.ping().catch(() => undefined);
+      }
+    }, SUBSCRIBER_PING_INTERVAL_MS);
+    this.subscriberPingTimer.unref?.();
+    subscriber.connect().catch(() => {
+      if (!this.destroyed) {
+        this.subscriberHadDisconnect = true;
+      }
+    });
     return subscriber;
   }
 
@@ -217,7 +247,15 @@ export class CacheService implements OnModuleDestroy {
     }
 
     if (isNewChannel) {
-      const sub = subscriber.subscribe(channel).catch(() => undefined);
+      const sub = subscriber.subscribe(channel).then(
+        () => true,
+        () => {
+          if (!this.destroyed) {
+            this.subscriberHadDisconnect = true;
+          }
+          return false;
+        },
+      );
       this.pendingSubscribes.set(channel, sub);
     }
 
@@ -242,6 +280,74 @@ export class CacheService implements OnModuleDestroy {
   }
 
   /**
+   * Wait until the subscriber connection is ready and Redis has acknowledged SUBSCRIBE for `channel`,
+   * bounded by `timeoutMs`. Returns false (and never throws) if disabled, destroyed, not subscribed,
+   * errored, or timed out. If the wait times out or fails while not destroyed, marks the subscriber
+   * for resync so `onReconnect` callbacks fire when the connection later comes up.
+   */
+  async awaitSubscribed(channel: string, timeoutMs = 2_000): Promise<boolean> {
+    if (!this.isEnabled() || this.destroyed) return false;
+    const subscriber = this.subscriber;
+    if (!subscriber || !this.channelListeners.has(channel)) {
+      return false;
+    }
+
+    return new Promise<boolean>(resolve => {
+      let settled = false;
+      const onReady = () => {
+        subscriber.off('ready', onReady);
+        checkPending();
+      };
+      const onDestroy = () => {
+        finish(false, false);
+      };
+      const finish = (ok: boolean, markDisconnectOnFail: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        subscriber.off('ready', onReady);
+        this.destroyWaiters.delete(onDestroy);
+        if (!ok && markDisconnectOnFail && !this.destroyed) {
+          this.subscriberHadDisconnect = true;
+        }
+        resolve(ok);
+      };
+      const checkPending = () => {
+        if (settled) return;
+        if (this.destroyed || this.subscriber !== subscriber || subscriber.status !== 'ready') {
+          finish(false, true);
+          return;
+        }
+        const pending = this.pendingSubscribes.get(channel);
+        if (!pending) {
+          finish(false, false);
+          return;
+        }
+        void pending.then(
+          ok => {
+            if (settled) return;
+            const ready = ok && !this.destroyed && this.subscriber === subscriber && subscriber.status === 'ready';
+            finish(ready, !ready);
+          },
+          () => {
+            finish(false, true);
+          },
+        );
+      };
+
+      this.destroyWaiters.add(onDestroy);
+      const timer = setTimeout(() => finish(false, true), Math.max(0, timeoutMs));
+      timer.unref?.();
+
+      if (subscriber.status === 'ready') {
+        checkPending();
+      } else {
+        subscriber.once('ready', onReady);
+      }
+    });
+  }
+
+  /**
    * Wait until active channel subscriptions have been acknowledged by Redis, bounded by `timeoutMs`.
    * Intended for deterministic startup/test synchronization; returns false if disabled or timed out.
    */
@@ -252,7 +358,7 @@ export class CacheService implements OnModuleDestroy {
     let timer: NodeJS.Timeout | undefined;
     try {
       return await Promise.race([
-        Promise.all(pending).then(() => this.subscriber?.status === 'ready'),
+        Promise.all(pending).then(results => results.every(Boolean) && this.subscriber?.status === 'ready'),
         new Promise<boolean>(resolve => {
           timer = setTimeout(resolve, timeoutMs, false);
           timer.unref();
@@ -276,6 +382,14 @@ export class CacheService implements OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.destroyed = true;
+    if (this.subscriberPingTimer) {
+      clearInterval(this.subscriberPingTimer);
+      this.subscriberPingTimer = undefined;
+    }
+    for (const cancel of [...this.destroyWaiters]) {
+      cancel();
+    }
+    this.destroyWaiters.clear();
     this.channelListeners.clear();
     this.reconnectListeners.clear();
     this.pendingSubscribes.clear();

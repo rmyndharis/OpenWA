@@ -112,6 +112,8 @@ export interface BaileysMessagingHost {
   updateStoredMessage(messageId: string, change: (stored: WAMessage) => WAMessage | null): Promise<void> | undefined;
   /** Keep a change of a stored copy the store refused, to apply once it answers (see BaileysEventsHost). */
   keepStoredChange?(messageId: string, changeId: string, change: StoredChange): void;
+  /** How many times the account was unlinked and its stored state cleared (see BaileysEventsHost). */
+  accountClears?(): number;
   /** A star or a delete-for-me of a message of the chat keyed to `jid` is about to go out (see BaileysContactsHost). */
   noteOwnChatWrite?(jid: string, field: OwnChatWriteField): void;
   /** Whether this message was deleted for everyone, even where the stored copy does not show it yet. */
@@ -1240,6 +1242,7 @@ export class BaileysMessaging {
   async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<{ engineChatId: string }> {
     this.host.ensureReady();
     const socket = this.sock();
+    const clears = this.host.accountClears?.();
     // A message already deleted for everyone can still be deleted for me: that clears its placeholder.
     const target = await this.requireStored(messageId, true);
     await this.assertStoredInChat(target, chatId, messageId, socket);
@@ -1265,11 +1268,17 @@ export class BaileysMessaging {
       // Clear the stored copy before the buffered echo arrives. Record the deletion first so it
       // survives a failed store write or a repeat delivery of the original.
       this.host.markDeletedForEveryone(messageId);
-      await this.changeStored(messageId, sent?.key?.id, stored => ({ ...stored, message: null }), {
-        kind: 'blank',
-        envelope: target.key,
-        anyAuthor: true,
-      });
+      await this.changeStored(
+        messageId,
+        sent?.key?.id,
+        stored => ({ ...stored, message: null }),
+        {
+          kind: 'blank',
+          envelope: target.key,
+          anyAuthor: true,
+        },
+        clears,
+      );
       return { engineChatId: this.host.toNeutralJid(previewJid) };
     }
     // Delete-for-me (revoke on this device only): Baileys exposes it as a chat modification, not a
@@ -1297,17 +1306,43 @@ export class BaileysMessaging {
   }
 
   /**
-   * Whether the account is an admin of this chat: false for anything that is not a group, and
+   * Whether the account is an admin of this chat: false for anything that is not a group (or a
+   * group WhatsApp refuses metadata for, such as one the account left or was removed from), and
    * undefined when no participant row can be identified as the account.
    */
   private async selfIsGroupAdmin(jid: string | null | undefined, socket?: WASocket): Promise<boolean | undefined> {
     if (!jid?.endsWith('@g.us')) return false;
-    const metadata = await withQueryDeadline(
-      this.sock(socket).groupMetadata(jid),
-      this.queryBudgetMs,
-      'WhatsApp did not answer the group metadata query in time',
-    );
-    if (socket) this.sock(socket);
+    const sock = this.sock(socket);
+    let metadata: Awaited<ReturnType<WASocket['groupMetadata']>>;
+    try {
+      metadata = await withQueryDeadline(
+        sock.groupMetadata(jid),
+        this.queryBudgetMs,
+        'WhatsApp did not answer the group metadata query in time',
+      );
+    } catch (error) {
+      // A stop, logout, or reconnect while the lookup was out sent nothing: surface the 409.
+      this.sock(sock);
+      if (error instanceof EngineNotReadyError || error instanceof EngineThrottledError) {
+        throw markNothingSent(error);
+      }
+      const code = refusedStatusCode(error);
+      if (code === 429) {
+        throw markNothingSent(
+          new EngineThrottledError('The group metadata query was rate-limited by WhatsApp (code 429)'),
+        );
+      }
+      if (code === 401 || code === 403 || code === 404) {
+        return false;
+      }
+      if (error instanceof EngineTransportError) {
+        throw new EngineNotSentError(error.message);
+      }
+      throw new EngineNotSentError(
+        `The group metadata query could not be answered by WhatsApp${typeof code === 'number' ? ` (code ${code})` : ''}`,
+      );
+    }
+    this.sock(sock);
     const self = findSelfParticipant(metadata, this.host.normalizedSelfJid(), id => this.host.toNeutralJid(id));
     return self === undefined ? undefined : self.admin === 'admin' || self.admin === 'superadmin';
   }
@@ -1315,6 +1350,7 @@ export class BaileysMessaging {
   async editMessage(chatId: string, messageId: string, body: string, mentions?: string[]): Promise<MessageResult> {
     this.host.ensureReady();
     const socket = this.sock();
+    const clears = this.host.accountClears?.();
     const target = await this.requireStored(messageId);
     // The chat check comes first so a message from another chat answers not-found whichever side
     // sent it; checking fromMe first would tell an inbound message there from an own one.
@@ -1362,6 +1398,7 @@ export class BaileysMessaging {
         return content && setBaileysText(content, body) ? stored : null;
       },
       { kind: 'text', envelope: target.key, anyAuthor: false, body },
+      clears,
     );
     // Both fields describe the EDITED MESSAGE, not the protocol envelope that carried the edit.
     // That envelope has an id and a send time of its own; answering with either would name something
@@ -1663,7 +1700,9 @@ export class BaileysMessaging {
         numberId = await this.resolveNumberIdCached(jid, sock);
       } catch (error) {
         this.sock(sock);
-        if (error instanceof EngineNotReadyError) throw markNothingSent(error);
+        if (error instanceof EngineNotReadyError || error instanceof EngineThrottledError) {
+          throw markNothingSent(error);
+        }
         throw new EngineNotSentError(`WhatsApp could not check the recipient before send: ${String(error)}`);
       }
       this.sock(sock);
@@ -1804,11 +1843,13 @@ export class BaileysMessaging {
     changeId: string | null | undefined,
     change: (stored: WAMessage) => WAMessage | null,
     kept: StoredChange,
+    clears = this.host.accountClears?.(),
   ): Promise<void> {
+    if (clears !== this.host.accountClears?.()) return;
     try {
       await this.host.updateStoredMessage(messageId, change);
     } catch (err) {
-      if (isDatabaseUnavailable(err) && this.host.keepStoredChange) {
+      if (isDatabaseUnavailable(err) && clears === this.host.accountClears?.() && this.host.keepStoredChange) {
         this.host.logger.warn('Keeping an edit or delete of a stored copy, to apply it once the store answers', {
           msgId: messageId,
           kind: kept.kind,

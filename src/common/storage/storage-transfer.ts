@@ -386,6 +386,38 @@ export async function importFromStream(
       fail(err);
     });
 
+    const drainSkippedEntry = (stream: Readable, label: string, onEnd: () => void): void => {
+      let skippedBytes = 0;
+      let skipAborted = false;
+      stream.on('data', (chunk: Buffer) => {
+        if (skipAborted || settled) return;
+        skippedBytes += chunk.length;
+        totalBytes += chunk.length;
+        if (skippedBytes > maxEntryBytes) {
+          skipAborted = true;
+          stream.resume();
+          fail(
+            new Error(
+              `Import aborted: entry "${label}" exceeds the ${maxEntryBytes}-byte per-entry cap (STORAGE_IMPORT_MAX_BYTES)`,
+            ),
+          );
+        } else if (totalBytes > maxTotalBytes) {
+          skipAborted = true;
+          stream.resume();
+          fail(
+            new Error(
+              `Import aborted: archive exceeds the ${maxTotalBytes}-byte total cap (STORAGE_IMPORT_MAX_TOTAL_BYTES)`,
+            ),
+          );
+        }
+      });
+      stream.on('end', () => {
+        if (skipAborted || settled) return;
+        onEnd();
+      });
+      stream.resume();
+    };
+
     extract.on('entry', (header, stream, next) => {
       // Ignore late entry stream errors if extraction is aborted mid-entry.
       stream.on('error', () => undefined);
@@ -399,11 +431,14 @@ export async function importFromStream(
         return;
       }
       // Only regular files are media. A directory or link entry carries no content, and writing it
-      // through putFile would store an empty file over any existing object with that key.
+      // through putFile would store an empty file over any existing object with that key. Drain
+      // through the same byte caps so a crafted non-regular entry with a large declared size cannot
+      // bypass decompression-bomb limits.
       if (header.type !== 'file' && header.type !== 'contiguous-file') {
-        logger.debug(`Skipped ${header.type ?? 'unknown'} entry: ${header.name}`);
-        stream.on('end', () => next());
-        stream.resume();
+        drainSkippedEntry(stream, header.name, () => {
+          logger.debug(`Skipped ${header.type ?? 'unknown'} entry: ${header.name}`);
+          next();
+        });
         return;
       }
       // An archive packed with `tar -C dir .` names every entry `./…`; the export's keys have no such
@@ -412,37 +447,11 @@ export async function importFromStream(
       // Reject unsafe keys before creating a temp spill file so malicious entries cannot consume /tmp,
       // while still draining and accounting their bytes against per-entry and total import caps.
       if (!isSafeObjectStorageKey(key) || isReservedFallbackMarkerKey(key)) {
-        let skippedBytes = 0;
-        let skipAborted = false;
-        stream.on('data', (chunk: Buffer) => {
-          if (skipAborted || settled) return;
-          skippedBytes += chunk.length;
-          totalBytes += chunk.length;
-          if (skippedBytes > maxEntryBytes) {
-            skipAborted = true;
-            stream.resume();
-            fail(
-              new Error(
-                `Import aborted: entry "${key}" exceeds the ${maxEntryBytes}-byte per-entry cap (STORAGE_IMPORT_MAX_BYTES)`,
-              ),
-            );
-          } else if (totalBytes > maxTotalBytes) {
-            skipAborted = true;
-            stream.resume();
-            fail(
-              new Error(
-                `Import aborted: archive exceeds the ${maxTotalBytes}-byte total cap (STORAGE_IMPORT_MAX_TOTAL_BYTES)`,
-              ),
-            );
-          }
-        });
-        stream.on('end', () => {
-          if (skipAborted || settled) return;
+        drainSkippedEntry(stream, key, () => {
           failedCount++;
           logger.error(`Failed to import file: ${key}`, `Error: Refusing to store an unsafe storage key: ${key}`);
           next();
         });
-        stream.resume();
         return;
       }
 

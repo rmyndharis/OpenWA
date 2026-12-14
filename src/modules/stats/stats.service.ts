@@ -357,6 +357,11 @@ export class StatsService {
   }
 
   async getSessionStats(sessionId: string): Promise<SessionStats> {
+    // PostgreSQL rejects a NUL in a bound text parameter (a 500), and session ids never carry one,
+    // so none can match: answer 404 without querying.
+    if (sessionId.includes('\u0000')) {
+      throw new NotFoundException('Session not found');
+    }
     // The memo has no write-path hook, so a `session:<id>` entry can outlive its session row and
     // would keep serving a deleted session's stats until the TTL expires. Re-check existence on
     // every call — a cheap primary-key lookup next to the aggregate scans the memo exists to

@@ -268,9 +268,10 @@ export class PluginSandboxBridge {
     //
     // Wildcard instances project into the base config (`plugin.config`) rather than `sessionConfig`.
     // When more than one enabled wildcard instance exists (or listing fails), withhold `plugin.config`
-    // from wildcard instances; when any enabled wildcard instance exists, withhold `plugin.config` from
-    // concrete instances too so a wildcard tenant's projected credentials or endpoints never leak into
-    // another tenant. When zero enabled wildcards exist, `plugin.config` remains intact for concrete instances.
+    // from wildcard instances; when any enabled wildcard instance exists (or listing fails), withhold
+    // `plugin.config` from concrete instances too so a wildcard tenant's projected credentials or
+    // endpoints never leak into another tenant. When zero enabled wildcards exist, `plugin.config`
+    // remains intact for concrete instances.
     const scopeKey = sessionScopeKey(instance?.sessionScope ?? undefined);
     const isWildcard = scopeKey === '*';
     const { scopeIsAttributable, hasEnabledWildcard } = await this.inspectScopeAttribution(d.pluginId, scopeKey);
@@ -330,14 +331,15 @@ export class PluginSandboxBridge {
    * wildcard instance exists, concrete instances must also withhold `plugin.config` so wildcard-projected
    * keys never leak into a concrete tenant.
    *
-   * A lookup failure treats the scope slice as NOT attributable (withholding `sessionConfig` on concrete
-   * scopes and `plugin.config` on wildcard scopes).
+   * A lookup failure fails closed: treats the scope slice as NOT attributable and assumes an enabled
+   * wildcard instance may exist (withholding both `sessionConfig` and `plugin.config` on concrete
+   * scopes, and `plugin.config` on wildcard scopes).
    */
   private async inspectScopeAttribution(
     pluginId: string,
     scope: string | undefined,
   ): Promise<{ scopeIsAttributable: boolean; hasEnabledWildcard: boolean }> {
-    if (!scope) return { scopeIsAttributable: false, hasEnabledWildcard: false };
+    if (!scope) return { scopeIsAttributable: false, hasEnabledWildcard: true };
     const targetScope = sessionScopeKey(scope);
     try {
       const rows = await this.hostServices.getPluginInstancePort().list(pluginId);
@@ -349,14 +351,14 @@ export class PluginSandboxBridge {
         hasEnabledWildcard: wildcardCount > 0,
       };
     } catch (error) {
-      // Logged rather than swallowed: this drops the operator's per-session override (or wildcard base)
+      // Logged rather than swallowed: this drops the operator's per-session override and shared base
       // for the deliveries it affects, and a silent config change is what made the collapse hard to see.
-      this.logger.warn('Could not count instances on the scope; withholding the shared config slice', {
+      this.logger.warn('Could not count instances on the scope; withholding shared config slices', {
         pluginId,
         scope,
         error: error instanceof Error ? error.message : String(error),
       });
-      return { scopeIsAttributable: false, hasEnabledWildcard: false };
+      return { scopeIsAttributable: false, hasEnabledWildcard: true };
     }
   }
 
@@ -793,7 +795,11 @@ export class PluginSandboxBridge {
     if (plugin) {
       plugin.status = PluginStatus.ERROR;
       plugin.error = reason;
-      this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      // On PostgreSQL HA, plugin_registry is cluster-shared so a single replica's local worker
+      // crash or hang must not mark the plugin ERROR for healthy peers.
+      if (!this.pluginStorage.isPostgresBacked?.()) {
+        this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      }
     }
     if (this.hookManager.isPreEgressFailClosed()) {
       this.hookManager.unregisterPluginExcept(pluginId, PRE_EGRESS_HOOK_EVENTS);

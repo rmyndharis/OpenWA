@@ -5,6 +5,7 @@ import { Repository } from 'typeorm';
 import { AuditAction } from '../audit/entities/audit-log.entity';
 import { AuditService } from '../audit/audit.service';
 import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
+import { applyPluginSessionsDelta, type PluginSessionsDelta } from '../../core/plugins/plugin-storage.service';
 import { recordsBinding, sessionScopeKey } from '../../core/plugins/plugin-activation';
 import { PluginInstanceSanitizationError, updatePluginConfigDurable } from '../../core/plugins/plugin-lifecycle';
 import { Session } from '../session/entities/session.entity';
@@ -362,10 +363,40 @@ export class ScopeBindingService implements OnApplicationBootstrap {
   }
 
   /** Run the plugin on `sessions`, answering what that replaced, read in the same step as the write. */
-  private activate(pluginId: string, sessions: string[]): ActivationChange {
+  private async activate(pluginId: string, sessions: string[]): Promise<ActivationChange> {
     const from = this.loader.getPlugin(pluginId)?.activeSessions;
-    this.loader.setPluginSessions(pluginId, sessions);
+    if (this.loader.setPluginSessionsDurable) {
+      await this.loader.setPluginSessionsDurable(pluginId, sessions);
+    } else {
+      this.loader.setPluginSessions(pluginId, sessions);
+    }
     return { from, to: sessions };
+  }
+
+  /** Atomically apply a per-session activation delta, falling back to full-list activation on minimal mocks. */
+  private async activateDelta(
+    pluginId: string,
+    delta: PluginSessionsDelta,
+    fallback?: (current: string[] | undefined) => string[],
+  ): Promise<ActivationChange> {
+    const from = this.loader.getPlugin(pluginId)?.activeSessions;
+    if (this.loader.updatePluginSessionsDurable) {
+      const updated = await this.loader.updatePluginSessionsDurable(pluginId, delta);
+      return { from, to: updated.activeSessions ?? [] };
+    }
+    return this.activate(pluginId, fallback ? fallback(from) : applyPluginSessionsDelta(from, delta));
+  }
+
+  private async writeSessionConfig(
+    pluginId: string,
+    sessionId: string,
+    config: Record<string, unknown>,
+  ): Promise<void> {
+    if (this.loader.setPluginSessionConfigDurable) {
+      await this.loader.setPluginSessionConfigDurable(pluginId, sessionId, config);
+    } else {
+      this.loader.setPluginSessionConfig(pluginId, sessionId, config);
+    }
   }
 
   private async bindScope(
@@ -398,7 +429,7 @@ export class ScopeBindingService implements OnApplicationBootstrap {
             ...(await this.retractedBaseKeys(pluginId, config, opts.previousConfig)),
             ...config,
           });
-          return globalPlugin ? undefined : this.activate(pluginId, ['*']);
+          return globalPlugin ? undefined : await this.activate(pluginId, ['*']);
         }
         // One read of the instances serves the retraction and the activation, before either changes anything.
         const rows = globalPlugin ? [] : await this.instances.list(pluginId);
@@ -414,9 +445,8 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         if (!anyWildcardLeft) {
           // Activating a wildcard replaced activeSessions with ['*'], dropping the scopes enabled
           // concrete siblings bind, so put those back rather than leave them silenced until a restart.
-          const current = this.loader.getPlugin(pluginId)?.activeSessions ?? [];
           const concrete = rows.filter(i => i.enabled && i.sessionScope).map(i => i.sessionScope as string);
-          return this.activate(pluginId, [...new Set([...current.filter(s => s !== '*'), ...concrete])]);
+          return await this.activateDelta(pluginId, { add: concrete, remove: ['*'] });
         }
         return;
       }
@@ -444,29 +474,34 @@ export class ScopeBindingService implements OnApplicationBootstrap {
         // An operator's per-session override (PUT /plugins/:id/config/:sessionId) shares this slice
         // and is cleared with it. That is the safe direction — provisioning already overwrites such
         // an override, and a missing default beats another tenant's credential.
-        this.loader.setPluginSessionConfig(pluginId, scope, {});
+        await this.writeSessionConfig(pluginId, scope, {});
         return;
       }
-      this.loader.setPluginSessionConfig(pluginId, scope, activate ? config : {});
-      // No recorded activation runs the plugin on every session, as the dispatch gate and the API read it.
-      const current = this.loader.getPlugin(pluginId)?.activeSessions ?? ['*'];
-      // Provisioning retires '*' (this instance narrows the plugin to one session); the additive boot
-      // path keeps the restored set whole, so an operator's PUT /plugins/:id/sessions survives a restart.
-      const set = new Set(opts.additive ? current : current.filter(s => s !== '*'));
-      // "*" covered the sessions of the plugin's other concrete instances too, so retiring it narrows the
-      // plugin to those scopes rather than to this one alone (the wildcard teardown above does the same).
-      // An explicit list has no "*" and stays as the operator set it.
-      if (!opts.additive && current.includes('*')) {
-        for (const i of siblings) if (i.enabled && i.sessionScope && i.sessionScope !== '*') set.add(i.sessionScope);
-      }
-      if (activate) set.add(scope);
-      else set.delete(scope);
-      // Preserve '*' while an enabled wildcard/null sibling still binds all sessions ('*' subsumes
-      // every concrete scope): a concrete activation/teardown must not silence that sibling either.
-      if (current.includes('*') && siblings.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'))) {
-        set.add('*');
-      }
-      return this.activate(pluginId, [...set]);
+      await this.writeSessionConfig(pluginId, scope, activate ? config : {});
+      // Provisioning retires '*' unless an enabled wildcard/null sibling still binds all sessions;
+      // the additive boot path keeps the restored set whole so an operator's PUT /plugins/:id/sessions
+      // survives a restart. When '*' is retired, narrow it to the sessions of enabled concrete siblings
+      // too (an explicit list without '*' stays untouched aside from adding or removing this scope).
+      const hasEnabledWildcard = siblings.some(i => i.enabled && (!i.sessionScope || i.sessionScope === '*'));
+      const retireWildcard = !opts.additive && !hasEnabledWildcard;
+      const enabledConcrete = retireWildcard
+        ? siblings.filter(i => i.enabled && i.sessionScope && i.sessionScope !== '*').map(i => i.sessionScope as string)
+        : undefined;
+      const delta: PluginSessionsDelta = {
+        ...(activate ? { add: [scope] } : { remove: [scope] }),
+        ...(retireWildcard ? { retireWildcard: true, addWhenWildcardRetired: enabledConcrete } : {}),
+      };
+      const preserveWildcardOrder = !opts.additive && hasEnabledWildcard;
+      return await this.activateDelta(
+        pluginId,
+        delta,
+        preserveWildcardOrder
+          ? current => {
+              const next = applyPluginSessionsDelta(current, delta);
+              return next.includes('*') ? [...next.filter(s => s !== '*'), '*'] : next;
+            }
+          : undefined,
+      );
     } catch (err) {
       // An instance route puts its change back and answers 503 for this, so a retry starts clean.
       if (opts.failOnDatabase && databaseRefused(err)) {

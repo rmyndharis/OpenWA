@@ -31,6 +31,7 @@ export interface AuthIndexInvalidationPayload {
   reason: 'api_key' | 'browser_session';
   evictApiKeyId?: string;
   evictTokenHash?: string;
+  evictTokenHashes?: string[];
 }
 
 interface IndexedKey {
@@ -61,6 +62,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   private timer: ReturnType<typeof setInterval> | undefined;
   private loading: Promise<void> | undefined;
   private reloadAgain = false;
+  private invalidationEpoch = 0;
   private forcedAt = 0;
   private destroyed = false;
   private unsubscribeRedis: (() => void) | undefined;
@@ -80,8 +82,6 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   async onApplicationBootstrap(): Promise<void> {
-    this.refreshSoon();
-    await this.loading;
     const sharedMain = this.isSharedMainDb();
     if (sharedMain && this.cacheService?.isEnabled()) {
       this.unsubscribeRedis = this.cacheService.subscribe(
@@ -89,7 +89,12 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
         message => this.handleInvalidationMessage(message),
         () => this.refreshSoon(),
       );
+      await this.cacheService.awaitSubscribed?.(AUTH_INDEX_INVALIDATION_CHANNEL);
     }
+    if (this.destroyed) return;
+    this.refreshSoon();
+    await this.loading;
+    if (this.destroyed) return;
     const intervalMs = sharedMain ? SHARED_MAIN_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
     this.timer = setInterval(() => this.refreshSoon(), intervalMs);
     this.timer.unref();
@@ -108,6 +113,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
    * invalidation so peer replicas evict stale entries and reload immediately.
    */
   invalidate(options: Omit<AuthIndexInvalidationPayload, 'origin'> = { reason: 'api_key' }): void {
+    this.invalidationEpoch++;
     this.evictImmediate(options);
     this.refreshSoon();
     if (this.isSharedMainDb() && this.cacheService?.isEnabled()) {
@@ -122,15 +128,19 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     try {
       payload = JSON.parse(raw) as AuthIndexInvalidationPayload;
     } catch {
+      this.invalidationEpoch++;
       this.refreshSoon();
       return;
     }
     if (payload?.origin === this.instanceId) return;
+    this.invalidationEpoch++;
     if (payload) this.evictImmediate(payload);
     this.refreshSoon();
   }
 
-  private evictImmediate(payload: Pick<AuthIndexInvalidationPayload, 'evictApiKeyId' | 'evictTokenHash'>): void {
+  private evictImmediate(
+    payload: Pick<AuthIndexInvalidationPayload, 'evictApiKeyId' | 'evictTokenHash' | 'evictTokenHashes'>,
+  ): void {
     if (payload.evictApiKeyId) {
       const existing = this.keysById.get(payload.evictApiKeyId);
       if (existing) {
@@ -145,6 +155,13 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
     }
     if (payload.evictTokenHash) {
       this.sessions.delete(payload.evictTokenHash);
+    }
+    if (Array.isArray(payload.evictTokenHashes)) {
+      for (const tokenHash of payload.evictTokenHashes) {
+        if (typeof tokenHash === 'string' && tokenHash) {
+          this.sessions.delete(tokenHash);
+        }
+      }
     }
   }
 
@@ -229,6 +246,7 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
   }
 
   private async load(): Promise<void> {
+    const startEpoch = this.invalidationEpoch;
     try {
       const rows = await this.apiKeyRepository.find({
         select: {
@@ -243,6 +261,11 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
         },
         where: { isActive: true },
       });
+      if (this.destroyed) return;
+      if (this.invalidationEpoch !== startEpoch) {
+        this.reloadAgain = true;
+        return;
+      }
       const nextKeys = new Map<string, IndexedKey>();
       const nextKeysById = new Map<string, IndexedKey>();
       for (const row of rows) {
@@ -260,18 +283,28 @@ export class ActiveKeyIndex implements OnApplicationBootstrap, OnModuleDestroy {
         nextKeys.set(row.keyHash, entry);
         if (row.id) nextKeysById.set(row.id, entry);
       }
-      this.keys = nextKeys;
-      this.keysById = nextKeysById;
 
+      let nextSessions: Map<string, IndexedSession> | undefined;
       if (this.browserSessionRepository) {
         const now = new Date();
         const sessionRows = await this.browserSessionRepository.find({
           select: { tokenHash: true, apiKeyId: true, expiresAt: true },
           where: { revokedAt: IsNull(), expiresAt: MoreThan(now) },
         });
-        this.sessions = new Map(
+        if (this.destroyed) return;
+        if (this.invalidationEpoch !== startEpoch) {
+          this.reloadAgain = true;
+          return;
+        }
+        nextSessions = new Map(
           sessionRows.map(row => [row.tokenHash, { apiKeyId: row.apiKeyId, expiresAt: row.expiresAt }]),
         );
+      }
+
+      this.keys = nextKeys;
+      this.keysById = nextKeysById;
+      if (nextSessions !== undefined) {
+        this.sessions = nextSessions;
       }
     } catch (error) {
       // Keep the last good view: a transient database error must not move every keyed request into

@@ -3,11 +3,11 @@ import { ForbiddenException, UnauthorizedException } from '@nestjs/common';
 import type { ModuleRef } from '@nestjs/core';
 import type { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
-import { DataSource, QueryFailedError } from 'typeorm';
+import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import { ApiKey, ApiKeyRole } from './entities/api-key.entity';
 import { BrowserSession } from './entities/browser-session.entity';
 import { AuthService, UnresolvedApiKeyException } from './auth.service';
-import { BrowserSessionService } from './browser-session.service';
+import { BrowserSessionService, POSTGRES_BROWSER_SESSION_LOCK_KEYS } from './browser-session.service';
 import { BrowserSessionController } from './browser-session.controller';
 import { HEADER_AUTH_ONLY_KEY, PUBLIC_KEY, SIGNED_OUT_PROBE_KEY } from './decorators/auth.decorators';
 import {
@@ -713,6 +713,70 @@ describe('BrowserSessionService & CreateBrowserSessions migration (SQLite)', () 
     await expect(service.validateSessionToken(fourth.token, '127.0.0.1')).resolves.toBeDefined();
   });
 
+  it('passes evicted tokenHashes to keyIndex.invalidate() on per-key and global cap evictions', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    const invalidate = jest.fn();
+    const refreshSoon = jest.fn();
+    const cappedService = new BrowserSessionService(repo, authService, moduleRef, {
+      invalidate,
+      refreshSoon,
+    } as unknown as ActiveKeyIndex);
+    Object.defineProperty(cappedService, 'maxSessionsPerKey', { value: 2 });
+    Object.defineProperty(cappedService, 'maxSessionsGlobal', { value: 3 });
+
+    const s1 = await cappedService.createSession(activeKey);
+    const s2 = await cappedService.createSession(activeKey);
+    expect(invalidate).toHaveBeenLastCalledWith({ reason: 'browser_session' });
+
+    // Third session for activeKey triggers per-key cap eviction of s1
+    invalidate.mockClear();
+    await cappedService.createSession(activeKey);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s1.session.tokenHash],
+    });
+
+    // Another key creates two sessions; the second crosses the global cap (3) and evicts s2 (oldest remaining)
+    const backupKey = await ds.getRepository(ApiKey).findOneByOrFail({ name: 'Backup Admin' });
+    await cappedService.createSession(backupKey);
+    invalidate.mockClear();
+    await cappedService.createSession(backupKey);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s2.session.tokenHash],
+    });
+  });
+
+  it('still notifies keyIndex.invalidate() with per-key evicted tokenHashes if global-cap count() throws', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    const invalidate = jest.fn();
+    const refreshSoon = jest.fn();
+    const cappedService = new BrowserSessionService(repo, authService, moduleRef, {
+      invalidate,
+      refreshSoon,
+    } as unknown as ActiveKeyIndex);
+    Object.defineProperty(cappedService, 'maxSessionsPerKey', { value: 2 });
+
+    const s1 = await cappedService.createSession(activeKey);
+    const s2 = await cappedService.createSession(activeKey);
+    invalidate.mockClear();
+
+    const countSpy = jest.spyOn(repo, 'count').mockRejectedValueOnce(new Error('global count failed'));
+    try {
+      await expect(cappedService.createSession(activeKey)).rejects.toThrow('global count failed');
+    } finally {
+      countSpy.mockRestore();
+    }
+
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledWith({
+      reason: 'browser_session',
+      evictTokenHashes: [s1.session.tokenHash],
+    });
+    expect((await repo.findOneByOrFail({ id: s1.session.id })).revokedAt).not.toBeNull();
+    expect((await repo.findOneByOrFail({ id: s2.session.id })).revokedAt).toBeNull();
+  });
+
   it('prunes expired and stale revoked sessions while keeping active sessions intact', async () => {
     const repo = ds.getRepository(BrowserSession);
     const { session: active } = await service.createSession(activeKey);
@@ -761,6 +825,121 @@ describe('BrowserSessionService & CreateBrowserSessions migration (SQLite)', () 
       if (savedTtl === undefined) delete process.env.DASHBOARD_SESSION_TTL_MS;
       else process.env.DASHBOARD_SESSION_TTL_MS = savedTtl;
     }
+  });
+
+  it('serializes concurrent createSession calls so simultaneous logins cannot exceed per-key or global caps', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    Object.defineProperty(service, 'maxSessionsPerKey', { value: 3 });
+    Object.defineProperty(service, 'maxSessionsGlobal', { value: 3 });
+
+    const created = await Promise.all(Array.from({ length: 10 }, () => service.createSession(activeKey)));
+    expect(created).toHaveLength(10);
+
+    const activeRows = (await repo.find({ where: { apiKeyId: activeKey.id } })).filter(row => row.revokedAt === null);
+    expect(activeRows).toHaveLength(3);
+  });
+
+  it('keeps the createSession serialization queue healthy after a failed call', async () => {
+    const repo = ds.getRepository(BrowserSession);
+    const saveSpy = jest.spyOn(repo, 'save').mockRejectedValueOnce(new Error('transient save failure'));
+    try {
+      const [first, second] = await Promise.allSettled([
+        service.createSession(activeKey),
+        service.createSession(activeKey),
+      ]);
+      expect(first.status).toBe('rejected');
+      expect(second.status).toBe('fulfilled');
+    } finally {
+      saveSpy.mockRestore();
+    }
+  });
+
+  it('acquires pg_advisory_xact_lock on PostgreSQL and runs WS eviction and key-index invalidation only after commit', async () => {
+    const order: string[] = [];
+    const invalidate = jest.fn(() => {
+      order.push('keyIndex.invalidate');
+    });
+    const evictBrowserSessionLocal = jest.fn((id: string, reason: string) => {
+      order.push(`ws.evict:${id}:${reason}`);
+    });
+    const pgModuleRef = {
+      get: jest.fn((token: unknown) => {
+        if (token === EventsGateway) return { evictBrowserSession: evictBrowserSessionLocal };
+        return undefined;
+      }),
+    } as unknown as ModuleRef;
+
+    const txRepo = {
+      find: jest.fn().mockResolvedValueOnce([
+        { id: 'bs-old-1', tokenHash: 'hash-old-1' },
+        { id: 'bs-old-2', tokenHash: 'hash-old-2' },
+      ]),
+      update: jest.fn().mockImplementation(() => {
+        order.push('tx.update');
+        return Promise.resolve({ affected: 1 });
+      }),
+      count: jest.fn().mockResolvedValue(1),
+      delete: jest.fn().mockResolvedValue({ affected: 0 }),
+      create: jest.fn((data: Partial<BrowserSession>) => ({ id: 'bs-new', ...data })),
+      save: jest.fn().mockImplementation((entity: BrowserSession) => {
+        order.push('tx.save');
+        return Promise.resolve(entity);
+      }),
+    };
+    const txManager = {
+      query: jest.fn().mockImplementation((sql: string) => {
+        order.push(`tx.query:${sql}`);
+        return Promise.resolve([]);
+      }),
+      getRepository: jest.fn(() => txRepo),
+    };
+    const pgRepo = {
+      manager: {
+        connection: { options: { type: 'postgres' } },
+        transaction: jest.fn(async (cb: (manager: typeof txManager) => Promise<unknown>) => {
+          order.push('tx.begin');
+          const res = await cb(txManager);
+          order.push('tx.commit');
+          return res;
+        }),
+      },
+    };
+
+    const pgService = new BrowserSessionService(
+      pgRepo as unknown as Repository<BrowserSession>,
+      authService,
+      pgModuleRef,
+      { invalidate, refreshSoon: jest.fn() } as unknown as ActiveKeyIndex,
+    );
+    Object.defineProperty(pgService, 'maxSessionsPerKey', { value: 2 });
+
+    await pgService.createSession(activeKey);
+
+    expect(txManager.query).toHaveBeenCalledWith('SELECT pg_advisory_xact_lock($1, $2)', [
+      ...POSTGRES_BROWSER_SESSION_LOCK_KEYS,
+    ]);
+    expect(order).toEqual([
+      'tx.begin',
+      'tx.query:SELECT pg_advisory_xact_lock($1, $2)',
+      'tx.update',
+      'tx.save',
+      'tx.commit',
+      'ws.evict:bs-old-1:revoked',
+      'keyIndex.invalidate',
+    ]);
+    expect(invalidate).toHaveBeenCalledWith({ reason: 'browser_session', evictTokenHashes: ['hash-old-1'] });
+
+    // If the PostgreSQL transaction fails and rolls back, neither WS eviction nor key-index invalidation runs.
+    invalidate.mockClear();
+    evictBrowserSessionLocal.mockClear();
+    txRepo.find.mockResolvedValueOnce([
+      { id: 'bs-old-2', tokenHash: 'hash-old-2' },
+      { id: 'bs-old-3', tokenHash: 'hash-old-3' },
+    ]);
+    txRepo.save.mockRejectedValueOnce(new Error('PG serialization error'));
+    await expect(pgService.createSession(activeKey)).rejects.toThrow('PG serialization error');
+    expect(evictBrowserSessionLocal).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it('migration down cleanly drops browser_sessions table', async () => {

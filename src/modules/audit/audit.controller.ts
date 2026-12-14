@@ -23,24 +23,24 @@ export class AuditController {
     enum: AuditSeverity,
     description: '`error` is reserved: nothing writes it, so that filter returns no rows.',
   })
-  @ApiQuery({ name: 'sessionId', required: false })
-  @ApiQuery({ name: 'apiKeyId', required: false })
+  @ApiQuery({ name: 'sessionId', required: false, type: String })
+  @ApiQuery({ name: 'apiKeyId', required: false, type: String })
   @ApiQuery({ name: 'limit', required: false, type: 'integer' })
   @ApiQuery({ name: 'offset', required: false, type: 'integer' })
   @ApiResponse({ status: 200, description: 'Paginated list of audit logs', type: AuditListResponseDto })
-  @ApiResponse({ status: 400, description: 'action or severity is repeated or not one of the listed values' })
+  @ApiResponse({ status: 400, description: 'A query filter is malformed, repeated, or not one of the listed values' })
   async findAll(
     @CurrentApiKey() apiKey?: ApiKey,
     @Query('action') action?: AuditAction | AuditAction[],
     @Query('severity') severity?: AuditSeverity | AuditSeverity[],
-    @Query('sessionId') sessionId?: string,
-    @Query('apiKeyId') apiKeyId?: string,
+    @Query('sessionId') sessionId?: string | string[],
+    @Query('apiKeyId') apiKeyId?: string | string[],
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
   ): Promise<{ data: AuditLog[]; total: number }> {
-    // The global pipe leaves these enum-typed params alone, so ?action=a&action=b arrives as an array,
-    // which the driver rejects as a 500, and an unknown value would silently match nothing. An empty
-    // value still means no filter.
+    // The global pipe leaves these scalar/enum query params alone, so ?action=a&action=b or
+    // ?sessionId[foo]=bar arrives as an array or object, which the driver rejects as a 500, and an
+    // unknown enum value would silently match nothing. An empty string still means no filter.
     if (action && !(Object.values(AuditAction) as unknown[]).includes(action)) {
       throw new BadRequestException('action must be a single value from the AuditAction list');
     }
@@ -48,6 +48,12 @@ export class AuditController {
       throw new BadRequestException(
         `severity must be a single value, one of: ${Object.values(AuditSeverity).join(', ')}`,
       );
+    }
+    if (sessionId !== undefined && (typeof sessionId !== 'string' || sessionId.includes('\0'))) {
+      throw new BadRequestException('sessionId must be a single string without NUL bytes');
+    }
+    if (apiKeyId !== undefined && (typeof apiKeyId !== 'string' || apiKeyId.includes('\0'))) {
+      throw new BadRequestException('apiKeyId must be a single string without NUL bytes');
     }
     const options: AuditQueryOptions = {};
     if (action) options.action = action as AuditAction;

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Enforces one template name per session (issue #69): resolve-by-name was nondeterministic because
@@ -44,6 +45,6 @@ export class AddTemplateNameUnique1781100000000 implements MigrationInterface {
 
   public async down(queryRunner: QueryRunner): Promise<void> {
     // Only the index is reversible; the lossless renames are intentionally left in place.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_templates_session_name"`);
+    await dropIndexIfExists(queryRunner, 'IDX_templates_session_name');
   }
 }

@@ -639,6 +639,54 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Return the subset of `rows` (message-delivery events only) whose `(webhookId, idempotencyKey)`
+   * is already held in the outbox by a different event (for example, `message.received` already owns
+   * the row when `message.sent` arrives for a Note-to-Self message).
+   *
+   * When `manager` is provided, lookup errors propagate inside the caller's transaction; standalone
+   * lookups log and return `[]` so fail-open dispatch continues.
+   */
+  async findCrossEventConflicts(rows: readonly OutboxOpenRow[], manager?: EntityManager): Promise<OutboxOpenRow[]> {
+    const candidates = rows.filter(row => MESSAGE_DELIVERY_EVENTS.includes(row.event));
+    if (candidates.length === 0) return [];
+    const targetRepo = manager ? manager.getRepository(WebhookOutboxEvent) : this.outbox;
+    if (typeof targetRepo.find !== 'function') return [];
+
+    const lookup = async (): Promise<OutboxOpenRow[]> => {
+      const uniquePairs: Array<{ webhookId: string; idempotencyKey: string }> = [];
+      const seen = new Set<string>();
+      for (const { webhookId, idempotencyKey } of candidates) {
+        const pairKey = `${webhookId}\u0000${idempotencyKey}`;
+        if (seen.has(pairKey)) continue;
+        seen.add(pairKey);
+        uniquePairs.push({ webhookId, idempotencyKey });
+      }
+      const existingEventByKey = new Map<string, string>();
+      for (let offset = 0; offset < uniquePairs.length; offset += ENGINE_REF_LOOKUP_CHUNK) {
+        const existing = await targetRepo.find({
+          select: { webhookId: true, idempotencyKey: true, event: true },
+          where: uniquePairs.slice(offset, offset + ENGINE_REF_LOOKUP_CHUNK),
+        });
+        for (const row of existing) {
+          existingEventByKey.set(`${row.webhookId}\u0000${row.idempotencyKey}`, row.event);
+        }
+      }
+      return candidates.filter(row => {
+        const ownerEvent = existingEventByKey.get(`${row.webhookId}\u0000${row.idempotencyKey}`);
+        return ownerEvent !== undefined && ownerEvent !== row.event;
+      });
+    };
+
+    if (manager) return lookup();
+    try {
+      return await lookup();
+    } catch (error) {
+      this.logger.warn(`Could not inspect conflicting outbound delivery events: ${String(error)}`);
+      return [];
+    }
+  }
+
+  /**
    * Update the stored payload of an already-committed outbox row, pending or queued (for example, when an
    * edit or REST revoke changes a message between DB commit and live dispatch). Best-effort.
    */
@@ -646,10 +694,17 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
     webhookId: string,
     idempotencyKey: string,
     payload: Record<string, unknown>,
+    event?: string,
   ): Promise<boolean> {
     try {
       const result = await this.outbox.update(
-        { webhookId, idempotencyKey, state: In(OPEN_STATES), payload: Not(IsNull()) },
+        {
+          webhookId,
+          idempotencyKey,
+          ...(event !== undefined ? { event } : {}),
+          state: In(OPEN_STATES),
+          payload: Not(IsNull()),
+        },
         { payload } as QueryDeepPartialEntity<WebhookOutboxEvent>,
       );
       return (result.affected ?? 0) > 0;
@@ -1146,8 +1201,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Retire replay data after successful delivery, cancellation or durable failure handoff: the row under the key, and
-   * the copy kept for the delivery of `event`.
+   * Retire replay data after successful delivery, cancellation or durable failure handoff: the row under the key and
+   * event, and the copy kept for the delivery of `event`.
    */
   async close(
     webhookId: string,
@@ -1157,17 +1212,26 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     this.forgetUnwritten(webhookId, idempotencyKey, event);
     try {
-      await this.outbox.update({ webhookId, idempotencyKey }, { state, payload: null, lastAttemptAt: new Date() });
+      await this.outbox.update(
+        { webhookId, idempotencyKey, event },
+        { state, payload: null, lastAttemptAt: new Date() },
+      );
     } catch (error) {
       this.logger.warn(`Could not close outbound delivery record: ${String(error)}`);
     }
   }
 
   /** Keep the queue's replay copy until the worker has settled the delivery. */
-  async markQueued(webhookId: string, idempotencyKey: string, deliveryId: string): Promise<void> {
+  async markQueued(webhookId: string, idempotencyKey: string, deliveryId: string, event?: string): Promise<void> {
     try {
       await this.outbox.update(
-        { webhookId, idempotencyKey, state: In(['pending', 'queued']), payload: Not(IsNull()) },
+        {
+          webhookId,
+          idempotencyKey,
+          ...(event !== undefined ? { event } : {}),
+          state: In(['pending', 'queued']),
+          payload: Not(IsNull()),
+        },
         { state: 'queued', deliveryId, lastAttemptAt: new Date() },
       );
     } catch (error) {
@@ -1176,10 +1240,17 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Revert a pre-enqueue 'queued' mark back to 'pending' when queue.add rejects, keeping deliveryId intact. */
-  async markPending(webhookId: string, idempotencyKey: string, deliveryId: string): Promise<void> {
+  async markPending(webhookId: string, idempotencyKey: string, deliveryId: string, event?: string): Promise<void> {
     try {
       await this.outbox.update(
-        { webhookId, idempotencyKey, state: 'queued', deliveryId, payload: Not(IsNull()) },
+        {
+          webhookId,
+          idempotencyKey,
+          ...(event !== undefined ? { event } : {}),
+          state: 'queued',
+          deliveryId,
+          payload: Not(IsNull()),
+        },
         { state: 'pending' },
       );
     } catch (error) {

@@ -10,6 +10,10 @@
 {{- end }}
 {{- end }}
 
+{{- define "openwa.headlessServiceName" -}}
+{{- printf "%s-headless" (include "openwa.fullname" . | trunc 54 | trimSuffix "-") }}
+{{- end }}
+
 {{- define "openwa.chart" -}}
 {{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 {{- end }}

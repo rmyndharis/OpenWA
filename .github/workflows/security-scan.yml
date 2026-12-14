@@ -4,8 +4,8 @@ name: Scheduled Security Scan
 # published advisory burns silently until the next push or dependabot PR — nothing re-runs
 # `npm audit` or the image scan in between. This workflow gives both a run of their own: weekly
 # (and on demand) it re-runs the exact gates CI already uses, against the current dependency trees
-# and the PUBLISHED image, so a fresh CVE in a shipped layer (chromium, the Debian base, the
-# bundled npm CLI) turns something red within days instead of at the next release.
+# and the PUBLISHED image, so a fresh CVE in a shipped layer (chromium, the Debian base) turns
+# something red within days instead of at the next release.
 #
 # Scheduled runs execute on the default branch only. workflow_dispatch exists for on-demand runs —
 # note a workflow is dispatchable only once its file exists on the default branch, so the first

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Adds DB-native full-text search to `messages`:
@@ -69,7 +70,7 @@ export class AddMessagesFts1782400000000 implements MigrationInterface {
   async down(qr: QueryRunner): Promise<void> {
     const isPostgres = qr.dataSource.options.type === 'postgres';
     if (isPostgres) {
-      await qr.query(`DROP INDEX IF EXISTS "idx_messages_body_ts"`);
+      await dropIndexIfExists(qr, 'idx_messages_body_ts');
       await qr.query(`ALTER TABLE "messages" DROP COLUMN IF EXISTS "body_ts"`);
       return;
     }

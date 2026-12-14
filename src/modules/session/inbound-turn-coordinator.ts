@@ -5,6 +5,7 @@ import { KeyedMutationQueue } from '../../common/utils/keyed-mutation-queue';
 import { awaitNoOpenTransaction } from '../../common/utils/shared-connection';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { LoggerService } from '../../common/services/logger.service';
+import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
 import { IWhatsAppEngine, IncomingMessage, InboundTicket } from '../../engine/interfaces/whatsapp-engine.interface';
 import { deferred, InboundRoom, roomState, type RoomState } from './inbound-room';
 import { judgeStoredRow } from './message-row-judgement';
@@ -130,6 +131,7 @@ export class InboundTurnCoordinator {
     private readonly engines: EngineRegistry,
     private readonly logger: LoggerService,
     private readonly lidMappingStore?: LidMappingStoreService,
+    private readonly ownership?: SessionOwnershipService,
   ) {
     this.chatCommits = new KeyedMutationQueue((key, err) => {
       this.logger.error(`Unexpected failure committing a message: ${key}`, String(err));
@@ -137,6 +139,10 @@ export class InboundTurnCoordinator {
     this.chatEmits = new KeyedMutationQueue((key, err) => {
       this.logger.error(`Unexpected failure ordering a message: ${key}`, String(err));
     });
+  }
+
+  private isOwnedLive(id: string, engine: IWhatsAppEngine): boolean {
+    return this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
   }
 
   resolveTurn(ticket?: InboundTicket): InboundTurn | undefined {
@@ -160,7 +166,7 @@ export class InboundTurnCoordinator {
     engine: IWhatsAppEngine,
     a: { id: string; chatId: string; needsRoom: boolean; status: boolean; fromMe?: boolean; author?: string },
   ): InboundTicket | undefined {
-    if (!this.engines.isLive(id, engine)) return undefined;
+    if (!this.isOwnedLive(id, engine)) return undefined;
     const key = a.status || !a.id ? null : `${id}:${a.id}`;
     let entry: InFlightEntry = {};
     if (key) {
@@ -213,7 +219,7 @@ export class InboundTurnCoordinator {
     }
     if (key && separate && this.lidMappingStore) {
       const pending = this.changeInFlight(id, a.id, source, (needsRow, shared) => {
-        if (!this.engines.isLive(id, engine) || t.state === 'dropped') return;
+        if (!this.isOwnedLive(id, engine) || t.state === 'dropped') return;
         if (shared && !needsRow) {
           t.entry = shared;
           if (shared.revoked) t.giveUp();
@@ -286,10 +292,10 @@ export class InboundTurnCoordinator {
           });
         }
       }
-      if (!this.engines.isLive(id, engine)) return null;
+      if (!this.isOwnedLive(id, engine)) return null;
       let result: Promise<InboundMessageData> | null = null;
       const preparing = this.changeInFlight(id, data.id, claimOf(data), (needsRow, pending) => {
-        if (!this.engines.isLive(id, engine)) return;
+        if (!this.isOwnedLive(id, engine)) return;
         // A reused id from another identity keeps its own scalar changes, never the first delivery's.
         delivery.entry = pending && !needsRow ? pending : { ref: refOf(data) };
         arrive(delivery.entry, delivery);
@@ -314,7 +320,7 @@ export class InboundTurnCoordinator {
     if (!turn) return checked();
     return turn.hookGate.promise.then(async () => {
       await this.waitForInFlightChanges(id, messageData.id);
-      if (!this.engines.isLive(id, engine)) return null;
+      if (!this.isOwnedLive(id, engine)) return null;
       return checked();
     });
   }

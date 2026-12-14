@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Drop the redundant single-column index on messages(sessionId). Every lookup it can serve is
@@ -14,7 +15,7 @@ export class DropRedundantMessagesSessionIdIndex1781600000000 implements Migrati
   name = 'DropRedundantMessagesSessionIdIndex1781600000000';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_066163c46cda7e8187f96bc87a"`);
+    await dropIndexIfExists(queryRunner, 'IDX_066163c46cda7e8187f96bc87a');
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {

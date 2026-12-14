@@ -8,6 +8,7 @@ import { LoggerService } from '../../common/services/logger.service';
 import { IncomingMessage, IWhatsAppEngine } from '../../engine/interfaces/whatsapp-engine.interface';
 import { RecoveryQueue, isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { KeptInbound, keptInboundKey, type KeptInboundKind } from './received-row';
+import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
 
 /**
  * Projects inbound status/story broadcasts and story revocations into StatusStoreService,
@@ -29,10 +30,16 @@ export class StatusInboundProjector {
       kind: KeptInboundKind,
       targetId: string | undefined,
     ) => void,
+    private readonly ownership?: SessionOwnershipService,
   ) {}
+
+  private isOwnedLive(id: string, engine: IWhatsAppEngine): boolean {
+    return this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+  }
 
   /** `isStatusBroadcast` arm of `handleInboundMessage`: ingest into the status store, not the message pipeline. */
   ingestInboundStatus(id: string, engine: IWhatsAppEngine, message: IncomingMessage): Promise<void> {
+    if (!this.isOwnedLive(id, engine)) return Promise.resolve();
     // Status/Story posts arrive via the inbound path for some engines; ingest them into the
     // status store instead of the message pipeline. Mirrors the isStatusBroadcast guard in
     // onMessageCreate below: an own-send echo (fromMe) stays a plain drop (never ingested,
@@ -48,14 +55,15 @@ export class StatusInboundProjector {
         // for a duplicate delivery (or the winner's row after a lost insert race), and the
         // webhook must fire once per status, not once per (re)delivery.
         .then(({ row, created }) => {
-          // The ingest awaited; a stop()/delete() can retire this engine mid-flight, so do not
-          // dispatch for a session that no longer exists (mirrors message.received's re-check).
-          if (!this.engines.isLive(id, engine)) return;
+          // The ingest awaited; a stop()/delete() or cluster lease loss can retire this session
+          // mid-flight, so do not dispatch once the engine is retired or ownership has moved.
+          if (!this.isOwnedLive(id, engine)) return;
           // One that expired while the ingest ran (a slow media write) is gone from every read: announcing it
           // would point a consumer at a status the API no longer serves.
           if (created && row.expiresAt > Date.now()) this.dispatchStatusReceived(id, row);
         })
         .catch(err => {
+          if (!this.isOwnedLive(id, engine)) return;
           // Kept rather than lost: no backfill brings a status back on every engine, and it is announced only once stored.
           if (isDatabaseUnavailable(err)) return this.keepStory(id, status, err);
           this.logger.warn('Status ingest failed', {
@@ -87,6 +95,7 @@ export class StatusInboundProjector {
       return true;
     }
     const { row, created } = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
+    if (!nodeOwnsSession(this.ownership, kept.sessionId)) return true;
     if (created && row.expiresAt > Date.now()) this.dispatchStatusReceived(kept.sessionId, row);
     return true;
   }
@@ -107,6 +116,7 @@ export class StatusInboundProjector {
     // store as any delete is once the story is there.
     if (this.recovery.get('receive', keptInboundKey(id, statusId, 'story'))) return keep();
     void this.statusStore.removeRevoked(id, statusId, by).catch((err: unknown) => {
+      if (!nodeOwnsSession(this.ownership, id)) return;
       if (isDatabaseUnavailable(err)) return keep();
       this.logger.warn('Failed to remove a status its poster deleted', {
         sessionId: id,

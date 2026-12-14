@@ -13,16 +13,22 @@ import {
 } from './ip';
 
 describe('normalizeIp', () => {
-  it('strips an IPv4-mapped IPv6 prefix', () => {
+  it('strips an IPv4-mapped IPv6 prefix in dotted, hex, and expanded forms', () => {
     expect(normalizeIp('::ffff:172.18.0.1')).toBe('172.18.0.1');
+    expect(normalizeIp('::ffff:0a00:0001')).toBe('10.0.0.1');
+    expect(normalizeIp('::ffff:a00:1')).toBe('10.0.0.1');
+    expect(normalizeIp('0:0:0:0:0:ffff:10.0.0.1')).toBe('10.0.0.1');
+    expect(normalizeIp('0000:0000:0000:0000:0000:ffff:0a00:0001')).toBe('10.0.0.1');
   });
 
   it('leaves a plain IPv4 address untouched', () => {
     expect(normalizeIp('10.0.0.1')).toBe('10.0.0.1');
   });
 
-  it('leaves a real IPv6 address untouched', () => {
+  it('leaves a real or scoped IPv6 address untouched', () => {
     expect(normalizeIp('2001:db8::1')).toBe('2001:db8::1');
+    expect(normalizeIp('fe80::1%eth0')).toBe('fe80::1%eth0');
+    expect(normalizeIp('::1.2.3.4')).toBe('::1.2.3.4');
   });
 });
 
@@ -96,12 +102,55 @@ describe('ipMatches with IPv6', () => {
     expect(ipMatches('fd00::1', 'fd00::/8/1')).toBe(false);
     expect(ipMatches('fd00::1', 'fd00::/')).toBe(false);
   });
+
+  it('handles dotted and hex IPv4-mapped IPv6 addresses and /96../128 CIDRs while rejecting < /96', () => {
+    expect(ipMatches('10.0.0.99', '::ffff:10.0.0.1/120')).toBe(true);
+    expect(ipMatches('::ffff:10.0.0.99', '::ffff:10.0.0.1/120')).toBe(true);
+    expect(ipMatches('10.0.1.1', '::ffff:10.0.0.1/120')).toBe(false);
+    expect(ipMatches('10.0.0.1', '::ffff:0a00:0001')).toBe(true);
+    expect(ipMatches('::ffff:10.0.0.1', '::ffff:0a00:0001')).toBe(true);
+    expect(ipMatches('10.0.0.1', '::ffff:0a00:0000/104')).toBe(true);
+    expect(ipMatches('::ffff:10.0.0.1', '::ffff:0a00:0000/104')).toBe(true);
+    expect(ipMatches('11.0.0.1', '::ffff:0a00:0000/104')).toBe(false);
+    expect(ipMatches('203.0.113.5', '::ffff:0:0/96')).toBe(true);
+    expect(ipMatches('2001:db8::1', '::ffff:0:0/96')).toBe(false);
+
+    // Prefix lengths < 96 on IPv4-mapped literals must be rejected rather than miscompiled as IPv4 CIDRs.
+    expect(ipMatches('10.0.0.1', '::ffff:10.0.0.1/24')).toBe(false);
+    expect(ipMatches('10.0.0.1', '::ffff:10.0.0.1/95')).toBe(false);
+    expect(ipMatches('10.0.0.1', '::ffff:0a00:0000/64')).toBe(false);
+  });
+
+  it('preserves exact IPv6 %zone matching for scoped link-local rules', () => {
+    expect(ipMatches('fe80::1%eth0', 'fe80::1%eth0')).toBe(true);
+    expect(ipMatches('FE80:0000:0000:0000:0000:0000:0000:0001%eth0', 'fe80::1%eth0')).toBe(true);
+    expect(ipMatches('fe80::1%eth1', 'fe80::1%eth0')).toBe(false);
+    expect(ipMatches('fe80::1%ETH0', 'fe80::1%eth0')).toBe(false);
+    expect(ipMatches('fe80::1', 'fe80::1%eth0')).toBe(false);
+    expect(ipMatches('fe80::2%eth0', 'fe80::%eth0/64')).toBe(true);
+    expect(ipMatches('fe80::2%eth1', 'fe80::%eth0/64')).toBe(false);
+    expect(ipMatches('fe80::2', 'fe80::%eth0/64')).toBe(false);
+    expect(ipMatches('fe80::1%eth0', 'fe80::/10')).toBe(true);
+  });
 });
 
 describe('isIpOrCidrEntry / invalidTrustedProxies', () => {
-  it('accepts IPv4 and IPv6 addresses and CIDRs', () => {
-    for (const entry of ['10.0.0.1', '172.18.0.0/16', '2001:db8::1', 'fd00::/8', '::ffff:10.0.0.1']) {
+  it('accepts IPv4 and IPv6 addresses and CIDRs including valid IPv4-mapped CIDRs', () => {
+    for (const entry of [
+      '10.0.0.1',
+      '172.18.0.0/16',
+      '2001:db8::1',
+      'fd00::/8',
+      '::ffff:10.0.0.1',
+      '::ffff:10.0.0.0/104',
+      '::ffff:0a00:0000/104',
+      '::ffff:0:0/96',
+      'fe80::1%eth0',
+    ]) {
       expect(isIpOrCidrEntry(entry)).toBe(true);
+    }
+    for (const bad of ['::ffff:10.0.0.1/24', '::ffff:10.0.0.1/95', '::ffff:10.0.0.1/129', '::ffff:0a00:0000/64']) {
+      expect(isIpOrCidrEntry(bad)).toBe(false);
     }
   });
 
@@ -213,14 +262,19 @@ describe('ipEntriesWithin', () => {
     [[], ['10.0.0.0/8']],
     [[], []],
     [['10.0.0.1/032'], ['10.0.0.1']],
-    [['::ffff:10.0.0.1/24'], ['10.0.0.0/24']],
+    [['::ffff:10.0.0.1/120'], ['10.0.0.0/24']],
     [['::ffff:10.0.0.1/120'], ['::ffff:10.0.0.1/120']],
+    [['::ffff:10.0.0.1/120'], ['::/0', '0.0.0.0/0']],
+    [['0:0:0:0:0:ffff:10.0.0.1'], ['10.0.0.1']],
+    [['::ffff:0a00:0001'], ['10.0.0.1']],
+    [['::ffff:0a00:0000/104'], ['10.0.0.0/8']],
+    [['::ffff:0:0/96'], ['0.0.0.0/0']],
     [['fe80::1%eth0'], ['fe80::/10']],
-    [['fe80::/64'], ['fe80::1%eth0/10']],
+    [['fe80::%eth0/64'], ['fe80::1%eth0/10']],
     [['::1.2.3.4'], ['::102:304']],
     [['64:ff9b::1.2.3.4'], ['64:FF9B::/96']],
-    // BlockList reads no more than 39 characters in front of a zone id, so this names ::ffff:1.22.33.4.
-    [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:2104']],
+    [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:212c%eth0']],
+    [['0000:0000:0000:0000:0000:ffff:11.22.33.44%eth0'], ['::/0']],
   ])('reads %j as within %j', (entries, targets) => {
     expect(ipEntriesWithin(entries, targets)).toBe(true);
     expect(pairwise(entries, targets)).toBe(true);
@@ -233,10 +287,13 @@ describe('ipEntriesWithin', () => {
     [['10.0.0.1'], []],
     [['10.0.0.0/33'], ['0.0.0.0/0']],
     [['::/129'], ['::/0']],
-    [['::ffff:10.0.0.1/120'], ['::/0', '0.0.0.0/0']],
-    [['0:0:0:0:0:ffff:10.0.0.1'], ['10.0.0.1']],
+    [['::ffff:10.0.0.1/24'], ['10.0.0.0/24']],
+    [['::ffff:10.0.0.1/24'], ['::/0', '0.0.0.0/0']],
+    [['fe80::/64'], ['fe80::1%eth0/10']],
+    [['fe80::1'], ['fe80::1%eth0']],
+    [['fe80::1%eth1'], ['fe80::1%eth0']],
+    [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:2104%eth0']],
     [['0000:0000:0000:0000:0000:ffff:1.22.33.44%eth0'], ['::ffff:116:212c']],
-    [['0000:0000:0000:0000:0000:ffff:11.22.33.44%eth0'], ['::/0']],
   ])('reads %j as not within %j', (entries, targets) => {
     expect(ipEntriesWithin(entries, targets)).toBe(false);
     expect(pairwise(entries, targets)).toBe(false);
@@ -336,8 +393,12 @@ describe('ipEntriesWithin', () => {
       return rand() < 0.2 ? text + pick(['%eth0', '%1', '%en0.5']) : text;
     };
     const render = (net: Net): string => {
-      const bits = net.bits === widthOf(net) && rand() < 0.5 ? '' : `/${rand() < 0.15 ? '0' : ''}${net.bits}`;
-      return pick(['', '', '', ' ', '\t']) + spell(net) + bits + pick(['', '', '', ' ']);
+      const spelled = spell(net);
+      const mappedV4 = !net.v6 && /^::ffff:/i.test(spelled);
+      // IPv4-mapped IPv6 CIDRs use /96../128; occasionally emit raw /0..32 to cover rejection parity too.
+      const effectiveBits = mappedV4 && rand() < 0.8 ? 96 + net.bits : net.bits;
+      const bits = net.bits === widthOf(net) && rand() < 0.5 ? '' : `/${rand() < 0.15 ? '0' : ''}${effectiveBits}`;
+      return pick(['', '', '', ' ', '\t']) + spelled + bits + pick(['', '', '', ' ']);
     };
 
     const listPair = (): [string[], string[]] => {
@@ -441,7 +502,7 @@ describe('ipEntriesWithin', () => {
     }
     expect(strings.length).toBeGreaterThanOrEqual(250);
     expect(differ).toEqual([]);
-    expect(admitted).toBeGreaterThanOrEqual(2000);
+    expect(admitted).toBeGreaterThanOrEqual(1500);
   });
 
   // Each read of an entry or a target calls isIP once.
@@ -486,13 +547,50 @@ describe('compileIpMatcher / matchAnyIp', () => {
     const match = compileIpMatcher(['10.0.0.1', '172.18.0.0/16', 'fd00::/8', 'not-an-ip']);
     expect(match('10.0.0.1')).toBe(true);
     expect(match('::ffff:10.0.0.1')).toBe(true);
+    expect(match('::ffff:0a00:0001')).toBe(true);
+    expect(match('0:0:0:0:0:ffff:10.0.0.1')).toBe(true);
     expect(match('172.18.9.4')).toBe(true);
     expect(match('fd12::1')).toBe(true);
     expect(match('192.0.2.1')).toBe(false);
-    // Expanded IPv4-mapped IPv6 stays IPv6 and must not match an IPv4 rule (preserves ipMatches contract).
-    expect(match('0:0:0:0:0:ffff:10.0.0.1')).toBe(false);
+    // Non-IPv4-mapped IPv6 embeddings stay IPv6 and must never match IPv4 rules.
+    expect(match('::10.0.0.1')).toBe(false);
+    expect(match('64:ff9b::10.0.0.1')).toBe(false);
     expect(matchAnyIp('172.18.1.2', ['172.18.0.0/16'])).toBe(true);
-    expect(matchAnyIp('0:0:0:0:0:ffff:10.0.0.1', ['10.0.0.1'])).toBe(false);
+    expect(matchAnyIp('::10.0.0.1', ['10.0.0.1'])).toBe(false);
+    expect(matchAnyIp('10.0.0.1', ['::/0'])).toBe(false);
+  });
+
+  it('compiles IPv4-mapped IPv6 CIDRs, hex forms, and zone-scoped IPv6 rules accurately', () => {
+    const mapped = compileIpMatcher([
+      '::ffff:10.0.0.1/24',
+      '::ffff:10.0.0.1/120',
+      '::ffff:0a01:0000/112',
+      '::ffff:0c00:0000/104',
+    ]);
+    expect(mapped('10.0.0.55')).toBe(true);
+    expect(mapped('::ffff:10.0.0.55')).toBe(true);
+    expect(mapped('10.1.9.9')).toBe(true);
+    expect(mapped('::ffff:10.1.9.9')).toBe(true);
+    expect(mapped('10.2.0.1')).toBe(false);
+    expect(mapped('12.34.56.78')).toBe(true);
+    expect(mapped('13.0.0.1')).toBe(false);
+    expect(mapped('2001:db8::1')).toBe(false);
+
+    // Rejected ::ffff:a.b.c.d/<0..95> must match nothing.
+    const invalidMapped = compileIpMatcher(['::ffff:10.0.0.1/24']);
+    expect(invalidMapped('10.0.0.1')).toBe(false);
+    expect(invalidMapped('::ffff:10.0.0.1')).toBe(false);
+
+    // Scoped IPv6 link-local rules must match only the exact zone id.
+    const scoped = compileIpMatcher(['fe80::1%eth0', 'fe80:db8::%en0/64']);
+    expect(scoped('fe80::1%eth0')).toBe(true);
+    expect(scoped('FE80:0:0:0:0:0:0:1%eth0')).toBe(true);
+    expect(scoped('fe80::1%eth1')).toBe(false);
+    expect(scoped('fe80::1%ETH0')).toBe(false);
+    expect(scoped('fe80::1')).toBe(false);
+    expect(scoped('fe80:db8::99%en0')).toBe(true);
+    expect(scoped('fe80:db8::99%en1')).toBe(false);
+    expect(scoped('fe80:db8::99')).toBe(false);
   });
 
   it('does not collide cached matchers when an entry contains a NUL separator', () => {

@@ -3796,6 +3796,389 @@ describe('InfraConfigController.saveConfig PUPPETEER_ARGS allowlist and data-dir
       expect((shutdownErr as ConflictException).getResponse()).toMatchObject({ code: 'RESTART_ALREADY_RUNNING' });
       expect(fs.writeFileSync).not.toHaveBeenCalled();
     });
+
+    describe('split-DB MAIN_DATABASE_TYPE=postgres guards', () => {
+      const SPLIT_KEYS = [
+        'DATABASE_TYPE',
+        'POSTGRES_BUILTIN',
+        'DATABASE_HOST',
+        'DATABASE_PORT',
+        'DATABASE_USERNAME',
+        'DATABASE_PASSWORD',
+        'DATABASE_NAME',
+        'POSTGRES_SCHEMA',
+        'DATABASE_POOL_SIZE',
+        'DATABASE_SSL',
+        'DATABASE_SSL_REJECT_UNAUTHORIZED',
+        'MAIN_DATABASE_TYPE',
+        'MAIN_DATABASE_HOST',
+        'MAIN_DATABASE_PORT',
+        'MAIN_DATABASE_USERNAME',
+        'MAIN_DATABASE_PASSWORD',
+        'MAIN_DATABASE_SCHEMA',
+      ];
+      let savedSplitEnv: Record<string, string | undefined>;
+
+      const pinEnv = (vars: Record<string, string>) => {
+        for (const [k, v] of Object.entries(vars)) process.env[k] = v;
+        recordOsEnvKeys(vars);
+        recordPinnedEnvKeys(vars);
+      };
+
+      beforeEach(() => {
+        savedSplitEnv = Object.fromEntries(SPLIT_KEYS.map(k => [k, process.env[k]]));
+        for (const k of SPLIT_KEYS) delete process.env[k];
+        recordOsEnvKeys({});
+        recordPinnedEnvKeys({});
+      });
+
+      afterEach(() => {
+        for (const k of SPLIT_KEYS) {
+          if (savedSplitEnv[k] === undefined) delete process.env[k];
+          else process.env[k] = savedSplitEnv[k];
+        }
+        (fs.existsSync as jest.Mock).mockReturnValue(false);
+        (fs.readFileSync as jest.Mock).mockReturnValue('');
+        recordOsEnvKeys({});
+        recordPinnedEnvKeys({});
+      });
+
+      it('rejects saveConfig when MAIN_DATABASE_TYPE=postgres targets an external host with the default password', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'rds-main.internal',
+          MAIN_DATABASE_PASSWORD: 'openwa',
+        });
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        expect(() => newController().saveConfig(page('./data/media', './data/sessions'))).toThrow(BadRequestException);
+        expect(fs.writeFileSync).not.toHaveBeenCalled();
+      });
+
+      it('keeps bundled postgres running during restart when MAIN_DATABASE_TYPE=postgres still dials it', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'sqlite',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn(),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profilesToRemove: ['postgres'] });
+
+        expect(docker.stopManagedService).not.toHaveBeenCalled();
+      });
+
+      it('starts bundled postgres when DATABASE_HOST is pinned externally but MAIN_DATABASE_TYPE=postgres dials bundled postgres', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'rds-data.internal',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn().mockResolvedValue({
+            success: true,
+            message: 'ok',
+            containersStarted: ['postgres'],
+            errors: [],
+          }),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).toHaveBeenCalledWith(['postgres']);
+      });
+
+      it('does not start bundled postgres when MAIN_DATABASE_HOST is pinned externally beside sqlite data', async () => {
+        pinEnv({
+          DATABASE_TYPE: 'sqlite',
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'rds-main.internal',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn(),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).not.toHaveBeenCalled();
+      });
+
+      it('does not treat a whitespace-only MAIN_DATABASE_HOST in .env as an external pin', async () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: '   ',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn().mockResolvedValue({
+            success: true,
+            message: 'ok',
+            containersStarted: ['postgres'],
+            errors: [],
+          }),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).toHaveBeenCalledWith(['postgres']);
+      });
+
+      it('ignores MAIN_DATABASE_HOST pin when MAIN_DATABASE_TYPE is not postgres', async () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'sqlite',
+          MAIN_DATABASE_HOST: 'rds-main.internal',
+        });
+        const docker = {
+          isDockerAvailable: jest.fn().mockReturnValue(true),
+          orchestrateProfiles: jest.fn().mockResolvedValue({
+            success: true,
+            message: 'ok',
+            containersStarted: ['postgres'],
+            errors: [],
+          }),
+          stopManagedService: jest.fn().mockResolvedValue(true),
+        };
+        const shutdown = {
+          shutdown: jest.fn().mockResolvedValue(undefined),
+          isShuttingDown: jest.fn().mockReturnValue(false),
+        };
+        const controller = new InfraConfigController(
+          { getAvailableEngines: () => ['baileys', 'whatsapp-web.js'] } as never,
+          docker as never,
+          shutdown as never,
+        );
+
+        await controller.requestRestart({ profiles: ['postgres'] });
+
+        expect(docker.orchestrateProfiles).toHaveBeenCalledWith(['postgres']);
+      });
+
+      it('preserves POSTGRES_BUILTIN=true on cold-boot sqlite save when MAIN_DATABASE_TYPE=postgres targets bundled postgres', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          MAIN_DATABASE_USERNAME: 'openwa',
+          MAIN_DATABASE_PASSWORD: 'StrongMainPassword123!',
+        });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue(
+          'DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\nSTORAGE_TYPE=local\nSTORAGE_LOCAL_PATH=./data/media\n',
+        );
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig({
+          database: { type: 'sqlite', builtIn: false },
+          queue: { enabled: false },
+          storage: { type: 'local', localPath: './data/media' },
+          engine: { headless: false, sessionDataPath: './data/sessions' },
+        } as never);
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual(['postgres']);
+        expect(writtenEnv()).toMatchObject({ DATABASE_TYPE: 'sqlite', POSTGRES_BUILTIN: 'true' });
+      });
+
+      it('preserves POSTGRES_BUILTIN=true when switching data DB to external postgres while main uses bundled postgres', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          MAIN_DATABASE_USERNAME: 'openwa',
+          MAIN_DATABASE_PASSWORD: 'openwa',
+        });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue(
+          'DATABASE_TYPE=postgres\nPOSTGRES_BUILTIN=true\nDATABASE_HOST=postgres\nDATABASE_USERNAME=openwa\nDATABASE_PASSWORD=openwa\nDATABASE_SSL=false\n',
+        );
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig({
+          database: {
+            type: 'postgres',
+            builtIn: false,
+            host: 'rds-data.internal',
+            username: 'app',
+            password: 'StrongDataPassword123!',
+            sslEnabled: false,
+          },
+        } as never);
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual(['postgres']);
+        expect(writtenEnv()).toMatchObject({
+          DATABASE_TYPE: 'postgres',
+          DATABASE_HOST: 'rds-data.internal',
+          POSTGRES_BUILTIN: 'true',
+        });
+      });
+
+      it('allows saving sqlite data DB with default bundled MAIN_DATABASE_PASSWORD=openwa when POSTGRES_BUILTIN=true is stored', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          MAIN_DATABASE_USERNAME: 'openwa',
+          MAIN_DATABASE_PASSWORD: 'openwa',
+        });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig(page('./data/media', './data/sessions'));
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual(['postgres']);
+        expect(writtenEnv().POSTGRES_BUILTIN).toBe('true');
+      });
+
+      it('preserves inherited DATABASE_* keys from .env.generated when switching data DB to sqlite under MAIN_DATABASE_TYPE=postgres', () => {
+        pinEnv({ MAIN_DATABASE_TYPE: 'postgres' });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue(
+          [
+            'DATABASE_TYPE=postgres',
+            'POSTGRES_BUILTIN=true',
+            'DATABASE_HOST=postgres',
+            'DATABASE_PORT=5432',
+            'DATABASE_USERNAME=openwa',
+            'DATABASE_PASSWORD=openwa',
+            'DATABASE_NAME=openwa',
+            'POSTGRES_SCHEMA=auth_schema',
+            'DATABASE_POOL_SIZE=20',
+            'DATABASE_SSL=false',
+            'DATABASE_SSL_REJECT_UNAUTHORIZED=true',
+          ].join('\n') + '\n',
+        );
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig({
+          database: { type: 'sqlite', builtIn: false },
+          storage: { type: 'local', localPath: './data/media' },
+        } as never);
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual(['postgres']);
+        const saved = writtenEnv();
+        expect(saved).toMatchObject({
+          DATABASE_TYPE: 'sqlite',
+          POSTGRES_BUILTIN: 'true',
+          DATABASE_HOST: 'postgres',
+          DATABASE_PORT: '5432',
+          DATABASE_USERNAME: 'openwa',
+          DATABASE_PASSWORD: 'openwa',
+          POSTGRES_SCHEMA: 'auth_schema',
+          DATABASE_POOL_SIZE: '20',
+          DATABASE_SSL: 'false',
+          DATABASE_SSL_REJECT_UNAUTHORIZED: 'true',
+        });
+        expect(saved).not.toHaveProperty('DATABASE_NAME');
+      });
+
+      it('preserves inherited external DATABASE_* keys when switching data DB to sqlite while resetting POSTGRES_BUILTIN', () => {
+        pinEnv({ MAIN_DATABASE_TYPE: 'postgres' });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue(
+          [
+            'DATABASE_TYPE=postgres',
+            'POSTGRES_BUILTIN=false',
+            'DATABASE_HOST=rds-shared.internal',
+            'DATABASE_PORT=5433',
+            'DATABASE_USERNAME=openwa',
+            'DATABASE_PASSWORD=StrongSharedPassword123!',
+            'DATABASE_NAME=openwa',
+            'POSTGRES_SCHEMA=main_schema',
+            'DATABASE_POOL_SIZE=15',
+            'DATABASE_SSL=true',
+            'DATABASE_SSL_REJECT_UNAUTHORIZED=false',
+          ].join('\n') + '\n',
+        );
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig({
+          database: { type: 'sqlite', builtIn: false },
+          storage: { type: 'local', localPath: './data/media' },
+        } as never);
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual([]);
+        const saved = writtenEnv();
+        expect(saved).toMatchObject({
+          DATABASE_TYPE: 'sqlite',
+          POSTGRES_BUILTIN: 'false',
+          DATABASE_HOST: 'rds-shared.internal',
+          DATABASE_PORT: '5433',
+          DATABASE_USERNAME: 'openwa',
+          DATABASE_PASSWORD: 'StrongSharedPassword123!',
+          POSTGRES_SCHEMA: 'main_schema',
+          DATABASE_POOL_SIZE: '15',
+          DATABASE_SSL: 'true',
+          DATABASE_SSL_REJECT_UNAUTHORIZED: 'false',
+        });
+        expect(saved).not.toHaveProperty('DATABASE_NAME');
+      });
+
+      it('does not add postgres to profiles when saving an unrelated section without database', () => {
+        pinEnv({
+          MAIN_DATABASE_TYPE: 'postgres',
+          MAIN_DATABASE_HOST: 'postgres',
+          MAIN_DATABASE_USERNAME: 'openwa',
+          MAIN_DATABASE_PASSWORD: 'openwa',
+        });
+        (fs.existsSync as jest.Mock).mockReturnValue(true);
+        (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+        (fs.writeFileSync as jest.Mock).mockClear();
+
+        const res = newController().saveConfig({ engine: { headless: false } });
+
+        expect(res.saved).toBe(true);
+        expect(res.profiles).toEqual([]);
+        expect(writtenEnv().POSTGRES_BUILTIN).toBe('true');
+      });
+    });
   });
 });
 

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Drops the indexes synchronize created under TypeORM's generated names on a main.sqlite built
@@ -31,7 +32,7 @@ export class DropSynchronizeIndexDuplicates1786610000000 implements MigrationInt
       'IDX_dd2b6e43c767b6b5b2bb227ace', // audit_logs (sessionId)
       'IDX_c69efb19bf127c97e6740ad530', // audit_logs (createdAt)
     ]) {
-      await queryRunner.query(`DROP INDEX IF EXISTS "${index}"`);
+      await dropIndexIfExists(queryRunner, index);
     }
   }
 

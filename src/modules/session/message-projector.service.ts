@@ -155,7 +155,13 @@ export class MessageProjector implements OnModuleDestroy {
           );
     this.webhookService.setSessionOwnership?.(sessionId => nodeOwnsSession(this.ownership, sessionId));
 
-    this.turns = new InboundTurnCoordinator(this.messageRepository, this.engines, this.logger, this.lidMappingStore);
+    this.turns = new InboundTurnCoordinator(
+      this.messageRepository,
+      this.engines,
+      this.logger,
+      this.lidMappingStore,
+      this.ownership,
+    );
     this.chatCommits = this.turns.chatCommits;
     this.rooms = this.turns.rooms;
     this.tickets = this.turns.tickets;
@@ -170,6 +176,7 @@ export class MessageProjector implements OnModuleDestroy {
       recovery,
       (key, sessionId, messageId, raw, kind, targetId) =>
         this.recoveryPark.keepInbound(key, sessionId, messageId, raw, kind, targetId),
+      this.ownership,
     );
 
     this.recoveryPark = new MessageRecoveryPark(
@@ -257,6 +264,7 @@ export class MessageProjector implements OnModuleDestroy {
       this.configService,
       this.automationRules,
       this.lidMappingStore,
+      this.ownership,
     );
 
     this.recoveryPark.registerCodecs();
@@ -524,11 +532,14 @@ export class MessageProjector implements OnModuleDestroy {
     engine: IWhatsAppEngine,
     messages: IncomingMessage[],
   ): Promise<IncomingMessage[]> {
+    const isOwnedLive = (): boolean => this.engines.isLive(id, engine) && nodeOwnsSession(this.ownership, id);
+    if (!isOwnedLive()) return [];
     try {
-      return await this.storeHistory(id, messages, () => this.engines.isLive(id, engine));
+      return await this.storeHistory(id, messages, isOwnedLive);
     } catch (error) {
       // Kept rather than lost: no later sync sends these messages again.
       if (!isDatabaseUnavailable(error)) throw error;
+      if (!isOwnedLive()) return [];
       this.recoveryPark.keepHistory(id, messages, error);
       return [];
     }

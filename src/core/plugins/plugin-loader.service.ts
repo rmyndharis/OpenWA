@@ -15,13 +15,13 @@ import {
   PluginStatus,
   PluginType,
 } from './plugin.interfaces';
-import { PluginStorageService, type RegistryWriteOptions } from './plugin-storage.service';
+import { PluginStorageService, type PluginSessionsDelta, type RegistryWriteOptions } from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
 import type { PluginConversationMappingPort, PluginInstancePort } from './plugin-host-ports';
 import { PluginCapabilityContext } from './plugin-capability-context';
 import { PluginSandboxBridge } from './plugin-sandbox-bridge';
 import { PluginPackageScanner } from './plugin-package-scanner';
-import { PluginLifecycle } from './plugin-lifecycle';
+import { PluginLifecycle, type PluginConfigInput } from './plugin-lifecycle';
 import { PluginUninstaller } from './plugin-uninstaller';
 import { PluginWorkerHost, type CapabilityDispatcher } from './sandbox/plugin-worker-host';
 import { WorkerThreadChannel } from './sandbox/worker-thread-channel';
@@ -145,6 +145,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   private readonly pendingEnables = new Set<Promise<void>>();
   /** Per-plugin serialization for asynchronous remote registry reconciliation. */
   private readonly remoteSyncQueues = new Map<string, Promise<void>>();
+  /** Active local operator lifecycle ops (enable/disable/update/uninstall/install) fenced against remote reconcile. */
+  private readonly localLifecycleOps = new Map<string, Promise<void>>();
   private unsubscribeRegistry: (() => void) | null = null;
 
   constructor(
@@ -273,37 +275,91 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     await Promise.all(ids.map(id => this.enqueueRemoteReconcile(id)));
   }
 
+  /**
+   * Fence a local multi-step lifecycle operation (such as enable + persistOperatorEnabled, disable,
+   * in-place update, or uninstall) so asynchronous remote registry reconciliations wait until the
+   * local transaction commits or rolls back before reading and converging plugin state.
+   */
+  runLocalLifecycleOp<T>(pluginId: string, op: () => Promise<T>): Promise<T> {
+    const previous = this.localLifecycleOps.get(pluginId);
+    let run: Promise<T>;
+    if (previous) {
+      run = previous.catch(() => undefined).then(op);
+    } else {
+      try {
+        run = op();
+      } catch (error) {
+        run = Promise.reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    const tracked: Promise<void> = settled.finally(() => {
+      if (this.localLifecycleOps.get(pluginId) === tracked) {
+        this.localLifecycleOps.delete(pluginId);
+      }
+    });
+    this.localLifecycleOps.set(pluginId, tracked);
+    return run;
+  }
+
   private enqueueRemoteReconcile(pluginId: string): Promise<void> {
     const previous = this.remoteSyncQueues.get(pluginId) ?? Promise.resolve();
     const run = previous
       .catch(() => undefined)
       .then(async () => {
         if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
-        const plugin = this.plugins.get(pluginId);
-        if (!plugin) return;
+        const initialPlugin = this.plugins.get(pluginId);
+        if (initialPlugin?.builtIn) {
+          this.lifecycle.syncFromRegistry(pluginId);
+          return;
+        }
 
-        const entry = this.pluginStorage.getPluginEntry(pluginId);
-        if (!entry) {
-          if (!plugin.builtIn) {
-            try {
-              await this.lifecycle.unloadPlugin(pluginId, { persistStatus: false });
-            } catch (error) {
-              this.logger.warn(
-                `Failed to unload remotely removed plugin ${pluginId}: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-                { pluginId, action: 'plugin_remote_unload_failed' },
-              );
-            }
+        let waitedLocalOp = false;
+        while (this.localLifecycleOps.has(pluginId)) {
+          waitedLocalOp = true;
+          await this.localLifecycleOps.get(pluginId);
+          if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
+        }
+
+        const wasEnabling = !this.isRestorePending(pluginId) && this.lifecycle.isEnabling(pluginId);
+        if (wasEnabling) {
+          await this.lifecycle.awaitEnabling(pluginId);
+          if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return;
+        }
+
+        const currentPlugin = this.plugins.get(pluginId);
+        if (!currentPlugin) return;
+        if (currentPlugin.builtIn) {
+          this.lifecycle.syncFromRegistry(pluginId);
+          return;
+        }
+
+        const currentEntry = this.pluginStorage.getPluginEntry(pluginId);
+        if (!currentEntry) {
+          try {
+            await this.lifecycle.unloadPlugin(pluginId, { persistStatus: false });
+          } catch (error) {
+            this.logger.warn(
+              `Failed to unload remotely removed plugin ${pluginId}: ${
+                error instanceof Error ? error.message : String(error)
+              }`,
+              { pluginId, action: 'plugin_remote_unload_failed' },
+            );
           }
           return;
         }
 
-        this.lifecycle.syncFromRegistry(pluginId);
+        const configChanged = this.lifecycle.syncFromRegistry(pluginId);
+        if (configChanged && this.isRestorePending(pluginId)) {
+          this.restoreConfigChanged.add(pluginId);
+        }
 
-        if (plugin.builtIn) return;
-        if (entry.enabledByOperator === true && plugin.status !== PluginStatus.ENABLED) {
-          if (this.isRestorePending(pluginId)) return;
+        if (currentEntry.enabledByOperator === true && currentPlugin.status !== PluginStatus.ENABLED) {
+          if (this.isRestorePending(pluginId) || this.lifecycle.isEnabling(pluginId)) return;
+          if ((wasEnabling || waitedLocalOp) && currentPlugin.status === PluginStatus.ERROR && !configChanged) return;
           try {
             await this.enablePlugin(pluginId, { persistStatus: false });
           } catch (error) {
@@ -315,8 +371,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             );
           }
         } else if (
-          entry.enabledByOperator === false &&
-          (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+          currentEntry.enabledByOperator === false &&
+          (currentPlugin.status === PluginStatus.ENABLED || currentPlugin.status === PluginStatus.ERROR)
         ) {
           try {
             await this.disablePlugin(pluginId, { persistStatus: false });
@@ -413,6 +469,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   /** Plugins the boot restore has queued (from module init on) or is enabling, so no lifecycle change interleaves. */
   private readonly restorePending = new Set<string>();
+  /** Plugins that received a remote config update while their boot restore enable was in flight. */
+  private readonly restoreConfigChanged = new Set<string>();
   // Settled once the boot restore is over, the part that outlasts the boot wait included.
   private restoreOver!: () => void;
   private readonly restored = new Promise<void>(resolve => (this.restoreOver = resolve));
@@ -449,6 +507,13 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   private async restorePlugins(): Promise<void> {
     const restorable = this.queueRestore();
+    const restorableSet = new Set(restorable);
+    for (const id of this.restorePending) {
+      if (!restorableSet.has(id)) {
+        this.restorePending.delete(id);
+      }
+    }
+    const isPostgres = this.pluginStorage.isPostgresBacked?.() === true;
     try {
       for (let i = 0; i < restorable.length; i++) {
         if (this.shuttingDown || this.shutdownService?.isShuttingDown()) {
@@ -458,8 +523,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
           return;
         }
         const pluginId = restorable[i];
+        let attemptedEnable = false;
+        let reconcileOutcome: 'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed' = 'ok';
         try {
-          await this.enablePlugin(pluginId);
+          if (this.pluginStorage.getPluginEntry(pluginId)?.enabledByOperator !== true) {
+            continue;
+          }
+          attemptedEnable = true;
+          this.restoreConfigChanged.delete(pluginId);
+          await (isPostgres ? this.enablePlugin(pluginId, { persistStatus: false }) : this.enablePlugin(pluginId));
         } catch (error) {
           this.logger.error(
             `Failed to restore plugin ${pluginId} on startup; it stays disabled until re-enabled`,
@@ -467,12 +539,119 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             { pluginId, action: 'plugin_restore_failed' },
           );
         } finally {
+          if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
+            reconcileOutcome = await this.reconcilePostRestore(pluginId, attemptedEnable);
+          }
           this.restorePending.delete(pluginId);
+          const pendingConfigRetry = this.restoreConfigChanged.delete(pluginId);
+          if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
+            this.reconcileDivergenceAfterRestore(pluginId, attemptedEnable, reconcileOutcome, pendingConfigRetry);
+          }
         }
       }
     } finally {
       this.restorePending.clear();
+      this.restoreConfigChanged.clear();
       this.restoreOver();
+    }
+  }
+
+  private async reconcilePostRestore(
+    pluginId: string,
+    attemptedEnable: boolean,
+  ): Promise<'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed'> {
+    const maxIterations = 5;
+    let canEnableInstalled = !attemptedEnable;
+    for (let iteration = 0; iteration < maxIterations; iteration++) {
+      if (this.shuttingDown || this.shutdownService?.isShuttingDown()) return 'ok';
+      const plugin = this.plugins.get(pluginId);
+      if (!plugin || plugin.builtIn) return 'ok';
+      const latestEntry = this.pluginStorage.getPluginEntry(pluginId);
+      if (!latestEntry) {
+        try {
+          await this.unloadPlugin(pluginId, { persistStatus: false });
+          return 'ok';
+        } catch (error) {
+          this.logger.warn(
+            `Failed to unload remotely removed plugin ${pluginId} after boot restore: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { pluginId, action: 'plugin_remote_unload_failed' },
+          );
+          return 'unload_failed';
+        }
+      }
+      if (this.lifecycle.syncFromRegistry(pluginId)) {
+        this.restoreConfigChanged.add(pluginId);
+      }
+      if (
+        latestEntry.enabledByOperator === false &&
+        (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
+      ) {
+        try {
+          await this.disablePlugin(pluginId, { persistStatus: false });
+        } catch (error) {
+          this.logger.warn(
+            `Failed to disable plugin ${pluginId} after remote disable during boot restore: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            { pluginId, action: 'plugin_remote_disable_failed' },
+          );
+          return 'disable_failed';
+        }
+        continue;
+      }
+      const retryAfterConfigFix =
+        latestEntry.enabledByOperator === true &&
+        plugin.status === PluginStatus.ERROR &&
+        this.restoreConfigChanged.delete(pluginId);
+      if (
+        latestEntry.enabledByOperator === true &&
+        (plugin.status === PluginStatus.DISABLED ||
+          (canEnableInstalled && plugin.status === PluginStatus.INSTALLED) ||
+          retryAfterConfigFix)
+      ) {
+        canEnableInstalled = false;
+        this.restoreConfigChanged.delete(pluginId);
+        try {
+          await this.enablePlugin(pluginId, { persistStatus: false });
+        } catch (error) {
+          this.logger.warn(
+            `Failed to enable plugin ${pluginId} after remote ${
+              retryAfterConfigFix ? 'config update' : 're-enable'
+            } during boot restore: ${error instanceof Error ? error.message : String(error)}`,
+            { pluginId, action: 'plugin_remote_enable_failed' },
+          );
+          return 'enable_failed';
+        }
+        continue;
+      }
+      return 'ok';
+    }
+    return 'ok';
+  }
+
+  private reconcileDivergenceAfterRestore(
+    pluginId: string,
+    attemptedEnable: boolean,
+    reconcileOutcome: 'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed',
+    pendingConfigRetry = false,
+  ): void {
+    const plugin = this.plugins.get(pluginId);
+    if (!plugin || plugin.builtIn) return;
+    const latestEntry = this.pluginStorage.getPluginEntry(pluginId);
+    const diverged =
+      (!latestEntry && reconcileOutcome !== 'unload_failed') ||
+      (latestEntry?.enabledByOperator === true &&
+        ((reconcileOutcome !== 'enable_failed' &&
+          (plugin.status === PluginStatus.DISABLED ||
+            (!attemptedEnable && plugin.status === PluginStatus.INSTALLED))) ||
+          (pendingConfigRetry && plugin.status === PluginStatus.ERROR))) ||
+      (latestEntry?.enabledByOperator === false &&
+        reconcileOutcome !== 'disable_failed' &&
+        (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR));
+    if (diverged) {
+      void this.enqueueRemoteReconcile(pluginId);
     }
   }
 
@@ -518,11 +697,14 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   }
 
   private async disableEnabledPlugins(): Promise<void> {
+    const isPostgres = this.pluginStorage.isPostgresBacked?.() === true;
     const enabled = this.getAllPlugins().filter(p => p.status === PluginStatus.ENABLED);
     await Promise.allSettled(
       enabled.map(async plugin => {
         try {
-          await this.disablePlugin(plugin.manifest.id);
+          await (isPostgres
+            ? this.disablePlugin(plugin.manifest.id, { persistStatus: false })
+            : this.disablePlugin(plugin.manifest.id));
         } catch (error) {
           this.logger.error(
             `Failed to disable plugin ${plugin.manifest.id} during shutdown`,
@@ -566,6 +748,20 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   loadPlugin(pluginPath: string): PluginInstance {
     return this.scanner.loadPlugin(pluginPath);
+  }
+
+  /**
+   * Wait for the registry entry of a newly loaded or updated plugin to persist durably,
+   * throwing PluginRegistryWriteError on write failure and syncing any authoritative database
+   * fields onto the live plugin instance.
+   */
+  async ensurePluginEntryDurable(pluginId: string): Promise<void> {
+    if (typeof this.pluginStorage.awaitEnsuredPluginEntryDurable === 'function') {
+      await this.pluginStorage.awaitEnsuredPluginEntryDurable(pluginId);
+    } else if (typeof this.pluginStorage.flushRegistryWrites === 'function') {
+      await this.pluginStorage.flushRegistryWrites();
+    }
+    this.lifecycle.syncFromRegistry(pluginId);
   }
 
   /** True once shutdown teardown has begun; enablePlugin refuses from then on. */
@@ -633,6 +829,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     return this.lifecycle.setPluginSessionsDurable(pluginId, sessions, opts);
   }
 
+  /** Atomically apply a per-session delta to `activeSessions` across replicas. */
+  updatePluginSessionsDurable(
+    pluginId: string,
+    delta: PluginSessionsDelta,
+    opts?: RegistryWriteOptions,
+  ): Promise<PluginInstance> {
+    return this.lifecycle.updatePluginSessionsDurable(pluginId, delta, opts);
+  }
+
   setPluginSessionConfig(
     pluginId: string,
     sessionId: string,
@@ -646,7 +851,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   setPluginSessionConfigDurable(
     pluginId: string,
     sessionId: string,
-    config: Record<string, unknown>,
+    config: PluginConfigInput,
     opts?: RegistryWriteOptions,
   ): Promise<PluginInstance> {
     return this.lifecycle.setPluginSessionConfigDurable(pluginId, sessionId, config, opts);

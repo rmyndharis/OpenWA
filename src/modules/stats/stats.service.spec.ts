@@ -279,6 +279,17 @@ describe('StatsService time-series + hourly activity on SQLite (end-to-end regre
     expect(totals.received).toBe(1);
   });
 
+  it('getSessionStats rejects a sessionId containing NUL with 404 without querying', async () => {
+    const countSpy = jest.spyOn(ds.getRepository(Session), 'count');
+    const findOneSpy = jest.spyOn(ds.getRepository(Session), 'findOne');
+    const qbSpy = jest.spyOn(ds.getRepository(Message), 'createQueryBuilder');
+
+    await expect(service.getSessionStats('s1\u0000')).rejects.toThrow(new NotFoundException('Session not found'));
+    expect(countSpy).not.toHaveBeenCalled();
+    expect(findOneSpy).not.toHaveBeenCalled();
+    expect(qbSpy).not.toHaveBeenCalled();
+  });
+
   const addSession = () =>
     ds
       .getRepository(Session)

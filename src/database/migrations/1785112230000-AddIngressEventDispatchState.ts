@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Adds the dispatch-lifecycle columns the ingress reconciler sweeps on:
@@ -58,7 +59,7 @@ export class AddIngressEventDispatchState1785112230000 implements MigrationInter
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_ingress_events_dispatchState"`);
+    await dropIndexIfExists(queryRunner, 'IDX_ingress_events_dispatchState');
     if (await this.hasColumn(queryRunner, 'lastDispatchAt')) {
       await queryRunner.query(`ALTER TABLE "ingress_events" DROP COLUMN "lastDispatchAt"`);
     }

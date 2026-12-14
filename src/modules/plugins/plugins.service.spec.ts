@@ -2002,4 +2002,32 @@ describe('PluginsService: disabling a plugin in ERROR state', () => {
     expect(engineRes.message).toMatch(/engine\.type/);
     expect(disablePluginSpy).not.toHaveBeenCalled();
   });
+
+  it('rejects installPackage when manifest.id exceeds 120 chars and rolls back when registry persistence fails', async () => {
+    const config = {
+      get: (k: string) => (k === 'plugins.dir' ? pluginsDir : k === 'dataDir' ? tmpDir : undefined),
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config);
+    const loader = new PluginLoaderService(config, new HookManager(config), storage, {} as unknown as ModuleRef);
+    const service = new PluginsService(loader, config);
+
+    const longId = 'p'.repeat(121);
+    await expect(service.installPackage({ buffer: pkg({ id: longId }) })).rejects.toThrow(BadRequestException);
+    expect(fs.existsSync(path.join(pluginsDir, longId))).toBe(false);
+
+    // Simulate unwritable registry during installPackage: plugin must be unloaded, dir removed, and 500 thrown.
+    const writeSpy = jest
+      .spyOn(storage as unknown as { writeRegistry: () => void }, 'writeRegistry')
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      });
+    try {
+      await expect(service.installPackage({ buffer: pkg() })).rejects.toThrow(InternalServerErrorException);
+    } finally {
+      writeSpy.mockRestore();
+    }
+    expect(loader.getPlugin('svc-plg')).toBeUndefined();
+    expect(storage.getPluginEntry('svc-plg')).toBeUndefined();
+    expect(fs.existsSync(path.join(pluginsDir, 'svc-plg'))).toBe(false);
+  });
 });

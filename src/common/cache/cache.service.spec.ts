@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import { CacheModule, CacheService } from './index';
-import { CACHE_QUIT_TIMEOUT_MS } from './cache.service';
+import { CACHE_QUIT_TIMEOUT_MS, SUBSCRIBER_PING_INTERVAL_MS, SUBSCRIBER_SOCKET_TIMEOUT_MS } from './cache.service';
 
 // Auto-mock ioredis so no real socket is opened. The onModuleDestroy suite below injects its own fake
 // `redis` and never constructs one, so the mock is inert there; the resilience suite drives it.
@@ -472,5 +472,198 @@ describe('CacheService pub/sub (publish, subscribe, awaitSubscriptionsReady, par
     expect(sub.quit).toHaveBeenCalledTimes(1);
     expect(pub.disconnect).toHaveBeenCalledTimes(1);
     expect(sub.disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('configures subscriber socketTimeout and periodic ping heartbeat, cleaning up on onModuleDestroy()', async () => {
+    jest.useFakeTimers();
+    try {
+      const sub = new FakePubSubClient();
+      RedisMock.mockImplementation(() => sub);
+
+      const service = new CacheService(enabledConfig());
+      service.subscribe('chan:hb', jest.fn());
+
+      const subOpts = (
+        RedisMock.mock.calls as Array<[{ socketTimeout?: number; maxRetriesPerRequest?: unknown }]>
+      )[0][0];
+      expect(subOpts.socketTimeout).toBe(SUBSCRIBER_SOCKET_TIMEOUT_MS);
+      expect(subOpts.socketTimeout).toBe(30_000);
+      expect(subOpts.maxRetriesPerRequest).toBeNull();
+
+      // Pings when ready on each heartbeat interval
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS);
+      expect(sub.ping).toHaveBeenCalledTimes(1);
+
+      // Swallows ping rejections without crashing
+      sub.ping.mockRejectedValueOnce(new Error('half-open socket'));
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS);
+      expect(sub.ping).toHaveBeenCalledTimes(2);
+
+      // Skips ping while subscriber is not ready
+      sub.status = 'reconnecting';
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS);
+      expect(sub.ping).toHaveBeenCalledTimes(2);
+
+      // Resumes pinging once ready again
+      sub.status = 'ready';
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS);
+      expect(sub.ping).toHaveBeenCalledTimes(3);
+
+      // Stops heartbeat cleanly on destroy
+      await service.onModuleDestroy();
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS * 3);
+      expect(sub.ping).toHaveBeenCalledTimes(3);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('awaitSubscribed() handles disabled, ready + pending subscribe, subscribe error, delayed connect, timeout + deferred reconnect, and destroy', async () => {
+    // Disabled service returns false without creating a client
+    expect(await new CacheService(disabledConfig()).awaitSubscribed('chan:x', 50)).toBe(false);
+    expect(RedisMock).not.toHaveBeenCalled();
+
+    // Ready subscriber with an in-flight SUBSCRIBE promise waits until it resolves
+    const subReady = new FakePubSubClient();
+    let resolveSub!: () => void;
+    subReady.subscribe.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          resolveSub = resolve;
+        }),
+    );
+    RedisMock.mockImplementation(() => subReady);
+    const serviceReady = new CacheService(enabledConfig());
+    serviceReady.subscribe('chan:pending', jest.fn());
+
+    let settled = false;
+    const waitReady = serviceReady.awaitSubscribed('chan:pending', 500).then(ok => {
+      settled = true;
+      return ok;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    resolveSub();
+    expect(await waitReady).toBe(true);
+
+    // Unsubscribed channel returns false
+    expect(await serviceReady.awaitSubscribed('chan:not-subscribed', 50)).toBe(false);
+
+    // Failed SUBSCRIBE resolves false and never throws
+    subReady.subscribe.mockRejectedValueOnce(new Error('NOPERM'));
+    serviceReady.subscribe('chan:err', jest.fn());
+    expect(await serviceReady.awaitSubscribed('chan:err', 500)).toBe(false);
+
+    await serviceReady.onModuleDestroy();
+    expect(await serviceReady.awaitSubscribed('chan:pending', 50)).toBe(false);
+
+    // Delayed initial connect: waits for 'ready' and SUBSCRIBE ack within timeout
+    const subDelayed = new FakePubSubClient();
+    subDelayed.status = 'connecting';
+    RedisMock.mockImplementation(() => subDelayed);
+    const serviceDelayed = new CacheService(enabledConfig());
+    const delayedReconnect = jest.fn();
+    serviceDelayed.subscribe('chan:delayed', jest.fn(), delayedReconnect);
+
+    let delayedSettled = false;
+    const waitDelayed = serviceDelayed.awaitSubscribed('chan:delayed', 500).then(ok => {
+      delayedSettled = true;
+      return ok;
+    });
+    await Promise.resolve();
+    expect(delayedSettled).toBe(false);
+
+    subDelayed.status = 'ready';
+    subDelayed.emit('ready');
+    expect(await waitDelayed).toBe(true);
+    // Clean initial connect before timeout did not fire reconnect resync spuriously
+    await new Promise(resolve => setImmediate(resolve));
+    expect(delayedReconnect).not.toHaveBeenCalled();
+    await serviceDelayed.onModuleDestroy();
+
+    // Timeout while still connecting returns false AND arms onReconnect for when initial connect later succeeds
+    jest.useFakeTimers();
+    try {
+      const subSlow = new FakePubSubClient();
+      subSlow.status = 'connecting';
+      RedisMock.mockImplementation(() => subSlow);
+      const serviceSlow = new CacheService(enabledConfig());
+      const onReconnect = jest.fn();
+      serviceSlow.subscribe('chan:slow', jest.fn(), onReconnect);
+
+      const timedOut = serviceSlow.awaitSubscribed('chan:slow', 100);
+      await jest.advanceTimersByTimeAsync(110);
+      expect(await timedOut).toBe(false);
+      expect(onReconnect).not.toHaveBeenCalled();
+
+      // Redis comes up later without ever emitting an error/close event first
+      subSlow.status = 'ready';
+      subSlow.emit('ready');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(onReconnect).toHaveBeenCalledTimes(1);
+
+      // Pending awaitSubscribed resolves false immediately when onModuleDestroy() runs
+      subSlow.status = 'connecting';
+      const interrupted = serviceSlow.awaitSubscribed('chan:slow', 5_000);
+      await serviceSlow.onModuleDestroy();
+      expect(await interrupted).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('awaitSubscribed() on an unsubscribed channel returns false immediately on cold and connecting services without creating a subscriber, ping timer, or disconnect flag', async () => {
+    jest.useFakeTimers();
+    try {
+      // Cold CacheService: never subscribed to any channel
+      const coldService = new CacheService(enabledConfig());
+      const coldInternals = coldService as unknown as {
+        subscriber: unknown;
+        subscriberPingTimer?: unknown;
+        subscriberHadDisconnect: boolean;
+      };
+
+      await expect(coldService.awaitSubscribed('unsubscribed', 5_000)).resolves.toBe(false);
+      expect(RedisMock).not.toHaveBeenCalled();
+      expect(coldInternals.subscriber).toBeNull();
+      expect(coldInternals.subscriberPingTimer).toBeUndefined();
+      expect(coldInternals.subscriberHadDisconnect).toBe(false);
+
+      await jest.advanceTimersByTimeAsync(SUBSCRIBER_PING_INTERVAL_MS * 2);
+      expect(RedisMock).not.toHaveBeenCalled();
+      expect(coldInternals.subscriberHadDisconnect).toBe(false);
+      await coldService.onModuleDestroy();
+
+      // Connecting CacheService: subscribed to another channel while still connecting
+      const subConnecting = new FakePubSubClient();
+      subConnecting.status = 'connecting';
+      RedisMock.mockImplementation(() => subConnecting);
+
+      const connectingService = new CacheService(enabledConfig());
+      const connectingInternals = connectingService as unknown as {
+        subscriberHadDisconnect: boolean;
+      };
+      const onReconnect = jest.fn();
+      connectingService.subscribe('chan:active', jest.fn(), onReconnect);
+      expect(RedisMock).toHaveBeenCalledTimes(1);
+
+      await expect(connectingService.awaitSubscribed('unsubscribed', 5_000)).resolves.toBe(false);
+      expect(RedisMock).toHaveBeenCalledTimes(1);
+      expect(connectingInternals.subscriberHadDisconnect).toBe(false);
+
+      // Advance past the timeout window: no dangling timer may flip subscriberHadDisconnect
+      await jest.advanceTimersByTimeAsync(6_000);
+      expect(connectingInternals.subscriberHadDisconnect).toBe(false);
+
+      // Clean initial ready must not spuriously invoke onReconnect
+      subConnecting.status = 'ready';
+      subConnecting.emit('ready');
+      await jest.advanceTimersByTimeAsync(0);
+      expect(onReconnect).not.toHaveBeenCalled();
+
+      await connectingService.onModuleDestroy();
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

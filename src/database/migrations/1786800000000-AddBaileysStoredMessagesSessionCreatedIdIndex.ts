@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Replaces `baileys_stored_messages (sessionId, createdAt)` with `(sessionId, createdAt, id)`.
@@ -26,10 +27,10 @@ export class AddBaileysStoredMessagesSessionCreatedIdIndex1786800000000 implemen
     await queryRunner.query(
       `CREATE INDEX IF NOT EXISTS "IDX_baileys_stored_messages_session_created_id" ON "baileys_stored_messages" ("sessionId", "createdAt", "id")`,
     );
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_baileys_stored_messages_session_created"`);
+    await dropIndexIfExists(queryRunner, 'IDX_baileys_stored_messages_session_created');
     // The entity's former unnamed (sessionId, createdAt) index, present only where synchronize built
     // the table; the new index covers it.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_ae44b476c522450bd395615a7c"`);
+    await dropIndexIfExists(queryRunner, 'IDX_ae44b476c522450bd395615a7c');
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
@@ -39,6 +40,6 @@ export class AddBaileysStoredMessagesSessionCreatedIdIndex1786800000000 implemen
     await queryRunner.query(
       `CREATE INDEX IF NOT EXISTS "IDX_baileys_stored_messages_session_created" ON "baileys_stored_messages" ("sessionId", "createdAt")`,
     );
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_baileys_stored_messages_session_created_id"`);
+    await dropIndexIfExists(queryRunner, 'IDX_baileys_stored_messages_session_created_id');
   }
 }

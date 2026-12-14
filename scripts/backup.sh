@@ -253,8 +253,13 @@ backup_sqlite() {
     # self-contained destination file. Under SQLITE_JOURNAL_MODE=DELETE (rollback-journal mode),
     # the read transaction lets the copy finish in one pass while waiting out locks up to the
     # 30 s busy timeout. -init /dev/null keeps the operator's sqlite3 rc file out of the run.
+    # Escape \ and " for sqlite3's double-quoted dot-command argument so paths containing
+    # spaces, single quotes, double quotes, or backslashes cannot break `.backup`.
+    local escaped_dest="$dest"
+    escaped_dest="${escaped_dest//\\/\\\\}"
+    escaped_dest="${escaped_dest//\"/\\\"}"
     sqlite3 -init /dev/null -cmd ".timeout 30000" "$src" \
-      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup '$dest'" "COMMIT" >/dev/null
+      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup \"$escaped_dest\"" "COMMIT" >/dev/null
   else
     local wal_found="" real_src=""
     if [ -s "$src-wal" ]; then
@@ -376,18 +381,34 @@ REQUIRED_MEMBERS=()
 
 if [ "$MAIN_DATABASE_TYPE" = "postgres" ]; then
   if [ "$DATABASE_TYPE" = "postgres" ]; then
+    PG_URL="$(openwa_resolve DATABASE_URL '')"
     MAIN_PG_HOST="$(openwa_resolve MAIN_DATABASE_HOST '')"
     MAIN_PG_PORT="$(openwa_resolve MAIN_DATABASE_PORT '')"
     MAIN_PG_NAME="$(openwa_resolve MAIN_DATABASE_NAME '')"
     MAIN_PG_SCHEMA="$(openwa_resolve MAIN_DATABASE_SCHEMA '')"
-    DATA_PG_HOST="$(openwa_resolve DATABASE_HOST localhost)"
-    DATA_PG_PORT="$(openwa_resolve DATABASE_PORT 5432)"
-    DATA_PG_NAME="$(openwa_resolve DATABASE_NAME openwa)"
     DATA_PG_SCHEMA="$(openwa_resolve POSTGRES_SCHEMA public)"
-    if { [ -n "$MAIN_PG_HOST" ] && [ "$MAIN_PG_HOST" != "$DATA_PG_HOST" ]; } ||
-      { [ -n "$MAIN_PG_PORT" ] && [ "$MAIN_PG_PORT" != "$DATA_PG_PORT" ]; } ||
-      { [ -n "$MAIN_PG_NAME" ] && [ "$MAIN_PG_NAME" != "$DATA_PG_NAME" ]; } ||
-      { [ -n "$MAIN_PG_SCHEMA" ] && [ "$MAIN_PG_SCHEMA" != "$DATA_PG_SCHEMA" ]; }; then
+    MAIN_PG_SEPARATE=0
+    if [ -n "$PG_URL" ]; then
+      # Preserve the DATABASE_URL contract: do not read DATABASE_HOST/PORT/NAME when DATABASE_URL is set.
+      if [ -n "$MAIN_PG_HOST" ] || [ -n "$MAIN_PG_PORT" ] || [ -n "$MAIN_PG_NAME" ]; then
+        MAIN_PG_SEPARATE=1
+      fi
+    else
+      DATA_PG_HOST="$(openwa_resolve DATABASE_HOST localhost)"
+      DATA_PG_PORT="$(openwa_resolve DATABASE_PORT 5432)"
+      DATA_PG_NAME="$(openwa_resolve DATABASE_NAME openwa)"
+      if { [ -n "$MAIN_PG_HOST" ] && [ "$MAIN_PG_HOST" != "$DATA_PG_HOST" ]; } ||
+        { [ -n "$MAIN_PG_PORT" ] && [ "$MAIN_PG_PORT" != "$DATA_PG_PORT" ]; } ||
+        { [ -n "$MAIN_PG_NAME" ] && [ "$MAIN_PG_NAME" != "$DATA_PG_NAME" ]; }; then
+        MAIN_PG_SEPARATE=1
+      fi
+    fi
+    # pg_dump without --schema dumps all schemas when POSTGRES_SCHEMA=public, so a distinct
+    # MAIN_DATABASE_SCHEMA is only omitted when POSTGRES_SCHEMA scopes the dump to a non-public schema.
+    if [ "$DATA_PG_SCHEMA" != "public" ] && [ -n "$MAIN_PG_SCHEMA" ] && [ "$MAIN_PG_SCHEMA" != "$DATA_PG_SCHEMA" ]; then
+      MAIN_PG_SEPARATE=1
+    fi
+    if [ "$MAIN_PG_SEPARATE" -eq 1 ]; then
       log "WARN: MAIN_DATABASE_TYPE=postgres targets a separate PostgreSQL host/database/schema from DATABASE_*; skipping main.sqlite, dump the main PostgreSQL target separately"
     else
       log "Auth/audit/plugin main store shares PostgreSQL with the data store (MAIN_DATABASE_TYPE=postgres); captured by pg_dump, skipping main.sqlite"

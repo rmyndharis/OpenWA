@@ -1,5 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 import { ensurePostgresUuidGenerator } from '../pgcrypto-search-path';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates the `api_keys` (auth) and `audit_logs` tables on the **main** connection.
@@ -100,12 +101,12 @@ export class CreateAuthAuditTables1779900000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_audit_logs_createdAt"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_audit_logs_sessionId"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_audit_logs_apiKeyId"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_audit_logs_action"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "audit_logs"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_api_keys_keyHash"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "api_keys"`);
+    await dropIndexIfExists(queryRunner, 'IDX_audit_logs_createdAt');
+    await dropIndexIfExists(queryRunner, 'IDX_audit_logs_sessionId');
+    await dropIndexIfExists(queryRunner, 'IDX_audit_logs_apiKeyId');
+    await dropIndexIfExists(queryRunner, 'IDX_audit_logs_action');
+    await dropTableIfExists(queryRunner, 'audit_logs');
+    await dropIndexIfExists(queryRunner, 'IDX_api_keys_keyHash');
+    await dropTableIfExists(queryRunner, 'api_keys');
   }
 }

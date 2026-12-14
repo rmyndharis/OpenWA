@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `pacing_chat_spellings`, the chat id pairings the send-pacing cold-reachout rule reads as one contact (see
@@ -28,7 +29,7 @@ export class AddPacingChatSpellings1792400000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_pacing_chat_spellings_filed"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "pacing_chat_spellings"`);
+    await dropIndexIfExists(queryRunner, 'IDX_pacing_chat_spellings_filed');
+    await dropTableIfExists(queryRunner, 'pacing_chat_spellings');
   }
 }

@@ -725,16 +725,16 @@ and `REDIS_PORT`, which both suites read) and check that jest reports no skipped
 npm run check:versions && npm run openapi:check && npm run lint && npm run format:check
 npx tsc --noEmit -p tsconfig.json && npm run check:dockerignore
 npm run check:sdk-routes && npm run check:sdk-coverage && npm run check:sdk-events && npm run check:sdk-docs
-npm run check:contract-shapes
+npm run check:contract-shapes && npm run check:sdk-types
 CHECK_AUDIT_REQUIRED=1 npm run check:audit && (cd dashboard && CHECK_AUDIT_REQUIRED=1 node ../scripts/check-audit.mjs)
 npm run test:cov && npm run test:scripts && npm run test:docs && npm run test:e2e && npm run build && npm run test:engine-real
-cd dashboard && npm run lint && npm run format:check && npm run typecheck && npm run i18n:check && npm run build && npm run test:unit
+cd dashboard && npm run lint && npm run format:check && npm run typecheck && npm run i18n:check && npm run build && npm run test:cov
 ```
 
-`build` also waits on the `scripts-smoke` job (`shellcheck docker-entrypoint.sh scripts/*.sh` and
-`./scripts/smoke-test-backup-restore.sh`, which need `shellcheck` and `sqlite3`) and the `chart` job
+`build` also waits on `audit` (lockfile vulnerability audit), `scripts-smoke` (`shellcheck docker-entrypoint.sh scripts/*.sh` and
+`./scripts/smoke-test-backup-restore.sh`, which need `shellcheck` and `sqlite3`), and `chart`
 (`helm lint`, `helm template` + `kubeconform`, `npm run check:chart` and `actionlint`, all run through
-Docker), and `publish`, which tags the image, waits on `test-postgres`. Run those locally when the release touches their files.
+Docker), and `docker-build` waits on `test-postgres` as well. Run those locally when the release touches their files.
 
 ```bash
 # SECURITY.md and docs/15 only on a MINOR; the chart's own `version:` bumps a patch alongside `appVersion`.
@@ -760,11 +760,12 @@ only once the previous run has started, and re-run any release run marked cancel
 
 ```mermaid
 flowchart TB
-    A[push tag v*] --> B[lint / test / dashboard / scripts-smoke / chart]
+    A[push tag v*] --> B[lint / audit / test / dashboard / scripts-smoke / chart]
     A --> T[test-postgres]
     B --> C[build]
-    C --> D[docker: multi-arch build, staging tag only]
-    T --> D
+    C --> DB[docker-build: native amd64 + arm64 digest push]
+    T --> DB
+    DB --> D[docker: assemble multi-arch staging manifest]
     D --> E[boot-smoke: run the image on amd64 + arm64]
     D --> F[image-scan: Trivy, CRITICAL/HIGH, fixable only]
     D --> R[release-tags: drop X.Y and latest when a newer release holds them, and refuse an exact tag that serves another digest]

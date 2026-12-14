@@ -416,3 +416,173 @@ test('direct CLI invocation works through a symlinked path', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Go renderer emits pointer slices/maps for optional containers and OpenAPINullable for optional nullable fields', () => {
+  const openapi = {
+    components: {
+      schemas: {
+        FilterDto: {
+          type: 'object',
+          required: ['conditions'],
+          properties: {
+            conditions: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        PatchDto: {
+          type: 'object',
+          required: ['requiredNullable'],
+          properties: {
+            requiredNullable: { type: 'string', nullable: true },
+            optionalSlice: { type: 'array', items: { type: 'string' } },
+            optionalMap: { type: 'object' },
+            optionalNullableScalar: { type: 'integer', nullable: true },
+            optionalNullableRef: { nullable: true, allOf: [{ $ref: '#/components/schemas/FilterDto' }] },
+          },
+        },
+      },
+    },
+  };
+
+  const rendered = renderGoSchemas(openapi, ['FilterDto', 'PatchDto']);
+  assert.match(rendered, /type OpenAPINullable\[T any\] \[\]openAPINullableValue\[T\]/);
+  assert.match(rendered, /func OpenAPINull\[T any\]\(\) OpenAPINullable\[T\]/);
+  assert.match(rendered, /func OpenAPIValue\[T any\]\(v T\) OpenAPINullable\[T\]/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) IsSet\(\) bool/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) IsNull\(\) bool/);
+  assert.match(rendered, /func \(n OpenAPINullable\[T\]\) Get\(\) \(T, bool\)/);
+  assert.match(rendered, /\tConditions \[\]string `json:"conditions"`/);
+  assert.match(rendered, /\tRequiredNullable\s+\*string\s+`json:"requiredNullable"`/);
+  assert.match(rendered, /\tOptionalSlice\s+\*\[\]string\s+`json:"optionalSlice,omitempty"`/);
+  assert.match(rendered, /\tOptionalMap\s+\*map\[string\]any\s+`json:"optionalMap,omitempty"`/);
+  assert.match(rendered, /\tOptionalNullableScalar\s+OpenAPINullable\[int64\]\s+`json:"optionalNullableScalar,omitempty"`/);
+  assert.match(
+    rendered,
+    /\tOptionalNullableRef\s+OpenAPINullable\[OpenAPIFilterDto\]\s+`json:"optionalNullableRef,omitempty"`/,
+  );
+});
+
+test('--check detects PinDurationSeconds and StatusFont drift in sdk/javascript/src/types.ts and repairs it', () => {
+  const dir = makeTempCopy();
+  try {
+    const openapiPath = join(dir, 'openapi.json');
+    const openapi = JSON.parse(readFileSync(openapiPath, 'utf8'));
+    openapi.components.schemas.PinMessageDto.properties.durationSeconds.enum.push(172800);
+    openapi.components.schemas.SendTextStatusDto.properties.font.enum.push(11);
+    writeFileSync(openapiPath, JSON.stringify(openapi, null, 2), 'utf8');
+
+    const drifted = runScriptInCopy(dir, ['--check']);
+    assert.equal(drifted.status, 1, drifted.output);
+    assert.ok(drifted.output.includes('sdk/javascript/src/types.ts'), drifted.output);
+
+    const regen = runScriptInCopy(dir, []);
+    assert.equal(regen.status, 0, regen.output);
+    const jsTypes = readFileSync(join(dir, 'sdk/javascript/src/types.ts'), 'utf8');
+    assert.match(jsTypes, /export type PinDurationSeconds = 86400 \| 604800 \| 2592000 \| 172800;/);
+    assert.match(jsTypes, /export type StatusFont = 0 \| 1 \| 2 \| 6 \| 7 \| 8 \| 9 \| 10 \| 11;/);
+
+    const clean = runScriptInCopy(dir, ['--check']);
+    assert.equal(clean.status, 0, clean.output);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('all five renderers handle nested nullable unions, empty unions, double-nullable allOf, float enums, and type null safely', () => {
+  const vocabs = {
+    ApiKeyCapability: ['messages:read'],
+    ChatKind: ['individual'],
+    SessionStatus: ['ready'],
+    MessageType: ['text'],
+    WebhookEvent: ['message.received', '*'],
+    WebhookDeliveryEvent: ['message.received'],
+    PinDurationSeconds: [86400],
+    StatusFont: [0],
+  };
+  const openapi = {
+    components: {
+      schemas: {
+        Inner: { type: 'object', properties: { id: { type: 'string' } } },
+        EdgeDto: {
+          type: 'object',
+          required: ['nullableNestedObj', 'nullableNestedArr', 'emptyUnion', 'floatEnum', 'closedObj', 'nullOnlyEnum'],
+          properties: {
+            nullableNestedObj: {
+              type: 'object',
+              nullable: true,
+              required: ['x'],
+              properties: {
+                x: { oneOf: [{ type: 'string' }, { type: 'null' }, { type: 'integer' }] },
+              },
+            },
+            nullableNestedArr: {
+              type: 'array',
+              nullable: true,
+              items: { oneOf: [{ type: 'string' }, { type: 'null' }, { type: 'integer' }] },
+            },
+            emptyUnion: { oneOf: [] },
+            doubleNullableRef: {
+              nullable: true,
+              allOf: [{ $ref: '#/components/schemas/Inner', nullable: true }],
+            },
+            floatEnum: { type: 'number', enum: [1.5, 2.5], nullable: true },
+            closedObj: { type: 'object', additionalProperties: false },
+            nullOnlyEnum: { enum: [null] },
+            nullableOneOfWithNull: {
+              nullable: true,
+              oneOf: [{ type: 'string' }, { type: 'null' }],
+            },
+            optionalNullBranchUnion: {
+              oneOf: [{ type: 'string' }, { type: 'null' }],
+            },
+            nullableUnknownRef: {
+              $ref: '#/components/schemas/NotExposed',
+              nullable: true,
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const tsRendered = renderTypeScriptSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(tsRendered, /nullableNestedObj: \{ x: string \| null \| number \} \| null;/);
+  assert.match(tsRendered, /nullableNestedArr: \(string \| null \| number\)\[\] \| null;/);
+  assert.match(tsRendered, /emptyUnion: unknown;/);
+  assert.match(tsRendered, /doubleNullableRef\?: Inner \| null;/);
+  assert.match(tsRendered, /closedObj: Record<string, never>;/);
+  assert.match(tsRendered, /nullOnlyEnum: null;/);
+  assert.doesNotMatch(tsRendered, /never \| null/);
+
+  const pyRendered = renderPythonSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(pyRendered, /emptyUnion: Any/);
+  assert.match(pyRendered, /doubleNullableRef: NotRequired\[Optional\[Inner\]\]/);
+  assert.doesNotMatch(pyRendered, /Optional\[Optional\[/);
+  assert.match(pyRendered, /floatEnum: Optional\[float\]/);
+  assert.doesNotMatch(pyRendered, /Literal\[1\.5/);
+  assert.match(pyRendered, /nullOnlyEnum: None/);
+  assert.match(pyRendered, /nullableOneOfWithNull: NotRequired\[Optional\[str\]\]/);
+  assert.doesNotMatch(pyRendered, /Optional\[Union\[[^\]]*None/);
+
+  const goRendered = renderGoSchemas(openapi, ['Inner', 'EdgeDto']);
+  assert.match(goRendered, /\tEmptyUnion\s+any\s+`json:"emptyUnion"`/);
+  assert.match(goRendered, /\tDoubleNullableRef\s+OpenAPINullable\[OpenAPIInner\]\s+`json:"doubleNullableRef,omitempty"`/);
+  assert.match(goRendered, /\tFloatEnum\s+\*float64\s+`json:"floatEnum"`/);
+  assert.match(goRendered, /\tOptionalNullBranchUnion\s+OpenAPINullable\[any\]\s+`json:"optionalNullBranchUnion,omitempty"`/);
+
+  const javaRendered = renderJavaSchemas(openapi, ['Inner', 'EdgeDto']);
+  assert.match(javaRendered, /Object emptyUnion/);
+  assert.match(javaRendered, /Inner doubleNullableRef/);
+  assert.match(javaRendered, /Double floatEnum/);
+
+  const phpRendered = renderPhpSchemas(openapi, ['Inner', 'EdgeDto'], vocabs);
+  assert.match(phpRendered, /nullableNestedObj: array\{x: string\|null\|int\}\|null/);
+  assert.match(phpRendered, /nullableNestedArr: list<string\|null\|int>\|null/);
+  assert.match(phpRendered, /emptyUnion: mixed/);
+  assert.match(phpRendered, /doubleNullableRef\?: Inner\|null/);
+  assert.match(phpRendered, /closedObj: array\{\}/);
+  assert.match(phpRendered, /floatEnum: int\|float\|null/);
+  assert.match(phpRendered, /nullOnlyEnum: null/);
+  assert.match(phpRendered, /nullableUnknownRef\?: mixed/);
+  assert.doesNotMatch(phpRendered, /mixed\|null/);
+  assert.doesNotMatch(phpRendered, /1\.5/);
+});
