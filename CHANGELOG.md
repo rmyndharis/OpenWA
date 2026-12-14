@@ -7,9 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes (behavior changes)
+
+- Sessions (HA): migration `AddSessionPairedNode1792700000000` adds nullable `pairedNodeId` and `pairedNodeUrl` columns to `sessions`; in HA deployments, `POST /api/sessions/:sessionId/start` returns `409 Conflict` (`SESSION_CREDENTIALS_ON_OTHER_NODE`) instead of silently re-pairing when stored credentials live on an unavailable peer pod unless `relink=true` is passed.
+- Main database: when moving an existing SQLite `main.sqlite` install onto `MAIN_DATABASE_TYPE=postgres`, run `node --run migrate:main-to-postgres:prod` (or `npm run migrate:main-to-postgres`) before first HA boot while keeping the same `API_KEY_PEPPER`.
+
+### Added
+
+- Sessions (HA): record per-node credential affinity (`pairedNodeId` / `pairedNodeUrl`) on `READY`, forward stopped-session `start` and `delete` requests to the paired pod, and add optional `relink=true` on `POST /api/sessions/:sessionId/start` (and matching options across all five SDKs) for explicit re-pairing on a replacement pod.
+- Database: add an idempotent SQLite-to-PostgreSQL main migration helper (`npm run migrate:main-to-postgres` / `node --run migrate:main-to-postgres:prod`) copying `api_keys`, `audit_logs`, `plugin_registry`, and `plugin_kv` with `ON CONFLICT DO NOTHING`, plus a boot warning when PostgreSQL `main` starts alongside an unmigrated `main.sqlite`.
+- Metrics & observability: expose `openwa_inbound_media_downloads_total{outcome}` (`ok`, `omitted_cap`, `omitted_error`, `omitted_timeout`) in `/api/metrics`, emit a once-per-WhatsApp-Web-build summary warning on inbound media download errors, and log `idb_backend_selected` (`leveldb_stage`, `legacy_sqlite`, or `custom_args`) at whatsapp-web.js startup.
+- Dashboard: attach `Idempotency-Key` headers to single-recipient sends and surface uncertain send outcomes when the gateway responds `409 IDEMPOTENCY_OUTCOME_UNKNOWN`.
+- CI & release: add `.github/workflows/codeql.yml` static analysis (`javascript-typescript`, `go`, `python`, `java-kotlin`), `release.yml` `workflow_dispatch` (`dry_run: true`) rehearsal mode, a two-node PostgreSQL + Redis HA smoke (`scripts/ha-ci-smoke.mjs`), and an arm64 `EXPECTED_ARM64_CHROMIUM_MAJOR` drift check in `security-scan.yml`.
+
+### Changed
+
+- Baileys: store `message-secret` auth keys in a single bounded `message-secrets.json` file per session (10,000-entry LRU, 30-day TTL, debounced atomic writes) and migrate/unlink legacy `message-secret-*.json` files on startup.
+- Plugins: serialize cross-replica PostgreSQL `plugin_registry` wildcard and base config updates with `SELECT ... FOR UPDATE`, add a 15-second periodic resync fallback (`plugins.registryResyncIntervalMs`), reject binary payloads in `ctx.storage.set` before `JSON.stringify`, and enforce a per-plugin fair-share cap of 8 concurrent `ctx.net.fetch` calls within the global cap of 16.
+- Scripts: make `scripts/backup.sh` exit non-zero (unless `--allow-partial` or `OPENWA_BACKUP_ALLOW_PARTIAL=1` is set) when `MAIN_DATABASE_TYPE=postgres` targets a separate PostgreSQL host/port/database/schema or `DATABASE_TYPE` is SQLite, and stage SQLite restores via `.restore-tmp` atomic rename with `ERR`-trap safety snapshot reporting in `scripts/restore.sh`.
+- Go SDK: raise `DefaultRetryPolicy()` backoff to 1s base / 10s max with equal jitter and export typed group request structs (`ParticipantsRequest`, `GroupSubjectRequest`, `GroupDescriptionRequest`, `GroupMemberLabelRequest`).
+- CI & Docker: deduplicate PostgreSQL specs behind `scripts/run-pg-specs.mjs`, re-check live registry channels in `release.yml` `promote` before moving `latest` or `X.Y`, validate `docker-compose*.yml` in `chart`, verify LevelDB IndexedDB creation in `scripts/smoke-test-engine-libs.sh`, and add network retry hardening to `Dockerfile`.
+
 ### Fixed
 
 - whatsapp-web.js: resolve the MMS media type via `WAWebMmsMediaTypes.getMsgMediaType` (with `mediaData.type`, `interactiveHeader.mediaType`, and `mimetype` fallbacks) before calling `downloadAndMaybeDecrypt`, fixing inbound media downloads on WhatsApp Business `interactive` messages and other composite media types ([#2312](https://github.com/rmyndharis/OpenWA/issues/2312)). Thanks @robbie-thompson for the report.
+- whatsapp-web.js: filter left groups from `getGroups`, expire cached phone-to-LID send IDs after 15 minutes, abort over-cap and timed-out inbound media transfers inside the page, and allow-list valid MMS media types before composite fallback.
+- Baileys: flush `sock.ev` on transient connection closes before leaving `READY`, decode group and newsletter `<status>` stanzas in `scripts/patch-baileys-status-ack.js`, strip `messageContextInfo` when forwarding messages, restrict chat-state routing and deletion marks to confirmed LID mappings, restart the registration socket when pairing-code RPC fails, handle plain `Long` objects in `toUnixSeconds`, and suppress teardown limiter errors during inbound message handling.
+- Sessions (HA): skip linked sessions without local auth credentials during boot auto-start and takeover sweeps, fence message projector revokes and journal-restored recovery writes on cluster ownership and boot recovery, guard orphan teardown starts, renew lapsed own leases with post-SQL claim generation checks, scrub ownership and `pairedNodeId`/`pairedNodeUrl` from backup exports while preserving destination affinity on in-place restores, and unify shared main-DB proxy checks.
+- Plugins & integrations: await `PluginStorageService` hydration in `PluginLoaderService` and `EngineFactory` before boot scan and built-in engine registration, remove uninstalled plugin package directories on peer pods during HA reconciliation, close the duplicate-delivery window between integration redrive and reconciler, use a monotonic clock for webhook deadlines, and avoid phantom PostgreSQL redirect sanitization on sparse arrays.
+- Data, search, storage & messaging: preserve inherited PostgreSQL `DATABASE_NAME` in `MAIN_DATABASE_NAME` when switching the data DB to SQLite, bound `webhook_outbox_events` export batch memory, preserve the recovery journal when boot rewrite fails, reject tar directory entries declaring non-zero size during storage import, skip redundant SQLite FTS boot checks while rethrowing non-corruption errors, persist bulk item results before progress checkpoints, preserve repeated query arrays for `400` validation, and drop the legacy cold-chat SQL fallback.
+- Dashboard: add request/blob/auth timeouts, isolate modal pending state, surface failed sign-out with bounded logout wait, filter `hdCopyOf` previews, fit the API keys table cleanly at 1440px, and align `EngineHistoryMessage` with `ChatHistoryMessageDto`.
+- SDKs: redact URLs and paths in Go and PHP errors, gate `Idempotency-Key` routes cleanly, align JavaScript and Python error and null-array formatting, and keep operation type bindings aligned.
 
 ### Dependencies
 
