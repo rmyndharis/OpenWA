@@ -48,13 +48,13 @@ rather than a second full copy. It is a two-stage build on a digest-pinned `node
 ```dockerfile
 # Builder stage. --include=dev is required: a platform that leaks NODE_ENV=production into the
 # build (Coolify does) would otherwise skip @nestjs/cli and fail with `nest: not found`.
-RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev
-RUN npm run build && npm run dashboard:ci -- --include=dev && npm run dashboard:build && rm -f dist/*.tsbuildinfo
+RUN PUPPETEER_SKIP_DOWNLOAD=true npm ci --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000
+RUN npm run build && npm run dashboard:ci -- --include=dev --fetch-retries=3 --fetch-retry-mintimeout=2000 && npm run dashboard:build && rm -f dist/*.tsbuildinfo
 
 # Production stage: runtime dependencies only, without install scripts; the dependency patchers
 # run in the same RUN, and any one failing fails the build. Global npm, npx, and corepack are
 # removed at the end of the layer so the runtime image carries no bundled npm dependency tree.
-RUN npm ci --omit=dev --ignore-scripts \
+RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeout=2000 \
     && node scripts/patch-wwebjs-newsletter-preview.js \
     # ... one `&& node scripts/patch-*.js \` line per patcher ...
     && npm cache clean --force \
