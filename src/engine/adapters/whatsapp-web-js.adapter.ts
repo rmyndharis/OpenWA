@@ -80,10 +80,7 @@ import {
 } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { readWid } from '../types/whatsapp-web-js.types';
-import {
-  incrementInboundMediaDownload,
-  type InboundMediaDownloadOutcome,
-} from './wwebjs-inbound-media-metrics';
+import { incrementInboundMediaDownload, type InboundMediaDownloadOutcome } from './wwebjs-inbound-media-metrics';
 
 export interface WhatsAppWebJsConfig {
   sessionId: string;

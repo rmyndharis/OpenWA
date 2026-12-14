@@ -3,10 +3,7 @@ import { EventEmitter } from 'events';
 import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { runChannelWriteInPage } from './wwebjs-channels';
 import { extractLinkedParentJID, joinInviteInPage, readSelfLidInPage } from './wwebjs-groups';
-import {
-  getInboundMediaDownloads,
-  resetInboundMediaDownloads,
-} from './wwebjs-inbound-media-metrics';
+import { getInboundMediaDownloads, resetInboundMediaDownloads } from './wwebjs-inbound-media-metrics';
 import {
   downloadMediaInPage,
   isHttpUrl,
@@ -7236,7 +7233,12 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
   });
 
   it.each<
-    [string, Record<string, unknown>, string, { mmsMediaTypesMissing?: boolean; throws?: boolean; returnedType?: string }]
+    [
+      string,
+      Record<string, unknown>,
+      string,
+      { mmsMediaTypesMissing?: boolean; throws?: boolean; returnedType?: string },
+    ]
   >([
     [
       'consolidated mediaData.type when WAWebMmsMediaTypes is missing',
@@ -7513,7 +7515,12 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       const pending = cap(understated(runInPage));
       await jest.advanceTimersByTimeAsync(50);
 
-      await expect(pending).resolves.toEqual({ mimetype: 'video/mp4', filename: undefined, omitted: true, sizeBytes: 10 });
+      await expect(pending).resolves.toEqual({
+        mimetype: 'video/mp4',
+        filename: undefined,
+        omitted: true,
+        sizeBytes: 10,
+      });
       expect(observedSignal?.aborted).toBe(true);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(warn).toHaveBeenCalledWith(
@@ -7546,7 +7553,11 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       await runCap(understated(runInPage));
 
       // 2. omitted_cap (pre-gate declared size)
-      await runCap({ id: { _serialized: 'M_BIG' }, _data: { size: 5000, mimetype: 'video/mp4' }, ...onPage(runInPage) });
+      await runCap({
+        id: { _serialized: 'M_BIG' },
+        _data: { size: 5000, mimetype: 'video/mp4' },
+        ...onPage(runInPage),
+      });
 
       // 3. omitted_cap (post-decrypt / in-page cap)
       pageServing(2000);
