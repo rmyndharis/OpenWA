@@ -332,5 +332,120 @@ describe('BrowserSessionController replacement session ordering', () => {
       await controller.deleteSession(logoutRequest(secondCookie), logoutRes as unknown as Response);
       expect(evictBrowserSession).toHaveBeenCalledTimes(1);
     });
+
+    it('replaces the oldest session at the per-key cap without premature WS eviction, dropped audit rows, or evicting unrelated live sessions', async () => {
+      Object.defineProperty(service, 'maxSessionsPerKey', { value: 2 });
+
+      const res1 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(), res1 as unknown as Response);
+      const cookie1 = extractBrowserSessionCookie(
+        (res1.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      const res2 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(), res2 as unknown as Response);
+      const cookie2 = extractBrowserSessionCookie(
+        (res2.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      const [session1] = await ds.getRepository(BrowserSession).find({ order: { createdAt: 'ASC', id: 'ASC' } });
+      evictBrowserSession.mockClear();
+
+      // At per-key cap (2), replace the oldest session (cookie1).
+      const res3 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(cookie1), res3 as unknown as Response);
+      const cookie3 = extractBrowserSessionCookie(
+        (res3.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      // Prior session WS eviction must wait for response finish; unrelated live session (cookie2) must remain valid.
+      expect(evictBrowserSession).not.toHaveBeenCalled();
+      await expect(service.validateSessionToken(cookie2, '198.51.100.7')).resolves.toMatchObject({
+        apiKey: { id: admin.id },
+      });
+      await expect(service.validateSessionToken(cookie3, '198.51.100.7')).resolves.toMatchObject({
+        apiKey: { id: admin.id },
+      });
+      await expect(service.validateSessionToken(cookie1, '198.51.100.7')).rejects.toThrow('revoked');
+
+      // Audit row for ending session1 must be recorded (not lost to premature cap eviction).
+      const endedRows = await ds.getRepository(AuditLog).find({ where: { action: AuditAction.BROWSER_SESSION_ENDED } });
+      expect(endedRows).toHaveLength(1);
+      expect(endedRows[0].metadata).toEqual({ browserSessionId: session1.id });
+
+      // Flushing the replacement response evicts only the superseded session once.
+      res3.emit('finish');
+      expect(evictBrowserSession).toHaveBeenCalledTimes(1);
+      expect(evictBrowserSession).toHaveBeenCalledWith(session1.id, 'logged_out');
+
+      // Active session count stays at the cap (2).
+      const activeRows = (await ds.getRepository(BrowserSession).find()).filter(row => row.revokedAt === null);
+      expect(activeRows).toHaveLength(2);
+    });
+
+    it('replaces a cross-key session at the global cap without evicting an unrelated live session', async () => {
+      Object.defineProperty(service, 'maxSessionsGlobal', { value: 2 });
+      const keys = ds.getRepository(ApiKey);
+      const otherAuth = new AuthService(keys, new ApiKeyUsageTracker(keys), {
+        get: () => undefined,
+      } as unknown as ModuleRef);
+      const operator = (await otherAuth.createApiKey({ name: 'Operator Key', role: ApiKeyRole.OPERATOR })).apiKey;
+
+      const res1 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(), res1 as unknown as Response);
+      const adminCookie = extractBrowserSessionCookie(
+        (res1.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      const res2 = createEmitterResponse();
+      await controller.createSession(operator, loginRequest(), res2 as unknown as Response);
+      const opCookie = extractBrowserSessionCookie(
+        (res2.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      const [adminSession] = await ds.getRepository(BrowserSession).find({ where: { apiKeyId: admin.id } });
+      evictBrowserSession.mockClear();
+
+      // At global cap (2), operator signs in over admin's cookie.
+      const res3 = createEmitterResponse();
+      await controller.createSession(operator, loginRequest(adminCookie), res3 as unknown as Response);
+      const opCookie2 = extractBrowserSessionCookie(
+        (res3.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      expect(evictBrowserSession).not.toHaveBeenCalled();
+      await expect(service.validateSessionToken(opCookie, '198.51.100.7')).resolves.toBeDefined();
+      await expect(service.validateSessionToken(opCookie2, '198.51.100.7')).resolves.toBeDefined();
+      await expect(service.validateSessionToken(adminCookie, '198.51.100.7')).rejects.toThrow('revoked');
+
+      const endedRows = await ds.getRepository(AuditLog).find({ where: { action: AuditAction.BROWSER_SESSION_ENDED } });
+      expect(endedRows).toHaveLength(1);
+      expect(endedRows[0]).toMatchObject({ apiKeyId: admin.id, metadata: { browserSessionId: adminSession.id } });
+
+      res3.emit('finish');
+      expect(evictBrowserSession).toHaveBeenCalledTimes(1);
+      expect(evictBrowserSession).toHaveBeenCalledWith(adminSession.id, 'logged_out');
+    });
+
+    it('still enforces the per-key cap when a login presents an unknown cookie token', async () => {
+      Object.defineProperty(service, 'maxSessionsPerKey', { value: 2 });
+
+      const res1 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(), res1 as unknown as Response);
+      const cookie1 = extractBrowserSessionCookie(
+        (res1.setHeader.mock.calls as string[][]).find(([name]) => name === 'Set-Cookie')?.[1],
+      )!;
+
+      const res2 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest(), res2 as unknown as Response);
+
+      // Unknown cookie cannot bypass the cap: oldest active session (cookie1) is evicted.
+      const res3 = createEmitterResponse();
+      await controller.createSession(admin, loginRequest('not-a-real-session-token'), res3 as unknown as Response);
+
+      await expect(service.validateSessionToken(cookie1, '198.51.100.7')).rejects.toThrow('revoked');
+      const activeRows = (await ds.getRepository(BrowserSession).find()).filter(row => row.revokedAt === null);
+      expect(activeRows).toHaveLength(2);
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { BadRequestException, Injectable, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, LessThan, In } from 'typeorm';
 import { AuditLog, AuditAction, AuditSeverity } from './entities/audit-log.entity';
@@ -12,16 +12,22 @@ import { pruneInBatches } from '../../common/utils/batched-prune';
 export const MAX_AUDIT_PAGE_SIZE = 200;
 
 /**
- * Caller-supplied text is cut to these lengths before it is stored. The first three match the
- * entity's varchar lengths, which SQLite does not enforce; errorMessage is a text column with no
- * declared bound. Without the clamp one row could carry a request path of many kilobytes.
+ * Text columns are cut to these lengths before they are stored. All except errorMessage match the
+ * entity's varchar lengths (enforced strictly by PostgreSQL as SQLSTATE 22001, ignored by SQLite);
+ * errorMessage is a text column with no declared bound.
  */
+const MAX_API_KEY_ID_LENGTH = 36;
+const MAX_API_KEY_NAME_LENGTH = 100;
+const MAX_SESSION_ID_LENGTH = 36;
+const MAX_SESSION_NAME_LENGTH = 100;
+const MAX_IP_ADDRESS_LENGTH = 45;
 const MAX_USER_AGENT_LENGTH = 500;
 const MAX_METHOD_LENGTH = 10;
 const MAX_PATH_LENGTH = 500;
 const MAX_ERROR_MESSAGE_LENGTH = 1000;
 
-const clampText = (value: string | undefined, max: number): string | null => (value ? value.slice(0, max) : null);
+const clampText = (value: string | undefined, max: number): string | null =>
+  typeof value === 'string' && value.length > 0 ? value.slice(0, max) : null;
 
 interface AuditContext {
   apiKey?: ApiKey;
@@ -109,11 +115,11 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     const auditLog = this.auditRepository.create({
       action,
       severity,
-      apiKeyId: apiKeyId || null,
-      apiKeyName: apiKeyName || null,
-      sessionId: context.sessionId || null,
-      sessionName: context.sessionName || null,
-      ipAddress: ipAddress || null,
+      apiKeyId: clampText(apiKeyId, MAX_API_KEY_ID_LENGTH),
+      apiKeyName: clampText(apiKeyName, MAX_API_KEY_NAME_LENGTH),
+      sessionId: clampText(context.sessionId, MAX_SESSION_ID_LENGTH),
+      sessionName: clampText(context.sessionName, MAX_SESSION_NAME_LENGTH),
+      ipAddress: clampText(ipAddress, MAX_IP_ADDRESS_LENGTH),
       userAgent: clampText(context.userAgent, MAX_USER_AGENT_LENGTH),
       method: clampText(context.method, MAX_METHOD_LENGTH),
       path: clampText(context.path, MAX_PATH_LENGTH),
@@ -155,7 +161,18 @@ export class AuditService implements OnModuleInit, OnModuleDestroy {
     const where: Record<string, unknown> = {};
 
     if (options.action) where.action = options.action;
-    if (options.apiKeyId) where.apiKeyId = options.apiKeyId;
+    if (options.apiKeyId !== undefined) {
+      if (typeof options.apiKeyId !== 'string' || options.apiKeyId.includes('\0')) {
+        throw new BadRequestException('apiKeyId must be a single string without NUL bytes');
+      }
+      if (options.apiKeyId) where.apiKeyId = options.apiKeyId;
+    }
+    if (
+      options.sessionId !== undefined &&
+      (typeof options.sessionId !== 'string' || options.sessionId.includes('\0'))
+    ) {
+      throw new BadRequestException('sessionId must be a single string without NUL bytes');
+    }
     // The calling key's allowedSessions is authoritative; the query sessionId may only narrow within it.
     // Without this, a session-scoped ADMIN key reads every tenant's rows (no param => where.sessionId
     // unset => all), because the ApiKeyGuard fence only inspects route params, not the query string.

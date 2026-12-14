@@ -17,6 +17,7 @@ import {
   extractBrowserSessionCookie,
   formatSessionClearCookie,
   formatSessionSetCookie,
+  hashBrowserSessionToken,
   isSecureCookieRequest,
   rightmostHeaderEntry,
 } from './browser-session.util';
@@ -98,7 +99,13 @@ export class BrowserSessionController {
       throw new UnauthorizedException('API key header is required');
     }
     const priorToken = extractBrowserSessionCookie(req.headers?.cookie);
-    const { token, session, ttlMs } = await this.browserSessionService.createSession(apiKey);
+    const trimmedPriorToken = priorToken?.trim();
+    const replacingTokenHash = trimmedPriorToken
+      ? hashBrowserSessionToken(trimmedPriorToken, process.env.API_KEY_PEPPER)
+      : undefined;
+    const { token, session, ttlMs } = replacingTokenHash
+      ? await this.browserSessionService.createSession(apiKey, { replacingTokenHash })
+      : await this.browserSessionService.createSession(apiKey);
     await this.auditService.logInfo(AuditAction.BROWSER_SESSION_CREATED, {
       ...this.auditContext(req, apiKey),
       metadata: { browserSessionId: session.id },
