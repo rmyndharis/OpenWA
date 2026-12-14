@@ -52,6 +52,7 @@ import {
   declaredMediaSize,
   declaredOnlyMedia,
   downloadCappedMedia,
+  isPageMediaDownloadTimeout,
   type PageMediaDownload,
 } from './wwebjs-messaging';
 import { WwebjsContacts } from './wwebjs-contacts';
@@ -371,7 +372,9 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // read its result, so once admitted it gives the slot straight back instead of pulling a full
     // base64 blob over CDP and holding the slot for it: after a burst, that backlog is what made
     // later messages miss their own deadline. A download that already started is unaffected.
+    const timeoutMs = inboundMediaTimeoutMs();
     let abandoned = false;
+    let timedOut = false;
     const downloadInSlot = (): Promise<void> => {
       if (abandoned) {
         resolveBounded(null);
@@ -381,7 +384,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       // as a rejection, which boundedReady adopts and rethrows past the only exit that builds the marker,
       // leaving every call site to emit with no media field at all. It is the same "no usable media"
       // outcome as the timeout below, so it takes the same null sentinel.
-      const download = downloadCappedMedia(msg, maxBytes)
+      const download = downloadCappedMedia(msg, maxBytes, timeoutMs)
         .then(result => {
           // The page answers null or undefined for media it cannot serve (re-uploading, a failed resolve, a
           // 404), and the omitted marker alone gives nobody a line to post.
@@ -395,6 +398,18 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
         })
         .catch((error: unknown) => {
           if (endsRead?.(error)) throw error;
+          if (isPageMediaDownloadTimeout(error)) {
+            if (!timedOut) {
+              timedOut = true;
+              this.logger.warn(
+                'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+                {
+                  msgId,
+                },
+              );
+            }
+            return null;
+          }
           this.logger.warn('Inbound media download failed; emitting the omitted marker', {
             msgId,
             error: String(error),
@@ -402,14 +417,17 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
           return null;
         });
       resolveBounded(
-        withInboundDownloadTimeout(download, inboundMediaTimeoutMs(), () =>
-          this.logger.warn(
-            'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
-            {
-              msgId,
-            },
-          ),
-        ),
+        withInboundDownloadTimeout(download, timeoutMs, () => {
+          if (!timedOut) {
+            timedOut = true;
+            this.logger.warn(
+              'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+              {
+                msgId,
+              },
+            );
+          }
+        }),
       );
       // Keep the slot occupied until the underlying download truly settles, not the timeout race.
       return download.then(
@@ -422,9 +440,9 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     const slotHeld = this.inboundLimiter.run(() => runUnderGlobalMediaGate(downloadInSlot));
     // The payload can reach Node after the wait below gave up on it: keep the room until it settles.
     ticket?.holdUntil(slotHeld);
-    // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone — the queue is
+    // Defensive only, and deliberately kept. `run()` rejects on a full queue (gone, since the queue is
     // unbounded) or on close(), which nothing calls on this limiter; the task itself swallows both
-    // download outcomes. So nothing is expected here — but an unhandled rejection from a
+    // download outcomes. So nothing is expected here, yet an unhandled rejection from a
     // fire-and-forget promise is not an acceptable way to find that out.
     void slotHeld.catch((error: unknown) => {
       this.logger.warn('Inbound media slot holder rejected unexpectedly; emitting message without media', {
@@ -434,20 +452,21 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       resolveBounded(null);
     });
     // The caller's wait spans the QUEUE as well as the download, and BOTH are unbounded: the queue by
-    // design now, and the wait for a slot because a slot is held until its download really settles —
+    // design now, and the wait for a slot because a slot is held until its download really settles,
     // which a hung page never does. The inner race only starts once this message is admitted, so it
     // cannot cover the waiting. Without a bound here, a burst behind stuck slots parks forever and
-    // those messages are never emitted AT ALL — strictly worse than the media loss this change set
-    // out to fix. The old queue cap provided that degradation by rejecting; this restores it without
-    // shedding at a fixed batch size.
-    const media = await withInboundDownloadTimeout(boundedReady, inboundMediaTimeoutMs(), () => {
+    // those messages are never emitted AT ALL.
+    const media = await withInboundDownloadTimeout(boundedReady, timeoutMs, () => {
       abandoned = true;
-      this.logger.warn(
-        'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
-        {
-          msgId,
-        },
-      );
+      if (!timedOut) {
+        timedOut = true;
+        this.logger.warn(
+          'Inbound media did not arrive within MEDIA_DOWNLOAD_TIMEOUT_MS; emitting message without media',
+          {
+            msgId,
+          },
+        );
+      }
     });
     if (!media) {
       return declaredOnlyMedia(msg);

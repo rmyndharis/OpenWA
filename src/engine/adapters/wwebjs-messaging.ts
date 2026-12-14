@@ -145,14 +145,18 @@ export interface PageMediaDownload {
 export async function downloadMediaInPage(args: {
   msgId: string;
   maxBytes: number;
+  timeoutMs?: number;
 }): Promise<PageMediaDownload | null | undefined> {
   type PageMsg = Record<string, unknown> & {
     type?: string;
     mimetype: string;
     filename?: string;
+    size?: unknown;
     staticUrl?: string;
+    mediaKey?: unknown;
     interactiveHeader?: { mediaType?: string };
-    mediaData?: { mediaStage: string; type?: string };
+    mediaData?: { mediaStage: string; type?: string; size?: unknown };
+    mediaObject?: { size?: unknown; mediaBlob?: { size?: unknown } };
     downloadMedia: (opts: object) => Promise<unknown>;
   };
   const w = window as unknown as {
@@ -174,10 +178,36 @@ export async function downloadMediaInPage(args: {
   const msg = collection.get(args.msgId) || (await collection.getMessagesById([args.msgId]))?.messages?.[0];
   // REUPLOADING: the media expired and the phone is re-uploading it; it cannot be downloaded now.
   if (!msg || !msg.mediaData || msg.mediaData.mediaStage === 'REUPLOADING') return null;
+  const positiveSize = (value: unknown): number => {
+    const n = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : 0;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const knownOverCapSize = (): number => {
+    let maxSeen = 0;
+    for (const candidate of [msg.size, msg.mediaData?.size, msg.mediaObject?.size, msg.mediaObject?.mediaBlob?.size]) {
+      const size = positiveSize(candidate);
+      if (size > maxSeen) maxSeen = size;
+    }
+    return maxSeen > args.maxBytes ? maxSeen : 0;
+  };
+  const preResolveSize = knownOverCapSize();
+  if (preResolveSize > 0) {
+    return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: preResolveSize, data: '' };
+  }
   if (msg.mediaData.mediaStage !== 'RESOLVED') {
     await msg.downloadMedia({ downloadEvenIfExpensive: true, rmrReason: 1 });
   }
   if (msg.mediaData.mediaStage.includes('ERROR') || msg.mediaData.mediaStage === 'FETCHING') return undefined;
+  const postResolveSize = knownOverCapSize();
+  if (postResolveSize > 0) {
+    return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: postResolveSize, data: '' };
+  }
+  const controller = new AbortController();
+  let overCapSize = 0;
+  let timedOut = false;
+  // Encrypted WhatsApp media carries AES-256-CBC PKCS#7 padding (up to 16 bytes) plus a 10-byte HMAC-SHA256 MAC.
+  const wireMaxBytes = msg.mediaKey ? args.maxBytes + 26 : args.maxBytes;
+  let abortTimer: ReturnType<typeof setTimeout> | undefined;
   try {
     const noopQpl = {
       addAnnotations() {
@@ -228,22 +258,53 @@ export async function downloadMediaInPage(args: {
     if (!mediaType) {
       mediaType = msg.type;
     }
-    const decrypted = await w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
-      directPath: msg.directPath,
-      encFilehash: msg.encFilehash,
-      filehash: msg.filehash,
-      mediaKey: msg.mediaKey,
-      mediaKeyTimestamp: msg.mediaKeyTimestamp,
-      ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
-      type: mediaType,
-      mimetype: msg.mimetype,
-      signal: new AbortController().signal,
-      downloadQpl: noopQpl,
-    });
+    if (typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0) {
+      abortTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, args.timeoutMs);
+    }
+    let decrypted: ArrayBuffer;
+    try {
+      decrypted = await w.require('WAWebDownloadManager').downloadManager.downloadAndMaybeDecrypt({
+        directPath: msg.directPath,
+        encFilehash: msg.encFilehash,
+        filehash: msg.filehash,
+        mediaKey: msg.mediaKey,
+        mediaKeyTimestamp: msg.mediaKeyTimestamp,
+        ...(msg.staticUrl ? { staticUrl: msg.staticUrl } : {}),
+        type: mediaType,
+        mimetype: msg.mimetype,
+        signal: controller.signal,
+        onProgress: (progress: unknown) => {
+          if (!progress || typeof progress !== 'object') return;
+          const p = progress as { loaded?: unknown; total?: unknown };
+          const total = typeof p.total === 'number' && Number.isFinite(p.total) ? p.total : 0;
+          const loaded = typeof p.loaded === 'number' && Number.isFinite(p.loaded) ? p.loaded : 0;
+          const observed = Math.max(total, loaded);
+          if (observed > wireMaxBytes) {
+            overCapSize = observed;
+            controller.abort();
+          }
+        },
+        downloadQpl: noopQpl,
+      });
+    } finally {
+      if (abortTimer !== undefined) clearTimeout(abortTimer);
+    }
     const meta = { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: decrypted.byteLength };
     if (meta.sizeBytes > args.maxBytes) return { ...meta, data: '' };
     return { ...meta, data: await w.WWebJS.arrayBufferToBase64Async(decrypted) };
   } catch (e) {
+    if (overCapSize > 0) {
+      return { mimetype: msg.mimetype, filename: msg.filename, sizeBytes: overCapSize, data: '' };
+    }
+    if (timedOut) {
+      const build = (window as unknown as { Debug?: { VERSION?: unknown } }).Debug?.VERSION;
+      throw new Error(`Inbound media download timed out after ${args.timeoutMs}ms (WhatsApp Web ${String(build)})`, {
+        cause: e,
+      });
+    }
     if ((e as { status?: number } | null)?.status === 404) return undefined;
     // WhatsApp Web's rejection classes are minified, and puppeteer rebuilds a page exception from the class
     // name alone (`t: t`). Name the rejection here, with the build it came from, from whatever it carries:
@@ -267,17 +328,28 @@ export async function downloadMediaInPage(args: {
   }
 }
 
+/** Whether a rejection from {@link downloadMediaInPage} came from its in-page deadline abort. */
+export function isPageMediaDownloadTimeout(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /Inbound media download timed out after \d+ms/.test(message);
+}
+
 /** Download a message's media through {@link downloadMediaInPage}, on the page that delivered it. */
 export async function downloadCappedMedia(
   msg: Message,
   maxBytes: number,
+  timeoutMs?: number,
 ): Promise<PageMediaDownload | null | undefined> {
   const { pupPage } = (
     msg as unknown as {
       client: { pupPage: { evaluate: <T, A>(fn: (arg: A) => Promise<T>, arg: A) => Promise<T> } };
     }
   ).client;
-  return pupPage.evaluate(downloadMediaInPage, { msgId: readWid(msg.id) ?? '', maxBytes });
+  return pupPage.evaluate(downloadMediaInPage, {
+    msgId: readWid(msg.id) ?? '',
+    maxBytes,
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
 }
 
 /**

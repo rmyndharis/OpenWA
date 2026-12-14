@@ -7014,7 +7014,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       sizeBytes: 5000,
     });
     expect(toBase64).not.toHaveBeenCalled();
-    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 1000 });
+    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 1000, timeoutMs: 30_000 });
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(
       'Inbound media exceeds MEDIA_DOWNLOAD_MAX_BYTES; dropped payload, kept envelope',
@@ -7028,7 +7028,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     await expect(cap(understated(runInPage), 500)).resolves.toEqual(
       expect.objectContaining({ omitted: true, sizeBytes: 700 }),
     );
-    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 500 });
+    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 500, timeoutMs: 30_000 });
     expect(toBase64).not.toHaveBeenCalled();
   });
 
@@ -7057,7 +7057,7 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       filename: 'clip.mp4',
       data: Buffer.alloc(3).toString('base64'),
     });
-    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 1000 });
+    expect(runInPage).toHaveBeenCalledWith(downloadMediaInPage, { msgId: 'M1', maxBytes: 1000, timeoutMs: 30_000 });
   });
 
   it('still inlines a payload within the cap', async () => {
@@ -7318,6 +7318,155 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     expect(decrypt).toHaveBeenCalledWith(expect.objectContaining({ type: expectedType }));
   });
 
+  it('refuses over-cap media from in-page metadata before calling downloadAndMaybeDecrypt', async () => {
+    const decrypt = jest.fn(() => Promise.resolve(new ArrayBuffer(4)));
+    const toBase64 = pageServing(4, {
+      msg: { size: 5000 },
+      decrypt,
+    });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toEqual({
+      mimetype: 'video/mp4',
+      filename: 'clip.mp4',
+      sizeBytes: 5000,
+      data: '',
+    });
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(toBase64).not.toHaveBeenCalled();
+  });
+
+  it('refuses over-cap media when mediaObject.mediaBlob.size exceeds cap after resolve', async () => {
+    const decrypt = jest.fn(() => Promise.resolve(new ArrayBuffer(4)));
+    const toBase64 = pageServing(4, {
+      stage: 'INIT',
+      msg: { mediaObject: { mediaBlob: { size: 4096 } } },
+      decrypt,
+    });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toEqual({
+      mimetype: 'video/mp4',
+      filename: 'clip.mp4',
+      sizeBytes: 4096,
+      data: '',
+    });
+    expect(decrypt).not.toHaveBeenCalled();
+    expect(toBase64).not.toHaveBeenCalled();
+  });
+
+  it('aborts downloadAndMaybeDecrypt via signal when onProgress reports Content-Length over cap', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const decrypt = jest.fn((opts: Record<string, unknown>) => {
+      observedSignal = opts.signal as AbortSignal | undefined;
+      const onProgress = opts.onProgress as ((event: { loaded: number; total: number }) => void) | undefined;
+      return new Promise<ArrayBuffer>((resolve, reject) => {
+        observedSignal?.addEventListener(
+          'abort',
+          () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+          { once: true },
+        );
+        onProgress?.({ loaded: 128, total: 5000 });
+        if (!observedSignal?.aborted) {
+          resolve(new ArrayBuffer(5000));
+        }
+      });
+    });
+    const toBase64 = pageServing(5000, { msg: { mediaKey: 'enc-key' }, decrypt });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toEqual({
+      mimetype: 'video/mp4',
+      filename: 'clip.mp4',
+      sizeBytes: 5000,
+      data: '',
+    });
+    expect(observedSignal?.aborted).toBe(true);
+    expect(toBase64).not.toHaveBeenCalled();
+  });
+
+  it('does not abort encrypted media within the AES-CBC + HMAC framing overhead', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const decrypt = jest.fn((opts: Record<string, unknown>) => {
+      observedSignal = opts.signal as AbortSignal | undefined;
+      const onProgress = opts.onProgress as ((event: { loaded: number; total: number }) => void) | undefined;
+      onProgress?.({ loaded: 1026, total: 1026 });
+      return Promise.resolve(new ArrayBuffer(1000));
+    });
+    pageServing(1000, { msg: { mediaKey: 'enc-key' }, decrypt });
+
+    await expect(downloadMediaInPage({ msgId: 'M1', maxBytes: 1000 })).resolves.toEqual({
+      mimetype: 'video/mp4',
+      filename: 'clip.mp4',
+      sizeBytes: 1000,
+      data: Buffer.alloc(1000).toString('base64'),
+    });
+    expect(observedSignal?.aborted).toBe(false);
+  });
+
+  it('aborts the in-page AbortController signal when timeoutMs expires', async () => {
+    jest.useFakeTimers();
+    try {
+      let observedSignal: AbortSignal | undefined;
+      const decrypt = jest.fn((opts: Record<string, unknown>) => {
+        observedSignal = opts.signal as AbortSignal | undefined;
+        return new Promise<ArrayBuffer>((_resolve, reject) => {
+          observedSignal?.addEventListener(
+            'abort',
+            () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+            { once: true },
+          );
+        });
+      });
+      pageServing(5, { decrypt });
+      (g.window as { Debug?: unknown }).Debug = { VERSION: '2.3000.1' };
+
+      const pending = downloadMediaInPage({ msgId: 'M1', maxBytes: 1000, timeoutMs: 50 });
+      const settled = pending.catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(50);
+
+      expect(observedSignal?.aborted).toBe(true);
+      const err = await settled;
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).message).toContain('Inbound media download timed out after 50ms');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('emits omitted marker and logs timeout once when in-page abort fires under capInboundMediaFor', async () => {
+    const origTimeout = process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';
+    jest.useFakeTimers();
+    try {
+      let observedSignal: AbortSignal | undefined;
+      const decrypt = jest.fn((opts: Record<string, unknown>) => {
+        observedSignal = opts.signal as AbortSignal | undefined;
+        return new Promise<ArrayBuffer>((_resolve, reject) => {
+          observedSignal?.addEventListener(
+            'abort',
+            () => reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })),
+            { once: true },
+          );
+        });
+      });
+      pageServing(5, { decrypt });
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+
+      const pending = cap(understated(runInPage));
+      await jest.advanceTimersByTimeAsync(50);
+
+      await expect(pending).resolves.toEqual({ mimetype: 'video/mp4', filename: undefined, omitted: true, sizeBytes: 10 });
+      expect(observedSignal?.aborted).toBe(true);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
+        expect.objectContaining({ msgId: 'M1' }),
+      );
+    } finally {
+      jest.useRealTimers();
+      if (origTimeout === undefined) delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+      else process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = origTimeout;
+    }
+  });
+
   // puppeteer rebuilds a page exception from its class name alone, and WhatsApp Web's classes are minified
   // (`t: t`), so the page names the rejection itself, with the build it came from.
   it('names any other download error with its WhatsApp Web build', async () => {
@@ -7371,6 +7520,8 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
     return vm.runInNewContext(`(${declared.toString()})`, {
       window: (globalThis as unknown as { window: unknown }).window,
       AbortController,
+      setTimeout,
+      clearTimeout,
     }) as typeof downloadMediaInPage;
   }
 
@@ -7415,10 +7566,27 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
       },
       { mimetype: 'image/jpeg', filename: undefined, sizeBytes: 3, data: Buffer.alloc(3).toString('base64') },
     ],
+    [
+      'over-cap payload aborted mid-download via onProgress',
+      5000,
+      {
+        decrypt: opts =>
+          new Promise<ArrayBuffer>((resolve, reject) => {
+            const signal = opts.signal as AbortSignal;
+            const onProgress = opts.onProgress as (e: { loaded: number; total: number }) => void;
+            signal.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+            onProgress({ loaded: 64, total: 5000 });
+            if (!signal.aborted) resolve(new ArrayBuffer(5000));
+          }),
+      },
+      { ...clip, sizeBytes: 5000, data: '' },
+    ],
   ])('reaches nothing outside the page when it runs there: %s', async (_case, bytes, page, expected) => {
     pageServing(bytes, page);
 
-    await expect(shippedToPage()({ msgId: page.msgId ?? 'M1', maxBytes: 1000 })).resolves.toEqual(expected);
+    await expect(shippedToPage()({ msgId: page.msgId ?? 'M1', maxBytes: 1000, timeoutMs: 30_000 })).resolves.toEqual(
+      expected,
+    );
   });
 
   it('reaches nothing outside the page when a download fails with any other error', async () => {
