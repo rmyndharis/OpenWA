@@ -63,6 +63,8 @@ import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
 
 /** Upper bound on the per-session resolved-recipient LRU cache ({@link WwebjsMessaging}). */
 export const RESOLVED_SEND_IDS_MAX = 5000;
+/** TTL for cached phone-to-LID / recipient resolutions before re-probing getNumberId. */
+export const RESOLVED_SEND_IDS_TTL_MS = 15 * 60_000;
 
 /**
  * Map a whatsapp-web.js MessageAck integer to the neutral DeliveryStatus.
@@ -563,14 +565,14 @@ export class WwebjsMessaging {
   }
 
   // Cache of resolved individual recipients: `<phone>@c.us` -> the id `sendMessage` accepts (a
-  // `<lid>@lid` for a migrated contact, or the confirmed `@c.us` for a non-migrated one). `getNumberId`
-  // is a rate-limited WhatsApp Web existence probe that also throws intermittently, so caching every
-  // confirmed resolution keeps ordinary sends from re-probing on each message (#580). A `@lid` is
-  // stable; a stale entry (a contact that migrates mid-session) self-heals via the retry in
-  // `sendResolved`.
+  // `<lid>@lid` for a migrated contact, or the confirmed `@c.us` for a non-migrated one), together
+  // with when it was resolved. `getNumberId` is a rate-limited WhatsApp Web existence probe that
+  // also throws intermittently, so caching confirmed resolutions for RESOLVED_SEND_IDS_TTL_MS keeps
+  // ordinary sends from re-probing on each message (#580) while still re-checking recycled numbers.
+  // A mid-window migration also self-heals via the retry in `sendResolved`.
   // LRU-bounded at RESOLVED_SEND_IDS_MAX entries so a long-lived session addressing fresh numbers
   // cannot grow memory without bound; evicting an entry also drops it from `unreportedLids`.
-  private readonly resolvedSendIds = new Map<string, string>();
+  private readonly resolvedSendIds = new Map<string, { id: string; resolvedAt: number }>();
   // The `<phone>@c.us` keys of the cache above whose `@lid` the mapping store has not taken (its write failed):
   // the next send reports the pair again, so a failed write costs one more write, not a fresh probe.
   private readonly unreportedLids = new Set<string>();
@@ -579,11 +581,12 @@ export class WwebjsMessaging {
    * Resolve an individual (`@c.us`) recipient to the id whatsapp-web.js will accept. WhatsApp has
    * migrated some contacts to privacy-id addressing, for which `sendMessage` throws `No LID for user`
    * on the phone WID but accepts the `@lid` that `getNumberId` returns (#573). Any server-confirmed
-   * resolution (a distinct `@lid` OR a confirmed non-migrated `@c.us`) is cached, since it is stable
-   * and re-probing costs a rate-limited round-trip (#580); a `null`/thrown lookup is NOT cached so an
+   * resolution (a distinct `@lid` OR a confirmed non-migrated `@c.us`) is cached for
+   * RESOLVED_SEND_IDS_TTL_MS so ordinary sends avoid rate-limited round-trips (#580) without pinning
+   * recycled numbers for the lifetime of a connection; a `null`/thrown lookup is NOT cached so an
    * unregistered or transiently-flaky contact keeps being retried. Groups/channels and already-`@lid`
-   * targets are returned unchanged, and any resolution failure falls back to the original id so a send
-   * is never blocked on it.
+   * targets are returned unchanged, and any resolution failure falls back to the previously cached
+   * id (if expired) or the original id so a send is never blocked on it.
    */
   async resolveSendId(chatId: string): Promise<string> {
     return (await this.lookupSendId(chatId)).id;
@@ -591,7 +594,8 @@ export class WwebjsMessaging {
 
   /**
    * {@link resolveSendId} together with whether the lookup answered. A `getNumberId` that threw says nothing
-   * about the recipient: the id is then the unresolved one, and `failure` is what the lookup threw.
+   * about the recipient: the id is then the expired cached id (if one existed) or the unresolved one, and
+   * `failure` is what the lookup threw.
    */
   private async lookupSendId(recipient: string): Promise<{ id: string; answered: boolean; failure?: unknown }> {
     // Every spelling of a phone id (the `s.whatsapp.net` dialect, upper case, a `:device` suffix) names one recipient,
@@ -602,11 +606,14 @@ export class WwebjsMessaging {
     const chatId = toNeutralJid(recipient);
     const cached = this.resolvedSendIds.get(chatId);
     if (cached) {
-      // Touch recency so active recipients stay in the cache.
-      this.resolvedSendIds.delete(chatId);
-      this.resolvedSendIds.set(chatId, cached);
-      if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached);
-      return { id: cached, answered: true };
+      const age = Date.now() - cached.resolvedAt;
+      if (age >= 0 && age < RESOLVED_SEND_IDS_TTL_MS) {
+        // Touch recency so active recipients stay in the cache without extending the resolution TTL.
+        this.resolvedSendIds.delete(chatId);
+        this.resolvedSendIds.set(chatId, cached);
+        if (this.unreportedLids.delete(chatId)) this.reportLid(chatId, cached.id);
+        return { id: cached.id, answered: true };
+      }
     }
     try {
       const wid = await this.host.getNumberId(chatId);
@@ -615,9 +622,13 @@ export class WwebjsMessaging {
         if (wid.endsWith('@lid')) this.reportLid(chatId, wid);
         return { id: wid, answered: true };
       }
+      if (cached && this.resolvedSendIds.get(chatId) === cached) {
+        this.resolvedSendIds.delete(chatId);
+        this.unreportedLids.delete(chatId);
+      }
       return { id: chatId, answered: true };
     } catch (failure) {
-      return { id: chatId, answered: false, failure };
+      return { id: cached ? cached.id : chatId, answered: false, failure };
     }
   }
 
@@ -637,7 +648,8 @@ export class WwebjsMessaging {
 
   private rememberResolvedSendId(chatId: string, wid: string): void {
     this.resolvedSendIds.delete(chatId);
-    this.resolvedSendIds.set(chatId, wid);
+    this.resolvedSendIds.set(chatId, { id: wid, resolvedAt: Date.now() });
+    this.unreportedLids.delete(chatId);
     while (this.resolvedSendIds.size > RESOLVED_SEND_IDS_MAX) {
       const oldest = this.resolvedSendIds.keys().next().value;
       if (oldest === undefined) break;
@@ -681,7 +693,7 @@ export class WwebjsMessaging {
     const store = this.host.config.lidMappingStore;
     if (!store) return;
     const failed = (): void => {
-      if (this.resolvedSendIds.get(chatId) === wid) this.unreportedLids.add(chatId);
+      if (this.resolvedSendIds.get(chatId)?.id === wid) this.unreportedLids.add(chatId);
     };
     const phone = userPart(chatId);
     void Promise.resolve(store.findPhoneForLid?.(wid))
