@@ -693,7 +693,7 @@ export class PluginWorkerHost {
     const dispatchEntry: InFlightDispatchEntry = {
       context: { sessionId: options.sessionId, instanceId: options.instanceId },
       kind: 'webhook',
-      deadlineAt: Date.now() + options.timeoutMs,
+      deadlineAt: performance.now() + options.timeoutMs,
       deliveryKey,
       sendSeqByHash: new Map(),
       activeCaps: new Set(),
@@ -1215,7 +1215,7 @@ export class PluginWorkerHost {
       if (
         next.dispatchEntry?.kind === 'webhook' &&
         next.dispatchEntry.deadlineAt !== undefined &&
-        next.dispatchEntry.deadlineAt <= Date.now()
+        next.dispatchEntry.deadlineAt <= performance.now()
       ) {
         next.dispatchEntry.timeOut?.();
         this.safePostCapResult({
@@ -1413,7 +1413,7 @@ export class PluginWorkerHost {
           ? this.capTimeoutMs * SEND_CAP_TIMEOUT_FACTOR
           : this.capTimeoutMs;
     const deadlineAt = webhookDispatch?.deadlineAt;
-    const remainingMs = deadlineAt !== undefined ? Math.max(0, deadlineAt - Date.now()) : undefined;
+    const remainingMs = deadlineAt !== undefined ? Math.max(0, deadlineAt - performance.now()) : undefined;
     const timeoutMs =
       configuredTimeoutMs !== undefined && remainingMs !== undefined
         ? Math.min(configuredTimeoutMs, remainingMs)

@@ -3839,6 +3839,8 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
       it('is the dispatch timeout, for the plugin and the delivery, when the call timer runs first', async () => {
         jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        let monoNow = performance.now();
+        const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => monoNow);
         try {
           const ch = new FakeChannel();
           const onTimeout = jest.fn();
@@ -3846,9 +3848,9 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           const pending = webhook(host, onTimeout);
           const sent = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
 
-          // The wall clock runs ahead of the timers (a clock step; by a millisecond, rounding), so the timer the
-          // call gets for the dispatch's remaining budget comes due before the dispatch timer.
-          jest.setSystemTime(Date.now() + 2000);
+          // Monotonic elapsed time runs ahead of the dispatch timer (timer granularity or event-loop delay),
+          // so the timer the call gets for the dispatch's remaining budget comes due before the dispatch timer.
+          monoNow += 2000;
           ch.reply({
             kind: 'cap',
             id: 1,
@@ -3857,6 +3859,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
             dispatchId: sent.dispatchId,
           });
           await microFlush();
+          monoNow += 3000;
           jest.advanceTimersByTime(3000);
           await microFlush();
           // The handler rethrows what the call it awaited rejected with, and so fails the delivery.
@@ -3871,11 +3874,13 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           expect(onTimeout).toHaveBeenCalledTimes(1);
 
           // The dispatch timer, when it comes due, finds the dispatch already ended.
+          monoNow += 2000;
           jest.advanceTimersByTime(2000);
           await microFlush();
           expect(onTimeout).toHaveBeenCalledTimes(1);
           expect(capResults(ch)).toHaveLength(1);
         } finally {
+          perfSpy.mockRestore();
           jest.useRealTimers();
         }
       });
@@ -4605,7 +4610,8 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
         await flush();
         expect(dispatcher).toHaveBeenCalledTimes(1);
 
-        // Advance past the 15-minute dedup TTL while the first send is still pending.
+        // Advance wall clock past the 15-minute dedup TTL while the first send is still pending.
+        // A wall-clock jump must not eat into the monotonic dispatch deadline even under a 50ms delay.
         fakeNow += 16 * 60 * 1000;
 
         ch.reply({
@@ -4615,6 +4621,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           args: [{ sessionId: 'sess-1', chatId: '123@c.us', type: 'text', text: 'slow', idempotencyKey: 'slow-k' }],
           dispatchId: w1.dispatchId,
         });
+        await new Promise(resolve => setTimeout(resolve, 50));
         await flush();
         expect(dispatcher).toHaveBeenCalledTimes(1);
 
@@ -4899,6 +4906,8 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
     it('skips and fails a queued webhook storage call whose deadline has elapsed during drain', async () => {
       jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+      let monoNow = performance.now();
+      const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => monoNow);
       try {
         const ch = new FakeChannel();
         const resolvers: Array<(v: unknown) => void> = [];
@@ -4931,8 +4940,8 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
         });
         await flush();
 
-        // Advance wall clock past the webhook deadline without firing the timer yet, then free slot 1.
-        jest.setSystemTime(Date.now() + 600);
+        // Advance monotonic clock past the webhook deadline before the timer callback fires, then free slot 1.
+        monoNow += 600;
         resolvers[0]('unblocked');
         await flush();
 
@@ -4943,6 +4952,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
         });
         await expect(webhookPending).resolves.toMatchObject({ ok: false, status: 504 });
       } finally {
+        perfSpy.mockRestore();
         jest.useRealTimers();
       }
     });
@@ -4971,6 +4981,8 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
         // Also cover drainQueuedStorageCaps() failing an expired queued webhook cap on a throwing channel.
         jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+        let monoNow = performance.now();
+        const perfSpy = jest.spyOn(performance, 'now').mockImplementation(() => monoNow);
         try {
           const ch2 = new FakeChannel();
           const resolvers2: Array<(v: unknown) => void> = [];
@@ -4999,7 +5011,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           jest.spyOn(ch2, 'postMessage').mockImplementation(() => {
             throw new Error('channel closing');
           });
-          jest.setSystemTime(Date.now() + 600);
+          monoNow += 600;
           resolvers2[0]('unblocked');
           await flush();
           await expect(wh2).resolves.toMatchObject({ ok: false, status: 504 });
@@ -5007,6 +5019,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
           expect(dispatcher2).toHaveBeenCalledTimes(1);
           expect(unhandled).toEqual([]);
         } finally {
+          perfSpy.mockRestore();
           jest.useRealTimers();
         }
       } finally {
