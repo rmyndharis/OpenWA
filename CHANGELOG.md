@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-15
+
+### Fixed
+
+- Release workflow: emit `registry:channel` keys from `promote` job outputs instead of full image refs containing the repository owner so GitHub Actions secret masking on `DOCKERHUB_USERNAME` does not drop the promoted tag list before anonymous verification.
+
 ## [0.39.0] - 2026-12-15
 
 ### Upgrade notes (behavior changes)
