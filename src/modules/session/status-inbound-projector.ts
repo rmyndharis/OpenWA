@@ -94,8 +94,13 @@ export class StatusInboundProjector {
       await this.statusStore.removeRevoked(kept.sessionId, statusId, by);
       return true;
     }
+    let owned = nodeOwnsSession(this.ownership, kept.sessionId);
+    if (!owned && kept.restored && this.ownership) {
+      owned = !(await this.ownership.isHeldByOtherNode(kept.sessionId));
+    }
     const { row, created } = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
-    if (!nodeOwnsSession(this.ownership, kept.sessionId)) return true;
+    if (!owned) return true;
+    if (!kept.restored && !nodeOwnsSession(this.ownership, kept.sessionId)) return true;
     if (created && row.expiresAt > Date.now()) this.dispatchStatusReceived(kept.sessionId, row);
     return true;
   }

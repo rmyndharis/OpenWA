@@ -98,6 +98,8 @@ export interface KeptInboundSteps {
  */
 export class KeptInbound implements RecoveryRecord {
   readonly lane = 'receive' as const;
+  /** True when restored from the recovery journal after a process restart. */
+  restored = false;
 
   constructor(
     readonly key: string,

@@ -185,16 +185,30 @@ export class MessageMutationProjector {
    * the message still arriving under the same id judged foreign: it is applied only to a stored row that
    * accepts it, and announced only then, so a change nothing stored vouches for goes no further.
    */
-  applyReactionQueued(id: string, event: ReactionEvent, needsRow = false, isLive?: () => boolean): void {
-    this.enqueueMessageMutation(id, event.messageId, () => this.applyReaction(id, event, needsRow, isLive));
+  applyReactionQueued(
+    id: string,
+    event: ReactionEvent,
+    needsRow = false,
+    isLive?: () => boolean,
+    canKeep?: () => boolean,
+  ): void {
+    this.enqueueMessageMutation(id, event.messageId, () => this.applyReaction(id, event, needsRow, isLive, canKeep));
   }
 
   /**
    * Queue an edit apply. Shares the reaction chain so rapid edit-vs-reaction on the same message
    * stays ordered rather than racing.
    */
-  applyMessageEditQueued(id: string, message: EditedMessage, needsRow = false, isLive?: () => boolean): void {
-    this.enqueueMessageMutation(id, message.messageId, () => this.applyMessageEdit(id, message, needsRow, isLive));
+  applyMessageEditQueued(
+    id: string,
+    message: EditedMessage,
+    needsRow = false,
+    isLive?: () => boolean,
+    canKeep?: () => boolean,
+  ): void {
+    this.enqueueMessageMutation(id, message.messageId, () =>
+      this.applyMessageEdit(id, message, needsRow, isLive, canKeep),
+    );
   }
 
   /** Queue a message-scoped mutation. A failed operation is isolated so later events still run. */
@@ -283,6 +297,7 @@ export class MessageMutationProjector {
     event: ReactionEvent,
     needsRow: boolean,
     isLive?: () => boolean,
+    canKeep?: () => boolean,
   ): Promise<void> {
     try {
       if (isLive && !isLive()) return;
@@ -311,6 +326,7 @@ export class MessageMutationProjector {
       // the dashboard stream is the point of it, the same contract handleMessageRevoked states.
       // A write that fails, or a row that cannot be read, is the same case: the reaction is kept to be written once
       // the database answers, and goes out now without the full list.
+      const canPark = canKeep ?? isLive;
       const judge = { kind: 'reaction', chatId: event.chatId } as const;
       const kept: ChangeSlots = { reactions: new Map([[event.senderId, { value: event.reaction ?? '', judge }]]) };
       let metadata: Record<string, unknown> | null = null;
@@ -322,10 +338,10 @@ export class MessageMutationProjector {
           judge,
           verdict,
         );
-        if (isLive && !isLive()) return;
+        if (canPark && !canPark()) return;
         await this.settled(id, event.messageId, kept);
       } catch (err) {
-        if (isLive && !isLive()) return;
+        if (canPark && !canPark()) return;
         await this.park(id, event.messageId, kept, err);
       }
       const reactions = metadata?.reactions as Record<string, string> | undefined;
@@ -351,6 +367,7 @@ export class MessageMutationProjector {
     message: EditedMessage,
     needsRow: boolean,
     isLive?: () => boolean,
+    canKeep?: () => boolean,
   ): Promise<void> {
     if (isLive && !isLive()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
@@ -366,6 +383,7 @@ export class MessageMutationProjector {
       return;
     }
     let revoked = false;
+    const canPark = canKeep ?? isLive;
     const slot: EditSlot = { body: message.body, judge: source, mark: 'changed', announceText: true };
     try {
       const { changed, target } = await this.writeEdit(id, message.messageId, slot, true, verdict);
@@ -374,16 +392,16 @@ export class MessageMutationProjector {
       // nothing, so an ordinary edit costs no extra read. A revoke that lands between the write and this read (a
       // history tombstone or a row stored deleted is written off this chain) makes it read revoked, which is right:
       // the message is deleted by then.
-      if (isLive && !isLive()) return;
-      if (!changed && target) {
+      if (canPark && !canPark()) return;
+      if (!changed && target && (!isLive || isLive())) {
         revoked =
           (await this.messageRepository.findOne({ where: { ...target, type: 'revoked' }, select: { id: true } })) !==
           null;
       }
-      if (isLive && !isLive()) return;
+      if (canPark && !canPark()) return;
       await this.settled(id, message.messageId, { edit: slot });
     } catch (err) {
-      if (isLive && !isLive()) return;
+      if (canPark && !canPark()) return;
       await this.park(id, message.messageId, { edit: slot }, err);
     }
     if (revoked || (isLive && !isLive())) return;

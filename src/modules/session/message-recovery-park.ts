@@ -97,15 +97,23 @@ export class MessageRecoveryPark {
     outbox: change => this.parkedOutboxSteps(change),
     pending: change => this.rowPending(change.sessionId, change.waMessageId),
     apply: change =>
-      this.onChain(change.sessionId, change.waMessageId, () =>
-        this.runSlots(change.sessionId, change.waMessageId, change.slots, {
+      this.onChain(change.sessionId, change.waMessageId, async () => {
+        // Right after a restart (especially with AUTO_START_SESSIONS=false), this process has not
+        // claimed the session in memory yet. Restored records are therefore judged against whether
+        // another node currently holds a live lease rather than against the empty in-memory set;
+        // a failed DB check throws so the queue keeps waiting instead of dropping the record.
+        let owned = nodeOwnsSession(this.ownership, change.sessionId);
+        if (!owned && change.restored && this.ownership) {
+          owned = !(await this.ownership.isHeldByOtherNode(change.sessionId));
+        }
+        return this.runSlots(change.sessionId, change.waMessageId, change.slots, {
           // One the journal restored announces its row whether or not the engine runs yet: the one it came from is
           // gone, and the plugins it reaches are back before it is tried.
           announce:
             change.restored || (change.engine !== undefined && this.engines.isLive(change.sessionId, change.engine)),
-          owned: nodeOwnsSession(this.ownership, change.sessionId),
-        }),
-      ).finally(() => this.holdCopies(change.sessionId, change.waMessageId)),
+          owned,
+        });
+      }).finally(() => this.holdCopies(change.sessionId, change.waMessageId)),
     released: (change, reason) => this.releaseParked(change, reason),
   };
 
@@ -248,7 +256,9 @@ export class MessageRecoveryPark {
           const { sessionId, messageId, raw, kind, targetId, since } = inbound;
           // Before any read of the stores: what the last process hid of an unlinked account stays hidden here.
           if (kind === 'wipe') this.hideUnlinked(sessionId, raw);
-          return new KeptInbound(key, sessionId, messageId, raw, kind, targetId, since, this.inboundSteps);
+          const record = new KeptInbound(key, sessionId, messageId, raw, kind, targetId, since, this.inboundSteps);
+          record.restored = true;
+          return record;
         }
         const restored = restoredReceivedRow(value);
         return restored
