@@ -80,6 +80,10 @@ import {
 } from './inbound-media-cap';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { readWid } from '../types/whatsapp-web-js.types';
+import {
+  incrementInboundMediaDownload,
+  type InboundMediaDownloadOutcome,
+} from './wwebjs-inbound-media-metrics';
 
 export interface WhatsAppWebJsConfig {
   sessionId: string;
@@ -163,6 +167,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
   // waiting download, and only the download runs inside the limiter: each message awaits its own
   // capInboundMediaFor, so a parked one delays itself and a text message never enters the gate.
   private readonly inboundLimiter = new ConcurrencyLimiter(inboundMediaConcurrency());
+  private readonly warnedMediaFailureBuilds = new Set<string>();
 
   private callbacks: EngineEventCallbacks = {};
   private readonly host: WwebjsEngineHost;
@@ -342,6 +347,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     const maxBytes = Math.min(maxBytesOverride ?? Number.POSITIVE_INFINITY, inboundMediaMaxBytes());
     const declared = declaredMediaSize(msg);
     if (declared > maxBytes) {
+      incrementInboundMediaDownload('omitted_cap');
       this.logger.warn('Inbound media declared size exceeds the cap; skipped download', {
         msgId,
         sizeBytes: declared,
@@ -352,6 +358,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     if (ticket) {
       const granted = ticket.reserve();
       if (!(granted === true || (granted !== false && (await granted)))) {
+        incrementInboundMediaDownload('omitted_timeout');
         this.logger.warn('No room for inbound media within the wait; emitting the omitted marker', { msgId });
         return declaredOnlyMedia(msg);
       }
@@ -375,6 +382,12 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     const timeoutMs = inboundMediaTimeoutMs();
     let abandoned = false;
     let timedOut = false;
+    let outcomeRecorded = false;
+    const recordOutcome = (outcome: InboundMediaDownloadOutcome): void => {
+      if (outcomeRecorded) return;
+      outcomeRecorded = true;
+      incrementInboundMediaDownload(outcome);
+    };
     const downloadInSlot = (): Promise<void> => {
       if (abandoned) {
         resolveBounded(null);
@@ -389,6 +402,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
           // The page answers null or undefined for media it cannot serve (re-uploading, a failed resolve, a
           // 404), and the omitted marker alone gives nobody a line to post.
           if (!result) {
+            recordOutcome('omitted_error');
             this.logger.warn('Inbound media download returned nothing; emitting the omitted marker', {
               msgId,
               answer: String(result),
@@ -399,6 +413,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
         .catch((error: unknown) => {
           if (endsRead?.(error)) throw error;
           if (isPageMediaDownloadTimeout(error)) {
+            recordOutcome('omitted_timeout');
             if (!timedOut) {
               timedOut = true;
               this.logger.warn(
@@ -410,14 +425,17 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
             }
             return null;
           }
+          recordOutcome('omitted_error');
           this.logger.warn('Inbound media download failed; emitting the omitted marker', {
             msgId,
             error: String(error),
           });
+          this.warnOncePerBuildMediaFailure(error, msgId);
           return null;
         });
       resolveBounded(
         withInboundDownloadTimeout(download, timeoutMs, () => {
+          recordOutcome('omitted_timeout');
           if (!timedOut) {
             timedOut = true;
             this.logger.warn(
@@ -445,6 +463,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // download outcomes. So nothing is expected here, yet an unhandled rejection from a
     // fire-and-forget promise is not an acceptable way to find that out.
     void slotHeld.catch((error: unknown) => {
+      recordOutcome('omitted_error');
       this.logger.warn('Inbound media slot holder rejected unexpectedly; emitting message without media', {
         msgId,
         error: String(error),
@@ -458,6 +477,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     // those messages are never emitted AT ALL.
     const media = await withInboundDownloadTimeout(boundedReady, timeoutMs, () => {
       abandoned = true;
+      recordOutcome('omitted_timeout');
       if (!timedOut) {
         timedOut = true;
         this.logger.warn(
@@ -469,6 +489,7 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       }
     });
     if (!media) {
+      recordOutcome('omitted_error');
       return declaredOnlyMedia(msg);
     }
     // An over-cap payload arrives without data, carrying the size the page measured. Anything that did
@@ -481,12 +502,34 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
       maxBytes,
     });
     if (capped.omitted) {
+      recordOutcome('omitted_cap');
       this.logger.warn('Inbound media exceeds MEDIA_DOWNLOAD_MAX_BYTES; dropped payload, kept envelope', {
         msgId,
         sizeBytes: capped.sizeBytes,
       });
+    } else {
+      recordOutcome('ok');
     }
     return capped;
+  }
+
+  private warnOncePerBuildMediaFailure(error: unknown, msgId: string | undefined): void {
+    const text = error instanceof Error ? error.message : String(error);
+    const match = /\(WhatsApp Web ([^)]+)\)$/.exec(text);
+    const rawBuild = match?.[1]?.trim();
+    const build = rawBuild && rawBuild !== 'undefined' ? rawBuild : 'unknown';
+    if (this.warnedMediaFailureBuilds.has(build)) return;
+    this.warnedMediaFailureBuilds.add(build);
+    this.logger.warn(
+      `Inbound media downloads are failing on WhatsApp Web build ${build}; check openwa_inbound_media_downloads_total{outcome="omitted_error"} for rate`,
+      {
+        sessionId: this.config.sessionId,
+        action: 'inbound_media_download_build_failure',
+        build,
+        msgId,
+        error: text,
+      },
+    );
   }
 
   // ----- Lifecycle (./wwebjs-lifecycle and its sibling collaborators) -----

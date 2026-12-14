@@ -4,6 +4,10 @@ import { WhatsAppWebJsAdapter } from './whatsapp-web-js.adapter';
 import { runChannelWriteInPage } from './wwebjs-channels';
 import { extractLinkedParentJID, joinInviteInPage, readSelfLidInPage } from './wwebjs-groups';
 import {
+  getInboundMediaDownloads,
+  resetInboundMediaDownloads,
+} from './wwebjs-inbound-media-metrics';
+import {
   downloadMediaInPage,
   isHttpUrl,
   loadRemoteMedia,
@@ -7517,6 +7521,82 @@ describe('WhatsAppWebJsAdapter inbound media measured in the page', () => {
         'Inbound media download timed out (MEDIA_DOWNLOAD_TIMEOUT_MS); emitting message without media',
         expect.objectContaining({ msgId: 'M1' }),
       );
+    } finally {
+      jest.useRealTimers();
+      if (origTimeout === undefined) delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+      else process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = origTimeout;
+    }
+  });
+
+  it('tracks ok, omitted_cap, omitted_error, and omitted_timeout outcomes and warns once per WhatsApp Web build', async () => {
+    const origTimeout = process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
+    process.env.MEDIA_DOWNLOAD_TIMEOUT_MS = '50';
+    resetInboundMediaDownloads();
+    const adapter = new WhatsAppWebJsAdapter({
+      sessionId: 'media-obs',
+      sessionDataPath: './data/sessions',
+      puppeteer: {},
+    });
+    const runCap = (msg: unknown): Promise<unknown> =>
+      (adapter as unknown as { capInboundMediaFor: (m: unknown) => Promise<unknown> }).capInboundMediaFor(msg);
+    const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+
+    try {
+      // 1. ok
+      pageServing(4);
+      await runCap(understated(runInPage));
+
+      // 2. omitted_cap (pre-gate declared size)
+      await runCap({ id: { _serialized: 'M_BIG' }, _data: { size: 5000, mimetype: 'video/mp4' }, ...onPage(runInPage) });
+
+      // 3. omitted_cap (post-decrypt / in-page cap)
+      pageServing(2000);
+      await runCap(understated(runInPage));
+
+      // 4. omitted_error (two failures on build 2.3000.1 -> summary warning emitted once; one on 2.3000.2 -> emitted again)
+      pageServing(4, { decrypt: () => Promise.reject(new Error('bad media type')) });
+      (g.window as { Debug?: unknown }).Debug = { VERSION: '2.3000.1' };
+      await runCap(understated(runInPage));
+      await runCap(understated(runInPage));
+
+      pageServing(4, { decrypt: () => Promise.reject(new Error('bad media type')) });
+      (g.window as { Debug?: unknown }).Debug = { VERSION: '2.3000.2' };
+      await runCap(understated(runInPage));
+
+      // 5. omitted_timeout
+      jest.useFakeTimers();
+      pageServing(4, {
+        decrypt: opts =>
+          new Promise<ArrayBuffer>((_resolve, reject) => {
+            (opts.signal as AbortSignal).addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+          }),
+      });
+      const timed = runCap(understated(runInPage));
+      await jest.advanceTimersByTimeAsync(50);
+      await timed;
+      jest.useRealTimers();
+
+      expect(getInboundMediaDownloads()).toEqual({
+        ok: 1,
+        omitted_cap: 2,
+        omitted_error: 3,
+        omitted_timeout: 1,
+      });
+
+      const buildWarnings = warn.mock.calls.filter(
+        ([, ctx]) => (ctx as { action?: string } | undefined)?.action === 'inbound_media_download_build_failure',
+      );
+      expect(buildWarnings).toHaveLength(2);
+      expect(buildWarnings[0][1]).toMatchObject({
+        sessionId: 'media-obs',
+        action: 'inbound_media_download_build_failure',
+        build: '2.3000.1',
+      });
+      expect(buildWarnings[1][1]).toMatchObject({
+        sessionId: 'media-obs',
+        action: 'inbound_media_download_build_failure',
+        build: '2.3000.2',
+      });
     } finally {
       jest.useRealTimers();
       if (origTimeout === undefined) delete process.env.MEDIA_DOWNLOAD_TIMEOUT_MS;
