@@ -682,8 +682,8 @@ jobs:
             # a '-' suffix (rc, beta, alpha or any other): such a build must never become what
             # `docker pull openwa:0.11` or `:latest` resolves to.
             # The exact prerelease tag ({{version}}) is still published.
-            type=semver,pattern={{major}}.{{minor}},value=${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.pkg.outputs.version) || github.ref_name }},enable=${{ !contains(github.ref_name, '-') }}
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.pkg.outputs.version) || github.ref_name }},enable=${{ !contains(github.event_name == 'workflow_dispatch' && steps.pkg.outputs.version || github.ref_name, '-') }}
+            type=raw,value=latest,enable=${{ !contains(github.event_name == 'workflow_dispatch' && steps.pkg.outputs.version || github.ref_name, '-') }}
 
       # Publish under a throwaway staging tag ONLY. The release tags (X.Y.Z, X.Y, latest) are
       # applied by the `promote` job, after boot-smoke has actually started the image on both
@@ -962,12 +962,16 @@ jobs:
           }
           selected=()
           latest=true
-          [[ "$REF_NAME" != *-* ]] || latest=false
+          effective_ref="$REF_NAME"
+          if [ "${EVENT_NAME:-push}" = "workflow_dispatch" ]; then
+            effective_ref="$VERSION"
+          fi
+          [[ "$effective_ref" != *-* ]] || latest=false
           while IFS= read -r tag; do
             [ -n "$tag" ] || continue
             channel="${tag##*:}"
             if [[ "$channel" = latest || "$channel" =~ ^[0-9]+\.[0-9]+$ ]]; then
-              if [[ "$REF_NAME" == *-* ]]; then
+              if [[ "$effective_ref" == *-* ]]; then
                 echo "Skipping stable channel $tag for a prerelease"
                 continue
               fi
@@ -1127,7 +1131,7 @@ jobs:
                   [ "$channel" != latest ] || latest=false
                   continue
                 fi
-              elif ! grep -iEq 'not found|manifest unknown|name unknown' "$work/inspect.err"; then
+              elif ! grep -iEq '(:[[:space:]]*not found$|manifest unknown|name unknown)' "$work/inspect.err"; then
                 echo "::error::cannot inspect live channel $tag before promotion"
                 cat "$work/inspect.err" >&2
                 exit 1

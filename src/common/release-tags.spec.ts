@@ -263,6 +263,33 @@ describe('release.yml release-tags', () => {
       expect(result.status).toBe(0);
       expect(result.output).toContain('[dry-run]');
     });
+
+    it('treats workflow_dispatch with a prerelease package version on main as prerelease', () => {
+      const pre = [`${GHCR}:0.27.0-rc.1`, `${HUB}:0.27.0-rc.1`];
+      const result = run({
+        eventName: 'workflow_dispatch',
+        refName: 'main',
+        version: '0.27.0-rc.1',
+        tags: [...pre, `${GHCR}:0.27`, `${GHCR}:latest`],
+        digests: { [pre[0]]: OTHER, [pre[1]]: OTHER },
+      });
+      expect(result.status).toBe(0);
+      expect(result.tags).toEqual(pre);
+      expect(result.latest).toBe('false');
+      expect(result.output).toContain(`Skipping stable channel ${GHCR}:latest for a prerelease`);
+    });
+
+    it('treats workflow_dispatch on a hyphenated feature branch with a stable package version as stable', () => {
+      const result = run({
+        eventName: 'workflow_dispatch',
+        refName: 'work/ci-release-hardening',
+        version: '0.27.0',
+        tags,
+        images: { [`${GHCR}:latest`]: image('0.26.0'), [`${HUB}:latest`]: image('0.26.0') },
+        digests: { [`${GHCR}:0.27.0`]: OTHER, [`${HUB}:0.27.0`]: OTHER },
+      });
+      expect(result).toMatchObject({ status: 0, tags, latest: 'true' });
+    });
   });
 
   describe('fails the release rather than guess, naming what it could not read', () => {
@@ -485,6 +512,15 @@ describe('release.yml release-tags', () => {
       });
       expect(netErr.status).not.toBe(0);
       expect(netErr.output).toContain(`cannot inspect live channel ${GHCR}:latest`);
+
+      const proxyHtml404 = runPromote({
+        refName: 'v0.28.0',
+        version: '0.28.0',
+        tags,
+        inspectErrors: { [`${GHCR}:latest`]: '<html>404 page not found</html>' },
+      });
+      expect(proxyHtml404.status).not.toBe(0);
+      expect(proxyHtml404.output).toContain(`cannot inspect live channel ${GHCR}:latest`);
 
       const badLabel = runPromote({
         refName: 'v0.28.0',

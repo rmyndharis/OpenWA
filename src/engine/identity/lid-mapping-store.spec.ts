@@ -5253,6 +5253,7 @@ describe('LidMappingStoreService: the readers agree with the table once overlapp
   };
 
   beforeAll(async () => {
+    schema = '';
     const entities = [LidMapping, Session];
     if (pg) {
       schema = `lid_readers_${randomUUID().replace(/-/g, '')}`;
@@ -5271,8 +5272,13 @@ describe('LidMappingStoreService: the readers agree with the table once overlapp
   });
 
   afterAll(async () => {
-    await ds.destroy();
-    if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
+    const activeSchema = schema;
+    schema = '';
+    try {
+      if (ds?.isInitialized) await ds.destroy();
+    } finally {
+      if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+    }
   });
 
   // A generator with a seed, so a trial that fails can be run again.
@@ -5456,31 +5462,38 @@ describe('LidMappingStoreService onMappingLearned notifications', () => {
       const admin = await new DataSource(server).initialize();
       await admin.query(sql).finally(() => admin.destroy());
     };
-    if (pg) await onServer(`CREATE SCHEMA "${schema}"`);
-    const ds = await new DataSource(
-      pg
-        ? {
-            ...server,
-            schema,
-            extra: { options: `-c search_path=${schema},public` },
-            entities: [Session, LidMapping],
-            synchronize: true,
-          }
-        : {
-            type: 'better-sqlite3',
-            database: ':memory:',
-            entities: [Session, LidMapping],
-            synchronize: true,
-          },
-    ).initialize();
-    const repo = ds.getRepository(LidMapping);
-    const store = new LidMappingStoreService(repo);
-    const learned: Array<{ lid: string; phone: string }> = [];
-    const unsubscribe = store.onMappingLearned(mapping => {
-      learned.push(mapping);
-    });
+    let ds: DataSource | undefined;
+    let store: LidMappingStoreService | undefined;
+    let activeSchema = '';
 
     try {
+      if (pg) {
+        activeSchema = schema;
+        await onServer(`CREATE SCHEMA "${activeSchema}"`);
+      }
+      ds = await new DataSource(
+        pg
+          ? {
+              ...server,
+              schema: activeSchema,
+              extra: { options: `-c search_path=${activeSchema},public` },
+              entities: [Session, LidMapping],
+              synchronize: true,
+            }
+          : {
+              type: 'better-sqlite3',
+              database: ':memory:',
+              entities: [Session, LidMapping],
+              synchronize: true,
+            },
+      ).initialize();
+      const repo = ds.getRepository(LidMapping);
+      store = new LidMappingStoreService(repo);
+      const learned: Array<{ lid: string; phone: string }> = [];
+      const unsubscribe = store.onMappingLearned(mapping => {
+        learned.push(mapping);
+      });
+
       await expect(store.remember('123456', '628111000111', 's1')).resolves.toBe(true);
       expect(learned).toEqual([{ lid: '123456', phone: '628111000111' }]);
 
@@ -5510,9 +5523,12 @@ describe('LidMappingStoreService onMappingLearned notifications', () => {
       await expect(store.remember('789012', '628222000222', 's1')).resolves.toBe(true);
       expect(learned).toHaveLength(2);
     } finally {
-      store.onModuleDestroy();
-      await ds.destroy();
-      if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
+      store?.onModuleDestroy();
+      try {
+        if (ds?.isInitialized) await ds.destroy();
+      } finally {
+        if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+      }
     }
   });
 });

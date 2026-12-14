@@ -16,6 +16,9 @@
  *      REST requests on node B to return 401.
  *   4. Bidirectional inter-node request forwarding routes session-scoped requests to the live
  *      owner and stamps `x-openwa-served-by` with the owner's `NODE_ID`.
+ *   5. Browser-session cookies minted via `POST /api/auth/session` on node A authenticate
+ *      cross-node forwarded session requests through node B and return 401 on both nodes after
+ *      `DELETE /api/auth/session`.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -205,6 +208,7 @@ async function main() {
     user: PG_ADMIN_USER,
     password: PG_ADMIN_PASSWORD,
     database: PG_DATABASE,
+    options: '-c TimeZone=UTC',
   });
 
   const procs = [];
@@ -399,6 +403,68 @@ async function main() {
     const bodyBtoA = await fwdBtoA.json();
     assert.equal(bodyBtoA.id, session.id);
     console.log('PASS: Bidirectional inter-node request forwarding verified (x-openwa-served-by)');
+
+    // 5. Browser-session cookie forwarding across replicas and cross-node logout revocation.
+    const loginRes = await fetch(`${urlA}/api/auth/session`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    });
+    assert.equal(loginRes.status, 200, `POST /api/auth/session on node-a expected 200, got ${loginRes.status}`);
+    const setCookieHeader = loginRes.headers.get('set-cookie') ?? '';
+    const cookieMatch = /\bopenwa_session=([^;]+)/.exec(setCookieHeader);
+    assert.ok(cookieMatch, `POST /api/auth/session must issue openwa_session cookie, got: ${setCookieHeader}`);
+    const browserCookie = `openwa_session=${cookieMatch[1]}`;
+
+    // Session lease is currently owned by node-a; send cookie-only request to node-b -> forwarded to node-a.
+    const cookieFwdRes = await fetch(`${urlB}/api/sessions/${session.id}`, {
+      headers: { cookie: browserCookie },
+    });
+    assert.equal(
+      cookieFwdRes.status,
+      200,
+      `Cookie-authenticated forward node-b -> node-a expected 200, got ${cookieFwdRes.status}`,
+    );
+    assert.equal(
+      cookieFwdRes.headers.get('x-openwa-served-by'),
+      'ha-smoke-node-a',
+      'Cookie-authenticated session request on node-b must forward to owner node-a',
+    );
+    const cookieFwdBody = await cookieFwdRes.json();
+    assert.equal(cookieFwdBody.id, session.id);
+
+    const logoutRes = await fetch(`${urlA}/api/auth/session`, {
+      method: 'DELETE',
+      headers: {
+        cookie: browserCookie,
+        'x-requested-with': 'OpenWA-Dashboard',
+        origin: urlA,
+        'sec-fetch-site': 'same-origin',
+      },
+    });
+    assert.equal(logoutRes.status, 200, `DELETE /api/auth/session on node-a expected 200, got ${logoutRes.status}`);
+
+    for (const [label, baseUrl] of [
+      ['node-a', urlA],
+      ['node-b', urlB],
+    ]) {
+      const afterLogoutAuth = await fetch(`${baseUrl}/api/auth/session`, {
+        headers: { cookie: browserCookie },
+      });
+      assert.equal(
+        afterLogoutAuth.status,
+        401,
+        `${label} GET /api/auth/session after logout expected 401, got ${afterLogoutAuth.status}`,
+      );
+      const afterLogoutSession = await fetch(`${baseUrl}/api/sessions/${session.id}`, {
+        headers: { cookie: browserCookie },
+      });
+      assert.equal(
+        afterLogoutSession.status,
+        401,
+        `${label} GET /api/sessions/:id with revoked cookie expected 401, got ${afterLogoutSession.status}`,
+      );
+    }
+    console.log('PASS: Browser-session cookie forwarding and cross-replica logout revocation verified');
 
     console.log('\n2-node PostgreSQL + Redis HA smoke passed.');
   } catch (err) {

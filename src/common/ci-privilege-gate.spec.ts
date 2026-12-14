@@ -679,7 +679,7 @@ describe('a job that can mint a publish credential pins global npm installs and 
         '[ "$channel" != latest ] || latest=false',
         'continue',
         'fi',
-        'elif ! grep -iEq \'not found|manifest unknown|name unknown\' "$work/inspect.err"; then',
+        'elif ! grep -iEq \'(:[[:space:]]*not found$|manifest unknown|name unknown)\' "$work/inspect.err"; then',
         'echo "::error::cannot inspect live channel $tag before promotion"',
         'cat "$work/inspect.err" >&2',
         'exit 1',
@@ -1403,6 +1403,30 @@ describe('a job that can mint a publish credential pins global npm installs and 
         'the grant on another job',
         w => (jobOf(w, 'docker').permissions = { packages: 'write', 'id-token': 'write' }),
         ['docker: no allow-list'],
+      ],
+      [
+        'no push-only condition',
+        w => delete jobOf(w, 'promote').if,
+        ["promote: if none, expected github.event_name == 'push'"],
+      ],
+      [
+        'a wider condition',
+        w => (jobOf(w, 'promote').if = 'always()'),
+        ["promote: if always(), expected github.event_name == 'push'"],
+      ],
+      [
+        'no job outputs',
+        w => delete jobOf(w, 'promote').outputs,
+        [
+          'promote: outputs none, expected {"tags":"${{ steps.tag.outputs.tags }}","latest":"${{ steps.tag.outputs.latest }}"}',
+        ],
+      ],
+      [
+        'altered job outputs',
+        w => (jobOf(w, 'promote').outputs = { tags: '${{ steps.tag.outputs.tags }}', latest: 'true' }),
+        [
+          'promote: outputs {"tags":"${{ steps.tag.outputs.tags }}","latest":"true"}, expected {"tags":"${{ steps.tag.outputs.tags }}","latest":"${{ steps.tag.outputs.latest }}"}',
+        ],
       ],
     ]);
   });

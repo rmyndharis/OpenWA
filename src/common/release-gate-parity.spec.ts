@@ -472,7 +472,9 @@ describe('a tag publishes only a commit that main holds', () => {
  */
 describe('one prerelease rule across the GitHub Release and the image channels', () => {
   type ReleaseStep = { uses?: string; run?: string; with?: { prerelease?: string; tags?: string } };
-  const PREDICATE = "contains(github.ref_name, '-')";
+  const PUSH_PREDICATE = "contains(github.ref_name, '-')";
+  const EFFECTIVE_PREDICATE =
+    "contains(github.event_name == 'workflow_dispatch' && steps.pkg.outputs.version || github.ref_name, '-')";
   const steps = (): ReleaseStep[] => {
     const workflow = yaml.load(fs.readFileSync(path.join(workflowDir, 'release.yml'), 'utf8')) as {
       jobs?: Record<string, { steps?: ReleaseStep[] }>;
@@ -483,7 +485,7 @@ describe('one prerelease rule across the GitHub Release and the image channels',
   it('flags the GitHub Release prerelease by the predicate that keeps a tag off X.Y and latest', () => {
     const ghRelease = steps().filter(step => (step.uses ?? '').startsWith('softprops/action-gh-release'));
     expect(ghRelease).toHaveLength(1);
-    expect((ghRelease[0].with?.prerelease ?? '').trim()).toBe(`\${{ ${PREDICATE} }}`);
+    expect((ghRelease[0].with?.prerelease ?? '').trim()).toBe(`\${{ ${PUSH_PREDICATE} }}`);
 
     const tagRules = steps()
       .filter(step => (step.uses ?? '').startsWith('docker/metadata-action'))
@@ -492,7 +494,7 @@ describe('one prerelease rule across the GitHub Release and the image channels',
     const enables = [...tagRules.matchAll(/enable=\$\{\{\s*(.*?)\s*\}\}/g)].map(match => match[1]);
     // Non-vacuity: the X.Y and latest channels are both gated.
     expect(enables.length).toBeGreaterThanOrEqual(2);
-    expect(enables.filter(expr => expr !== `!${PREDICATE}`)).toEqual([]);
+    expect(enables.filter(expr => expr !== `!${EFFECTIVE_PREDICATE}`)).toEqual([]);
 
     // The promote job's own skip for minor tags uses the same '-' test in bash.
     expect(steps().some(step => /\[\[ "\$REF_NAME" == \*-\* \]\]/.test(step.run ?? ''))).toBe(true);

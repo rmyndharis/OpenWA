@@ -210,7 +210,7 @@ jobs:
             echo "::warning::could not fetch Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
             exit 0
           fi
-          if ! live_version=$(xzcat "$tmp" | awk '/^Package: chromium$/{p=1; next} p && /^Version:/{v=$2; p=0} p && /^$/{p=0} END{if (v != "") print v}'); then
+          if ! live_version=$(xzcat "$tmp" | awk '/^Package: chromium$/{p=1; next} p && /^Version:/{print $2; p=0} p && /^$/{p=0}' | LC_ALL=C sort -V | tail -n 1); then
             echo "::warning::could not decompress Debian bookworm-security arm64 Packages.xz; arm64 Chromium drift not checked this run"
             exit 0
           fi

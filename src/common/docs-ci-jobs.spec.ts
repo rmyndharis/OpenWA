@@ -440,6 +440,21 @@ describe('arm64 chromium major drift', () => {
     expect(res.out).toContain('major 157');
   });
 
+  it('selects the highest Chromium version when Packages.xz contains multiple stanzas', () => {
+    const res = run({
+      packagesText: [
+        'Package: chromium',
+        'Version: 157.0.8100.12-1~deb12u1',
+        '',
+        'Package: chromium',
+        'Version: 156.0.8078.149-1~deb12u1',
+        '',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('157.0.8100.12-1~deb12u1 (major 157)');
+  });
+
   it('fails when Dockerfile is missing EXPECTED_ARM64_CHROMIUM_MAJOR', () => {
     const res = run({ dockerfile: 'FROM node:22-slim\n' });
     expect(res.status).toBe(1);
