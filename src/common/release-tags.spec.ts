@@ -469,7 +469,7 @@ describe('release.yml release-tags', () => {
       }
     };
 
-    it('promotes all selected tags when live channels are absent or older', () => {
+    it('promotes all selected tags when live channels are absent or older and omits repo owner from output', () => {
       const tags = stableTags('0.28.0', '0.28');
       const res = runPromote({
         refName: 'v0.28.0',
@@ -477,7 +477,18 @@ describe('release.yml release-tags', () => {
         tags,
         liveImages: { [`${GHCR}:latest`]: image('0.27.0'), [`${HUB}:latest`]: image('0.27.0') },
       });
-      expect(res).toMatchObject({ status: 0, created: tags, tags, latest: 'true' });
+      const expectedKeys = [
+        'ghcr.io:0.28.0',
+        'ghcr.io:0.28',
+        'ghcr.io:latest',
+        'docker.io:0.28.0',
+        'docker.io:0.28',
+        'docker.io:latest',
+      ];
+      expect(res).toMatchObject({ status: 0, created: tags, tags: expectedKeys, latest: 'true' });
+      // Output keys must never carry the repository owner (which can match secrets.DOCKERHUB_USERNAME
+      // and cause GitHub Actions to drop the job output).
+      expect(res.tags.join('\n').toLowerCase()).not.toContain('example');
     });
 
     it('skips latest and minor channels that moved ahead before a failed-job re-run of promote', () => {
@@ -496,7 +507,7 @@ describe('release.yml release-tags', () => {
       });
       expect(res.status).toBe(0);
       expect(res.created).toEqual([`${GHCR}:0.28.0`, `${HUB}:0.28.0`, `${HUB}:0.28`]);
-      expect(res.tags).toEqual([`${GHCR}:0.28.0`, `${HUB}:0.28.0`, `${HUB}:0.28`]);
+      expect(res.tags).toEqual(['ghcr.io:0.28.0', 'docker.io:0.28.0', 'docker.io:0.28']);
       expect(res.latest).toBe('false');
       expect(res.output).toContain(`skipping ${GHCR}:latest: live channel already serves newer release 0.29.0`);
       expect(res.output).toContain(`skipping ${GHCR}:0.28: live channel already serves newer release 0.28.1`);
