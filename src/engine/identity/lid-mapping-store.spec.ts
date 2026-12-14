@@ -1127,6 +1127,7 @@ describe('LidMappingStoreService: a negative result on the shared table', () => 
   };
 
   beforeEach(async () => {
+    schema = '';
     const entities = [LidMapping, Session];
     if (pg) {
       schema = `lid_store_${randomUUID().replace(/-/g, '')}`;
@@ -1148,9 +1149,17 @@ describe('LidMappingStoreService: a negative result on the shared table', () => 
   });
 
   afterEach(async () => {
-    await ds.destroy();
-    if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
-    expect(warn).not.toHaveBeenCalled();
+    const activeSchema = schema;
+    schema = '';
+    try {
+      if (ds?.isInitialized) await ds.destroy();
+    } finally {
+      if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+    }
+    if (warn) {
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockClear();
+    }
   });
 
   it('records a negative for a lid with no row', async () => {
@@ -3266,6 +3275,7 @@ describe('LidMappingStoreService: second-lid checks on a real table', () => {
   };
 
   beforeEach(async () => {
+    schema = '';
     const entities = [LidMapping, Session];
     if (pg) {
       schema = `lid_second_${randomUUID().replace(/-/g, '')}`;
@@ -3279,10 +3289,15 @@ describe('LidMappingStoreService: second-lid checks on a real table', () => {
   });
 
   afterEach(async () => {
-    await ds.destroy();
-    if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
-    if (saved === undefined) delete process.env.LID_MAPPING_CACHE_MAX;
-    else process.env.LID_MAPPING_CACHE_MAX = saved;
+    const activeSchema = schema;
+    schema = '';
+    try {
+      if (ds?.isInitialized) await ds.destroy();
+    } finally {
+      if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+      if (saved === undefined) delete process.env.LID_MAPPING_CACHE_MAX;
+      else process.env.LID_MAPPING_CACHE_MAX = saved;
+    }
   });
 
   async function storeOn(cap?: number) {
@@ -3449,6 +3464,7 @@ describe('LidMappingStoreService: the table statements of one lid run in the ord
     jest.spyOn((on as unknown as { logger: { warn: () => void } }).logger, 'warn').mockImplementation(() => undefined);
 
   beforeEach(async () => {
+    schema = '';
     const entities = [LidMapping, Session];
     if (pg) {
       schema = `lid_order_${randomUUID().replace(/-/g, '')}`;
@@ -3469,8 +3485,13 @@ describe('LidMappingStoreService: the table statements of one lid run in the ord
   });
 
   afterEach(async () => {
-    await ds.destroy();
-    if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
+    const activeSchema = schema;
+    schema = '';
+    try {
+      if (ds?.isInitialized) await ds.destroy();
+    } finally {
+      if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+    }
   });
 
   type Held = 'query' | 'upsert' | 'update';
@@ -3778,6 +3799,7 @@ describe('LidMappingStoreService: a lid whose table write is still under way', (
   };
 
   beforeEach(async () => {
+    schema = '';
     // A mirror of two lids: the lids reported after one push it out.
     process.env.LID_MAPPING_CACHE_MAX = '2';
     const entities = [LidMapping, Session];
@@ -3802,12 +3824,20 @@ describe('LidMappingStoreService: a lid whose table write is still under way', (
   });
 
   afterEach(async () => {
-    store.onModuleDestroy();
-    await ds.destroy();
-    if (pg) await onServer(`DROP SCHEMA "${schema}" CASCADE`);
-    if (savedCap === undefined) delete process.env.LID_MAPPING_CACHE_MAX;
-    else process.env.LID_MAPPING_CACHE_MAX = savedCap;
-    expect(warn).not.toHaveBeenCalled();
+    const activeSchema = schema;
+    schema = '';
+    try {
+      store?.onModuleDestroy();
+      if (ds?.isInitialized) await ds.destroy();
+    } finally {
+      if (pg && activeSchema) await onServer(`DROP SCHEMA IF EXISTS "${activeSchema}" CASCADE`);
+      if (savedCap === undefined) delete process.env.LID_MAPPING_CACHE_MAX;
+      else process.env.LID_MAPPING_CACHE_MAX = savedCap;
+    }
+    if (warn) {
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockClear();
+    }
   });
 
   /** Holds the next call of a repository method until `release` is called; `reached` settles on entry. */
