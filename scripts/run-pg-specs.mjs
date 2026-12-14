@@ -8,8 +8,8 @@
  * and DATABASE_TYPE=postgres spec on disk.
  */
 import { spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const PG_SPECS = [
@@ -52,8 +52,7 @@ export const PG_SPECS = [
   'src/database/migrations-main/__tests__/main-postgres-ha.pg.spec.ts',
 ];
 
-const isEntrypoint =
-  process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isEntrypoint = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntrypoint) {
   const require = createRequire(import.meta.url);
