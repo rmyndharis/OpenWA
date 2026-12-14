@@ -2,7 +2,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { BufferJSON } from '@whiskeysockets/baileys';
-import { type BaileysAuthLib, drainAuthFolder, useAtomicMultiFileAuthState } from './baileys-auth-store';
+import {
+  type BaileysAuthLib,
+  type MessageSecretStoreOptions,
+  drainAuthFolder,
+  useAtomicMultiFileAuthState,
+} from './baileys-auth-store';
 
 describe('useAtomicMultiFileAuthState', () => {
   let dir: string;
@@ -11,7 +16,7 @@ describe('useAtomicMultiFileAuthState', () => {
   let fromObject: jest.Mock;
   let logger: { warn: jest.Mock; error: jest.Mock };
 
-  const load = () => useAtomicMultiFileAuthState(dir, lib, logger);
+  const load = (options?: MessageSecretStoreOptions) => useAtomicMultiFileAuthState(dir, lib, logger, options);
   const write = (file: string, data: unknown) =>
     fs.writeFileSync(path.join(dir, file), JSON.stringify(data, BufferJSON.replacer));
   const leftovers = () => fs.readdirSync(dir).filter(f => f.endsWith('.tmp'));
@@ -342,6 +347,158 @@ describe('useAtomicMultiFileAuthState', () => {
 
     await close();
     expect(await collect(state.keys.listIds!('message-secret'))).toEqual([]);
+  });
+
+  it('stores message-secret entries in a single bounded file with LRU eviction and persists Buffers across reload', async () => {
+    const first = await load({ maxEntries: 3, flushDebounceMs: 50 });
+    const secret = (n: number) => ({ secret: Buffer.alloc(32, n), timestampS: 1_700_000_000 + n });
+
+    await first.state.keys.set({ 'message-secret': { id1: secret(1), id2: secret(2), id3: secret(3) } });
+    // Reading id1 refreshes its recency so id2 becomes the oldest entry.
+    expect(await first.state.keys.get('message-secret', ['id1'])).toEqual({ id1: secret(1) });
+    await first.state.keys.set({ 'message-secret': { id4: secret(4), id5: secret(5) } });
+    await first.close();
+
+    const files = fs.readdirSync(dir);
+    expect(files.filter(f => f.startsWith('message-secret-'))).toEqual([]);
+    expect(files).toContain('message-secrets.json');
+    expect(leftovers()).toEqual([]);
+
+    const second = await load({ maxEntries: 3 });
+    expect(await second.state.keys.get('message-secret', ['id1', 'id2', 'id3', 'id4', 'id5'])).toEqual({
+      id1: secret(1),
+      id2: null,
+      id3: null,
+      id4: secret(4),
+      id5: secret(5),
+    });
+    const listed: Array<[string, unknown]> = [];
+    for await (const entry of second.state.keys.list!('message-secret')) listed.push(entry);
+    expect(listed.map(([id]) => id).sort()).toEqual(['id1', 'id4', 'id5']);
+    await second.close();
+  });
+
+  it('drops expired message-secret entries by maxAgeMs and record expiresAtS', async () => {
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const { state, close } = await load({ maxAgeMs: 10_000, flushDebounceMs: 20 });
+
+    const shortLived = { secret: Buffer.alloc(32, 1), expiresAtS: Math.floor(now / 1000) + 2 };
+    const normal = { secret: Buffer.alloc(32, 2), timestampS: Math.floor(now / 1000) };
+    await state.keys.set({ 'message-secret': { short: shortLived, normal } });
+
+    now += 3_000;
+    expect(await state.keys.get('message-secret', ['short', 'normal'])).toEqual({
+      short: null,
+      normal,
+    });
+
+    now += 8_000;
+    const ids: string[] = [];
+    for await (const id of state.keys.listIds!('message-secret')) ids.push(id);
+    expect(ids).toEqual([]);
+    expect(await state.keys.get('message-secret', ['normal'])).toEqual({ normal: null });
+    await close();
+  });
+
+  it('migrates legacy message-secret-*.json files into the single store keeping newest up to cap and removes them', async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    const makeLegacy = (id: string, byte: number, ageMs: number) => {
+      const file = path.join(dir, `message-secret-${id}.json`);
+      fs.writeFileSync(file, JSON.stringify({ secret: Buffer.alloc(32, byte) }, BufferJSON.replacer));
+      const mtime = new Date(now - ageMs);
+      fs.utimesSync(file, mtime, mtime);
+    };
+    makeLegacy('expired', 1, 40 * 24 * 60 * 60 * 1000);
+    makeLegacy('old', 2, 5_000);
+    makeLegacy('mid', 3, 3_000);
+    makeLegacy('new', 4, 1_000);
+    fs.writeFileSync(path.join(dir, 'message-secret-corrupt.json'), '{not-json');
+
+    const { state, close } = await load({ maxEntries: 2, maxAgeMs: 30 * 24 * 60 * 60 * 1000 });
+
+    const files = fs.readdirSync(dir);
+    expect(files.filter(f => f.startsWith('message-secret-'))).toEqual([]);
+    expect(files).toContain('message-secrets.json');
+    expect(await state.keys.get('message-secret', ['expired', 'old', 'mid', 'new', 'corrupt'])).toEqual({
+      expired: null,
+      old: null,
+      mid: { secret: Buffer.alloc(32, 3) },
+      new: { secret: Buffer.alloc(32, 4) },
+      corrupt: null,
+    });
+    expect(logger.warn).toHaveBeenCalled();
+    await close();
+  });
+
+  it('coalesces rapid message-secret writes, flushes on drainAuthFolder/close, and blocks late writes after close', async () => {
+    const renameSpy = jest.spyOn(fs.promises, 'rename');
+    const first = await load({ flushDebounceMs: 200 });
+
+    await first.state.keys.set({ 'message-secret': { a: { secret: Buffer.alloc(32, 1) } } });
+    await first.state.keys.set({ 'message-secret': { b: { secret: Buffer.alloc(32, 2) } } });
+    await first.state.keys.set({ 'message-secret': { c: { secret: Buffer.alloc(32, 3) } } });
+    // Debounced writes have not flushed synchronously yet.
+    expect(renameSpy).not.toHaveBeenCalled();
+
+    // drainAuthFolder flushes pending debounced secrets in one atomic write.
+    await drainAuthFolder(dir);
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+
+    // Another buffered write before close() is flushed by close().
+    await first.state.keys.set({ 'message-secret': { d: { secret: Buffer.alloc(32, 4) } } });
+    await first.close();
+    expect(renameSpy).toHaveBeenCalledTimes(2);
+
+    // Wipe and restart: late writes on the closed instance must be blocked and never resurrect the file.
+    await fs.promises.rm(dir, { recursive: true, force: true });
+    const restarted = await load({ flushDebounceMs: 10 });
+    await first.state.keys.set({ 'message-secret': { late: { secret: Buffer.alloc(32, 9) } } });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
+    expect(await restarted.state.keys.get('message-secret', ['late'])).toEqual({ late: null });
+    await restarted.close();
+  });
+
+  it('quarantines message-secrets.json alongside corrupt creds.json', async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'creds.json'), '{bad');
+    const body = JSON.stringify({ version: 1, entries: [['k1', { secret: Buffer.alloc(32, 7) }, Date.now()]] }, BufferJSON.replacer);
+    fs.writeFileSync(path.join(dir, 'message-secrets.json'), body);
+
+    const { state, close } = await load();
+
+    const entries = fs.readdirSync(dir);
+    const quarantined = entries.filter(f => f.startsWith('corrupt-'));
+    expect(quarantined).toHaveLength(1);
+    expect(entries).toEqual(quarantined);
+    expect(fs.readFileSync(path.join(dir, quarantined[0], 'message-secrets.json'), 'utf-8')).toBe(body);
+    expect(await state.keys.get('message-secret', ['k1'])).toEqual({ k1: null });
+    await close();
+  });
+
+  it('preserves newer entries in message-secrets.json over stale legacy files and removes message-secrets.json when emptied', async () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    const newer = { secret: Buffer.alloc(32, 9) };
+    const stale = { secret: Buffer.alloc(32, 1) };
+    fs.writeFileSync(
+      path.join(dir, 'message-secrets.json'),
+      JSON.stringify({ version: 1, entries: [['same', newer, now]] }, BufferJSON.replacer),
+    );
+    const legacyFile = path.join(dir, 'message-secret-same.json');
+    fs.writeFileSync(legacyFile, JSON.stringify(stale, BufferJSON.replacer));
+    const olderTime = new Date(now - 60_000);
+    fs.utimesSync(legacyFile, olderTime, olderTime);
+
+    const { state, close } = await load({ flushDebounceMs: 10 });
+    expect(fs.existsSync(legacyFile)).toBe(false);
+    expect(await state.keys.get('message-secret', ['same'])).toEqual({ same: newer });
+
+    await state.keys.set({ 'message-secret': { same: null } });
+    await close();
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
   });
 });
 
