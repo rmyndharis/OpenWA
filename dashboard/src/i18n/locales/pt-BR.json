@@ -213,7 +213,9 @@
       "clickButton": "Erro ao clicar no botão",
       "fileTooLarge": "O arquivo é muito grande (máx. 18 MB)",
       "searchHitSessionNotReady": "A sessão desta mensagem não está conectada",
-      "searchHitChatNotListed": "Não foi possível encontrar a conversa desta mensagem na lista"
+      "searchHitChatNotListed": "Não foi possível encontrar a conversa desta mensagem na lista",
+      "sendUncertainTitle": "Resultado da mensagem incerto",
+      "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."
     },
     "loadMessagesError": "Não foi possível carregar as mensagens. Verifique os registros do servidor.",
     "messageStatus": {
@@ -405,7 +407,8 @@
     "help": "Precisa de ajuda?",
     "viewDocs": "Ver documentação",
     "footer": "Feito com ❤️ por Yudhi Armyndharis e a comunidade OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "O encerramento de sessão não chegou ao gateway. O cookie de sessão do navegador pode continuar ativo até que você entre novamente ou limpe os cookies do site."
   },
   "dashboard": {
     "title": "Painel",
@@ -1034,7 +1037,9 @@
       "progress": "Enviadas {{sent}} de {{total}} · {{failed}} falharam · {{pending}} pendentes",
       "cancel": "Cancelar lote",
       "cancelling": "Cancelando..."
-    }
+    },
+    "uncertainLabel": "Resultado incerto",
+    "sendUncertain": "Resultado incerto. Verifique a conversa antes de reenviar."
   },
   "templates": {
     "title": "Modelos",

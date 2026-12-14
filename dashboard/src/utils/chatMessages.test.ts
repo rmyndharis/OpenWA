@@ -1375,6 +1375,46 @@ test('isRenderableMessage: drops empty unknown rows and keeps rows ChatThread dr
   ] as const) {
     assert.equal(isRenderableMessage(msg({ type, body: '', metadata: undefined })), true, `type=${type}`);
   }
+
+  // HD duplicate copies (Baileys) are suppressed from rendering.
+  assert.equal(
+    isRenderableMessage(
+      msg({
+        type: 'image',
+        body: '',
+        metadata: { hdCopyOf: 'wamid.std-1', media: { mimetype: 'image/jpeg', data: 'BASE64' } },
+      }),
+    ),
+    false,
+  );
+});
+
+test('mergeChatMessages suppresses hdCopyOf duplicate photos', () => {
+  const standard = db({
+    id: 'db-std',
+    waMessageId: 'wamid.std',
+    type: 'image',
+    body: 'sunset',
+    metadata: { media: { mimetype: 'image/jpeg', data: 'STD' } },
+  });
+  const hdDb = db({
+    id: 'db-hd',
+    waMessageId: 'wamid.hd',
+    type: 'image',
+    body: 'sunset',
+    metadata: { hdCopyOf: 'wamid.std', media: { mimetype: 'image/jpeg', data: 'HD' } },
+  });
+  const hdExtra = {
+    ...mapEngineHistoryMessage(hist({ id: 'wamid.hd-extra', type: 'image' })),
+    metadata: { hdCopyOf: 'wamid.std' },
+  };
+
+  const merged = mergeChatMessages([standard, hdDb], [hdExtra]);
+  assert.deepEqual(
+    merged.map(m => m.waMessageId),
+    ['wamid.std'],
+  );
+  assert.equal(liveMessageMetadata({ hdCopyOf: 'wamid.std' })?.hdCopyOf, 'wamid.std');
 });
 
 test('getMediaSrc downgrades active and non-allowlisted MIME types to application/octet-stream', () => {

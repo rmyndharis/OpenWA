@@ -446,6 +446,7 @@ export function Chats() {
                   onSendFailed={draftsAndMedia.restoreRefusedDraft}
                   initialDraft={draftsAndMedia.chatDrafts[openRoomKey] ?? ''}
                   draftsRef={draftsAndMedia.draftsRef}
+                  retryKeysRef={draftsAndMedia.retryKeysRef}
                   composerHandleRef={draftsAndMedia.composerHandleRef}
                   attachment={draftsAndMedia.attachment}
                   setAttachment={draftsAndMedia.setAttachment}

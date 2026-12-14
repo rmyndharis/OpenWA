@@ -2537,3 +2537,29 @@ test('scroll listener stays attached across re-renders while reading the latest 
 test('ChatThread is wrapped in React.memo to skip re-renders when props are unchanged', () => {
   assert.equal((ChatThread as unknown as { $$typeof?: symbol }).$$typeof, Symbol.for('react.memo'));
 });
+
+test('ChatThread suppresses hdCopyOf duplicate image bubbles', () => {
+  const stdPhoto: ChatMessageView = {
+    ...PROMPT,
+    id: 'db-photo-std',
+    waMessageId: 'wamid.photo-std',
+    type: 'image',
+    body: 'Standard photo',
+    metadata: { media: { mimetype: 'image/jpeg', data: 'U1RE' } },
+  };
+  const hdPhoto: ChatMessageView = {
+    ...PROMPT,
+    id: 'db-photo-hd',
+    waMessageId: 'wamid.photo-hd',
+    type: 'image',
+    body: 'Standard photo',
+    metadata: { hdCopyOf: 'wamid.photo-std', media: { mimetype: 'image/jpeg', data: 'SEQ=' } },
+  };
+  const { container } = renderThread('viewer', [stdPhoto, hdPhoto]);
+  assert.ok(container.querySelector('[data-wa-message-id="wamid.photo-std"]'), 'expected standard photo bubble');
+  assert.equal(
+    container.querySelector('[data-wa-message-id="wamid.photo-hd"]') === null,
+    true,
+    'hdCopyOf duplicate bubble must be suppressed',
+  );
+});

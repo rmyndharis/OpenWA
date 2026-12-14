@@ -106,14 +106,14 @@ type RetryPolicy struct {
 	RespectRetryAfter bool
 }
 
-// DefaultRetryPolicy returns a sensible retry policy: 3 retries, 200ms base
-// delay with exponential backoff capped at 5s, retrying 429/500/502/503/504 and
-// honoring Retry-After.
+// DefaultRetryPolicy returns a sensible retry policy: 3 retries, 1s base
+// delay with equal jitter and exponential backoff capped at 10s, retrying
+// 429/500/502/503/504 and honoring Retry-After.
 func DefaultRetryPolicy() RetryPolicy {
 	return RetryPolicy{
 		MaxRetries:        3,
-		BaseDelay:         200 * time.Millisecond,
-		MaxDelay:          5 * time.Second,
+		BaseDelay:         time.Second,
+		MaxDelay:          10 * time.Second,
 		RetryableStatuses: []int{429, 500, 502, 503, 504},
 		RespectRetryAfter: true,
 	}
@@ -143,7 +143,7 @@ func (p RetryPolicy) backoffWithJitter(attempt int, jitterN func(time.Duration) 
 	const maxDuration = time.Duration(1<<63 - 1)
 	base := p.BaseDelay
 	if base <= 0 {
-		base = 200 * time.Millisecond
+		base = time.Second
 	}
 	capDelay := maxDuration
 	if p.MaxDelay > 0 {
@@ -240,9 +240,27 @@ func isSendPacingRefusal(resp *http.Response) (bool, error) {
 	return json.Unmarshal(data, &body) == nil && body.Code == "SEND_PACING_LIMITED", nil
 }
 
+func sleepWithContext(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+}
+
 // retryMiddleware retries network errors and retryable statuses per policy,
 // rewinding the body via req.GetBody and respecting context cancellation.
 func retryMiddleware(p RetryPolicy, log Logger) Middleware {
+	return retryMiddlewareWithSleep(p, log, sleepWithContext)
+}
+
+func retryMiddlewareWithSleep(p RetryPolicy, log Logger, sleepFn func(context.Context, time.Duration) error) Middleware {
+	if sleepFn == nil {
+		sleepFn = sleepWithContext
+	}
 	return func(next http.RoundTripper) http.RoundTripper {
 		return RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			for attempt := 0; ; attempt++ {
@@ -260,7 +278,7 @@ func retryMiddleware(p RetryPolicy, log Logger) Middleware {
 				retryable := false
 				switch {
 				case err != nil:
-					// Never retry a context cancellation/deadline — the
+					// Never retry a context cancellation/deadline; the
 					// caller has already stopped waiting.
 					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 						return resp, err
@@ -309,15 +327,11 @@ func retryMiddleware(p RetryPolicy, log Logger) Middleware {
 				}
 
 				log.Log(req.Context(), LevelWarn, "openwa retrying request",
-					"method", req.Method, "url", req.URL.Redacted(),
+					"method", req.Method, "url", redactURL(req.URL),
 					"attempt", attempt+1, "delay_ms", delay.Milliseconds())
 
-				timer := time.NewTimer(delay)
-				select {
-				case <-timer.C:
-				case <-req.Context().Done():
-					timer.Stop()
-					return nil, req.Context().Err()
+				if err := sleepFn(req.Context(), delay); err != nil {
+					return nil, err
 				}
 			}
 		})

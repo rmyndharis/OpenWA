@@ -261,8 +261,10 @@ test('archived media forwards cancellation through fetch and the response body',
   assert.equal(options?.credentials, 'include');
   assert.equal((options?.headers as Record<string, string>)['X-Requested-With'], 'OpenWA-Dashboard');
   assert.equal((options?.headers as Record<string, string>)['X-API-Key'], undefined);
-  assert.equal(options?.signal, controller.signal);
+  assert.ok(options?.signal instanceof AbortSignal);
+  assert.equal(options.signal.aborted, false);
   controller.abort();
+  assert.equal(options.signal.aborted, true);
   await assert.rejects(bytes, { name: 'AbortError' });
 });
 
@@ -718,4 +720,220 @@ test('authApi.deleteSession uses keepalive and authApi.createSession waits for i
   finishDelete();
   await Promise.all([delPromise, createPromise]);
   assert.deepEqual(order, ['delete:start', 'delete:end', 'create:start']);
+});
+
+test('authApi.deleteSession treats 2xx, 401, and 404 as signed out without retrying', async () => {
+  const { authApi } = await import('./api.ts');
+  for (const status of [200, 204, 401, 404]) {
+    let calls = 0;
+    globalThis.fetch = (() => {
+      calls++;
+      return Promise.resolve(new Response(null, { status }));
+    }) as typeof fetch;
+
+    const result = await authApi.deleteSession({ retryDelayMs: 0 });
+    assert.deepEqual(result, { ok: true, status });
+    assert.equal(calls, 1, `status ${status} should not trigger a retry`);
+  }
+});
+
+test('authApi.deleteSession retries once on 502 or network failure and reports failure when both attempts fail', async () => {
+  const { authApi } = await import('./api.ts');
+
+  let attempts502 = 0;
+  globalThis.fetch = (() => {
+    attempts502++;
+    return Promise.resolve(new Response('Bad Gateway', { status: 502 }));
+  }) as typeof fetch;
+  const res502 = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(res502, { ok: false, status: 502 });
+  assert.equal(attempts502, 2);
+
+  let attemptsRecovered = 0;
+  globalThis.fetch = (() => {
+    attemptsRecovered++;
+    if (attemptsRecovered === 1) return Promise.reject(new TypeError('Failed to fetch'));
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+  }) as typeof fetch;
+  const resRecovered = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(resRecovered, { ok: true, status: 200 });
+  assert.equal(attemptsRecovered, 2);
+
+  let attemptsNet = 0;
+  globalThis.fetch = (() => {
+    attemptsNet++;
+    return Promise.reject(new TypeError('Failed to fetch'));
+  }) as typeof fetch;
+  const resNet = await authApi.deleteSession({ retryDelayMs: 0 });
+  assert.deepEqual(resNet, { ok: false });
+  assert.equal(attemptsNet, 2);
+});
+
+test('authApi.deleteSession enforces its timeout and authApi.createSession bounds waiting on pendingLogout', async () => {
+  const { authApi } = await import('./api.ts');
+  let createCalled = false;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const method = init?.method ?? 'GET';
+    const url = String(input);
+    if (method === 'DELETE' && url.endsWith('/auth/session')) {
+      return new Promise<Response>(() => {});
+    }
+    if (method === 'POST' && url.endsWith('/auth/session')) {
+      createCalled = true;
+      return Promise.resolve(
+        new Response(JSON.stringify({ valid: true, role: 'admin', apiKeyId: 'k-after-hang' }), { status: 200 }),
+      );
+    }
+    return Promise.resolve(new Response('{}', { status: 404 }));
+  }) as typeof fetch;
+
+  const delPromise = authApi.deleteSession({ timeoutMs: 80, retryDelayMs: 0 });
+  const createPromise = authApi.createSession('owa_after_hang', { logoutWaitMs: 30 });
+
+  const createRes = await createPromise;
+  assert.equal(createCalled, true, 'createSession must not hang forever behind a stalled logout');
+  assert.equal(createRes.status, 200);
+
+  const delRes = await delPromise;
+  assert.deepEqual(delRes, { ok: false });
+});
+
+test('keyed messageApi sends attach Idempotency-Key when supplied and omit it otherwise', async () => {
+  const { messageApi } = await import('./api.ts');
+  const seen: Array<{ path: string; key: string | null }> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).replace(/^.*\/api/, '');
+    const headers = new Headers(init?.headers);
+    seen.push({ path, key: headers.get('Idempotency-Key') });
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'm1', timestamp: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  await messageApi.sendText('s1', '100@c.us', 'hi', 'idem-1');
+  await messageApi.sendText('s1', '100@c.us', 'hi');
+  await messageApi.reply('s1', { chatId: '100@c.us', quotedMessageId: 'q1', text: 're' }, 'idem-2');
+  await messageApi.sendMedia('s1', '100@c.us', 'image', { url: 'https://example.com/a.jpg' }, 'idem-3');
+  await messageApi.sendLocation('s1', { chatId: '100@c.us', latitude: 1, longitude: 2 }, 'idem-4');
+  await messageApi.sendContact('s1', { chatId: '100@c.us', contactName: 'A', contactNumber: '123' }, 'idem-5');
+  await messageApi.sendSticker('s1', '100@c.us', { url: 'https://example.com/s.webp' }, 'idem-6');
+  await messageApi.sendPoll('s1', { chatId: '100@c.us', name: 'Q', options: ['a', 'b'] }, 'idem-7');
+  await messageApi.forward('s1', { fromChatId: '1@c.us', toChatId: '2@c.us', messageId: 'm0' }, 'idem-8');
+  await messageApi.clickButton('s1', { chatId: '100@c.us', messageId: 'm0', buttonId: 'b1' }, 'idem-9');
+
+  assert.deepEqual(seen, [
+    { path: '/sessions/s1/messages/send-text', key: 'idem-1' },
+    { path: '/sessions/s1/messages/send-text', key: null },
+    { path: '/sessions/s1/messages/reply', key: 'idem-2' },
+    { path: '/sessions/s1/messages/send-image', key: 'idem-3' },
+    { path: '/sessions/s1/messages/send-location', key: 'idem-4' },
+    { path: '/sessions/s1/messages/send-contact', key: 'idem-5' },
+    { path: '/sessions/s1/messages/send-sticker', key: 'idem-6' },
+    { path: '/sessions/s1/messages/send-poll', key: 'idem-7' },
+    { path: '/sessions/s1/messages/forward', key: 'idem-8' },
+    { path: '/sessions/s1/messages/click-button', key: 'idem-9' },
+  ]);
+});
+
+test('request() and getBatchStatus attach a default timeout signal and honor timeoutMs override', async () => {
+  const { messageApi, infraApi, DEFAULT_REQUEST_TIMEOUT_MS, DATA_MIGRATION_TIMEOUT_MS } = await import('./api.ts');
+  assert.equal(DEFAULT_REQUEST_TIMEOUT_MS, 30_000);
+  assert.ok(DATA_MIGRATION_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
+
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    seenSignals.push(init?.signal);
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  await sessionApi.get('s1');
+  await messageApi.getBatchStatus('s1', 'b1');
+  await infraApi.exportData();
+  await infraApi.importData({});
+
+  assert.equal(seenSignals.length, 4);
+  for (const sig of seenSignals) {
+    assert.ok(sig instanceof AbortSignal, 'expected request to carry a timeout AbortSignal');
+    assert.equal(sig.aborted, false);
+  }
+
+  // A hung getBatchStatus aborts cleanly when its timeout elapses.
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(messageApi.getBatchStatus('s1', 'b1', { timeoutMs: 25 }), { name: 'TimeoutError' });
+  } finally {
+    clearTimeout(hold);
+  }
+});
+
+test('requestBlob composes caller AbortSignal with the default timeout so downloads cannot hang forever', async () => {
+  const controller = new AbortController();
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1', controller.signal, 25), {
+      name: 'TimeoutError',
+    });
+    assert.equal(controller.signal.aborted, false, 'timeout must not mutate caller controller');
+  } finally {
+    clearTimeout(hold);
+  }
+});
+
+test('authApi.createSession and getSession attach default timeout signals', async () => {
+  const { authApi } = await import('./api.ts');
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    seenSignals.push(init?.signal);
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  await authApi.createSession('k1', { logoutWaitMs: 0 });
+  await authApi.getSession();
+  assert.equal(seenSignals.length, 2);
+  for (const sig of seenSignals) {
+    assert.ok(sig instanceof AbortSignal, 'expected authApi request to carry a timeout AbortSignal');
+    assert.equal(sig.aborted, false);
+  }
+
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    return new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener(
+        'abort',
+        () => reject(init.signal?.reason ?? new DOMException('Timed out', 'TimeoutError')),
+        { once: true },
+      );
+    });
+  }) as typeof fetch;
+
+  const hold = setTimeout(() => {}, 1_000);
+  try {
+    await assert.rejects(authApi.getSession({ timeoutMs: 25 }), { name: 'TimeoutError' });
+    await assert.rejects(authApi.createSession('k1', { logoutWaitMs: 0, timeoutMs: 25 }), { name: 'TimeoutError' });
+  } finally {
+    clearTimeout(hold);
+  }
 });

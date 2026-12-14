@@ -301,7 +301,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return nil, "", fmt.Errorf("openwa: building request: %w", err)
+		return nil, "", fmt.Errorf("openwa: building request: %w", sanitizeURLError(err))
 	}
 	// Merged into the parsed URL: appended to the string, the values would land inside a fragment.
 	if len(query) > 0 {
@@ -330,15 +330,17 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		err = sanitizeURLError(err)
 		if isTimeout(err) {
 			return nil, "", c.timeoutErr(ctx, err)
 		}
-		return nil, "", fmt.Errorf("openwa: %s %s: %w", method, path, err)
+		return nil, "", fmt.Errorf("openwa: %s %s: %w", method, sanitizePath(path), err)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
+		err = sanitizeURLError(err)
 		if isTimeout(err) {
 			return nil, "", c.timeoutErr(ctx, err)
 		}
@@ -347,7 +349,7 @@ func (c *Client) doRaw(ctx context.Context, method, path string, query url.Value
 
 	// Any non-2xx (including an unfollowed 3xx or a final 1xx) is an error.
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", parseAPIError(resp.StatusCode, data, method+" "+path, resp.Header)
+		return nil, "", parseAPIError(resp.StatusCode, data, method+" "+sanitizePath(path), resp.Header)
 	}
 	return data, resp.Header.Get("Content-Type"), nil
 }

@@ -5,7 +5,12 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { joinPythonLiterals, undeclaredVerbPairs } from './check-sdk-coverage.mjs';
+import {
+  idempotencyKeyProblems,
+  idempotentContractOperations,
+  joinPythonLiterals,
+  undeclaredVerbPairs,
+} from './check-sdk-coverage.mjs';
 
 const specByPath = new Map([
   ['/api/sessions/*/groups/*', { get: {} }],
@@ -658,5 +663,122 @@ test('a listed query gap that a client now sends fails until the entry is remove
     const result = run();
     assert.equal(result.status, 1, result.stdout + result.stderr);
     reports(result, `${MESSAGES} query "after": listed as missing from go in ${GAPS}, but it is not: remove the entry`);
+  });
+});
+
+test('idempotentContractOperations and idempotencyKeyProblems detect missing, extra, and vacuous sets', () => {
+  const paths = {};
+  for (let i = 0; i < 10; i++) {
+    paths[`/api/sessions/{sessionId}/messages/op-${i}`] = {
+      post: { parameters: [{ in: 'header', name: 'Idempotency-Key' }] },
+    };
+  }
+  paths['/api/sessions/{sessionId}/messages/plain'] = { post: { parameters: [] } };
+  const contract = idempotentContractOperations(paths);
+  assert.equal(contract.size, 10);
+  assert.ok(!contract.has('POST /api/sessions/*/messages/plain'));
+
+  assert.deepEqual(idempotencyKeyProblems(contract, { go: new Set(contract) }), []);
+
+  const missing = new Set(contract);
+  missing.delete('POST /api/sessions/*/messages/op-0');
+  const missingProblems = idempotencyKeyProblems(contract, { go: missing });
+  assert.equal(missingProblems.length, 1);
+  assert.match(missingProblems[0], /POST \/api\/sessions\/\*\/messages\/op-0.*not forwarded by go/);
+
+  const extra = new Set(contract);
+  extra.add('POST /api/sessions/*/messages/plain');
+  const extraProblems = idempotencyKeyProblems(contract, { go: extra });
+  assert.equal(extraProblems.length, 1);
+  assert.match(extraProblems[0], /POST \/api\/sessions\/\*\/messages\/plain.*forwards Idempotency-Key in go/);
+
+  const tiny = new Set(['POST /api/sessions/*/messages/op-0']);
+  const vacuous = idempotencyKeyProblems(tiny, { go: tiny });
+  assert.ok(vacuous.some((p) => /vacuous|only 1/.test(p)));
+});
+
+test('Idempotency-Key drift in any SDK or in openapi.json fails check-sdk-coverage', () => {
+  withCopy(({ edit, run }) => {
+    // Go missing an entry from idempotentSendSegments
+    let restore = edit('sdk/go/client.go', '"click-button": true, ', '');
+    let result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/click-button: declares Idempotency-Key in the contract, not forwarded by go');
+    restore();
+
+    // Go forwarding Idempotency-Key on an undeclared route
+    restore = edit('sdk/go/client.go', '"forward": true,', '"forward": true, "react": true,');
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/react: forwards Idempotency-Key in go, not declared by the contract');
+    restore();
+
+    // JavaScript dropping idempotencyKey from a direct request call
+    restore = edit(
+      'sdk/javascript/src/resources/messages.ts',
+      "      path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-text`,\n      body,\n    }, idempotencyKey);",
+      "      path: `/api/sessions/${encodeSegment(sessionId)}/messages/send-text`,\n      body,\n    });",
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/send-text: declares Idempotency-Key in the contract, not forwarded by javascript');
+    restore();
+
+    // JavaScript dropping idempotencyKey from a sendMedia call
+    restore = edit(
+      'sdk/javascript/src/resources/messages.ts',
+      "return this.client.sendMedia(sessionId, 'send-image', body, idempotencyKey);",
+      "return this.client.sendMedia(sessionId, 'send-image', body);",
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/send-image: declares Idempotency-Key in the contract, not forwarded by javascript');
+    restore();
+
+    // Python dropping idempotency_key from a request call
+    restore = edit(
+      'sdk/python/openwa/resources/messages.py',
+      'body=body, idempotency_key=idempotency_key)',
+      'body=body)',
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/send-text: declares Idempotency-Key in the contract, not forwarded by python');
+    restore();
+
+    // PHP dropping $idempotencyKey from a requestArray call
+    restore = edit(
+      'sdk/php/src/Resources/MessagesResource.php',
+      "HttpExecutor::lists($body, 'mentions'), $idempotencyKey);",
+      "HttpExecutor::lists($body, 'mentions'));",
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/send-text: declares Idempotency-Key in the contract, not forwarded by php');
+    restore();
+
+    // Java dropping idempotencyKey from a client.request call
+    restore = edit(
+      'sdk/java/src/main/java/com/rmyndharis/openwa/resources/MessagesResource.java',
+      '            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-text",\n            null,\n            body,\n            MessageResponse.class,\n            idempotencyKey);',
+      '            "/api/sessions/" + encodeSegment(sessionId) + "/messages/send-text",\n            null,\n            body,\n            MessageResponse.class);',
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    reports(result, 'POST /api/sessions/*/messages/send-text: declares Idempotency-Key in the contract, not forwarded by java');
+    restore();
+
+    // Contract adds Idempotency-Key to another route -> all 5 SDKs must fail
+    restore = edit(
+      'openapi.json',
+      '"operationId": "MessageController_react",\n        "parameters": [',
+      '"operationId": "MessageController_react",\n        "parameters": [{"name":"Idempotency-Key","in":"header","required":false,"schema":{"type":"string"}},',
+    );
+    result = run();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    for (const sdk of ['javascript', 'python', 'php', 'java', 'go']) {
+      reports(result, `POST /api/sessions/*/messages/react: declares Idempotency-Key in the contract, not forwarded by ${sdk}`);
+    }
+    restore();
   });
 });

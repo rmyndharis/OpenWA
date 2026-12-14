@@ -6404,3 +6404,25 @@ test('global search hit scrolls to messages whose waMessageId contains quotes or
     Element.prototype.scrollIntoView = original;
   }
 });
+
+test("after acknowledging '*', dropping and restoring the socket sends a second '*' subscribe frame", async () => {
+  const { waitFor, act } = rtl;
+  const { container } = renderChats();
+  await waitFor(() => assert.equal(selectedSessionId(container), SESSION.id));
+  await waitFor(() => assert.ok(subscribeFrames().some(frame => isSessionFeed(frame) && frame.sessionId === '*')));
+
+  const firstWildcard = subscribeFrames().find(frame => isSessionFeed(frame) && frame.sessionId === '*');
+  assert.ok(firstWildcard, "expected initial '*' subscribe frame");
+  act(() => answerSubscribe(firstWildcard, joined(firstWildcard)));
+
+  const before = subscribeFrames().filter(frame => isSessionFeed(frame) && frame.sessionId === '*').length;
+  act(() => lastSocket()?.receive('disconnect', 'transport close'));
+  act(() => lastSocket()?.receive('connect'));
+
+  await waitFor(() => {
+    const after = subscribeFrames().filter(frame => isSessionFeed(frame) && frame.sessionId === '*').length;
+    assert.equal(after, before + 1, "expected a second '*' subscribe frame after reconnect");
+  });
+  await flush();
+  await flush();
+});

@@ -122,6 +122,116 @@ export function harvestShipped(dir = RESOURCE_DIR) {
   return shipped;
 }
 
+const WEBHOOK_SIGNATURE_README_SPECS = [
+  {
+    file: 'sdk/README.md',
+    sectionStart: '- **Webhook signatures.**',
+    sectionEnd: '\n- **',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'verifyWebhookSignature', re: /`verifyWebhookSignature`/ },
+      { label: 'verify_webhook_signature', re: /`verify_webhook_signature`/ },
+      { label: 'VerifyWebhookSignature', re: /`VerifyWebhookSignature`/ },
+      { label: 'WebhookSignature.verify', re: /`WebhookSignature\.verify`/ },
+      { label: 'WebhookSignature::verify', re: /`WebhookSignature::verify`/ },
+      { label: 'raw request/JSON body requirement', re: /raw\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned|unsigned[\s\S]*X-OpenWA-\*/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload idempotencyKey deduplication', re: /deduplicate on `delivery\.idempotencyKey`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Event`[\s\S]*`X-OpenWA-Idempotency-Key`|`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+  {
+    file: 'sdk/javascript/README.md',
+    sectionStart: '## Receiving webhooks',
+    sectionEnd: '\n## ',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'verifyWebhookSignature', re: /`verifyWebhookSignature`/ },
+      { label: 'raw request/JSON body requirement', re: /raw\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload idempotencyKey deduplication', re: /deduplicate on `delivery\.idempotencyKey`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+  {
+    file: 'sdk/python/README.md',
+    sectionStart: '## Receiving webhooks',
+    sectionEnd: '\n## ',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'verify_webhook_signature', re: /`verify_webhook_signature`/ },
+      { label: 'raw request/JSON body requirement', re: /raw(?:,\s*unparsed)?\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload idempotencyKey deduplication', re: /deduplicate on `delivery\["idempotencyKey"\]`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+  {
+    file: 'sdk/go/README.md',
+    sectionStart: '## Receiving webhooks',
+    sectionEnd: '\n## ',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'VerifyWebhookSignature', re: /`VerifyWebhookSignature`/ },
+      { label: 'raw request/JSON body requirement', re: /raw\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload IdempotencyKey deduplication', re: /deduplicate on `delivery\.IdempotencyKey`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+  {
+    file: 'sdk/java/README.md',
+    sectionStart: '## Receiving webhooks',
+    sectionEnd: '\n## ',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'WebhookSignature.verify', re: /`WebhookSignature\.verify`/ },
+      { label: 'raw request/JSON body requirement', re: /raw\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload idempotencyKey deduplication', re: /deduplicate on `delivery\.idempotencyKey\(\)`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+  {
+    file: 'sdk/php/README.md',
+    sectionStart: '## Receiving webhooks',
+    sectionEnd: '\n## ',
+    checks: [
+      { label: 'X-OpenWA-Signature header', re: /`X-OpenWA-Signature`/ },
+      { label: 'WebhookSignature::verify', re: /`WebhookSignature::verify`/ },
+      { label: 'raw request/JSON body requirement', re: /raw\s+(?:request|JSON)\s+body/i },
+      { label: 'unsigned X-OpenWA-* headers note', re: /X-OpenWA-\*[\s\S]*unsigned/i },
+      { label: 'no timestamp replay note', re: /\bno timestamp\b/i },
+      { label: 'payload idempotencyKey deduplication', re: /deduplicate on `\$delivery\['idempotencyKey'\]`/i },
+      { label: 'unsigned delivery header warning', re: /`X-OpenWA-Idempotency-Key`[\s\S]*`X-OpenWA-Event`/ },
+    ],
+  },
+];
+
+/** Verify webhook signature verification guidance stays aligned across all six SDK READMEs. */
+export function webhookSignatureDocProblems(rootDir = root) {
+  const problems = [];
+  for (const spec of WEBHOOK_SIGNATURE_README_SPECS) {
+    const content = readFileSync(join(rootDir, spec.file), 'utf8').replace(/\r\n/g, '\n');
+    const section = slice(content, spec.sectionStart, spec.sectionEnd);
+    if (!section) {
+      problems.push(`${spec.file}: missing webhook signature section (${spec.sectionStart}).`);
+      continue;
+    }
+    for (const check of spec.checks) {
+      if (!check.re.test(section)) {
+        problems.push(`${spec.file}: webhook signature docs omit ${check.label}.`);
+      }
+    }
+  }
+  return problems;
+}
+
 function main() {
   const shipped = harvestShipped();
 
@@ -213,6 +323,8 @@ function main() {
       }
     }
   }
+
+  errors.push(...webhookSignatureDocProblems());
 
   if (errors.length) {
     console.error('\n✖ SDK docs do not cover the shipped client surface:');

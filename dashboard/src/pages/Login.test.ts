@@ -186,3 +186,10 @@ test('the language picker is named for what it sets and for the language it show
   rtl.render(createElement(Login, { onLogin: () => undefined }));
   assert.ok(rtl.screen.getByRole('button', { name: 'Language, English' }));
 });
+
+test('an explicit sign-out notice renders inside an alert banner on the login screen', () => {
+  const notice = 'Sign-out did not reach the gateway. Your browser session cookie may still be active.';
+  rtl.render(createElement(Login, { onLogin: () => undefined, notice }));
+  const alert = rtl.screen.getByRole('alert');
+  assert.equal(alert.textContent, notice);
+});

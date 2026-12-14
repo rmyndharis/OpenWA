@@ -208,7 +208,9 @@
       "clickButton": "Gagal menekan tombol",
       "fileTooLarge": "Berkas terlalu besar (maks 18 MB)",
       "searchHitSessionNotReady": "Sesi dari pesan ini tidak terhubung",
-      "searchHitChatNotListed": "Obrolan dari pesan ini tidak dapat ditemukan di daftar"
+      "searchHitChatNotListed": "Obrolan dari pesan ini tidak dapat ditemukan di daftar",
+      "sendUncertainTitle": "Status pengiriman tidak pasti",
+      "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."
     },
     "loadMessagesError": "Gagal memuat pesan. Periksa log server.",
     "messageStatus": {
@@ -400,7 +402,8 @@
     "help": "Butuh bantuan?",
     "viewDocs": "Lihat Dokumentasi",
     "footer": "Dibuat dengan ❤️ oleh Yudhi Armyndharis dan Komunitas OpenWA",
-    "version": "v{{version}} · {{date}}"
+    "version": "v{{version}} · {{date}}",
+    "logoutIncomplete": "Keluar tidak mencapai gateway. Cookie sesi browser mungkin masih aktif hingga Anda masuk kembali atau menghapus cookie situs."
   },
   "dashboard": {
     "title": "Dasbor",
@@ -1078,7 +1081,9 @@
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
       "cancel": "Batalkan Batch",
       "cancelling": "Membatalkan..."
-    }
+    },
+    "uncertainLabel": "Hasil Tidak Pasti",
+    "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."
   },
   "numberChecker": {
     "subtitle": "Periksa apakah nomor telepon memiliki akun WhatsApp aktif secara senyap, tanpa mengirim pesan",

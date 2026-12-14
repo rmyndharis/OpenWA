@@ -1446,3 +1446,68 @@ test('phone fields are tel inputs and id fields are left to right', async () => 
   rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Bulk' }));
   assert.equal(attr('mt-11', 'dir'), 'ltr');
 });
+
+test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys after success or edit, and warns on 503/408', async () => {
+  const sentKeys: Array<string | null> = [];
+  let nextStatus = 503;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (url.endsWith('/messages/send-text')) {
+      sentKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (nextStatus >= 400) {
+        return Promise.resolve(
+          jsonResponse({ message: nextStatus === 503 ? 'Service Unavailable' : 'Request Timeout' }, nextStatus),
+        );
+      }
+      return Promise.resolve(jsonResponse({ messageId: `msg-${sentKeys.length}`, timestamp: 1 }));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  renderTesterAsWriter();
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  rtl.fireEvent.change(byId('mt-13'), { target: { value: '15550000001@c.us' } });
+  rtl.fireEvent.change(byId('mt-2'), { target: { value: 'order #7' } });
+
+  // 1. First send gets 503 -> shows uncertain-outcome alert and preserves Idempotency-Key.
+  rtl.fireEvent.click(sendButton());
+  const alert503 = await rtl.screen.findByRole('alert');
+  assert.match(alert503.textContent ?? '', /outcome uncertain/i);
+  assert.match(alert503.textContent ?? '', /check the chat before resending/i);
+  assert.equal(sentKeys.length, 1);
+  assert.ok(sentKeys[0], 'expected Idempotency-Key on first send');
+
+  // 2. Retrying unchanged gets 408 -> reuses the same key and still shows uncertain-outcome alert.
+  nextStatus = 408;
+  rtl.fireEvent.click(sendButton());
+  await rtl.waitFor(() => assert.equal(sentKeys.length, 2));
+  assert.equal(sentKeys[1], sentKeys[0], 'retry after 503 must reuse Idempotency-Key');
+  assert.match(rtl.screen.getByRole('alert').textContent ?? '', /outcome uncertain/i);
+
+  // 3. Retrying unchanged succeeds -> reuses the same key, then clears it.
+  nextStatus = 200;
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('msg-3');
+  assert.equal(sentKeys[2], sentKeys[0], 'retry after 408 must reuse Idempotency-Key');
+
+  // 4. Sending again after success mints a fresh key.
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('msg-4');
+  assert.ok(sentKeys[3]);
+  assert.notEqual(sentKeys[3], sentKeys[0], 'a new send after success must mint a fresh key');
+
+  // 5. Failing then editing the draft mints a fresh key on the next send.
+  nextStatus = 500;
+  rtl.fireEvent.click(sendButton());
+  await rtl.waitFor(() => assert.equal(sentKeys.length, 5));
+  rtl.fireEvent.change(byId('mt-2'), { target: { value: 'order #8' } });
+  nextStatus = 200;
+  rtl.fireEvent.click(sendButton());
+  await rtl.screen.findByText('msg-6');
+  assert.ok(sentKeys[5]);
+  assert.notEqual(sentKeys[5], sentKeys[4], 'editing the message after failure must mint a fresh key');
+});
