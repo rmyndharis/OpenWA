@@ -47,6 +47,7 @@ export class EngineFactory implements OnModuleInit {
   }
 
   async onModuleInit(): Promise<void> {
+    await this.pluginLoader.whenStorageHydrated?.();
     // Register built-in engine plugins
     await this.registerBuiltInEngines();
   }

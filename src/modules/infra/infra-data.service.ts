@@ -53,8 +53,9 @@ import { TABLE_IMPORTERS, deduplicateArchivedWebhookFailures, isRedactedPluginSe
 import { openExportSnapshot, sweepExportSnapshotCopies, type ExportSnapshot } from './export-snapshot';
 
 /**
- * The ownership quartet SessionOwnershipService maintains: which process holds a session's engine and
- * until when. Cluster RUNTIME state — it belongs to the machines currently running, never to a backup.
+ * Cluster runtime state on `sessions`: the active ownership quartet maintained by
+ * SessionOwnershipService plus per-node credential affinity (`pairedNodeId`/`pairedNodeUrl`).
+ * It belongs to the machines currently running, never to a backup payload.
  */
 export interface SessionOwnershipRow {
   id: string;
@@ -62,19 +63,38 @@ export interface SessionOwnershipRow {
   claimedAt: unknown;
   leaseExpiresAt: unknown;
   nodeUrl: string | null;
+  pairedNodeId?: string | null;
+  pairedNodeUrl?: string | null;
 }
 
 /**
- * Read the live claims through the caller's queryRunner, so the read sits inside the import's own
- * transaction. The columns are PROBED rather than SELECTed-and-caught: on PostgreSQL any failed
- * statement aborts the surrounding transaction (25P02), so catching a missing-column error would
- * still poison every statement after it — including the DELETE this read precedes. Absent columns
- * mean a database whose ownership migration was rolled back; there is simply nothing to carry.
+ * Read live ownership claims and paired-node affinity through the caller's queryRunner, so the read
+ * sits inside the import's own transaction. Each column is PROBED rather than SELECTed-and-caught:
+ * on PostgreSQL any failed statement aborts the surrounding transaction (25P02), so catching a
+ * missing-column error would still poison every statement after it, including the DELETE this read
+ * precedes. Absent columns mean a database whose migration was rolled back; there is nothing to carry.
  */
 async function readSessionOwnership(queryRunner: QueryRunner): Promise<SessionOwnershipRow[] | null> {
-  if (!(await queryRunner.hasColumn('sessions', 'nodeId'))) return null;
+  const hasNodeId = await queryRunner.hasColumn('sessions', 'nodeId');
+  const hasPairedNodeId = await queryRunner.hasColumn('sessions', 'pairedNodeId');
+  const hasPairedNodeUrl = await queryRunner.hasColumn('sessions', 'pairedNodeUrl');
+  if (!hasNodeId && !hasPairedNodeId && !hasPairedNodeUrl) return null;
+  const columns = ['id'];
+  const predicates: string[] = [];
+  if (hasNodeId) {
+    columns.push('"nodeId"', '"claimedAt"', '"leaseExpiresAt"', '"nodeUrl"');
+    predicates.push('"nodeId" IS NOT NULL');
+  }
+  if (hasPairedNodeId) {
+    columns.push('"pairedNodeId"');
+    predicates.push('"pairedNodeId" IS NOT NULL');
+  }
+  if (hasPairedNodeUrl) {
+    columns.push('"pairedNodeUrl"');
+    predicates.push('"pairedNodeUrl" IS NOT NULL');
+  }
   return (await queryRunner.query(
-    'SELECT id, "nodeId", "claimedAt", "leaseExpiresAt", "nodeUrl" FROM sessions WHERE "nodeId" IS NOT NULL',
+    `SELECT ${columns.join(', ')} FROM sessions WHERE ${predicates.join(' OR ')}`,
   )) as SessionOwnershipRow[];
 }
 
@@ -137,10 +157,27 @@ export async function restoreSessionOwnership(
 ): Promise<void> {
   if (!preserved?.length) return;
   for (const row of preserved) {
-    await insert(
-      'UPDATE sessions SET "nodeId" = $1, "claimedAt" = $2, "leaseExpiresAt" = $3, "nodeUrl" = $4 WHERE id = $5',
-      [row.nodeId, row.claimedAt, carryLease(row.leaseExpiresAt, readAt, now), row.nodeUrl, row.id],
-    );
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (column: string, value: unknown): void => {
+      params.push(value);
+      sets.push(`"${column}" = $${params.length}`);
+    };
+    if ('nodeId' in row) {
+      push('nodeId', row.nodeId);
+      push('claimedAt', row.claimedAt);
+      push('leaseExpiresAt', carryLease(row.leaseExpiresAt, readAt, now));
+      push('nodeUrl', row.nodeUrl);
+    }
+    if ('pairedNodeId' in row && row.pairedNodeId !== undefined) {
+      push('pairedNodeId', row.pairedNodeId);
+    }
+    if ('pairedNodeUrl' in row && row.pairedNodeUrl !== undefined) {
+      push('pairedNodeUrl', row.pairedNodeUrl);
+    }
+    if (sets.length === 0) continue;
+    params.push(row.id);
+    await insert(`UPDATE sessions SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
   }
 }
 

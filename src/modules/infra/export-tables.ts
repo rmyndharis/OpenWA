@@ -159,6 +159,28 @@ function redactSessionProxyCredentials(rows: SessionRow[]): void {
 }
 
 /**
+ * Strip cluster runtime ownership (`nodeId`, `claimedAt`, `leaseExpiresAt`, `nodeUrl`) and
+ * per-node credential affinity (`pairedNodeId`, `pairedNodeUrl`) from exported session rows so
+ * backups never leak internal pod URLs or carry stale node affinity to another cluster.
+ */
+function stripSessionClusterState(rows: SessionRow[]): void {
+  for (const row of rows) {
+    const mutable = row as unknown as Record<string, unknown>;
+    delete mutable.nodeId;
+    delete mutable.claimedAt;
+    delete mutable.leaseExpiresAt;
+    delete mutable.nodeUrl;
+    delete mutable.pairedNodeId;
+    delete mutable.pairedNodeUrl;
+  }
+}
+
+function sanitizeExportedSessions(rows: SessionRow[]): void {
+  redactSessionProxyCredentials(rows);
+  stripSessionClusterState(rows);
+}
+
+/**
  * Postgres carries a STORED generated tsvector column `body_ts` (FTS) that `SELECT *` picks up.
  * It is a server-maintained index artifact, not payload: strip it so backups stay dialect-neutral
  * (and small). The import's explicit column list already ignores it in older archives.
@@ -373,7 +395,7 @@ function defineExportTable<K extends keyof MigrationTables>(table: ExportTable<K
  */
 export const EXPORT_TABLES: AnyExportTable[] = [
   // sessions first: webhooks/messages/templates/etc. all reference it (some via FK, all by sessionId).
-  defineExportTable({ key: 'sessions', table: 'sessions', afterRead: redactSessionProxyCredentials }),
+  defineExportTable({ key: 'sessions', table: 'sessions', afterRead: sanitizeExportedSessions }),
   defineExportTable({ key: 'webhooks', table: 'webhooks', sessionFk: true, afterRead: redactWebhookCredentials }),
 
   // Both carry a full inline base64 payload, so they share ONE budget: messages are served first

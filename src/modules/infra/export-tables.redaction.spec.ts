@@ -81,6 +81,31 @@ describe('export redaction', () => {
     });
   });
 
+  describe('session cluster locality and affinity fields', () => {
+    it('strips node ownership and paired-node affinity columns from exported session rows', () => {
+      const [row] = runAfterRead('sessions', [
+        {
+          ...session('http://proxy.example.com:8080'),
+          nodeId: 'pod-a',
+          claimedAt: '2026-08-06T10:00:00.000Z',
+          leaseExpiresAt: '2026-08-06T10:05:00.000Z',
+          nodeUrl: 'http://10.0.0.5:2785',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://10.0.0.5:2785',
+        } as unknown as SessionRow,
+      ]);
+
+      expect(row).not.toHaveProperty('nodeId');
+      expect(row).not.toHaveProperty('claimedAt');
+      expect(row).not.toHaveProperty('leaseExpiresAt');
+      expect(row).not.toHaveProperty('nodeUrl');
+      expect(row).not.toHaveProperty('pairedNodeId');
+      expect(row).not.toHaveProperty('pairedNodeUrl');
+      expect(row.id).toBe('s1');
+      expect(row.proxyUrl).toBe('http://proxy.example.com:8080');
+    });
+  });
+
   describe('webhook credentials', () => {
     it('omits the secret and the custom headers', () => {
       const rows = runAfterRead('webhooks', [

@@ -30,6 +30,7 @@ import { getRequestId } from '../../common/services/request-context';
 import { isCanceledStatement, isTransientDbError } from '../../common/utils/db-errors';
 import { normalizeIp } from '../../common/utils/ip';
 import { BODY_WIDTH_MESSAGES, exceededBodyWidth } from '../../common/validation/body-width';
+import { isSharedMainDatabase } from '../../database/main-connection';
 
 /**
  * The request headers a forwarded call carries over. Everything else is this hop's business.
@@ -397,7 +398,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
     // Browser sessions are node-local on SQLite (main.sqlite), so forwarding a cookie-only request
     // would fail unauthenticated on the peer. When MAIN_DATABASE_TYPE=postgres, browser_sessions
     // live in the shared PostgreSQL main DB, so the peer validates the same session cookie.
-    const sharedMainDb = this.configService?.get<string>('database.type', 'sqlite') === 'postgres';
+    const sharedMainDb = this.configService ? isSharedMainDatabase(this.configService) : false;
     const isCookieAuthenticated =
       !presentedApiKey(request.headers) &&
       Boolean(

@@ -3,9 +3,10 @@ import { AddressInfo } from 'net';
 import express from 'express';
 import { of, lastValueFrom } from 'rxjs';
 import { BadRequestException, type CallHandler, type ExecutionContext } from '@nestjs/common';
-import type { ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { Reflector } from '@nestjs/core';
 import { ThrottlerException, ThrottlerStorageService } from '@nestjs/throttler';
+import configuration from '../../config/configuration';
 import { SessionProxyInterceptor, FORWARDED_HEADER, forwardTarget } from './session-proxy.interceptor';
 import type { Session } from './entities/session.entity';
 import { runWithRequestId } from '../../common/services/request-context';
@@ -84,6 +85,7 @@ describe('SessionProxyInterceptor', () => {
     timeoutMs?: number;
     proxySecret?: string;
     mainDbType?: string;
+    configService?: ConfigService;
   }) => {
     const req = opts.req ?? request();
     const res = makeResponse();
@@ -106,7 +108,7 @@ describe('SessionProxyInterceptor', () => {
       { getAllAndOverride: jest.fn().mockReturnValue(opts.sessionScoped ?? false) } as never,
       {} as never,
       { nodeId: 'me', nodeUrl: opts.myUrl ?? 'http://127.0.0.1:2785', findLiveOwner, findPairedNode } as never,
-      { get: configGet } as never,
+      opts.configService ?? ({ get: configGet } as never),
     );
     const context = {
       getType: () => 'http',
@@ -1316,6 +1318,78 @@ describe('SessionProxyInterceptor', () => {
         await new Promise<void>(resolve => peer.close(() => resolve()));
       }
     });
+
+    it.each([
+      {
+        label: 'split DB mode (MAIN_DATABASE_TYPE=postgres, DATABASE_TYPE=sqlite)',
+        mainDbType: 'postgres',
+        dataDbType: 'sqlite',
+        shouldForward: true,
+      },
+      {
+        label: 'full PostgreSQL mode (MAIN_DATABASE_TYPE=postgres, DATABASE_TYPE=postgres)',
+        mainDbType: 'postgres',
+        dataDbType: 'postgres',
+        shouldForward: true,
+      },
+      {
+        label: 'PostgreSQL data DB with SQLite main DB (MAIN_DATABASE_TYPE=sqlite, DATABASE_TYPE=postgres)',
+        mainDbType: 'sqlite',
+        dataDbType: 'postgres',
+        shouldForward: false,
+      },
+    ])(
+      'uses shared main DB config in $label when deciding cookie forwarding',
+      async ({ mainDbType, dataDbType, shouldForward }) => {
+        const prevMain = process.env.MAIN_DATABASE_TYPE;
+        const prevData = process.env.DATABASE_TYPE;
+        const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
+        const peer = http.createServer((req, res) => {
+          seenHeaders.push(req.headers);
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+        const peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+        try {
+          process.env.MAIN_DATABASE_TYPE = mainDbType;
+          process.env.DATABASE_TYPE = dataDbType;
+          const configService = new ConfigService(configuration());
+          const req = request({
+            method: 'POST',
+            originalUrl: `/api/sessions/${SID}/messages/send-text`,
+            headers: {
+              cookie: 'other=secret; openwa_session=tok-split-check',
+              'x-requested-with': 'OpenWA-Dashboard',
+              'content-type': 'application/json',
+            },
+            body: { text: 'hello' },
+          });
+          const built = build({ req, row: row({ nodeUrl: peerUrl }), configService });
+
+          if (shouldForward) {
+            await built.interceptor.intercept(built.context, built.next);
+            expect(built.res.status).toHaveBeenCalledWith(200);
+            expect(seenHeaders).toHaveLength(1);
+            expect(seenHeaders[0].cookie).toBe('openwa_session=tok-split-check');
+            expect(seenHeaders[0]['x-requested-with']).toBe('OpenWA-Dashboard');
+          } else {
+            await expect(built.interceptor.intercept(built.context, built.next)).rejects.toMatchObject({
+              status: 409,
+            });
+            expect(seenHeaders).toHaveLength(0);
+          }
+        } finally {
+          if (prevMain === undefined) delete process.env.MAIN_DATABASE_TYPE;
+          else process.env.MAIN_DATABASE_TYPE = prevMain;
+          if (prevData === undefined) delete process.env.DATABASE_TYPE;
+          else process.env.DATABASE_TYPE = prevData;
+          peer.closeAllConnections();
+          await new Promise<void>(resolve => peer.close(() => resolve()));
+        }
+      },
+    );
   });
 });
 
