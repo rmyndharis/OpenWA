@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import configuration from '../../config/configuration';
 import { recordOsEnvKeys, recordPinnedEnvKeys } from '../../config/env-precedence';
 import {
   applyDatabaseSection,
@@ -628,6 +629,7 @@ describe('split-DB MAIN_DATABASE_TYPE=postgres preservation', () => {
     'MAIN_DATABASE_PORT',
     'MAIN_DATABASE_USERNAME',
     'MAIN_DATABASE_PASSWORD',
+    'MAIN_DATABASE_NAME',
     'MAIN_DATABASE_SCHEMA',
   ];
   let savedMain: Record<string, string | undefined>;
@@ -773,12 +775,55 @@ describe('split-DB MAIN_DATABASE_TYPE=postgres preservation', () => {
       DATABASE_PORT: '5432',
       DATABASE_USERNAME: 'openwa',
       DATABASE_PASSWORD: 'openwa',
+      MAIN_DATABASE_NAME: 'openwa',
       POSTGRES_SCHEMA: 'main_schema',
       DATABASE_POOL_SIZE: '15',
       DATABASE_SSL: 'false',
       DATABASE_SSL_REJECT_UNAUTHORIZED: 'true',
     });
     expect(ctx.profiles).toEqual(['postgres']);
+  });
+
+  it('preserves inherited non-default PostgreSQL DATABASE_NAME in MAIN_DATABASE_NAME when switching data DB to sqlite', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres' });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-main.internal',
+      DATABASE_PORT: '5432',
+      DATABASE_USERNAME: 'openwa',
+      DATABASE_PASSWORD: 'StrongPassword123!',
+      DATABASE_NAME: 'wa_prod',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.DATABASE_TYPE).toBe('sqlite');
+    expect(saved.DATABASE_NAME).toBeUndefined();
+    expect(saved.MAIN_DATABASE_NAME).toBe('wa_prod');
+
+    // Simulate next boot loading the saved values alongside pinned MAIN_DATABASE_TYPE=postgres.
+    Object.assign(process.env, saved);
+    delete process.env.DATABASE_NAME;
+    expect(configuration().database.name).toBe('wa_prod');
+  });
+
+  it('keeps an explicit MAIN_DATABASE_NAME override untouched when switching data DB to sqlite', () => {
+    pinMain({ MAIN_DATABASE_TYPE: 'postgres' });
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'rds-main.internal',
+      DATABASE_NAME: 'wa_data',
+      MAIN_DATABASE_NAME: 'wa_auth',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'sqlite', builtIn: false }, existing, ctx);
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.DATABASE_NAME).toBeUndefined();
+    expect(saved.MAIN_DATABASE_NAME).toBe('wa_auth');
   });
 
   it('does not add postgres to profiles when main targets postgres without POSTGRES_BUILTIN=true', () => {
