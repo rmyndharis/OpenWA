@@ -721,3 +721,103 @@ describe('InfraStatusController unavailable Docker inventory', () => {
     expect(recovered.redis.running).toBe(true);
   });
 });
+
+describe('InfraStatusController.getStatus split-DB MAIN_DATABASE_TYPE=postgres builtIn detection', () => {
+  const build = (
+    values: Record<string, unknown>,
+    containers: Record<'database' | 'cache' | 'storage', false | 'compose' | 'openwa'> | null,
+  ) => {
+    const config = { get: (k: string, def?: unknown) => (k in values ? values[k] : def) };
+    const ds = { isInitialized: true, query: jest.fn().mockResolvedValue([{ '1': 1 }]) };
+    return new InfraStatusController(
+      config as never,
+      ds as never,
+      ds as never,
+      { create: jest.fn() } as never,
+      {
+        isDockerAvailable: () => containers !== null,
+        getRunningBuiltinServices: jest.fn().mockResolvedValue(containers),
+      } as never,
+      { isAvailable: jest.fn().mockResolvedValue(false) } as never,
+      { refreshS3Availability: jest.fn().mockResolvedValue(true) } as never,
+      undefined as never,
+    );
+  };
+
+  afterEach(() => {
+    delete process.env.POSTGRES_BUILTIN;
+    recordPinnedEnvKeys({});
+    (fs.existsSync as jest.Mock).mockReturnValue(false);
+    (fs.readFileSync as jest.Mock).mockReturnValue('');
+  });
+
+  it('reports database.builtIn true when sqlite data runs beside MAIN_DATABASE_TYPE=postgres targeting bundled postgres', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+
+    const withDocker = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'localhost',
+        'database.type': 'postgres',
+        'database.host': 'postgres',
+      },
+      { database: 'openwa', cache: false, storage: false },
+    ).getStatus();
+
+    expect(withDocker.database.type).toBe('sqlite');
+    expect(withDocker.database.builtIn).toBe(true);
+    expect(withDocker.database.running).toBe(true);
+
+    const withoutDocker = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'localhost',
+        'database.type': 'postgres',
+        'database.host': 'openwa-postgres',
+      },
+      null,
+    ).getStatus();
+
+    expect(withoutDocker.database.builtIn).toBe(true);
+  });
+
+  it('reports database.builtIn true when external postgres data runs beside main targeting bundled postgres', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=postgres\nPOSTGRES_BUILTIN=true\n');
+
+    const status = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'postgres',
+        'dataDatabase.host': 'rds-data.internal',
+        'database.type': 'postgres',
+        'database.host': 'postgres',
+      },
+      { database: 'compose', cache: false, storage: false },
+    ).getStatus();
+
+    expect(status.database.builtIn).toBe(true);
+    expect(status.database.running).toBe(false);
+  });
+
+  it('reports database.builtIn false when sqlite data has a leftover bundled host but main targets an external host', async () => {
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.readFileSync as jest.Mock).mockReturnValue('DATABASE_TYPE=sqlite\nPOSTGRES_BUILTIN=true\n');
+
+    const status = await build(
+      {
+        'engine.type': 'baileys',
+        'dataDatabase.type': 'sqlite',
+        'dataDatabase.host': 'postgres',
+        'database.type': 'postgres',
+        'database.host': 'rds-main.internal',
+      },
+      { database: 'openwa', cache: false, storage: false },
+    ).getStatus();
+
+    expect(status.database.builtIn).toBe(false);
+  });
+});

@@ -33,6 +33,7 @@ import com.rmyndharis.openwa.resources.SessionsResource;
 import com.rmyndharis.openwa.resources.StatusResource;
 import com.rmyndharis.openwa.resources.TemplatesResource;
 import com.rmyndharis.openwa.resources.WebhooksResource;
+import com.rmyndharis.openwa.schema.OpenApiSchemas;
 import java.io.IOException;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
@@ -204,15 +205,18 @@ public final class OpenWAClient {
      *
      * Gson drops null members by default, so for these a null field would leave the request
      * without the key at all — which is not a weaker version of the request, it is a different one.
-     * {@link MuteChatRequest} is safe to route here despite the warning on {@code nullEmittingGson}
-     * because both of its fields are required: it has no optional field that an explicit null could
-     * turn into an unintended "reset to default". {@link UpdateSessionProxyRequest} is routed here so
-     * that a null {@code proxyUrl} is sent as an explicit null, which clears the session proxy.
+     * {@link MuteChatRequest} and {@link OpenApiSchemas.MuteChatDto} are safe to route here despite the
+     * warning on {@code nullEmittingGson} because both of their fields are required: they have no
+     * optional field that an explicit null could turn into an unintended "reset to default".
+     * {@link UpdateSessionProxyRequest} and {@link OpenApiSchemas.UpdateSessionProxyDto} are routed
+     * here so that a null {@code proxyUrl} is sent as an explicit null, which clears the session proxy.
      */
     private Gson bodySerializer(Object body) {
         return body instanceof UpdateSessionConfigRequest
                         || body instanceof MuteChatRequest
+                        || body instanceof OpenApiSchemas.MuteChatDto
                         || body instanceof UpdateSessionProxyRequest
+                        || body instanceof OpenApiSchemas.UpdateSessionProxyDto
                 ? nullEmittingGson
                 : gson;
     }

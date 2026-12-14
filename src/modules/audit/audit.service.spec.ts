@@ -46,6 +46,10 @@ describe('AuditService', () => {
 
   it('log() clamps caller-supplied text to the column bounds before storing it', async () => {
     await service.log(AuditAction.API_KEY_AUTH_FAILED, {
+      apiKey: { id: 'k'.repeat(80), name: 'n'.repeat(200) } as ApiKey,
+      sessionId: 's'.repeat(80),
+      sessionName: 'm'.repeat(200),
+      ipAddress: '1'.repeat(120),
       path: `/api/sessions/${'a'.repeat(16 * 1024)}`,
       userAgent: 'u'.repeat(2000),
       method: 'M'.repeat(50),
@@ -53,11 +57,33 @@ describe('AuditService', () => {
     });
 
     const row = (repo.create.mock.calls as unknown[][])[0][0] as Partial<AuditLog>;
+    expect(row.apiKeyId).toHaveLength(36);
+    expect(row.apiKeyName).toHaveLength(100);
+    expect(row.sessionId).toHaveLength(36);
+    expect(row.sessionName).toHaveLength(100);
+    expect(row.ipAddress).toHaveLength(45);
     expect(row.path).toHaveLength(500);
     expect(row.path?.startsWith('/api/sessions/aaa')).toBe(true);
     expect(row.userAgent).toHaveLength(500);
     expect(row.method).toHaveLength(10);
     expect(row.errorMessage).toHaveLength(1000);
+  });
+
+  it('log() also clamps oversized actor fields read from request context', async () => {
+    await runWithRequestId('req-clamp', async () => {
+      setRequestActor({
+        apiKeyId: 'k'.repeat(60),
+        apiKeyName: 'a'.repeat(150),
+        ipAddress: '2001:db8::1,' + 'x'.repeat(80),
+      });
+      await service.log(AuditAction.SESSION_STARTED, { sessionId: 'restored-session-id-' + 'z'.repeat(40) });
+    });
+
+    const row = (repo.create.mock.calls as unknown[][])[0][0] as Partial<AuditLog>;
+    expect(row.apiKeyId).toHaveLength(36);
+    expect(row.apiKeyName).toHaveLength(100);
+    expect(row.ipAddress).toHaveLength(45);
+    expect(row.sessionId).toHaveLength(36);
   });
 
   it('log() stores short text unchanged', async () => {
@@ -141,6 +167,18 @@ describe('AuditService', () => {
   it('findAll narrows to one acting key when apiKeyId is given', async () => {
     await service.findAll({ apiKeyId: 'key-1' });
     expect(repo.findAndCount).toHaveBeenCalledWith(expect.objectContaining({ where: { apiKeyId: 'key-1' } }));
+  });
+
+  it('findAll rejects non-string or NUL-containing sessionId and apiKeyId filters', async () => {
+    await expect(service.findAll({ sessionId: ['a', 'b'] as unknown as string })).rejects.toThrow(
+      'sessionId must be a single string',
+    );
+    await expect(service.findAll({ apiKeyId: { foo: 'bar' } as unknown as string })).rejects.toThrow(
+      'apiKeyId must be a single string',
+    );
+    await expect(service.findAll({ sessionId: 's1\0bad' })).rejects.toThrow('sessionId must be a single string');
+    await expect(service.findAll({ apiKeyId: 'k1\0bad' })).rejects.toThrow('apiKeyId must be a single string');
+    expect(repo.findAndCount).not.toHaveBeenCalled();
   });
 
   it('findAll breaks createdAt ties by id, so offset pages over rows written in one second cannot overlap', async () => {

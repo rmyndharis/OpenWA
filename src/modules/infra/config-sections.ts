@@ -176,9 +176,7 @@ export function applyDatabaseSection(
   const type = sectionType('database', 'DATABASE_TYPE', database.type, existing, ['sqlite', 'postgres']);
   if (type === null) return;
   if (database.type) updates.DATABASE_TYPE = database.type;
-  if (database.builtIn !== undefined) {
-    updates.POSTGRES_BUILTIN = database.builtIn ? 'true' : 'false';
-  }
+  const mainUsesPostgres = nextBootValue('MAIN_DATABASE_TYPE', existing) === 'postgres';
   // An explicit choice applies the bundled preset; otherwise the stored host decides the mode. A pinned host must
   // not replace that stored choice, which takes effect again when the pin is removed. An omitted choice beside an
   // external host pin preserves the same stored service's connection details instead of applying its preset again.
@@ -250,7 +248,6 @@ export function applyDatabaseSection(
         updates.POSTGRES_SCHEMA = database.schema || 'public';
       }
     }
-    if (dbBuiltIn) profiles.push('postgres');
     // null is what JSON makes of an emptied number input, and reads as absent like the other fields.
     if (database.poolSize !== undefined && database.poolSize !== null) {
       // A safe integer: a larger one is written in exponent form (`1e+21`), which the next boot refuses.
@@ -277,23 +274,58 @@ export function applyDatabaseSection(
       }
     }
   } else {
-    // Switching to sqlite: drop stale postgres connection keys, and reset the built-in
-    // flag with them — there is no bundled Postgres backing a SQLite database.
-    updates.POSTGRES_BUILTIN = 'false';
+    // Switching to sqlite: drop stale postgres connection keys.
     // A SQLite name is its file path; only the PostgreSQL name belongs to the mode being left.
     if (existing.DATABASE_TYPE === 'postgres') staleKeys.add('DATABASE_NAME');
-    for (const k of [
-      'DATABASE_HOST',
-      'DATABASE_PORT',
-      'DATABASE_USERNAME',
-      'DATABASE_PASSWORD',
-      'DATABASE_POOL_SIZE',
-      'DATABASE_SSL',
-      'DATABASE_SSL_REJECT_UNAUTHORIZED',
-      'POSTGRES_SCHEMA',
-    ]) {
-      staleKeys.add(k);
+    // When MAIN_DATABASE_TYPE=postgres, the main connection inherits DATABASE_* keys that have no
+    // non-blank MAIN_DATABASE_* override, and always inherits pool size and SSL settings. Keep any
+    // inherited key so switching the data DB to SQLite does not break main DB boot validation or TLS.
+    const inheritedWithOverride: ReadonlyArray<readonly [string, string?]> = [
+      ['DATABASE_HOST', 'MAIN_DATABASE_HOST'],
+      ['DATABASE_PORT', 'MAIN_DATABASE_PORT'],
+      ['DATABASE_USERNAME', 'MAIN_DATABASE_USERNAME'],
+      ['DATABASE_PASSWORD', 'MAIN_DATABASE_PASSWORD'],
+      ['POSTGRES_SCHEMA', 'MAIN_DATABASE_SCHEMA'],
+      ['DATABASE_POOL_SIZE'],
+      ['DATABASE_SSL'],
+      ['DATABASE_SSL_REJECT_UNAUTHORIZED'],
+    ];
+    for (const [key, mainOverride] of inheritedWithOverride) {
+      const inheritedByMain = mainUsesPostgres && (!mainOverride || !nextBootValue(mainOverride, existing)?.trim());
+      if (!inheritedByMain) {
+        staleKeys.add(key);
+      }
     }
+  }
+
+  const nextValueAfterSave = (key: string): string | undefined => {
+    if (isEnvPinned(key)) return process.env[key];
+    if (key in updates) return updates[key];
+    return staleKeys.has(key) ? undefined : existing[key];
+  };
+  const effectiveMainHost =
+    nextValueAfterSave('MAIN_DATABASE_HOST')?.trim() || nextValueAfterSave('DATABASE_HOST')?.trim();
+  const existingBuiltinPostgres = nextBootValue('POSTGRES_BUILTIN', existing) === 'true';
+  const mainTargetsBundled =
+    mainUsesPostgres &&
+    (effectiveMainHost
+      ? namesBundledContainer('postgres', effectiveMainHost)
+      : !isEnvPinned('MAIN_DATABASE_HOST') && !isEnvPinned('DATABASE_HOST') && existingBuiltinPostgres);
+
+  if (type === 'postgres') {
+    if (database.builtIn === true) {
+      updates.POSTGRES_BUILTIN = 'true';
+    } else if (database.builtIn === false && !mainTargetsBundled) {
+      updates.POSTGRES_BUILTIN = 'false';
+    }
+    if (dbBuiltIn || (mainTargetsBundled && existingBuiltinPostgres)) {
+      profiles.push('postgres');
+    }
+  } else if (!mainTargetsBundled) {
+    // No bundled Postgres is backing either database: reset the built-in flag.
+    updates.POSTGRES_BUILTIN = 'false';
+  } else if (existingBuiltinPostgres) {
+    profiles.push('postgres');
   }
 }
 

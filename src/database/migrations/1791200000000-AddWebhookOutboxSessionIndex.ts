@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Index on `webhook_outbox_events (sessionId)`. Deleting a session removes its outbox rows by sessionId, and
@@ -25,6 +26,6 @@ export class AddWebhookOutboxSessionIndex1791200000000 implements MigrationInter
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_webhook_outbox_events_sessionId"`);
+    await dropIndexIfExists(queryRunner, 'IDX_webhook_outbox_events_sessionId');
   }
 }

@@ -253,8 +253,13 @@ backup_sqlite() {
     # self-contained destination file. Under SQLITE_JOURNAL_MODE=DELETE (rollback-journal mode),
     # the read transaction lets the copy finish in one pass while waiting out locks up to the
     # 30 s busy timeout. -init /dev/null keeps the operator's sqlite3 rc file out of the run.
+    # Escape \ and " for sqlite3's double-quoted dot-command argument so paths containing
+    # spaces, single quotes, double quotes, or backslashes cannot break `.backup`.
+    local escaped_dest="$dest"
+    escaped_dest="${escaped_dest//\\/\\\\}"
+    escaped_dest="${escaped_dest//\"/\\\"}"
     sqlite3 -init /dev/null -cmd ".timeout 30000" "$src" \
-      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup '$dest'" "COMMIT" >/dev/null
+      "BEGIN" "SELECT count(*) FROM sqlite_master" ".backup \"$escaped_dest\"" "COMMIT" >/dev/null
   else
     local wal_found="" real_src=""
     if [ -s "$src-wal" ]; then

@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Adds `messages.echoOf`, set on the row of an API send whose message id the own-send echo's row took first, while
@@ -26,7 +27,7 @@ export class AddMessageEchoOf1792200000000 implements MigrationInterface {
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_echoOf"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_echoOf');
     if (!(await queryRunner.hasColumn('messages', 'echoOf'))) return;
     await queryRunner.query(`ALTER TABLE "messages" DROP COLUMN "echoOf"`);
   }

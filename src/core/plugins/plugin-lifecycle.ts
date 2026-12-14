@@ -2,7 +2,12 @@ import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
 import { IPlugin, PluginInstance, PluginManifest, PluginStatus, PluginType } from './plugin.interfaces';
-import { PluginStorageService, type RegistryWriteOptions } from './plugin-storage.service';
+import {
+  applyPluginSessionsDelta,
+  PluginStorageService,
+  type PluginSessionsDelta,
+  type RegistryWriteOptions,
+} from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
 import { PluginCapabilityContext } from './plugin-capability-context';
 import { PluginSandboxBridge } from './plugin-sandbox-bridge';
@@ -625,6 +630,48 @@ export class PluginLifecycle {
   }
 
   /**
+   * Atomically apply a per-session delta to `activeSessions` so concurrent replicas adding or
+   * removing distinct concrete sessions never clobber one another, syncing `plugin.activeSessions`
+   * from the persisted registry entry.
+   */
+  async updatePluginSessionsDurable(
+    pluginId: string,
+    delta: PluginSessionsDelta,
+    opts?: RegistryWriteOptions,
+  ): Promise<PluginInstance> {
+    return this.enqueueConfigMutation(pluginId, async () => {
+      const plugin = this.plugins.get(pluginId);
+      if (!plugin) {
+        throw new Error(`Plugin ${pluginId} not found`);
+      }
+      assertNotUninstalling(pluginId, plugin);
+      if (plugin.manifest.sessionScoped === false) {
+        throw new Error(`Plugin ${pluginId} is global (not session-scoped) and cannot be activated per session`);
+      }
+
+      if (this.pluginStorage.updatePluginSessionsDurable) {
+        const persisted = await this.pluginStorage.updatePluginSessionsDurable(pluginId, delta, opts);
+        plugin.activeSessions = persisted?.activeSessions ?? applyPluginSessionsDelta(plugin.activeSessions, delta);
+      } else {
+        const next = applyPluginSessionsDelta(plugin.activeSessions, delta);
+        if (this.pluginStorage.setPluginSessionsDurable) {
+          await this.pluginStorage.setPluginSessionsDurable(pluginId, next, opts);
+        } else {
+          this.pluginStorage.setPluginSessions(pluginId, next, opts);
+        }
+        plugin.activeSessions = next;
+      }
+
+      this.logger.log(`Plugin active sessions updated: ${pluginId}`, {
+        pluginId,
+        action: 'plugin_sessions_updated',
+        sessions: plugin.activeSessions,
+      });
+      return plugin;
+    });
+  }
+
+  /**
    * Set (or clear) a plugin's per-session config override for `sessionId`. Hooks for that session then
    * see the override deep-merged over the base via ctx.config (nested objects merge key by key; arrays
    * and scalars replace), applied on the next event (resolution reads plugin.sessionConfig live) and
@@ -681,18 +728,39 @@ export class PluginLifecycle {
       }
 
       const resolved = typeof config === 'function' ? config(plugin) : config;
-      const next = { ...(plugin.sessionConfig ?? {}) };
-      if (resolved && Object.keys(resolved).length > 0) {
-        next[sessionId] = resolved;
+      const entryValue = resolved && Object.keys(resolved).length > 0 ? resolved : undefined;
+      if (this.pluginStorage.updatePluginSessionConfigEntryDurable) {
+        const persisted = await this.pluginStorage.updatePluginSessionConfigEntryDurable(
+          pluginId,
+          sessionId,
+          entryValue,
+          opts,
+        );
+        if (persisted) {
+          plugin.sessionConfig = persisted.sessionConfig ?? {};
+        } else {
+          const next = { ...(plugin.sessionConfig ?? {}) };
+          if (entryValue) {
+            next[sessionId] = entryValue;
+          } else {
+            delete next[sessionId];
+          }
+          plugin.sessionConfig = next;
+        }
       } else {
-        delete next[sessionId];
+        const next = { ...(plugin.sessionConfig ?? {}) };
+        if (entryValue) {
+          next[sessionId] = entryValue;
+        } else {
+          delete next[sessionId];
+        }
+        if (this.pluginStorage.setPluginSessionConfigDurable) {
+          await this.pluginStorage.setPluginSessionConfigDurable(pluginId, next, opts);
+        } else {
+          this.pluginStorage.setPluginSessionConfig(pluginId, next, opts);
+        }
+        plugin.sessionConfig = next;
       }
-      if (this.pluginStorage.setPluginSessionConfigDurable) {
-        await this.pluginStorage.setPluginSessionConfigDurable(pluginId, next, opts);
-      } else {
-        this.pluginStorage.setPluginSessionConfig(pluginId, next, opts);
-      }
-      plugin.sessionConfig = next;
 
       this.logger.debug(`Plugin session config updated: ${pluginId}`, {
         pluginId,

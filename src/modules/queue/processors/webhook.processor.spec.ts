@@ -1206,6 +1206,36 @@ describe('WebhookProcessor', () => {
           expect(messages.find).not.toHaveBeenCalled();
         });
 
+        it('withholds delivery when a later DB revoke overrides a stale unwrittenChange edit', async () => {
+          messages.find.mockResolvedValue([stored({ type: 'revoked', body: '' })]);
+
+          const result = await processor.process(
+            withMark({ unwrittenChange: { ...queuedData, body: 'older edit', edited: true } }),
+          );
+
+          expect(result.success).toBe(false);
+          expect(messages.find).toHaveBeenCalledTimes(1);
+          expect(mockFetch).not.toHaveBeenCalled();
+        });
+
+        it('delivers a newer DB edit over a stale unwrittenChange edit', async () => {
+          messages.find.mockResolvedValue([stored({ body: 'newer db edit', metadata: { edited: true } })]);
+
+          await processor.process(withMark({ unwrittenChange: { ...queuedData, body: 'older edit', edited: true } }));
+
+          expect(messages.find).toHaveBeenCalledTimes(1);
+          expect(sentBody().data).toMatchObject({ id: 'M-1', body: 'newer db edit', edited: true });
+        });
+
+        it('falls back to unwrittenChange edit when the stored row has no newer change', async () => {
+          messages.find.mockResolvedValue([]);
+
+          await processor.process(withMark({ unwrittenChange: { ...queuedData, body: 'queued edit', edited: true } }));
+
+          expect(messages.find).toHaveBeenCalledTimes(1);
+          expect(sentBody().data).toMatchObject({ id: 'M-1', body: 'queued edit', edited: true });
+        });
+
         describe('and the lease it keeps in Redis', () => {
           let lease: jest.Mock;
           beforeEach(() => {

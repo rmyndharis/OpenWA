@@ -696,7 +696,69 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
       unsubUndef();
       expect(undefListener).not.toHaveBeenCalled();
 
+      // Atomic per-session sessionConfig and activeSessions delta writes across two live replicas
+      // without reloading between writes: concurrent sess-A (Replica A) and sess-B (Replica B) both survive.
+      await Promise.all([
+        storageA.updatePluginSessionConfigEntryDurable(
+          'boot-race',
+          'sess-A',
+          { apiKey: 'secret-A', host: 'https://a.example' },
+          { mustPersist: true },
+        ),
+        storageB.updatePluginSessionConfigEntryDurable(
+          'boot-race',
+          'sess-B',
+          { apiKey: 'secret-B', host: 'https://b.example' },
+          { mustPersist: true },
+        ),
+      ]);
+      await storageA.reloadRegistryFromDb('boot-race');
+      await storageB.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginSessionConfig('boot-race')).toEqual({
+        'sess-A': { apiKey: 'secret-A', host: 'https://a.example' },
+        'sess-B': { apiKey: 'secret-B', host: 'https://b.example' },
+      });
+      expect(storageB.getPluginSessionConfig('boot-race')).toEqual(storageA.getPluginSessionConfig('boot-race'));
+
+      // Deleting one session entry keeps sibling sessions intact; deleting the last entry drops sessionConfig.
+      const afterDeleteA = await storageA.updatePluginSessionConfigEntryDurable('boot-race', 'sess-A', undefined, {
+        mustPersist: true,
+      });
+      expect(afterDeleteA?.sessionConfig).toEqual({
+        'sess-B': { apiKey: 'secret-B', host: 'https://b.example' },
+      });
+      const afterDeleteB = await storageB.updatePluginSessionConfigEntryDurable('boot-race', 'sess-B', undefined, {
+        mustPersist: true,
+      });
+      expect(afterDeleteB?.sessionConfig).toBeUndefined();
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(storageA.getPluginEntry('boot-race')?.sessionConfig).toBeUndefined();
+
+      // Concurrent cross-replica activeSessions delta writes starting from implicit wildcard (undefined):
+      // both concrete sessions survive after retiring '*'.
+      await Promise.all([
+        storageA.updatePluginSessionsDurable('boot-race', { add: ['sess-A'], retireWildcard: true }),
+        storageB.updatePluginSessionsDurable('boot-race', { add: ['sess-B'], retireWildcard: true }),
+      ]);
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(new Set(storageA.getPluginSessions('boot-race'))).toEqual(new Set(['sess-A', 'sess-B']));
+
+      // Concurrent remove + add across replicas converges without resurrecting removed sessions.
+      await Promise.all([
+        storageA.updatePluginSessionsDurable('boot-race', { remove: ['sess-A'], retireWildcard: true }),
+        storageB.updatePluginSessionsDurable('boot-race', { add: ['sess-C'], retireWildcard: true }),
+      ]);
+      await storageA.reloadRegistryFromDb('boot-race');
+      expect(new Set(storageA.getPluginSessions('boot-race'))).toEqual(new Set(['sess-B', 'sess-C']));
+
       await storageA.deletePluginEntryDurable('boot-race');
+
+      // A mustPersist write on Replica B after remote deletion already evicted local cache must still reject.
+      await storageB.reloadRegistryFromDb('boot-race');
+      expect(storageB.getPluginEntry('boot-race')).toBeUndefined();
+      await expect(
+        storageB.setPluginConfigDurable('boot-race', { endpoint: 'https://ghost.example' }, { mustPersist: true }),
+      ).rejects.toThrow(PluginRegistryWriteError);
 
       await storageA.deletePluginEntryDurable('seeded-plugin');
       await storageB.reloadRegistryFromDb('seeded-plugin');

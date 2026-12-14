@@ -1495,4 +1495,50 @@ describe('ScopeBindingService.applyScopeBinding when the database cannot serve t
     expect(setPluginSessions).not.toHaveBeenCalled();
     expect(order).toEqual(['sessionConfigDurable', 'sessionsDurable', 'releaseLeftTakeovers']);
   });
+
+  it('uses updatePluginSessionsDurable deltas when available on loader while preserving wildcard semantics', async () => {
+    const plugin = { manifest: { id: 'chatwoot' }, activeSessions: undefined as string[] | undefined };
+    const deltas: unknown[] = [];
+    const setPluginSessionConfigDurable = jest.fn().mockResolvedValue(plugin);
+    const updatePluginSessionsDurable = jest.fn(async (_id: string, delta: unknown) => {
+      await Promise.resolve();
+      deltas.push(delta);
+      plugin.activeSessions = ['sess-1'];
+      return plugin;
+    });
+    const setPluginSessionsDurable = jest.fn();
+    const loader = {
+      getPlugin: jest.fn().mockReturnValue(plugin),
+      setPluginSessionConfig: jest.fn(),
+      setPluginSessions: jest.fn(),
+      setPluginSessionConfigDurable,
+      setPluginSessionsDurable,
+      updatePluginSessionsDurable,
+      updatePluginConfig: jest.fn(),
+    } as unknown as PluginLoaderService;
+    const audit = { logInfo: jest.fn(), logWarn: jest.fn() } as unknown as AuditService;
+    const instances = {
+      releaseLeftTakeovers: jest.fn().mockResolvedValue(undefined),
+      list: jest
+        .fn()
+        .mockResolvedValueOnce([{ pluginId: 'chatwoot', instanceId: 'b', sessionScope: 'sess-2', enabled: true }])
+        .mockResolvedValueOnce([{ pluginId: 'chatwoot', instanceId: 'w', sessionScope: null, enabled: true }])
+        .mockResolvedValueOnce([{ pluginId: 'chatwoot', instanceId: 'b', sessionScope: 'sess-2', enabled: true }]),
+    } as unknown as PluginInstanceService;
+    const service = new ScopeBindingService(instances, loader, audit, quiet());
+
+    // Provisioning concrete scope retires '*' and preserves enabled concrete siblings.
+    await service.applyScopeBinding('chatwoot', 'sess-1', { baseUrl: 'https://a.example' }, true);
+    // Concrete scope with an enabled wildcard sibling does NOT retire '*'.
+    await service.applyScopeBinding('chatwoot', 'sess-1', {}, true);
+    // Wildcard teardown removes '*' and restores enabled concrete siblings.
+    await service.applyScopeBinding('chatwoot', '*', {}, false);
+
+    expect(setPluginSessionsDurable).not.toHaveBeenCalled();
+    expect(deltas).toEqual([
+      { add: ['sess-1'], retireWildcard: true, addWhenWildcardRetired: ['sess-2'] },
+      { add: ['sess-1'] },
+      { add: ['sess-2'], remove: ['*'] },
+    ]);
+  });
 });

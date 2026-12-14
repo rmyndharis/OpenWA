@@ -411,10 +411,12 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   private async sweepApiKeyAuthorization(now = Date.now()): Promise<void> {
     // The expiry a socket already carries is decided first, and without the database: it needs no row
     // to be read, and a table that is unreachable or locked must not keep an expired key streaming
-    // events until the first tick whose read succeeds.
+    // events until the first tick whose read succeeds. Evict only sockets whose snapshot has expired
+    // so fresher connections under an extended key stay online.
     for (const [keyId, sockets] of Array.from(this.socketsByKeyId.entries())) {
-      if (Array.from(sockets).some(client => this.isSnapshotExpired(client, now))) {
-        this.evictApiKeyLocal(keyId, 'expired');
+      const expired = Array.from(sockets).filter(client => this.isSnapshotExpired(client, now));
+      if (expired.length > 0) {
+        this.evictApiKeySocketsLocal(keyId, expired, 'expired');
       }
     }
     const keyIds = Array.from(this.socketsByKeyId.keys());
@@ -423,8 +425,26 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
         const current = await this.authService.findAuthorizationStates(keyIds);
         const byId = new Map(current.map(key => [key.id, key]));
         for (const keyId of keyIds) {
-          const reason = this.evictionReason(byId.get(keyId), this.socketsByKeyId.get(keyId), now);
-          if (reason) this.evictApiKeyLocal(keyId, reason);
+          const sockets = this.socketsByKeyId.get(keyId);
+          if (!sockets || sockets.size === 0) continue;
+          const liveKey = byId.get(keyId);
+          const keyReason = this.keyWideEvictionReason(liveKey, now);
+          if (keyReason) {
+            this.evictApiKeyLocal(keyId, keyReason);
+            continue;
+          }
+          const authorization = apiKeyAuthorizationFingerprint(liveKey!);
+          // Per socket, not per key: sockets under one key connected at different moments, so one can hold
+          // a stale snapshot while another already carries the new authorization. A socket that subscribed
+          // under something other than its snapshot goes too, even when the row matches that snapshot
+          // again: the rooms that subscribe granted are never revisited, so a widening reverted before this
+          // tick would otherwise leave them joined for the life of the connection.
+          const stale = Array.from(sockets).filter(
+            client => this.snapshotFingerprint(client) !== authorization || this.hasDivergentGrant(client),
+          );
+          if (stale.length > 0) {
+            this.evictApiKeySocketsLocal(keyId, stale, 'authorization_changed');
+          }
         }
       } catch (error) {
         this.logger.error(
@@ -492,31 +512,17 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   }
 
   /**
-   * Why a key's sockets must go, or null to keep them. `current` is the row as it stands now, absent
-   * when the key was deleted. Order matters: the reason a client is told should be the strongest one
-   * that applies, not merely the first field that differs from its snapshot.
+   * Why every socket under a key must go based on the live row, or null when the key itself remains
+   * active and unexpired. Order matters: the reason a client is told should be the strongest one that
+   * applies, not merely the first field that differs from its snapshot.
    */
-  private evictionReason(
-    current: ApiKey | undefined,
-    sockets: Set<Socket> | undefined,
-    now: number,
-  ): ApiKeyEvictionReason | null {
-    if (!sockets || sockets.size === 0) return null;
+  private keyWideEvictionReason(current: ApiKey | undefined, now: number): ApiKeyEvictionReason | null {
     if (!current) return 'deleted';
     if (!current.isActive) return 'revoked';
     const expiry = apiKeyExpiryTime(current.expiresAt);
     // An expiry that does not parse is the epoch for apiKeyExpiryTime, so it is expired here as AuthService refuses it.
     if (expiry !== null && expiry <= now) return 'expired';
-    const authorization = apiKeyAuthorizationFingerprint(current);
-    // Per socket, not per key: sockets under one key connected at different moments, so one can hold
-    // a stale snapshot while another already carries the new authorization. A socket that subscribed
-    // under something other than its snapshot goes too, even when the row matches that snapshot
-    // again: the rooms that subscribe granted are never revisited, so a widening reverted before this
-    // tick would otherwise leave them joined for the life of the connection.
-    const stale = Array.from(sockets).some(
-      client => this.snapshotFingerprint(client) !== authorization || this.hasDivergentGrant(client),
-    );
-    return stale ? 'authorization_changed' : null;
+    return null;
   }
 
   /** The authorization fingerprint of the key snapshot a socket has been carrying since connect. */
@@ -632,11 +638,28 @@ export class EventsGateway implements OnGatewayInit, OnGatewayConnection, OnGate
   private evictApiKeyLocal(keyId: string, reason: ApiKeyEvictionReason = 'revoked'): void {
     const sockets = this.socketsByKeyId.get(keyId);
     if (!sockets || sockets.size === 0) return;
-    this.logger.log(`Evicting ${sockets.size} WebSocket connection(s) (${reason}) for key ${keyId}`);
-    this.socketsByKeyId.delete(keyId);
-    const message = EVICTION_MESSAGES[reason];
-    for (const client of sockets) {
+    this.evictApiKeySocketsLocal(keyId, Array.from(sockets), reason);
+  }
+
+  private evictApiKeySocketsLocal(
+    keyId: string,
+    targets: readonly Socket[],
+    reason: ApiKeyEvictionReason = 'revoked',
+  ): void {
+    const sockets = this.socketsByKeyId.get(keyId);
+    if (!sockets || sockets.size === 0 || targets.length === 0) return;
+    const toEvict = targets.filter(client => sockets.has(client));
+    if (toEvict.length === 0) return;
+    this.logger.log(`Evicting ${toEvict.length} WebSocket connection(s) (${reason}) for key ${keyId}`);
+    for (const client of toEvict) {
+      sockets.delete(client);
       this.untrackBrowserSessionSocket(client);
+    }
+    if (sockets.size === 0) {
+      this.socketsByKeyId.delete(keyId);
+    }
+    const message = EVICTION_MESSAGES[reason];
+    for (const client of toEvict) {
       client.emit('message', this.createError('UNAUTHORIZED', message));
       client.disconnect(true);
     }

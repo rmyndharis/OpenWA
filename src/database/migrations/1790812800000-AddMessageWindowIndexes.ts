@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 const indexes = [
   ['IDX_messages_session_timestamp_id', '"sessionId", "timestamp", "id"'],
@@ -18,6 +19,6 @@ export class AddMessageWindowIndexes1790812800000 implements MigrationInterface 
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    for (const [name] of indexes) await queryRunner.query(`DROP INDEX IF EXISTS "${name}"`);
+    for (const [name] of indexes) await dropIndexIfExists(queryRunner, name);
   }
 }

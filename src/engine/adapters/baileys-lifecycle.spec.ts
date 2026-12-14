@@ -6,12 +6,18 @@ jest.mock('@whiskeysockets/baileys', () => ({
   initAuthCreds: jest.fn(),
   makeCacheableSignalKeyStore: jest.fn((keys: unknown) => keys),
 }));
-jest.mock('./baileys-auth-store', () => ({
-  useAtomicMultiFileAuthState: jest.fn().mockRejectedValue(new Error('stop after auth load')),
-}));
+jest.mock('./baileys-auth-store', () => {
+  const actual = jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store');
+  return {
+    useAtomicMultiFileAuthState: jest.fn().mockRejectedValue(new Error('stop after auth load')),
+    drainAuthFolder: jest.fn((folder: string) => actual.drainAuthFolder(folder)),
+  };
+});
 
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import * as qrcode from 'qrcode';
 import { EngineStatus } from '../interfaces/whatsapp-engine.interface';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
@@ -1208,6 +1214,140 @@ describe('BaileysLifecycle teardown fencing and dispatcher cleanup', () => {
       expect(rmSpy).not.toHaveBeenCalled();
     } finally {
       rmSpy.mockRestore();
+    }
+  });
+
+  it('clearAuthState passes maxRetries/retryDelay to fs.promises.rm and fences + drains queued saveCreds before wiping', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-lifecycle-auth-'));
+    const authPath = path.join(tmpRoot, 'session-1');
+    const actualAuthStore = jest.requireActual<typeof import('./baileys-auth-store')>('./baileys-auth-store');
+    const realBaileys = jest.requireActual<typeof import('@whiskeysockets/baileys')>('@whiskeysockets/baileys');
+
+    try {
+      const sock = {
+        ev: new EventEmitter(),
+        ws: Object.assign(new EventEmitter(), { isOpen: true, isConnecting: false }),
+        user: { id: '628999:1@s.whatsapp.net' },
+        authState: { creds: { me: { id: '628999:1@s.whatsapp.net' }, account: {} } },
+        query: jest.fn().mockResolvedValue({ tag: 'iq' }),
+        generateMessageTag: () => 'tag-1',
+        end: jest.fn(),
+        fetchAccountReachoutTimelock: jest.fn().mockResolvedValue(undefined),
+      };
+      jest.mocked(BaileysLib.default).mockReturnValueOnce(sock as unknown as ReturnType<typeof BaileysLib.default>);
+
+      let capturedSaveCreds!: () => Promise<void>;
+      jest.mocked(useAtomicMultiFileAuthState).mockImplementationOnce(async (folder, _lib, logger) => {
+        const auth = await actualAuthStore.useAtomicMultiFileAuthState(
+          folder,
+          {
+            initAuthCreds: () => ({ me: { id: '628999:1@s.whatsapp.net' }, account: {}, tag: 'old' }) as never,
+            BufferJSON: realBaileys.BufferJSON,
+            proto: realBaileys.proto,
+          },
+          logger,
+        );
+        capturedSaveCreds = auth.saveCreds;
+        return auth;
+      });
+
+      const noCallback = (): undefined => undefined;
+      const host = {
+        authPath,
+        logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+        config: { sessionId: 'sess-drain', dbSessionId: 'db-drain' },
+        liveCalls: new Map(),
+        fenceStoredWrites: jest.fn(),
+        extractPhone: () => '628999',
+        toNeutralJid: (j: string) => j,
+        upsertContacts: jest.fn(),
+        upsertChats: jest.fn(),
+        removeChats: jest.fn(),
+        seedStoredPreviews: jest.fn(),
+        addLidMappings: jest.fn(),
+        handleMessagesUpsert: jest.fn(),
+        handleMessagesUpdate: jest.fn(),
+        handleMessageReceiptUpdate: jest.fn(),
+        logContactEvent: jest.fn(),
+        handleGroupParticipantsUpdate: jest.fn(),
+        handleGroupsUpdate: jest.fn(),
+        handleGroupsUpsert: jest.fn(),
+        handleGroupJoinRequest: jest.fn(),
+        handleCallEvents: jest.fn(),
+        handlePresenceUpdate: jest.fn(),
+        captureHistoryMessages: jest.fn().mockResolvedValue(undefined),
+        hydrateNames: jest.fn().mockResolvedValue(undefined),
+        restoreAddressbookSnapshot: jest.fn().mockResolvedValue(undefined),
+        getOnQRCode: noCallback,
+        getOnReady: noCallback,
+        getOnPushNameChanged: noCallback,
+        getOnDisconnected: noCallback,
+        getOnReconnecting: noCallback,
+        getOnError: noCallback,
+        getOnStateChanged: noCallback,
+        getOnCredentialTeardownStarted: noCallback,
+        getOnAccountRestriction: noCallback,
+      } as unknown as BaileysLifecycleHost;
+
+      const engine = new BaileysLifecycle(host);
+      const resolver = (engine as unknown as { versionResolver: BaileysVersionResolver }).versionResolver;
+      jest.spyOn(resolver, 'resolve').mockResolvedValueOnce([2, 3000, 1]);
+      await engine.initialize();
+
+      // Hold the first atomic rename in flight, then queue a second creds.update write behind it.
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let releaseRename!: () => void;
+      let renameReached!: () => void;
+      const atRename = new Promise<void>(resolve => {
+        renameReached = resolve;
+      });
+      jest.spyOn(fs.promises, 'rename').mockImplementationOnce(async (from, to) => {
+        renameReached();
+        await new Promise<void>(resolve => {
+          releaseRename = resolve;
+        });
+        return realRename(from, to);
+      });
+      const rmSpy = jest.spyOn(fs.promises, 'rm');
+
+      const staleWrite1 = capturedSaveCreds();
+      await atRename;
+      const staleWrite2 = capturedSaveCreds();
+
+      // Trigger remote 401 loggedOut while staleWrite1 is mid-rename and staleWrite2 is queued.
+      const loggedOut = (engine as unknown as { handleRemoteLoggedOut(): Promise<void> }).handleRemoteLoggedOut();
+      await new Promise(resolve => setImmediate(resolve));
+
+      // rm must not race the in-flight rename.
+      expect(rmSpy).not.toHaveBeenCalledWith(authPath, expect.anything());
+
+      releaseRename();
+      await Promise.all([staleWrite1, staleWrite2, loggedOut]);
+
+      expect(rmSpy).toHaveBeenCalledWith(authPath, {
+        recursive: true,
+        force: true,
+        maxRetries: 4,
+        retryDelay: 50,
+      });
+      expect(fs.existsSync(authPath)).toBe(false);
+
+      // Immediate restart in the same folder: stale saveCreds from the unlinked socket cannot resurrect creds.json.
+      const fresh = await actualAuthStore.useAtomicMultiFileAuthState(
+        authPath,
+        {
+          initAuthCreds: () => ({ fresh: true }) as never,
+          BufferJSON: realBaileys.BufferJSON,
+          proto: realBaileys.proto,
+        },
+        host.logger,
+      );
+      await capturedSaveCreds();
+      expect(fresh.state.creds).toEqual({ fresh: true });
+      expect(fs.existsSync(path.join(authPath, 'creds.json'))).toBe(false);
+    } finally {
+      jest.restoreAllMocks();
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });

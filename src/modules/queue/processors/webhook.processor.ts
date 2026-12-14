@@ -202,16 +202,19 @@ export class WebhookProcessor extends WorkerHost {
       try {
         current = await this.loadDeliverableWebhook(webhookId, event, sessionId);
         held = current ? await this.outbox.currentMessagePayload(webhookId, payload.idempotencyKey, event) : undefined;
-        // Queued while its outbox row could not be written, and no copy of it here: what the node that queued it wrote
-        // into the job says instead, as its own copy and hold would there (a withdrawn copy ends the job, a change it
-        // keeps holds it, a copy a bound dropped stops it, and the copy as a change left it is sent), else the message's
-        // row.
+        // Queued while its outbox row could not be written, and no copy of it here: a withdrawn copy ends the job, a
+        // change held by the queuing node delays it, a dropped copy stops it, and an API-delete placeholder is sent as
+        // written. For any other edit (or no mark), consult the stored message row first so a later DB revoke withholds
+        // delivery and a newer DB edit supersedes a stale unwrittenChange mark.
         if (current && held === undefined && job.data.unwritten) {
           if (job.data.unwrittenChange === null) held = null;
           else if (await this.heldByQueuingNode(payload.deliveryId)) heldElsewhere = true;
           else if (job.data.unwrittenLost) held = 'lost';
-          else if (job.data.unwrittenChange !== undefined) held = job.data.unwrittenChange;
-          else held = await this.storedChange(sessionId, event, job.data.unwritten);
+          else if (job.data.unwrittenChange?.type === 'revoked') held = job.data.unwrittenChange;
+          else {
+            const stored = await this.storedChange(sessionId, event, job.data.unwritten);
+            held = stored !== undefined ? stored : job.data.unwrittenChange;
+          }
         }
       } catch (readError) {
         // A database that cannot answer now spends no attempt: the job waits as a bounced one does, and an outage

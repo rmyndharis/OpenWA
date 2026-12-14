@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Composite index on `webhook_delivery_failures (webhookId, idempotencyKey)`, backing the
@@ -27,6 +28,6 @@ export class AddWebhookDeliveryFailureLookupIndex1786300000000 implements Migrat
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_webhook_delivery_failures_delivery"`);
+    await dropIndexIfExists(queryRunner, 'IDX_webhook_delivery_failures_delivery');
   }
 }

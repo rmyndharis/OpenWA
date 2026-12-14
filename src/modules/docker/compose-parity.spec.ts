@@ -245,7 +245,7 @@ describe('DockerService managed specs ↔ docker-compose.yml parity', () => {
     // internal-host deployment (see the getContainerSpec docblock).
     expect(env.POSTGRES_USER).toBe('${DATABASE_USERNAME:-openwa}');
     expect(env.POSTGRES_DB).toBe('${DATABASE_NAME:-openwa}');
-    expect(env.POSTGRES_PASSWORD).toBe('${DATABASE_PASSWORD:-}');
+    expect(env.POSTGRES_PASSWORD).toBe('${DATABASE_PASSWORD:-${MAIN_DATABASE_PASSWORD:-}}');
   });
 
   it('postgres: initializes the role with the password the app will dial with', async () => {

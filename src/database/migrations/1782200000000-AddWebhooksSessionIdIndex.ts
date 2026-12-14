@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Index `webhooks.sessionId`. The webhook dispatch path looks up a session's active webhooks by
@@ -23,6 +24,6 @@ export class AddWebhooksSessionIdIndex1782200000000 implements MigrationInterfac
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_webhooks_sessionId"`);
+    await dropIndexIfExists(queryRunner, 'IDX_webhooks_sessionId');
   }
 }

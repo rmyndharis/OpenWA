@@ -70,6 +70,13 @@ describe('validatePluginManifest', () => {
     expect(() => validatePluginManifest({ ...valid, id: 'has space' })).toThrow(/invalid plugin id/i);
   });
 
+  it('caps plugin id length at 120 characters', () => {
+    expect(() => validatePluginManifest({ ...valid, id: 'a'.repeat(120) })).not.toThrow();
+    expect(() => validatePluginManifest({ ...valid, id: 'a'.repeat(121) })).toThrow(
+      /invalid plugin id.*exceeds maximum length of 120/i,
+    );
+  });
+
   it('rejects a reserved id, case-insensitively', () => {
     for (const id of RESERVED_PLUGIN_IDS) {
       expect(() => validatePluginManifest({ ...valid, id })).toThrow(/reserved/i);

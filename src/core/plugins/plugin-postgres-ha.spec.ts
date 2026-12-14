@@ -1,5 +1,7 @@
+import { InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
+import AdmZip from 'adm-zip';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -75,34 +77,77 @@ function createFakePostgresMainDataSource() {
         return Promise.resolve(normalized.includes('RETURNING') ? [{ pluginId }] : []);
       }
       if (normalized.startsWith('UPDATE "plugin_registry"')) {
-        const [pluginId, patchJson, updatedAt, removedKeys, configDefaultsJson] = params as [
-          string,
-          string,
-          Date,
-          string[],
-          string | undefined,
-        ];
+        const pluginId = String(params[0]);
         const existing = registryRows.get(pluginId);
         if (!existing) {
           return Promise.resolve([[], 0]);
         }
         const merged = JSON.parse(existing.entryJson) as Record<string, unknown>;
-        for (const key of removedKeys ?? []) {
-          delete merged[key];
+        let updatedAt: Date;
+
+        if (normalized.includes("ARRAY['sessionConfig', $2::text]")) {
+          const sessionId = String(params[1]);
+          if (normalized.includes('jsonb_set')) {
+            const [, , sessionCfgJson, rawUpdatedAt, updatedAtPatchJson] = params as [
+              string,
+              string,
+              string,
+              Date,
+              string,
+            ];
+            const currentSc = merged.sessionConfig;
+            const scObj =
+              currentSc !== null && typeof currentSc === 'object' && !Array.isArray(currentSc)
+                ? { ...(currentSc as Record<string, unknown>) }
+                : {};
+            scObj[sessionId] = JSON.parse(sessionCfgJson) as Record<string, unknown>;
+            merged.sessionConfig = scObj;
+            Object.assign(merged, JSON.parse(updatedAtPatchJson) as Record<string, unknown>);
+            updatedAt = rawUpdatedAt instanceof Date ? rawUpdatedAt : new Date(rawUpdatedAt);
+          } else {
+            const [, , rawUpdatedAt, updatedAtPatchJson] = params as [string, string, Date, string];
+            const currentSc = merged.sessionConfig;
+            if (currentSc !== null && typeof currentSc === 'object' && !Array.isArray(currentSc)) {
+              const scObj = { ...(currentSc as Record<string, unknown>) };
+              delete scObj[sessionId];
+              if (Object.keys(scObj).length > 0) {
+                merged.sessionConfig = scObj;
+              } else {
+                delete merged.sessionConfig;
+              }
+            } else {
+              delete merged.sessionConfig;
+            }
+            Object.assign(merged, JSON.parse(updatedAtPatchJson) as Record<string, unknown>);
+            updatedAt = rawUpdatedAt instanceof Date ? rawUpdatedAt : new Date(rawUpdatedAt);
+          }
+        } else {
+          const [, patchJson, rawUpdatedAt, removedKeys, configDefaultsJson] = params as [
+            string,
+            string,
+            Date,
+            string[],
+            string | undefined,
+          ];
+          for (const key of removedKeys ?? []) {
+            delete merged[key];
+          }
+          Object.assign(merged, JSON.parse(patchJson) as Record<string, unknown>);
+          if (configDefaultsJson !== undefined) {
+            const defaults = JSON.parse(configDefaultsJson) as Record<string, unknown>;
+            const currentConfig = merged.config;
+            merged.config =
+              currentConfig !== null && typeof currentConfig === 'object' && !Array.isArray(currentConfig)
+                ? { ...defaults, ...(currentConfig as Record<string, unknown>) }
+                : { ...defaults };
+          }
+          updatedAt = rawUpdatedAt instanceof Date ? rawUpdatedAt : new Date(rawUpdatedAt);
         }
-        Object.assign(merged, JSON.parse(patchJson) as Record<string, unknown>);
-        if (configDefaultsJson !== undefined) {
-          const defaults = JSON.parse(configDefaultsJson) as Record<string, unknown>;
-          const currentConfig = merged.config;
-          merged.config =
-            currentConfig !== null && typeof currentConfig === 'object' && !Array.isArray(currentConfig)
-              ? { ...defaults, ...(currentConfig as Record<string, unknown>) }
-              : { ...defaults };
-        }
+
         const nextRow: FakePgRegistryRow = {
           pluginId,
           entryJson: JSON.stringify(merged),
-          updatedAt: updatedAt instanceof Date ? updatedAt : new Date(updatedAt),
+          updatedAt,
         };
         registryRows.set(pluginId, nextRow);
         return Promise.resolve([[{ ...nextRow }], 1]);
@@ -396,9 +441,12 @@ describe('PluginStorageService PostgreSQL HA mode', () => {
     await expect(storage.clearOperatorSettingsDurable('demo', { mustPersist: false })).resolves.toBeUndefined();
     expect(storage.getPluginEntry('demo')?.enabledByOperator).toBe(false);
 
-    // Missing pluginId no-ops cleanly.
+    // Missing pluginId rejects when mustPersist=true and no-ops cleanly when best-effort.
+    await expect(storage.setPluginConfigDurable('nonexistent', { a: 1 }, { mustPersist: true })).rejects.toThrow(
+      PluginRegistryWriteError,
+    );
     await expect(
-      storage.setPluginConfigDurable('nonexistent', { a: 1 }, { mustPersist: true }),
+      storage.setPluginConfigDurable('nonexistent', { a: 1 }, { mustPersist: false }),
     ).resolves.toBeUndefined();
     await expect(storage.deletePluginEntryDurable('nonexistent')).resolves.toBeUndefined();
 
@@ -2605,6 +2653,396 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     await expect(writePromise).rejects.toThrow(PluginRegistryWriteError);
     expect(storage.getPluginEntry('queued-del')).toBeUndefined();
 
+    storage.onModuleDestroy();
+  });
+
+  it('rejects mustPersist durable writes even when remote uninstall evicted local cache before the write was called', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const config = {
+      get: (key: string) => {
+        if (key === 'dataDir') return dataDir;
+        if (key === 'plugins.dir') return path.join(dataDir, 'plugins');
+        return undefined;
+      },
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(config, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    let releaseOnEnable!: () => void;
+    let onEnableStarted!: () => void;
+    const enableStarted = new Promise<void>(resolve => (onEnableStarted = resolve));
+    const hostCalls: string[] = [];
+
+    class GatedLoader extends PluginLoaderService {
+      protected createSandboxHost(): PluginWorkerHost {
+        return {
+          load: jest.fn(() => Promise.resolve()),
+          runLifecycle: jest.fn((method: string) => {
+            hostCalls.push(method);
+            if (method === 'onEnable') {
+              onEnableStarted();
+              return new Promise<void>(resolve => {
+                releaseOnEnable = resolve;
+              });
+            }
+            return Promise.resolve();
+          }),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => {
+            hostCalls.push('terminate');
+            return Promise.resolve();
+          }),
+        } as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new GatedLoader(config, new HookManager(), storage, {} as unknown as ModuleRef);
+    const service = new PluginsService(loader, config);
+    loader.onModuleInit();
+
+    const dir = path.join(dataDir, 'plugins', 'evicted-before-write');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'evicted-before-write',
+        name: 'Evicted Before Write',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+
+    const enabling = service.enable('evicted-before-write');
+    await enableStarted;
+
+    // Remote peer uninstalls the plugin and evicts it from local storage cache BEFORE persistOperatorEnabled runs.
+    pg.registryRows.delete('evicted-before-write');
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'evicted-before-write' }),
+    );
+    await storage.flushRegistryWrites();
+    expect(storage.getPluginEntry('evicted-before-write')).toBeUndefined();
+
+    releaseOnEnable();
+    const res = await enabling;
+    for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(res.success).toBe(false);
+    expect(hostCalls).toContain('terminate');
+    expect(loader.getPlugin('evicted-before-write')).toBeUndefined();
+
+    // Direct mustPersist calls on all atomic durable writers also reject when the row is absent.
+    await expect(
+      storage.updatePluginSessionConfigEntryDurable('evicted-before-write', 's1', { k: 1 }, { mustPersist: true }),
+    ).rejects.toThrow(PluginRegistryWriteError);
+    await expect(
+      storage.updatePluginSessionsDurable('evicted-before-write', { add: ['s1'] }, { mustPersist: true }),
+    ).rejects.toThrow(PluginRegistryWriteError);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('atomically merges cross-replica sessionConfig and activeSessions deltas without clobbering sibling sessions', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    const loaderA = new PluginLoaderService(cfg, new HookManager(), storageA, {} as unknown as ModuleRef);
+    const loaderB = new PluginLoaderService(cfg, new HookManager(), storageB, {} as unknown as ModuleRef);
+
+    const manifest = {
+      id: 'ha-sessions',
+      name: 'HA Sessions',
+      version: '1.0.0',
+      type: PluginType.EXTENSION,
+      main: 'index.js',
+      permissions: [],
+      sessionScoped: true,
+    };
+
+    await storageA.onModuleInit();
+    loaderA.registerBuiltInPlugin(manifest, {});
+    await storageA.flushRegistryWrites();
+
+    await storageB.onModuleInit();
+    loaderB.registerBuiltInPlugin(manifest, {});
+    await storageB.flushRegistryWrites();
+
+    // Replica A writes sess-A; Replica B (without reloading) writes sess-B: BOTH survive and Replica B syncs both.
+    await loaderA.setPluginSessionConfigDurable('ha-sessions', 'sess-A', { token: 'A' }, { mustPersist: true });
+    await loaderB.setPluginSessionConfigDurable('ha-sessions', 'sess-B', { token: 'B' }, { mustPersist: true });
+
+    expect(loaderB.getPlugin('ha-sessions')?.sessionConfig).toEqual({
+      'sess-A': { token: 'A' },
+      'sess-B': { token: 'B' },
+    });
+    let persisted = JSON.parse(pg.registryRows.get('ha-sessions')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.sessionConfig).toEqual({
+      'sess-A': { token: 'A' },
+      'sess-B': { token: 'B' },
+    });
+
+    // Clearing sess-A on Replica A preserves sess-B; clearing sess-B drops sessionConfig from entryJson.
+    await loaderA.setPluginSessionConfigDurable('ha-sessions', 'sess-A', {}, { mustPersist: true });
+    expect(loaderA.getPlugin('ha-sessions')?.sessionConfig).toEqual({ 'sess-B': { token: 'B' } });
+    await loaderB.setPluginSessionConfigDurable('ha-sessions', 'sess-B', {}, { mustPersist: true });
+    expect(loaderB.getPlugin('ha-sessions')?.sessionConfig).toEqual({});
+    persisted = JSON.parse(pg.registryRows.get('ha-sessions')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.sessionConfig).toBeUndefined();
+
+    // Cross-replica activeSessions delta from implicit wildcard (undefined):
+    // Replica A retires '*' for sess-A; Replica B (without reloading) retires '*' for sess-B -> BOTH survive.
+    await loaderA.updatePluginSessionsDurable('ha-sessions', { add: ['sess-A'], retireWildcard: true });
+    await loaderB.updatePluginSessionsDurable('ha-sessions', { add: ['sess-B'], retireWildcard: true });
+    expect(loaderB.getPlugin('ha-sessions')?.activeSessions).toEqual(['sess-A', 'sess-B']);
+
+    // Replica A removes sess-A while Replica B adds sess-C -> ['sess-B', 'sess-C'].
+    await loaderA.updatePluginSessionsDurable('ha-sessions', { remove: ['sess-A'], retireWildcard: true });
+    await loaderB.updatePluginSessionsDurable('ha-sessions', { add: ['sess-C'], retireWildcard: true });
+    expect(loaderB.getPlugin('ha-sessions')?.activeSessions).toEqual(['sess-B', 'sess-C']);
+
+    await loaderA.onModuleDestroy();
+    await loaderB.onModuleDestroy();
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
+
+  it('awaits durable Postgres persistence on installPackage and updatePackage and rolls back on DB failure', async () => {
+    const { pg, storage, loader } = createHarness();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+    const service = new PluginsService(loader, cfg);
+    await storage.onModuleInit();
+
+    const makeZip = (id: string, version: string) => {
+      const z = new AdmZip();
+      z.addFile(
+        'manifest.json',
+        Buffer.from(JSON.stringify({ id, name: `Plugin ${id}`, version, type: 'extension', main: 'index.js' })),
+      );
+      z.addFile('index.js', Buffer.from('module.exports = class {};'));
+      return z.toBuffer();
+    };
+
+    // (1) DB write failure during installPackage throws 500, unloads plugin, removes files, and leaves no registry entry.
+    pg.failNextRegistry(new Error('pg install write failed'));
+    await expect(service.installPackage({ buffer: makeZip('pg-fail-inst', '1.0.0') })).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    expect(loader.getPlugin('pg-fail-inst')).toBeUndefined();
+    expect(storage.getPluginEntry('pg-fail-inst')).toBeUndefined();
+    expect(pg.registryRows.has('pg-fail-inst')).toBe(false);
+    expect(fs.existsSync(path.join(dataDir, 'plugins', 'pg-fail-inst'))).toBe(false);
+
+    // (2) Successful installPackage has committed the row to Postgres BEFORE returning (without extra flush).
+    const dto = await service.installPackage({ buffer: makeZip('pg-ok-inst', '1.0.0') });
+    expect(dto.id).toBe('pg-ok-inst');
+    expect(pg.registryRows.has('pg-ok-inst')).toBe(true);
+    expect((JSON.parse(pg.registryRows.get('pg-ok-inst')!.entryJson) as PluginRegistryEntry).version).toBe('1.0.0');
+
+    // (3) DB write failure during updatePackage throws 500 and rolls back disk, runtime, and registry to v1.0.0.
+    pg.failNextRegistry(new Error('pg update write failed'));
+    await expect(service.updatePackage('pg-ok-inst', makeZip('pg-ok-inst', '2.0.0'))).rejects.toThrow(
+      InternalServerErrorException,
+    );
+    expect(loader.getPlugin('pg-ok-inst')?.manifest.version).toBe('1.0.0');
+    const diskManifest = JSON.parse(
+      fs.readFileSync(path.join(dataDir, 'plugins', 'pg-ok-inst', 'manifest.json'), 'utf8'),
+    ) as { version: string };
+    expect(diskManifest.version).toBe('1.0.0');
+    expect((JSON.parse(pg.registryRows.get('pg-ok-inst')!.entryJson) as PluginRegistryEntry).version).toBe('1.0.0');
+
+    // (4) Successful updatePackage commits v2.0.0 durably before returning.
+    const updated = await service.updatePackage('pg-ok-inst', makeZip('pg-ok-inst', '2.0.0'));
+    expect(updated.version).toBe('2.0.0');
+    expect((JSON.parse(pg.registryRows.get('pg-ok-inst')!.entryJson) as PluginRegistryEntry).version).toBe('2.0.0');
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('retries boot restore once when a remote config fix arrives while the failing boot enable is in flight', async () => {
+    const { pg, cache, storage, loader } = createHarness();
+    const writePackage = (id: string) => {
+      const dir = path.join(dataDir, 'plugins', id);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'manifest.json'),
+        JSON.stringify({ id, name: id, version: '1.0.0', type: PluginType.EXTENSION, main: 'index.js' }),
+      );
+      fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+    };
+
+    writePackage('boot-fix');
+    writePackage('boot-still-bad');
+
+    pg.registryRows.set('boot-fix', {
+      pluginId: 'boot-fix',
+      entryJson: JSON.stringify(makeEntry('boot-fix', { enabledByOperator: true, config: { token: 'stale' } })),
+      updatedAt: new Date(),
+    });
+    pg.registryRows.set('boot-still-bad', {
+      pluginId: 'boot-still-bad',
+      entryJson: JSON.stringify(makeEntry('boot-still-bad', { enabledByOperator: true, config: { token: 'bad1' } })),
+      updatedAt: new Date(),
+    });
+
+    await storage.onModuleInit();
+    loader.onModuleInit();
+    await storage.flushRegistryWrites();
+
+    const emitRemoteConfig = async (id: string, token: string) => {
+      pg.registryRows.set(id, {
+        pluginId: id,
+        entryJson: JSON.stringify(makeEntry(id, { enabledByOperator: true, config: { token } })),
+        updatedAt: new Date(),
+      });
+      cache.emitMessage(PLUGIN_REGISTRY_INVALIDATION_CHANNEL, JSON.stringify({ origin: 'peer-1', pluginId: id }));
+      await storage.flushRegistryWrites();
+      await new Promise(resolve => setImmediate(resolve));
+    };
+
+    const attempts: Array<{ id: string; token: unknown }> = [];
+    jest.spyOn(loader, 'enablePlugin').mockImplementation(async (id: string) => {
+      const p = loader.getPlugin(id)!;
+      const seenToken = p.config?.token;
+      attempts.push({ id, token: seenToken });
+      if (id === 'boot-fix' && seenToken === 'stale') {
+        // Remote peer fixes the config while the stale-config boot enable is still in flight.
+        await emitRemoteConfig('boot-fix', 'fixed');
+        p.status = PluginStatus.ERROR;
+        throw new Error('stale token rejected');
+      }
+      if (id === 'boot-still-bad') {
+        if (seenToken === 'bad1') {
+          await emitRemoteConfig('boot-still-bad', 'bad2');
+        }
+        p.status = PluginStatus.ERROR;
+        throw new Error('still rejected');
+      }
+      p.status = PluginStatus.ENABLED;
+    });
+
+    await loader.onApplicationBootstrap();
+    await new Promise(resolve => setImmediate(resolve));
+
+    expect(loader.getPlugin('boot-fix')?.status).toBe(PluginStatus.ENABLED);
+    expect(loader.getPlugin('boot-fix')?.config).toEqual({ token: 'fixed' });
+    expect(attempts.filter(a => a.id === 'boot-fix')).toEqual([
+      { id: 'boot-fix', token: 'stale' },
+      { id: 'boot-fix', token: 'fixed' },
+    ]);
+
+    // A plugin whose retry also fails with no further config update stops after one retry.
+    expect(loader.getPlugin('boot-still-bad')?.status).toBe(PluginStatus.ERROR);
+    expect(attempts.filter(a => a.id === 'boot-still-bad')).toEqual([
+      { id: 'boot-still-bad', token: 'bad1' },
+      { id: 'boot-still-bad', token: 'bad2' },
+    ]);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('does not persist ERROR status to shared Postgres when a local sandbox worker crashes or hangs', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cache = createFakeCacheService();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+    const storage = new PluginStorageService(cfg, pg.dataSource, cache.cacheService);
+    await storage.onModuleInit();
+
+    let capturedOnExit: ((code: number, intentional: boolean, reason?: string) => void) | undefined;
+    let capturedOnUnresponsive: (() => void) | undefined;
+
+    class CapturingSandboxLoader extends PluginLoaderService {
+      protected createSandboxHost(
+        _capDispatcher?: unknown,
+        _onHookSubscribe?: unknown,
+        _onWebhookSubscribe?: unknown,
+        _onLog?: unknown,
+        _runWithHookGuard?: unknown,
+        _onSearchProviderRegister?: unknown,
+        onWorkerExit?: (code: number, intentional: boolean, reason?: string) => void,
+        onUnresponsive?: () => void,
+      ): PluginWorkerHost {
+        capturedOnExit = onWorkerExit;
+        capturedOnUnresponsive = onUnresponsive;
+        return {
+          load: jest.fn(() => Promise.resolve()),
+          runLifecycle: jest.fn(() => Promise.resolve()),
+          sendConfigChange: jest.fn(),
+          terminate: jest.fn(() => Promise.resolve()),
+        } as unknown as PluginWorkerHost;
+      }
+    }
+
+    const loader = new CapturingSandboxLoader(cfg, new HookManager(), storage, {} as unknown as ModuleRef);
+    const dir = path.join(dataDir, 'plugins', 'pg-worker-crash');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'manifest.json'),
+      JSON.stringify({
+        id: 'pg-worker-crash',
+        name: 'PG Worker Crash',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      }),
+    );
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = class {};');
+
+    loader.loadPlugin(dir);
+    await storage.flushRegistryWrites();
+    await loader.enablePlugin('pg-worker-crash');
+    await storage.flushRegistryWrites();
+    expect(loader.getPlugin('pg-worker-crash')?.status).toBe(PluginStatus.ENABLED);
+
+    const setStatusSpy = jest.spyOn(storage, 'setPluginStatus');
+    cache.published.length = 0;
+
+    // Trigger unexpected worker exit on this replica.
+    capturedOnExit!(1, false, 'OOM');
+    await storage.flushRegistryWrites();
+
+    expect(loader.getPlugin('pg-worker-crash')?.status).toBe(PluginStatus.ERROR);
+    expect(loader.getPlugin('pg-worker-crash')?.error).toMatch(/OOM/);
+    expect(setStatusSpy).not.toHaveBeenCalled();
+    expect(cache.published).toEqual([]);
+    expect((JSON.parse(pg.registryRows.get('pg-worker-crash')!.entryJson) as PluginRegistryEntry).status).toBe(
+      PluginStatus.ENABLED,
+    );
+
+    // Re-enable and trigger unresponsive worker liveness failure.
+    await loader.enablePlugin('pg-worker-crash', { persistStatus: false });
+    cache.published.length = 0;
+    capturedOnUnresponsive!();
+    await storage.flushRegistryWrites();
+
+    expect(loader.getPlugin('pg-worker-crash')?.status).toBe(PluginStatus.ERROR);
+    expect(setStatusSpy).not.toHaveBeenCalled();
+    expect(cache.published).toEqual([]);
+    expect((JSON.parse(pg.registryRows.get('pg-worker-crash')!.entryJson) as PluginRegistryEntry).status).toBe(
+      PluginStatus.ENABLED,
+    );
+
+    await loader.onModuleDestroy();
     storage.onModuleDestroy();
   });
 });

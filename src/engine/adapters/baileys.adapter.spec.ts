@@ -261,7 +261,7 @@ import { EngineThrottledError } from '../../common/errors/engine-throttled.error
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { countsTowardSendBreaker, sentNothing } from '../../modules/message/send-pacing.service';
 import { markEngineSendFailure } from '../../common/errors/engine-send-failure';
-import { provesNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineNotSentError, provesNothingSent } from '../../common/errors/engine-not-sent.error';
 import { sendFailureProvesNothingSent } from '../../modules/message/idempotency/run-idempotent-send';
 import { loadRemoteMediaBuffer } from '../../common/media/load-remote-media';
 import { describeAudio, describeVideo } from './baileys-audio-probe';
@@ -11902,6 +11902,20 @@ describe('BaileysAdapter catalog (#905)', () => {
 
     expect((error as HttpException).getStatus()).toBe(503);
     expect(sentNothing(error)).toBe(true);
+    expect(fakeSock.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('sendProduct preserves EngineThrottledError when WhatsApp rate-limits the catalog lookup', async () => {
+    const adapter = await ready();
+    fakeSock.getCatalog.mockRejectedValue(new Boom('rate-overlimit', { data: 429 }));
+
+    const error: unknown = await adapter.sendProduct('628111@s.whatsapp.net', 'p1').catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(EngineThrottledError);
+    expect(error).not.toBeInstanceOf(EngineNotSentError);
+    expect(sentNothing(error)).toBe(true);
+    expect(provesNothingSent(error)).toBe(true);
+    expect(countsTowardSendBreaker(error)).toBe(true);
     expect(fakeSock.sendMessage).not.toHaveBeenCalled();
   });
 

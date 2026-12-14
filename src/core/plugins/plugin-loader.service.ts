@@ -15,7 +15,7 @@ import {
   PluginStatus,
   PluginType,
 } from './plugin.interfaces';
-import { PluginStorageService, type RegistryWriteOptions } from './plugin-storage.service';
+import { PluginStorageService, type PluginSessionsDelta, type RegistryWriteOptions } from './plugin-storage.service';
 import { PluginHostServices } from './plugin-host-services';
 import type { PluginConversationMappingPort, PluginInstancePort } from './plugin-host-ports';
 import { PluginCapabilityContext } from './plugin-capability-context';
@@ -353,6 +353,9 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
         }
 
         const configChanged = this.lifecycle.syncFromRegistry(pluginId);
+        if (configChanged && this.isRestorePending(pluginId)) {
+          this.restoreConfigChanged.add(pluginId);
+        }
 
         if (currentEntry.enabledByOperator === true && currentPlugin.status !== PluginStatus.ENABLED) {
           if (this.isRestorePending(pluginId) || this.lifecycle.isEnabling(pluginId)) return;
@@ -466,6 +469,8 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
 
   /** Plugins the boot restore has queued (from module init on) or is enabling, so no lifecycle change interleaves. */
   private readonly restorePending = new Set<string>();
+  /** Plugins that received a remote config update while their boot restore enable was in flight. */
+  private readonly restoreConfigChanged = new Set<string>();
   // Settled once the boot restore is over, the part that outlasts the boot wait included.
   private restoreOver!: () => void;
   private readonly restored = new Promise<void>(resolve => (this.restoreOver = resolve));
@@ -525,6 +530,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             continue;
           }
           attemptedEnable = true;
+          this.restoreConfigChanged.delete(pluginId);
           await (isPostgres ? this.enablePlugin(pluginId, { persistStatus: false }) : this.enablePlugin(pluginId));
         } catch (error) {
           this.logger.error(
@@ -537,13 +543,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
             reconcileOutcome = await this.reconcilePostRestore(pluginId, attemptedEnable);
           }
           this.restorePending.delete(pluginId);
+          const pendingConfigRetry = this.restoreConfigChanged.delete(pluginId);
           if (!this.shuttingDown && !this.shutdownService?.isShuttingDown()) {
-            this.reconcileDivergenceAfterRestore(pluginId, attemptedEnable, reconcileOutcome);
+            this.reconcileDivergenceAfterRestore(pluginId, attemptedEnable, reconcileOutcome, pendingConfigRetry);
           }
         }
       }
     } finally {
       this.restorePending.clear();
+      this.restoreConfigChanged.clear();
       this.restoreOver();
     }
   }
@@ -573,6 +581,9 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
           return 'unload_failed';
         }
       }
+      if (this.lifecycle.syncFromRegistry(pluginId)) {
+        this.restoreConfigChanged.add(pluginId);
+      }
       if (
         latestEntry.enabledByOperator === false &&
         (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR)
@@ -590,18 +601,25 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
         }
         continue;
       }
+      const retryAfterConfigFix =
+        latestEntry.enabledByOperator === true &&
+        plugin.status === PluginStatus.ERROR &&
+        this.restoreConfigChanged.delete(pluginId);
       if (
         latestEntry.enabledByOperator === true &&
-        (plugin.status === PluginStatus.DISABLED || (canEnableInstalled && plugin.status === PluginStatus.INSTALLED))
+        (plugin.status === PluginStatus.DISABLED ||
+          (canEnableInstalled && plugin.status === PluginStatus.INSTALLED) ||
+          retryAfterConfigFix)
       ) {
         canEnableInstalled = false;
+        this.restoreConfigChanged.delete(pluginId);
         try {
           await this.enablePlugin(pluginId, { persistStatus: false });
         } catch (error) {
           this.logger.warn(
-            `Failed to enable plugin ${pluginId} after remote re-enable during boot restore: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            `Failed to enable plugin ${pluginId} after remote ${
+              retryAfterConfigFix ? 'config update' : 're-enable'
+            } during boot restore: ${error instanceof Error ? error.message : String(error)}`,
             { pluginId, action: 'plugin_remote_enable_failed' },
           );
           return 'enable_failed';
@@ -617,6 +635,7 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     pluginId: string,
     attemptedEnable: boolean,
     reconcileOutcome: 'ok' | 'unload_failed' | 'disable_failed' | 'enable_failed',
+    pendingConfigRetry = false,
   ): void {
     const plugin = this.plugins.get(pluginId);
     if (!plugin || plugin.builtIn) return;
@@ -624,8 +643,10 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     const diverged =
       (!latestEntry && reconcileOutcome !== 'unload_failed') ||
       (latestEntry?.enabledByOperator === true &&
-        reconcileOutcome !== 'enable_failed' &&
-        (plugin.status === PluginStatus.DISABLED || (!attemptedEnable && plugin.status === PluginStatus.INSTALLED))) ||
+        ((reconcileOutcome !== 'enable_failed' &&
+          (plugin.status === PluginStatus.DISABLED ||
+            (!attemptedEnable && plugin.status === PluginStatus.INSTALLED))) ||
+          (pendingConfigRetry && plugin.status === PluginStatus.ERROR))) ||
       (latestEntry?.enabledByOperator === false &&
         reconcileOutcome !== 'disable_failed' &&
         (plugin.status === PluginStatus.ENABLED || plugin.status === PluginStatus.ERROR));
@@ -729,6 +750,20 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     return this.scanner.loadPlugin(pluginPath);
   }
 
+  /**
+   * Wait for the registry entry of a newly loaded or updated plugin to persist durably,
+   * throwing PluginRegistryWriteError on write failure and syncing any authoritative database
+   * fields onto the live plugin instance.
+   */
+  async ensurePluginEntryDurable(pluginId: string): Promise<void> {
+    if (typeof this.pluginStorage.awaitEnsuredPluginEntryDurable === 'function') {
+      await this.pluginStorage.awaitEnsuredPluginEntryDurable(pluginId);
+    } else if (typeof this.pluginStorage.flushRegistryWrites === 'function') {
+      await this.pluginStorage.flushRegistryWrites();
+    }
+    this.lifecycle.syncFromRegistry(pluginId);
+  }
+
   /** True once shutdown teardown has begun; enablePlugin refuses from then on. */
   isShuttingDown(): boolean {
     return this.shuttingDown;
@@ -792,6 +827,15 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
   /** Async durable counterpart to {@link setPluginSessions}. */
   setPluginSessionsDurable(pluginId: string, sessions: string[], opts?: RegistryWriteOptions): Promise<PluginInstance> {
     return this.lifecycle.setPluginSessionsDurable(pluginId, sessions, opts);
+  }
+
+  /** Atomically apply a per-session delta to `activeSessions` across replicas. */
+  updatePluginSessionsDurable(
+    pluginId: string,
+    delta: PluginSessionsDelta,
+    opts?: RegistryWriteOptions,
+  ): Promise<PluginInstance> {
+    return this.lifecycle.updatePluginSessionsDurable(pluginId, delta, opts);
   }
 
   setPluginSessionConfig(

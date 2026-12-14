@@ -795,7 +795,11 @@ export class PluginSandboxBridge {
     if (plugin) {
       plugin.status = PluginStatus.ERROR;
       plugin.error = reason;
-      this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      // On PostgreSQL HA, plugin_registry is cluster-shared so a single replica's local worker
+      // crash or hang must not mark the plugin ERROR for healthy peers.
+      if (!this.pluginStorage.isPostgresBacked?.()) {
+        this.pluginStorage.setPluginStatus(pluginId, PluginStatus.ERROR);
+      }
     }
     if (this.hookManager.isPreEgressFailClosed()) {
       this.hookManager.unregisterPluginExcept(pluginId, PRE_EGRESS_HOOK_EVENTS);

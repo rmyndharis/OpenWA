@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /**
  * Partial index on `messages.mediaPath`, backing the chat-media orphan sweep's per-chunk
@@ -28,6 +29,6 @@ export class AddMessageMediaPathIndex1786100000000 implements MigrationInterface
   }
 
   public async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_messages_mediaPath"`);
+    await dropIndexIfExists(queryRunner, 'IDX_messages_mediaPath');
   }
 }

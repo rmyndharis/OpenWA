@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `baileys_stored_messages` — the persisted Baileys message store backing
@@ -33,8 +34,8 @@ export class AddBaileysStoredMessages1781000000000 implements MigrationInterface
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where this migration was
     // recorded via the up() hasTable early-return and the named indexes were never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_baileys_stored_messages_session_created"`);
-    await queryRunner.query(`DROP INDEX IF EXISTS "UQ_baileys_stored_messages_session_wamsg"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "baileys_stored_messages"`);
+    await dropIndexIfExists(queryRunner, 'IDX_baileys_stored_messages_session_created');
+    await dropIndexIfExists(queryRunner, 'UQ_baileys_stored_messages_session_wamsg');
+    await dropTableIfExists(queryRunner, 'baileys_stored_messages');
   }
 }

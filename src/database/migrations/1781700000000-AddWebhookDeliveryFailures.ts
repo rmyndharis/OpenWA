@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists, dropTableIfExists } from '../pg-schema-ddl';
 
 /**
  * Creates `webhook_delivery_failures` — a durable, append-only log of webhook deliveries that
@@ -32,7 +33,7 @@ export class AddWebhookDeliveryFailures1781700000000 implements MigrationInterfa
   public async down(queryRunner: QueryRunner): Promise<void> {
     // IF EXISTS so revert is idempotent on a synchronize-bootstrapped DB, where this migration was
     // recorded via the up() hasTable early-return and the named index was never created.
-    await queryRunner.query(`DROP INDEX IF EXISTS "IDX_webhook_delivery_failures_sessionId"`);
-    await queryRunner.query(`DROP TABLE IF EXISTS "webhook_delivery_failures"`);
+    await dropIndexIfExists(queryRunner, 'IDX_webhook_delivery_failures_sessionId');
+    await dropTableIfExists(queryRunner, 'webhook_delivery_failures');
   }
 }

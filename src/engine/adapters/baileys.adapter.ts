@@ -55,6 +55,7 @@ import {
 import { EngineNotSupportedError } from '../../common/errors/engine-not-supported.error';
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotSentError, markNothingSent } from '../../common/errors/engine-not-sent.error';
+import { EngineThrottledError } from '../../common/errors/engine-throttled.error';
 import { EngineTransportError } from '../../common/errors/engine-transport.error';
 import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { createLogger } from '../../common/services/logger.service';
@@ -961,9 +962,11 @@ export class BaileysAdapter implements IWhatsAppEngine {
       // Still 403, but no longer an EngineRefusedError: the send breaker counts WhatsApp refusing a
       // send, and a catalog read it refused says nothing about the account's send standing.
       if (error instanceof EngineRefusedError) throw markNothingSent(new ForbiddenException(error.message));
-      // A lookup that timed out or was throttled failed before the message was handed to WhatsApp, and so did
-      // any other failure of this read: the write comes after it.
-      if (error instanceof EngineTransportError) throw new EngineNotSentError(error.message);
+      // A lookup that timed out failed before the message was handed to WhatsApp, and so did any other failure
+      // of this read: the write comes after it. A rate limit keeps its own class so the send breaker still sees it.
+      if (error instanceof EngineTransportError && !(error instanceof EngineThrottledError)) {
+        throw new EngineNotSentError(error.message);
+      }
       throw markNothingSent(mapSendRefusal(error));
     });
     this.ensureReadySocket(sock);

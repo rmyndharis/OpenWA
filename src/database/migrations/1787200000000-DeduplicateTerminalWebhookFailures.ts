@@ -1,4 +1,5 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
+import { dropIndexIfExists } from '../pg-schema-ddl';
 
 /** Keep one terminal record per receiver deduplication identity. */
 export class DeduplicateTerminalWebhookFailures1787200000000 implements MigrationInterface {
@@ -26,6 +27,6 @@ export class DeduplicateTerminalWebhookFailures1787200000000 implements Migratio
   }
 
   async down(queryRunner: QueryRunner): Promise<void> {
-    await queryRunner.query('DROP INDEX IF EXISTS "UQ_webhook_delivery_failures_terminal"');
+    await dropIndexIfExists(queryRunner, 'UQ_webhook_delivery_failures_terminal');
   }
 }

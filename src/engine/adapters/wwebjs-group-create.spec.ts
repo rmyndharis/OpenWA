@@ -199,6 +199,26 @@ describe('createGroup on whatsapp-web.js', () => {
     await expect(adapter.createGroup('team', ['628123456789@c.us'])).rejects.toBeInstanceOf(EngineNotReadyError);
   });
 
+  it('answers EngineNotSentError when ensureGroupCreateJob hits a protocol timeout or dead page before createGroup', async () => {
+    const timeout = new Error(
+      "Runtime.callFunctionOn timed out. Increase the 'protocolTimeout' setting in launch/connect calls",
+    );
+    const deadPage = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
+
+    for (const failure of [timeout, deadPage]) {
+      const createGroup = jest.fn();
+      const adapter = adapterWith(createGroup);
+      const client = (adapter as unknown as { client: { pupPage: { evaluate: jest.Mock } } }).client;
+      client.pupPage.evaluate = jest.fn().mockRejectedValue(failure);
+
+      const error: unknown = await adapter.createGroup('Team', ['628111111111@c.us']).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(EngineNotSentError);
+      expect(provesNothingSent(error)).toBe(true);
+      expect(createGroup).not.toHaveBeenCalled();
+    }
+  });
+
   describe('hasGroupCreateJobInPage', () => {
     it('answers whether the page defines the create job', () => {
       g.window = { require: () => ({ createGroup: () => undefined }) };
