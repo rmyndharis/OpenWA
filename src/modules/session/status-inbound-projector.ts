@@ -98,6 +98,7 @@ export class StatusInboundProjector {
     if (!owned && kept.restored && this.ownership) {
       owned = !(await this.ownership.isHeldByOtherNode(kept.sessionId));
     }
+    if (kept.restored && !owned) return true;
     const { row, created } = await this.statusStore.ingest(kept.sessionId, JSON.parse(kept.raw) as IncomingStatus);
     if (!owned) return true;
     if (!kept.restored && !nodeOwnsSession(this.ownership, kept.sessionId)) return true;

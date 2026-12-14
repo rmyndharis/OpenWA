@@ -1054,7 +1054,7 @@ export class SessionOwnershipService {
    */
   async findPairedNode(sessionId: string): Promise<Pick<Session, 'id' | 'pairedNodeId' | 'pairedNodeUrl'> | null> {
     const row = await this.sessions.findOne({
-      where: { id: sessionId },
+      where: { id: sessionId, phone: Not(IsNull()) },
       select: { id: true, pairedNodeId: true, pairedNodeUrl: true },
     });
     if (!row?.pairedNodeId) return null;
@@ -1099,6 +1099,8 @@ export class SessionOwnershipService {
    */
   async renewOwnClaimIfUncontested(sessionId: string): Promise<boolean> {
     if (!this.owned.has(sessionId)) return false;
+    const generation = this.claimGen.get(sessionId);
+    if (generation === undefined) return false;
     if (this.isPostgres) {
       const updated = await this.sessions
         .createQueryBuilder()
@@ -1112,6 +1114,7 @@ export class SessionOwnershipService {
         .returning('"id", "leaseExpiresAt"')
         .execute();
       if ((updated.affected ?? 0) !== 1) return false;
+      if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
       const returned = returnedLeaseRows(updated.raw)[0]?.leaseExpiresAt;
       if (returned !== undefined) this.lastSeenLease.set(sessionId, returned);
       else this.lastSeenLease.delete(sessionId);
@@ -1123,6 +1126,7 @@ export class SessionOwnershipService {
       { leaseExpiresAt },
     );
     if (affected !== 1) return false;
+    if (!this.owned.has(sessionId) || this.claimGen.get(sessionId) !== generation) return false;
     this.lastSeenLease.set(sessionId, leaseExpiresAt.getTime());
     return true;
   }

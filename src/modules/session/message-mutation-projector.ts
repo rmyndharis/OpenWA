@@ -300,14 +300,15 @@ export class MessageMutationProjector {
     canKeep?: () => boolean,
   ): Promise<void> {
     try {
-      if (isLive && !isLive()) return;
+      const canPark = canKeep ?? isLive;
+      if (canPark && !canPark()) return;
       // Guard the lookup key before it reaches TypeORM: `findOne` DROPS an undefined condition from
       // the where-clause rather than matching nothing, so an engine that couldn't resolve the reacted
       // message's id would silently match an arbitrary row and clobber/emit its reactions. `!msg` is
       // no protection against that — the row it finds is real, just the wrong one.
       if (!event.messageId) return;
       const verdict = await this.storedRowVerdict(id, event.messageId, { kind: 'reaction', chatId: event.chatId });
-      if (isLive && !isLive()) return;
+      if (canPark && !canPark()) return;
       if (needsRow && !verdict.exists) return;
       if (verdict.reason) {
         this.logger.warn('Dropping a reaction aimed at a message of another chat', {
@@ -326,7 +327,6 @@ export class MessageMutationProjector {
       // the dashboard stream is the point of it, the same contract handleMessageRevoked states.
       // A write that fails, or a row that cannot be read, is the same case: the reaction is kept to be written once
       // the database answers, and goes out now without the full list.
-      const canPark = canKeep ?? isLive;
       const judge = { kind: 'reaction', chatId: event.chatId } as const;
       const kept: ChangeSlots = { reactions: new Map([[event.senderId, { value: event.reaction ?? '', judge }]]) };
       let metadata: Record<string, unknown> | null = null;
@@ -369,10 +369,11 @@ export class MessageMutationProjector {
     isLive?: () => boolean,
     canKeep?: () => boolean,
   ): Promise<void> {
-    if (isLive && !isLive()) return;
+    const canPark = canKeep ?? isLive;
+    if (canPark && !canPark()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
     const verdict = await this.storedRowVerdict(id, message.messageId, source);
-    if (isLive && !isLive()) return;
+    if (canPark && !canPark()) return;
     if (needsRow && !verdict.exists) return;
     if (verdict.reason) {
       this.logger.warn('Dropping an edit aimed at a message of another chat or sender', {
@@ -383,7 +384,6 @@ export class MessageMutationProjector {
       return;
     }
     let revoked = false;
-    const canPark = canKeep ?? isLive;
     const slot: EditSlot = { body: message.body, judge: source, mark: 'changed', announceText: true };
     try {
       const { changed, target } = await this.writeEdit(id, message.messageId, slot, true, verdict);

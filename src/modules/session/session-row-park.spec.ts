@@ -1362,5 +1362,44 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
         expect.objectContaining({ sessionId: id, reason: 'failures', action: 'session_stop_write_lost' }),
       );
     });
+
+    it('pushNameWritten strips only pushName and preserves pairedNodeId and pairedNodeUrl clears or values', async () => {
+      const node = boot();
+      await sessions.update(id, {
+        phone: '628111',
+        pushName: 'Old',
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, node.lifecycle.rows.mark(id));
+
+      expect(
+        node.lifecycle.rows.keepSet(id, 'phone', null, unavailable(), {
+          owners: node.lifecycle.rows.owners(),
+          with: { pushName: 'Stale', pairedNodeId: null, pairedNodeUrl: null },
+        }),
+      ).toBe(true);
+      node.lifecycle.rows.pushNameWritten(id);
+
+      const kept = node.lifecycle.rows.kept(id, 'phone');
+      expect(kept?.write.with).toEqual({ pairedNodeId: null, pairedNodeUrl: null });
+
+      await node.queue.flush();
+      const updated = await rowOf();
+      expect(updated.phone).toBeNull();
+      expect(updated.pushName).toBe('Old');
+      expect(updated.pairedNodeId).toBeNull();
+      expect(updated.pairedNodeUrl).toBeNull();
+
+      // When pushName is the only field in `with`, stripping it collapses `with` to undefined.
+      expect(
+        node.lifecycle.rows.keepSet(id, 'phone', '628222', unavailable(), {
+          owners: node.lifecycle.rows.owners(),
+          with: { pushName: 'OnlyPush' },
+        }),
+      ).toBe(true);
+      node.lifecycle.rows.pushNameWritten(id);
+      expect(node.lifecycle.rows.kept(id, 'phone')?.write.with).toBeUndefined();
+    });
   });
 });

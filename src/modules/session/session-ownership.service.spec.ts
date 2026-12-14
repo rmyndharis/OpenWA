@@ -1532,4 +1532,57 @@ describe('SessionOwnershipService', () => {
       expect(await sessions.findOneByOrFail({ id: session.id })).toMatchObject({ nodeId: 'node-a' });
     });
   });
+
+  describe('renewOwnClaimIfUncontested generation fence and findPairedNode phone guard', () => {
+    it('returns false and does not update lastSeenLease when release() runs while the renewal UPDATE is in flight', async () => {
+      const session = await seed({ phone: '628111' });
+      const owner = service('node-a');
+      await expect(owner.claim(session.id)).resolves.toBe(true);
+      const lastSeenLease = (owner as unknown as { lastSeenLease: Map<string, number> }).lastSeenLease;
+      lastSeenLease.set(session.id, 1);
+
+      const origUpdate = sessions.update.bind(sessions);
+      let releaseUpdate!: () => void;
+      let updateEntered!: () => void;
+      const entered = new Promise<void>(resolve => (updateEntered = resolve));
+      const updateSpy = jest.spyOn(sessions, 'update').mockImplementationOnce(async (...args) => {
+        updateEntered();
+        await new Promise<void>(resolve => (releaseUpdate = resolve));
+        return origUpdate(...args);
+      });
+
+      const renewing = owner.renewOwnClaimIfUncontested(session.id);
+      await entered;
+
+      // Concurrent release ends this node's claim generation before the renewal SQL settles.
+      await owner.release(session.id);
+      releaseUpdate();
+
+      await expect(renewing).resolves.toBe(false);
+      expect(owner.owns(session.id)).toBe(false);
+      expect(lastSeenLease.get(session.id)).toBe(1);
+      updateSpy.mockRestore();
+    });
+
+    it('findPairedNode ignores rows whose phone is NULL even if pairedNodeId is present', async () => {
+      const unlinked = await seed({
+        phone: null,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const linked = await seed({
+        phone: '628111',
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+      const owner = service('pod-b');
+
+      await expect(owner.findPairedNode(unlinked.id)).resolves.toBeNull();
+      await expect(owner.findPairedNode(linked.id)).resolves.toMatchObject({
+        id: linked.id,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+    });
+  });
 });

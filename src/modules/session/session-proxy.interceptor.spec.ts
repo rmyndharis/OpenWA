@@ -1337,7 +1337,7 @@ describe('forwardTarget', () => {
     ['protocol-relative', '//attacker.tld/api/sessions/s1'],
     ['absolute form with credentials and port', 'http://user:pw@attacker.tld:9999/api/sessions/s1'],
   ])('never leaves the owner origin for a %s target', (_label, originalUrl) => {
-    const target = new URL(forwardTarget(originalUrl, OWNER));
+    const target = new URL(forwardTarget(originalUrl, OWNER)!);
     expect(target.origin).toBe('http://10.0.0.5:2785');
     expect(target.pathname).toBe('/api/sessions/s1');
   });
@@ -1350,7 +1350,7 @@ describe('forwardTarget', () => {
     // A control character can split the parse and shift the host the same way.
     ['embedded tab', 'http://attacker.tld/\t/evil.host/x'],
   ])('keeps the owner origin for a %s (network-path / control-char hijack)', (_label, originalUrl) => {
-    expect(new URL(forwardTarget(originalUrl, OWNER)).origin).toBe('http://10.0.0.5:2785');
+    expect(new URL(forwardTarget(originalUrl, OWNER)!).origin).toBe('http://10.0.0.5:2785');
   });
 
   it('carries the owner base path when one is configured', () => {
@@ -1365,8 +1365,122 @@ describe('forwardTarget', () => {
   });
 
   it('keeps the owner origin and prefix for a network-path target under a prefixed base', () => {
-    const target = new URL(forwardTarget('http://attacker.tld//evil.host/x', 'https://node-a.example.com/openwa'));
+    const target = new URL(forwardTarget('http://attacker.tld//evil.host/x', 'https://node-a.example.com/openwa')!);
     expect(target.origin).toBe('https://node-a.example.com');
     expect(target.pathname.startsWith('/openwa/')).toBe(true);
+  });
+
+  it.each([
+    ['file scheme', 'file:///etc/passwd'],
+    ['ftp scheme', 'ftp://10.0.0.5:21/openwa'],
+    ['embedded user and password', 'http://user:pass@10.0.0.5:2785'],
+    ['embedded user only', 'https://token@node-a.example.com'],
+    ['malformed owner URL', 'not-a-valid-url'],
+  ])('rejects unsafe owner URL (%s) by returning undefined', (_label, badOwnerUrl) => {
+    expect(forwardTarget('/api/sessions/s1/start', badOwnerUrl)).toBeUndefined();
+  });
+});
+
+describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wording', () => {
+  const SID = '3f8d1c2a-4b6e-4f0d-9a7c-2e5b8d1f6a3c';
+
+  it('refuses credential-bearing ownerNodeUrl without logging raw credentials', async () => {
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      setHeader: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+      send: jest.fn().mockReturnThis(),
+      end: jest.fn().mockReturnThis(),
+    };
+    const req = {
+      method: 'POST',
+      originalUrl: `/api/sessions/${SID}/messages/send-text`,
+      url: `/api/sessions/${SID}/messages/send-text`,
+      params: { sessionId: SID },
+      headers: { 'x-api-key': 'k-1' },
+    };
+    const interceptor = new SessionProxyInterceptor(
+      { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
+      {} as never,
+      {
+        nodeId: 'me',
+        nodeUrl: 'http://127.0.0.1:2785',
+        findLiveOwner: jest.fn().mockResolvedValue({
+          id: SID,
+          nodeId: 'peer-node',
+          nodeUrl: 'http://secret-user:super-secret-pass@10.0.0.5:2785',
+          leaseExpiresAt: new Date(Date.now() + 60_000),
+        }),
+        findPairedNode: jest.fn().mockResolvedValue(null),
+      } as never,
+      { get: jest.fn().mockReturnValue(5000) } as never,
+    );
+    const warn = jest
+      .spyOn((interceptor as unknown as { logger: { warn: jest.Mock } }).logger, 'warn')
+      .mockImplementation(() => undefined);
+    const context = {
+      getType: () => 'http',
+      getHandler: () => undefined,
+      getClass: () => undefined,
+      switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+    } as unknown as ExecutionContext;
+    const handle = jest.fn(() => of('handled-locally'));
+
+    await interceptor.intercept(context, { handle });
+
+    expect(handle).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(503);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const serialized = JSON.stringify(warn.mock.calls);
+    expect(serialized).not.toContain('secret-user');
+    expect(serialized).not.toContain('super-secret-pass');
+    expect(serialized).toContain('http://10.0.0.5:2785/');
+  });
+
+  it('uses hosted-on-another-node wording for stopped paired-node 409 conflicts', async () => {
+    const buildPaired = (headers: Record<string, string>) => {
+      const req = {
+        method: 'POST',
+        originalUrl: `/api/sessions/${SID}/start`,
+        url: `/api/sessions/${SID}/start`,
+        params: { sessionId: SID },
+        query: {},
+        headers,
+      };
+      const interceptor = new SessionProxyInterceptor(
+        { getAllAndOverride: jest.fn().mockReturnValue(false) } as never,
+        {} as never,
+        {
+          nodeId: 'pod-b',
+          nodeUrl: 'http://pod-b:2785',
+          findLiveOwner: jest.fn().mockResolvedValue(null),
+          findPairedNode: jest.fn().mockResolvedValue({
+            id: SID,
+            pairedNodeId: 'pod-a',
+            pairedNodeUrl: 'http://pod-a:2785',
+          }),
+        } as never,
+        { get: jest.fn((k: string, d?: unknown) => (k === 'database.type' ? 'sqlite' : d)) } as never,
+      );
+      const context = {
+        getType: () => 'http',
+        getHandler: () => undefined,
+        getClass: () => undefined,
+        switchToHttp: () => ({ getRequest: () => req, getResponse: () => ({}) }),
+      } as unknown as ExecutionContext;
+      return { interceptor, context, next: { handle: jest.fn(() => of('local')) } };
+    };
+
+    const hopped = buildPaired({ [FORWARDED_HEADER]: 'pod-a', 'x-api-key': 'k-1' });
+    await expect(hopped.interceptor.intercept(hopped.context, hopped.next)).rejects.toMatchObject({
+      status: 409,
+      message: `Session ${SID} is hosted on another node`,
+    });
+
+    const cookied = buildPaired({ cookie: 'openwa_session=tok-123' });
+    await expect(cookied.interceptor.intercept(cookied.context, cookied.next)).rejects.toMatchObject({
+      status: 409,
+      message: `Session ${SID} is hosted on another node; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
+    });
   });
 });

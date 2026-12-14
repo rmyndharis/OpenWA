@@ -335,9 +335,12 @@ export class SessionRows {
   pushNameWritten(sessionId: string): void {
     const kept = this.kept(sessionId, 'phone');
     if (kept?.write.with?.pushName === undefined) return;
+    const rest = { ...kept.write.with };
+    delete rest.pushName;
+    const nextWith = Object.keys(rest).length > 0 ? rest : undefined;
     this.deps.queue?.park(
       kept.key,
-      new KeptRowWrite(kept.key, sessionId, { ...kept.write, with: undefined }, kept.since, this, kept.claim),
+      new KeptRowWrite(kept.key, sessionId, { ...kept.write, with: nextWith }, kept.since, this, kept.claim),
     );
   }
 

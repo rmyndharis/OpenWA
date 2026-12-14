@@ -1,7 +1,7 @@
 import { Injectable, HttpException, HttpStatus, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, FindOptionsWhere, IsNull, type EntityManager, type UpdateResult } from 'typeorm';
+import { Repository, DataSource, FindOptionsWhere, IsNull, Not, type EntityManager, type UpdateResult } from 'typeorm';
 import { Session, SessionStatus } from './entities/session.entity';
 import { EngineFactory } from '../../engine/engine.factory';
 import { EngineRegistry } from '../../engine/engine-registry.service';
@@ -1265,7 +1265,7 @@ export class SessionEngineLifecycle {
       : {};
     const writeStatus = (): Promise<UpdateResult> => {
       const statusKept = this.rows.kept(id, 'status');
-      return this.sessionRepository.update(where, { status, connectedAt, lastActiveAt, ...pairedAffinity }).then(
+      return this.sessionRepository.update(where, { status, connectedAt, lastActiveAt }).then(
         result => {
           statusLive.end();
           const landed = (result as { affected?: number } | undefined)?.affected !== 0;
@@ -1273,7 +1273,7 @@ export class SessionEngineLifecycle {
           return result;
         },
         (error: unknown) => {
-          const times = { connectedAt: at.toISOString(), lastActiveAt: at.toISOString(), ...pairedAffinity };
+          const times = { connectedAt: at.toISOString(), lastActiveAt: at.toISOString() };
           this.rows.keepSet(id, 'status', status, error, { owners, with: times });
           statusLive.end();
           throw error;
@@ -1288,20 +1288,32 @@ export class SessionEngineLifecycle {
           const live = this.rows.begin(id, 'phone');
           const issue = (): Promise<void> => {
             const bindingKept = this.rows.kept(id, 'phone');
-            return this.sessionRepository.update(where, binding).then(
+            return this.sessionRepository.update(where, { ...binding, ...pairedAffinity }).then(
               result => {
                 live.end();
                 const landed = (result as { affected?: number } | undefined)?.affected !== 0;
                 if (landed) this.rows.landed(id, 'phone', linked, bindingKept);
               },
               (error: unknown) => {
-                this.rows.keepSet(id, 'phone', linked, error, { owners, with: { pushName: binding.pushName } });
+                this.rows.keepSet(id, 'phone', linked, error, {
+                  owners,
+                  with: { pushName: binding.pushName, ...pairedAffinity },
+                });
                 live.end();
                 throw error;
               },
             );
           };
           return live.wait ? live.wait.then(issue) : issue();
+        })
+        .catch(persistFailed);
+    } else if (this.ownership) {
+      // Serialized with logout and terminal unlink on phoneWrites, and fenced on phone IS NOT NULL
+      // so a READY that could not report the phone number never writes pairedNodeId onto an unlinked row.
+      const boundWhere: FindOptionsWhere<Session> = { id, nodeId: this.ownership.nodeId, phone: Not(IsNull()) };
+      void this.phoneWrites
+        .run(id, async () => {
+          await this.sessionRepository.update(boundWhere, pairedAffinity);
         })
         .catch(persistFailed);
     }
@@ -2103,7 +2115,7 @@ export class SessionEngineLifecycle {
       } catch {
         retired = false;
       }
-      if (retired) {
+      if (retired || !this.ownsSession(id)) {
         // The read can outlive this attempt. Only its captured engine is ours to retire, and only while it
         // is still the live one (retireLaunchedEngine checks), so a peer's row is not written over.
         if (mine) await this.controls.retireLaunchedEngine(id, mine);

@@ -251,14 +251,34 @@ function prepareForwardPayload(request: Request): ForwardPayload {
  * such a target (Express does not match a session route whose path starts with `//`), but the origin
  * must be un-influenceable by construction, not by the router's normalization holding.
  */
-export function forwardTarget(originalUrl: string, ownerNodeUrl: string): string {
-  const base = new URL(ownerNodeUrl);
+export function forwardTarget(originalUrl: string, ownerNodeUrl: string): string | undefined {
+  let base: URL;
+  try {
+    base = new URL(ownerNodeUrl);
+  } catch {
+    return undefined;
+  }
+  if ((base.protocol !== 'http:' && base.protocol !== 'https:') || base.username || base.password) {
+    return undefined;
+  }
   const requested = new URL(originalUrl, base);
   const target = new URL(base.toString());
   // Joined, not replaced: an owner behind a path-prefixed reverse proxy is reachable only under it.
   target.pathname = base.pathname.replace(/\/$/, '') + requested.pathname;
   target.search = requested.search;
   return target.toString();
+}
+
+function sanitizeNodeUrlForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.username && !parsed.password) return rawUrl;
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return '<invalid-url>';
+  }
 }
 
 /**
@@ -363,11 +383,13 @@ export class SessionProxyInterceptor implements NestInterceptor {
       return next.handle();
     }
 
+    const locationPhrase = fallbackIfNotDispatched ? 'is hosted on another node' : 'is running on another node';
+
     // One hop only, never "execute anywhere": the hop marker is client-settable, so a request
     // marked forwarded that still lands on a non-owner (forged header, or ownership moved
     // mid-flight) is refused rather than run here. A retry re-routes against fresh ownership data.
     if (request.headers[FORWARDED_HEADER]) {
-      throw new ConflictException(`Session ${sessionId} is running on another node`);
+      throw new ConflictException(`Session ${sessionId} ${locationPhrase}`);
     }
 
     if (!targetNodeUrl) return next.handle();
@@ -384,7 +406,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       );
     if (isCookieAuthenticated && !sharedMainDb) {
       throw new ConflictException(
-        `Session ${sessionId} is running on another node; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
+        `Session ${sessionId} ${locationPhrase}; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
       );
     }
 
@@ -522,9 +544,13 @@ export class SessionProxyInterceptor implements NestInterceptor {
       // an unreachable-owner condition (the 503 below names the node and the setting), not a 500
       // on a request that had nothing wrong with it. Boot validation rejects such a value too.
       const rawPath = request.originalUrl || request.url || '/';
+      const validatedTarget = forwardTarget(rawPath, ownerNodeUrl);
+      if (!validatedTarget) {
+        throw new TypeError('Invalid or unsupported owner node URL');
+      }
       const ownerBase = new URL(ownerNodeUrl);
       const requested = new URL(rawPath, ownerBase);
-      target = forwardTarget(rawPath, ownerNodeUrl);
+      target = validatedTarget;
       if (proxySecret) {
         Object.assign(
           headers,
@@ -600,7 +626,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       if (response.headersSent) {
         if (!abort.signal.aborted && failure.code !== 'ERR_STREAM_PREMATURE_CLOSE') {
           this.logger.warn(`Forwarding to session owner '${ownerNodeId}' broke after the answer began`, {
-            ownerNodeUrl,
+            ownerNodeUrl: sanitizeNodeUrlForLog(ownerNodeUrl),
             error: error instanceof Error ? error.message : String(error),
             cause: code,
           });
@@ -611,7 +637,7 @@ export class SessionProxyInterceptor implements NestInterceptor {
       // fetch reports every network failure as 'fetch failed'; the cause code (a TLS certificate
       // error, a DNS failure) is what tells the operator what went wrong.
       this.logger.warn(`Forwarding to session owner '${ownerNodeId}' failed`, {
-        ownerNodeUrl,
+        ownerNodeUrl: sanitizeNodeUrlForLog(ownerNodeUrl),
         error: error instanceof Error ? error.message : String(error),
         cause: code,
       });

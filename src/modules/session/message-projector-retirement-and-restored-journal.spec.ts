@@ -19,7 +19,7 @@ const CHAT_ID = '628111@c.us';
 
 const flush = (): Promise<void> => new Promise(resolve => setImmediate(resolve));
 
-describe('Task 3: announced revokes across engine replacement, keepsRetired parking, and restored journal ownership', () => {
+describe('announced revokes across engine replacement, keepsRetired parking, and restored journal ownership', () => {
   describe('announced revoke across same-node engine replacement vs cluster ownership loss', () => {
     it('clears the stored row and withdraws outbox copies when the engine is replaced on the same node after message.revoked is announced', async () => {
       const engines = new EngineRegistry();
@@ -93,6 +93,66 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
         { sessionId: SESSION_ID, waMessageId: 'M-rev-replace' },
         expect.objectContaining({ type: 'revoked', body: '' }),
       );
+    });
+
+    it('fences stored row clear and outbox withdrawal when cluster ownership is lost before the queued revoke runs', async () => {
+      const engines = new EngineRegistry();
+      const engineA = { id: 'a' } as unknown as IWhatsAppEngine;
+      engines.set(SESSION_ID, engineA);
+
+      let owned = true;
+      const ownership = {
+        nodeId: 'node-a',
+        owns: jest.fn<boolean, [string]>(() => owned),
+        isHeldByOtherNode: jest.fn().mockResolvedValue(false),
+      };
+      const messageRepository = {
+        findOne: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        insert: jest.fn().mockResolvedValue({ identifiers: [] }),
+        manager: { connection: { options: { type: 'better-sqlite3' } } },
+      };
+      const eventsGateway = { emitMessageRevoked: jest.fn() };
+      const webhookService = {
+        dispatch: jest.fn().mockResolvedValue(undefined),
+        changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+        holdMessage: jest.fn(),
+        recoveryQueue: () => new RecoveryQueue(recoveryQueueOptions(false, 0)),
+      };
+      const projector = new MessageProjector(
+        messageRepository as never,
+        {} as never,
+        engines,
+        eventsGateway as never,
+        webhookService as never,
+        { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+        {} as never,
+        {} as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ownership as unknown as SessionOwnershipService,
+      );
+
+      let releaseBlocker!: () => void;
+      const blocker = new Promise<void>(resolve => {
+        releaseBlocker = resolve;
+      });
+      projector.enqueueMessageMutation(SESSION_ID, 'M-rev-lost', () => blocker);
+
+      projector.handleMessageRevoked(SESSION_ID, engineA, { id: 'M-rev-lost', chatId: CHAT_ID } as never);
+      await flush();
+      expect(eventsGateway.emitMessageRevoked).toHaveBeenCalledTimes(1);
+
+      // Cluster lease is lost before the queued DB clear runs -> revoke persistence must remain fenced.
+      owned = false;
+      releaseBlocker();
+      await flush();
+      await flush();
+
+      expect(webhookService.changeMessageCopies).not.toHaveBeenCalled();
+      expect(messageRepository.update).not.toHaveBeenCalled();
     });
   });
 
@@ -264,6 +324,106 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
       await histLostPromise;
 
       expect([...recovery.records('history')]).toEqual([]);
+      await recovery.drain(0);
+    });
+
+    it('parks reactions and edits when findOne fails during storedRowVerdict while the engine is retired under keepsRetired', async () => {
+      const engines = new EngineRegistry();
+      const engine = { id: 'e1' } as unknown as IWhatsAppEngine;
+      engines.set(SESSION_ID, engine);
+
+      let keptRetired = false;
+      const ownership = {
+        nodeId: 'node-a',
+        owns: jest.fn<boolean, [string]>(() => true),
+        isHeldByOtherNode: jest.fn().mockResolvedValue(false),
+      };
+      const recovery = new RecoveryQueue(recoveryQueueOptions(false, 0));
+      const eventsGateway = {
+        emitMessageReaction: jest.fn(),
+        emitMessageEdited: jest.fn(),
+      };
+      const webhookService = {
+        dispatch: jest.fn().mockResolvedValue(undefined),
+        changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+        holdMessage: jest.fn(),
+        recoveryQueue: () => recovery,
+      };
+      let rejectRead!: (err: Error) => void;
+      const messageRepository = {
+        findOne: jest.fn().mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectRead = reject;
+            }),
+        ),
+        update: jest.fn().mockResolvedValue({ affected: 1 }),
+        insert: jest.fn().mockResolvedValue({ identifiers: [] }),
+        manager: { connection: { options: { type: 'better-sqlite3' } } },
+      };
+      const projector = new MessageProjector(
+        messageRepository as never,
+        {} as never,
+        engines,
+        eventsGateway as never,
+        webhookService as never,
+        { execute: jest.fn().mockResolvedValue({ continue: true }) } as never,
+        {} as never,
+        {} as never,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ownership as unknown as SessionOwnershipService,
+      );
+
+      const host = {
+        isLiveEngine: (id: string, e: IWhatsAppEngine) => engines.isLive(id, e),
+        ownsSession: (id: string) => ownership.owns(id),
+        keepsRetired: (_id: string, e: IWhatsAppEngine) => keptRetired && e === engine,
+        messages: projector,
+      } as unknown as SessionEngineWiringHost;
+      const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+      const cb = wiring.buildCallbacks(SESSION_ID, engine, 'wa', host);
+
+      // 1. Reaction: engine retires under keepsRetired while storedRowVerdict awaits findOne, and findOne rejects.
+      cb.onMessageReaction?.({
+        messageId: 'M-verdict-react',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'yes',
+      });
+      await flush();
+      keptRetired = true;
+      engines.delete(SESSION_ID);
+      rejectRead(dbUnavailable());
+      await flush();
+      await flush();
+
+      expect([...recovery.records('change')].some(r => r.sessionId === SESSION_ID)).toBe(true);
+      expect(eventsGateway.emitMessageReaction).not.toHaveBeenCalled();
+
+      // 2. Edit: engine retires under keepsRetired while storedRowVerdict awaits findOne, and findOne rejects.
+      projector.forgetSession(SESSION_ID);
+      keptRetired = false;
+      engines.set(SESSION_ID, engine);
+
+      cb.onMessageEdited?.({
+        messageId: 'M-verdict-edit',
+        chatId: CHAT_ID,
+        body: 'after outage',
+        fromMe: false,
+        timestamp: 3,
+      } as never);
+      await flush();
+      keptRetired = true;
+      engines.delete(SESSION_ID);
+      rejectRead(dbUnavailable());
+      await flush();
+      await flush();
+
+      expect([...recovery.records('change')].some(r => r.sessionId === SESSION_ID)).toBe(true);
+      expect(eventsGateway.emitMessageEdited).not.toHaveBeenCalled();
       await recovery.drain(0);
     });
   });
@@ -505,6 +665,7 @@ describe('Task 3: announced revokes across engine replacement, keepsRetired park
         .getRepository(Message)
         .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
       expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      expect(restarted.statusStore.ingest).not.toHaveBeenCalled();
       expect(restarted.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
       expect(restarted.webhookService.dispatch).not.toHaveBeenCalledWith(
         SESSION_ID,
