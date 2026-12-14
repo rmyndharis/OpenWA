@@ -9,8 +9,8 @@
  *   1. Two real OpenWA processes boot cleanly in production mode against a shared PostgreSQL
  *      schema (`DATABASE_TYPE=postgres`, `MAIN_DATABASE_TYPE=postgres`) and shared Redis
  *      (`REDIS_ENABLED=true`) using distinct `NODE_ID`/`NODE_URL` and shared secrets.
- *   2. A seeded `data/plugins/registry.json` on node A does not break boot and `plugin_registry`
- *      table exists and is populated cleanly.
+ *   2. A seeded `data/plugins/registry.json` imports cleanly into PostgreSQL `plugin_registry`
+ *      on boot before built-in engine registration runs.
  *   3. API key creation on node A authenticates on node B; revoking that key on node A
  *      immediately evicts a live WebSocket subscriber on node B over Redis pub/sub and causes
  *      REST requests on node B to return 401.
@@ -19,6 +19,9 @@
  *   5. Browser-session cookies minted via `POST /api/auth/session` on node A authenticate
  *      cross-node forwarded session requests through node B and return 401 on both nodes after
  *      `DELETE /api/auth/session`.
+ *   6. Credential-aware session placement refuses starting a linked session on a peer node
+ *      whose local auth volume lacks credentials (`409 SESSION_CREDENTIALS_ON_OTHER_NODE`) when
+ *      the paired node is down, and allows explicit `relink=true` past the placement guard.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -178,29 +181,29 @@ async function main() {
   fs.mkdirSync(path.join(dataDirA, 'plugins'), { recursive: true });
   fs.mkdirSync(path.join(dataDirB, 'plugins'), { recursive: true });
 
-  // Seed a legacy plugins/registry.json on node A to verify PostgreSQL main-DB boot coexistence.
+  // Seed the same legacy plugins/registry.json on both nodes so whichever replica hydrates an
+  // empty plugin_registry first imports it deterministically before built-in engines register.
   const seededPluginId = `ha-smoke-seeded-${suffix}`;
-  fs.writeFileSync(
-    path.join(dataDirA, 'plugins', 'registry.json'),
-    JSON.stringify(
-      [
-        {
-          id: seededPluginId,
-          type: 'extension',
-          name: 'HA Smoke Seeded Plugin',
-          version: '1.0.0',
-          status: 'installed',
-          config: { baseUrl: 'https://seed.example' },
-          builtIn: false,
-          enabledByOperator: false,
-          installedAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        },
-      ],
-      null,
-      2,
-    ),
+  const seededRegistryPayload = JSON.stringify(
+    [
+      {
+        id: seededPluginId,
+        type: 'extension',
+        name: 'HA Smoke Seeded Plugin',
+        version: '1.0.0',
+        status: 'installed',
+        config: { baseUrl: 'https://seed.example' },
+        builtIn: false,
+        enabledByOperator: false,
+        installedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+    ],
+    null,
+    2,
   );
+  fs.writeFileSync(path.join(dataDirA, 'plugins', 'registry.json'), seededRegistryPayload);
+  fs.writeFileSync(path.join(dataDirB, 'plugins', 'registry.json'), seededRegistryPayload);
 
   const admin = new Client({
     host: PG_HOST,
@@ -229,6 +232,8 @@ async function main() {
     const sharedEnv = {
       NODE_ENV: 'production',
       LOG_LEVEL: 'warn',
+      ENGINE_TYPE: 'baileys',
+      BAILEYS_WA_VERSION: '2.3000.1045340097',
       SERVE_DASHBOARD: 'false',
       QUEUE_ENABLED: 'false',
       SEARCH_ENABLED: 'false',
@@ -256,6 +261,10 @@ async function main() {
       NODE_ID: 'ha-smoke-node-a',
       NODE_URL: urlA,
       DATA_DIR: dataDirA,
+      PLUGIN_STATE_DIR: dataDirA,
+      PLUGINS_DIR: path.join(dataDirA, 'plugins'),
+      SESSION_DATA_PATH: path.join(dataDirA, 'sessions'),
+      BAILEYS_AUTH_DIR: path.join(dataDirA, 'baileys'),
       BOOTSTRAP_KEY_FILE: path.join(dataDirA, '.api-key'),
     });
     procs.push(nodeA);
@@ -266,6 +275,10 @@ async function main() {
       NODE_ID: 'ha-smoke-node-b',
       NODE_URL: urlB,
       DATA_DIR: dataDirB,
+      PLUGIN_STATE_DIR: dataDirB,
+      PLUGINS_DIR: path.join(dataDirB, 'plugins'),
+      SESSION_DATA_PATH: path.join(dataDirB, 'sessions'),
+      BAILEYS_AUTH_DIR: path.join(dataDirB, 'baileys'),
       BOOTSTRAP_KEY_FILE: path.join(dataDirB, '.api-key'),
     });
     procs.push(nodeB);
@@ -304,12 +317,22 @@ async function main() {
     }
     console.log('PASS: Master API key authenticates on both replicas');
 
-    // 2. Verify plugin_registry table exists and is populated cleanly after boot.
+    // 2. Verify plugin_registry imported the seeded legacy registry.json entry on boot.
     const regRows = await admin.query(`SELECT "pluginId", "entryJson" FROM "${schema}"."plugin_registry"`);
     assert.ok(regRows.rows.length > 0, 'plugin_registry table should be populated after boot');
     const seededRow = regRows.rows.find(r => r.pluginId === seededPluginId);
+    assert.ok(
+      seededRow,
+      `seeded legacy registry.json entry ${seededPluginId} must be imported into plugin_registry on boot`,
+    );
+    const parsedSeeded = JSON.parse(seededRow.entryJson);
+    assert.equal(
+      parsedSeeded?.config?.baseUrl,
+      'https://seed.example',
+      'imported registry.json entry must preserve its config',
+    );
     console.log(
-      `PASS: plugin_registry holds ${regRows.rows.length} row(s) after boot (seeded entry imported: ${Boolean(seededRow)})`,
+      `PASS: plugin_registry holds ${regRows.rows.length} row(s) after boot and imported ${seededPluginId}`,
     );
 
     // 3. Cross-replica key revocation: REST 401 + WebSocket eviction across Redis pub/sub.
@@ -465,6 +488,86 @@ async function main() {
       );
     }
     console.log('PASS: Browser-session cookie forwarding and cross-replica logout revocation verified');
+
+    // 6. Credential-aware placement: refuse blind QR takeover on peer when paired node is down,
+    // and allow explicit relink=true past the placement guard.
+    const deadProxyPort = await getFreePort();
+    const placementName = `ha-smoke-placed-${randomUUID().slice(0, 8)}`;
+    const createPlacedRes = await fetch(`${urlB}/api/sessions`, {
+      method: 'POST',
+      headers: {
+        'x-api-key': masterKey,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: placementName,
+        proxyUrl: `http://127.0.0.1:${deadProxyPort}`,
+      }),
+    });
+    assert.equal(createPlacedRes.status, 201, `Create placement session expected 201, got ${createPlacedRes.status}`);
+    const placedSession = await createPlacedRes.json();
+
+    // Stop node-a so pairedNodeUrl (urlA) is unreachable and node-b must handle start locally.
+    await stopNode(nodeA);
+
+    await admin.query(
+      `UPDATE "${schema}"."sessions"
+       SET status = 'disconnected',
+           phone = '6281234567890',
+           "nodeId" = NULL,
+           "nodeUrl" = NULL,
+           "claimedAt" = NULL,
+           "leaseExpiresAt" = NULL,
+           "pairedNodeId" = $1,
+           "pairedNodeUrl" = $2
+       WHERE id = $3`,
+      ['ha-smoke-node-a', urlA, placedSession.id],
+    );
+
+    const refusedStartRes = await fetch(`${urlB}/api/sessions/${placedSession.id}/start`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    });
+    assert.equal(
+      refusedStartRes.status,
+      409,
+      `POST /start on node-b without relink=true expected 409, got ${refusedStartRes.status}`,
+    );
+    const refusedBody = await refusedStartRes.json();
+    assert.equal(
+      refusedBody.code,
+      'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      `Expected SESSION_CREDENTIALS_ON_OTHER_NODE code, got ${JSON.stringify(refusedBody)}`,
+    );
+
+    const relinkStartRes = await fetch(`${urlB}/api/sessions/${placedSession.id}/start?relink=true`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    });
+    const relinkBody = await relinkStartRes.json().catch(() => ({}));
+    assert.notEqual(
+      relinkBody?.code,
+      'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      `POST /start?relink=true must not be refused by the placement guard, got ${JSON.stringify(relinkBody)}`,
+    );
+    assert.equal(
+      relinkStartRes.status,
+      200,
+      `POST /start?relink=true on node-b expected 200, got ${relinkStartRes.status}: ${JSON.stringify(relinkBody)}`,
+    );
+    const afterRelink = await admin.query(
+      `SELECT "pairedNodeId", "pairedNodeUrl" FROM "${schema}"."sessions" WHERE id = $1`,
+      [placedSession.id],
+    );
+    assert.equal(afterRelink.rows[0]?.pairedNodeId, null, 'relink=true must clear stale pairedNodeId');
+    assert.equal(afterRelink.rows[0]?.pairedNodeUrl, null, 'relink=true must clear stale pairedNodeUrl');
+
+    // Cleanly stop the relinked session before shutting down node-b.
+    await fetch(`${urlB}/api/sessions/${placedSession.id}/stop`, {
+      method: 'POST',
+      headers: { 'x-api-key': masterKey },
+    }).catch(() => undefined);
+    console.log('PASS: Credential-aware placement refused blind takeover (409) and allowed explicit relink=true');
 
     console.log('\n2-node PostgreSQL + Redis HA smoke passed.');
   } catch (err) {
