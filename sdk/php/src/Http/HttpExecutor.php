@@ -478,6 +478,17 @@ class HttpExecutor
         return $emitted === 0 ? $cleaned : $out . substr($cleaned, $emitted);
     }
 
+    private static function hasNonAsciiByte(string $value): bool
+    {
+        $len = strlen($value);
+        for ($i = 0; $i < $len; $i++) {
+            if (ord($value[$i]) >= 0x80) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Strip credentials, query string, and fragment from a URL before including it in exceptions.
      */
@@ -491,19 +502,24 @@ class HttpExecutor
         if ($schemePos === 0 || ($schemePos !== false && strpos($cleaned, '://', $schemePos + 3) !== false)) {
             return self::stripAuthorityUserinfo($cleaned);
         }
-        $parts = parse_url($url);
-        if ($parts === false) {
+        if (self::hasNonAsciiByte($cleaned)) {
             return self::stripAuthorityUserinfo($cleaned);
         }
-        $out = '';
-        if (isset($parts['scheme'])) {
-            $out .= $parts['scheme'] . '://';
+        $parts = parse_url($cleaned);
+        if (
+            $parts === false
+            || $schemePos === false
+            || !isset($parts['scheme'], $parts['host'])
+            || strlen($parts['scheme']) !== $schemePos
+            || $parts['host'] === ''
+            || str_contains($parts['host'], '://')
+            || (isset($parts['path']) && str_contains($parts['path'], '://'))
+        ) {
+            return self::stripAuthorityUserinfo($cleaned);
         }
-        if (isset($parts['host'])) {
-            $out .= $parts['host'];
-            if (isset($parts['port'])) {
-                $out .= ':' . $parts['port'];
-            }
+        $out = $parts['scheme'] . '://' . $parts['host'];
+        if (isset($parts['port'])) {
+            $out .= ':' . $parts['port'];
         }
         $out .= $parts['path'] ?? '';
         return $out;
@@ -573,6 +589,17 @@ class HttpExecutor
         return true;
     }
 
+    private static function isRawUrlSubpathStop(string $ch, bool $stopOnSingleQuote): bool
+    {
+        return ord($ch) <= 0x20
+            || $ch === '"'
+            || $ch === ','
+            || $ch === ';'
+            || $ch === '<'
+            || $ch === '>'
+            || ($stopOnSingleQuote && $ch === '\'');
+    }
+
     private static function replaceRawUrl(string $message, string $rawUrl, string $cleanRaw): string
     {
         $idx = strpos($message, $rawUrl);
@@ -600,17 +627,30 @@ class HttpExecutor
                 $out .= substr($message, $pos, $idx - $pos) . $cleanRaw;
                 $pos = $end;
             } elseif ($rawHasDelim) {
+                $stopOnSingleQuote = $idx > 0 && $message[$idx - 1] === '\'';
                 $p = $end;
                 $qf = -1;
-                while ($p < $len && !self::isUrlDelimiter($message[$p])) {
-                    if ($qf === -1 && ($message[$p] === '?' || $message[$p] === '#')) {
+                while ($p < $len) {
+                    $c = $message[$p];
+                    if ($c === '?' || $c === '#') {
                         $qf = $p;
+                        break;
+                    }
+                    if (
+                        self::isRawUrlSubpathStop($c, $stopOnSingleQuote)
+                        || ($c === ':' && $p + 2 < $len && $message[$p + 1] === '/' && $message[$p + 2] === '/')
+                    ) {
+                        break;
                     }
                     $p++;
                 }
                 if ($qf !== -1) {
+                    $qEnd = $qf;
+                    while ($qEnd < $len && !self::isUrlDelimiter($message[$qEnd])) {
+                        $qEnd++;
+                    }
                     $out .= substr($message, $pos, $idx - $pos) . $cleanRaw . substr($message, $end, $qf - $end);
-                    $pos = $p;
+                    $pos = $qEnd;
                 } else {
                     $out .= substr($message, $pos, $idx - $pos) . $cleanRaw;
                     $pos = $end;
@@ -628,7 +668,7 @@ class HttpExecutor
     {
         if ($rawUrl !== '') {
             $cleanRaw = self::redactUrl($rawUrl);
-            if ($cleanRaw !== $rawUrl) {
+            if ($cleanRaw !== $rawUrl || self::hasUrlDelimiter($rawUrl)) {
                 $message = self::replaceRawUrl($message, $rawUrl, $cleanRaw);
             }
         }
@@ -741,11 +781,46 @@ class HttpExecutor
     }
 
     /**
+     * @return array{0: \Psr\Http\Message\RequestInterface, 1: bool}
+     */
+    private static function sanitizeRequest(\Psr\Http\Message\RequestInterface $request, string $rawUrl): array
+    {
+        $uri = $request->getUri();
+        $uriPartsDirty = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+        $baseUri = $uriPartsDirty ? $uri->withUserInfo('')->withQuery('')->withFragment('') : $uri;
+        try {
+            $baseStr = (string) $baseUri;
+        } catch (\Throwable) {
+            return [$request->withUri(new \GuzzleHttp\Psr7\Uri('')), true];
+        }
+        $redactedStr = self::redactMessageUrls($baseStr, $rawUrl);
+        if ($redactedStr !== $baseStr) {
+            try {
+                $newUri = new \GuzzleHttp\Psr7\Uri($redactedStr);
+            } catch (\Throwable) {
+                $newUri = new \GuzzleHttp\Psr7\Uri('');
+            }
+            return [$request->withUri($newUri), true];
+        }
+        if ($uriPartsDirty) {
+            return [$request->withUri($baseUri), true];
+        }
+        return [$request, false];
+    }
+
+    /**
      * @param array<mixed> $ctx
+     * @param array<string, bool> $inProgressRefs
+     * @param array<int, bool> $inProgressObjects
      * @return array{0: array<mixed>, 1: bool}
      */
-    private static function sanitizeHandlerContext(array $ctx, string $rawUrl, int $depth = 0): array
-    {
+    private static function sanitizeHandlerContext(
+        array $ctx,
+        string $rawUrl,
+        int $depth = 0,
+        array $inProgressRefs = [],
+        array $inProgressObjects = []
+    ): array {
         $changed = false;
         $clean = [];
         foreach ($ctx as $key => $value) {
@@ -758,11 +833,22 @@ class HttpExecutor
                 }
                 $clean[$key] = $redacted;
             } elseif (is_array($value)) {
-                if ($depth >= self::MAX_HANDLER_CONTEXT_DEPTH) {
+                $refId = \ReflectionReference::fromArrayElement($ctx, $key)?->getId();
+                if ($depth >= self::MAX_HANDLER_CONTEXT_DEPTH || ($refId !== null && isset($inProgressRefs[$refId]))) {
                     $changed = true;
                     $clean[$key] = '[redacted]';
                 } else {
-                    [$subClean, $subChanged] = self::sanitizeHandlerContext($value, $rawUrl, $depth + 1);
+                    $nextRefs = $inProgressRefs;
+                    if ($refId !== null) {
+                        $nextRefs[$refId] = true;
+                    }
+                    [$subClean, $subChanged] = self::sanitizeHandlerContext(
+                        $value,
+                        $rawUrl,
+                        $depth + 1,
+                        $nextRefs,
+                        $inProgressObjects
+                    );
                     if ($subChanged) {
                         $changed = true;
                     }
@@ -771,7 +857,13 @@ class HttpExecutor
             } elseif ($value instanceof \Psr\Http\Message\UriInterface) {
                 $uriDirty = $value->getUserInfo() !== '' || $value->getQuery() !== '' || $value->getFragment() !== '';
                 $cleanUri = $uriDirty ? $value->withUserInfo('')->withQuery('')->withFragment('') : $value;
-                $uriStr = (string) $cleanUri;
+                try {
+                    $uriStr = (string) $cleanUri;
+                } catch (\Throwable) {
+                    $changed = true;
+                    $clean[$key] = '[redacted]';
+                    continue;
+                }
                 $redactedStr = self::redactMessageUrls($uriStr, $rawUrl);
                 if ($redactedStr !== $uriStr) {
                     $changed = true;
@@ -782,8 +874,20 @@ class HttpExecutor
                 } else {
                     $clean[$key] = $value;
                 }
+            } elseif ($value instanceof \Psr\Http\Message\RequestInterface) {
+                [$cleanReq, $reqDirty] = self::sanitizeRequest($value, $rawUrl);
+                if ($reqDirty) {
+                    $changed = true;
+                }
+                $clean[$key] = $cleanReq;
             } elseif ($value instanceof \Stringable) {
-                $str = (string) $value;
+                try {
+                    $str = (string) $value;
+                } catch (\Throwable) {
+                    $changed = true;
+                    $clean[$key] = '[redacted]';
+                    continue;
+                }
                 $redacted = ($key === 'url' || $key === 'redirect_url' || self::startsWithUrlScheme($str))
                     ? self::redactMessageUrls(self::redactUrl($str), $rawUrl)
                     : self::redactMessageUrls($str, $rawUrl);
@@ -792,6 +896,37 @@ class HttpExecutor
                     $clean[$key] = $redacted;
                 } else {
                     $clean[$key] = $value;
+                }
+            } elseif (is_object($value)) {
+                $objId = spl_object_id($value);
+                if ($depth >= self::MAX_HANDLER_CONTEXT_DEPTH || isset($inProgressObjects[$objId])) {
+                    $changed = true;
+                    $clean[$key] = '[redacted]';
+                } else {
+                    $vars = get_object_vars($value);
+                    if ($vars === []) {
+                        $clean[$key] = $value;
+                    } else {
+                        $nextObjects = $inProgressObjects;
+                        $nextObjects[$objId] = true;
+                        [$cleanVars, $varsChanged] = self::sanitizeHandlerContext(
+                            $vars,
+                            $rawUrl,
+                            $depth + 1,
+                            $inProgressRefs,
+                            $nextObjects
+                        );
+                        if ($varsChanged) {
+                            $changed = true;
+                            $cleanObj = new \stdClass();
+                            foreach ($cleanVars as $prop => $propVal) {
+                                $cleanObj->{(string) $prop} = $propVal;
+                            }
+                            $clean[$key] = $cleanObj;
+                        } else {
+                            $clean[$key] = $value;
+                        }
+                    }
                 }
             } else {
                 $clean[$key] = $value;
@@ -817,13 +952,8 @@ class HttpExecutor
             if (method_exists($curr, 'getRequest')) {
                 $req = $curr->getRequest();
                 if ($req instanceof \Psr\Http\Message\RequestInterface) {
-                    $uri = $req->getUri();
-                    if (
-                        $uri->getUserInfo() !== ''
-                        || $uri->getQuery() !== ''
-                        || $uri->getFragment() !== ''
-                        || self::redactMessageUrls((string) $uri, $rawUrl) !== (string) $uri
-                    ) {
+                    [, $reqDirty] = self::sanitizeRequest($req, $rawUrl);
+                    if ($reqDirty) {
                         return true;
                     }
                 }
@@ -879,8 +1009,7 @@ class HttpExecutor
     private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
     {
         $request = $e->getRequest();
-        $uri = $request->getUri();
-        $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+        [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
         $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $ctx = is_array($rawCtx) ? $rawCtx : [];
@@ -889,17 +1018,13 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
         }
-        $cleanRequest = $uriNeedsRedaction
-            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
-            : $request;
         return new ConnectException($cleanMessage, $cleanRequest, null, $cleanCtx);
     }
 
     private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
     {
         $request = $e->getRequest();
-        $uri = $request->getUri();
-        $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+        [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
         $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $ctx = is_array($rawCtx) ? $rawCtx : [];
@@ -908,9 +1033,6 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
         }
-        $cleanRequest = $uriNeedsRedaction
-            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
-            : $request;
         $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
         $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
         $cls = get_class($e);
@@ -950,7 +1072,7 @@ class HttpExecutor
                     if ($canBuild && count($args) >= $required) {
                         try {
                             return new $cls(...$args);
-                        } catch (\TypeError | \Error) {
+                        } catch (\Throwable) {
                             // Fall through to base RequestException below.
                         }
                     }
@@ -975,7 +1097,7 @@ class HttpExecutor
                     if ($canBuild && count($args) >= $required) {
                         try {
                             return new $cls(...$args);
-                        } catch (\TypeError | \Error) {
+                        } catch (\Throwable) {
                             // Fall through to base RequestException below.
                         }
                     }
@@ -992,9 +1114,11 @@ class HttpExecutor
     private function sanitizeTransferException(TransferException $e, string $rawUrl): TransferException
     {
         $request = method_exists($e, 'getRequest') ? $e->getRequest() : null;
-        $uri = $request !== null ? $request->getUri() : null;
-        $uriNeedsRedaction = $uri !== null
-            && ($uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '');
+        $cleanRequest = null;
+        $uriNeedsRedaction = false;
+        if ($request instanceof \Psr\Http\Message\RequestInterface) {
+            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
         $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $ctx = is_array($rawCtx) ? $rawCtx : [];
@@ -1003,9 +1127,6 @@ class HttpExecutor
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
         }
-        $cleanRequest = ($request !== null && $uriNeedsRedaction)
-            ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
-            : $request;
         $cls = get_class($e);
         $ctor = (new \ReflectionClass($cls))->getConstructor();
         $params = $ctor !== null ? $ctor->getParameters() : [];
@@ -1061,7 +1182,7 @@ class HttpExecutor
                 if ($canBuild && count($args) >= $ctor->getNumberOfRequiredParameters()) {
                     try {
                         return new $cls(...$args);
-                    } catch (\TypeError | \Error) {
+                    } catch (\Throwable) {
                         // Fall through to standard exception below.
                     }
                 }
@@ -1080,7 +1201,7 @@ class HttpExecutor
         if ($ctor === null && !$ctxChanged) {
             try {
                 return new $cls($cleanMessage, (int) $e->getCode(), null);
-            } catch (\TypeError | \Error) {
+            } catch (\Throwable) {
                 // Fall through to base TransferException below.
             }
         } elseif ($ctor !== null
@@ -1121,7 +1242,7 @@ class HttpExecutor
             if ($canBuild && count($args) >= $ctor->getNumberOfRequiredParameters()) {
                 try {
                     return new $cls(...$args);
-                } catch (\TypeError | \Error) {
+                } catch (\Throwable) {
                     // Fall through to base TransferException below.
                 }
             }

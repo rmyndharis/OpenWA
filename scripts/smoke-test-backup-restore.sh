@@ -131,6 +131,9 @@
 #       (skipped without sqlite3)
 #   (bf) restore.sh stages SQLite replacements through .restore-tmp + atomic mv and prints the safety snapshot path
 #       from its ERR trap when apply fails mid-way
+#   (bg) restore.sh refuses directory targets for database.sql and .env.generated in preflight, stages
+#       .api-key, .env.generated, and database.sql through mode-0600 sibling .restore-tmp.$$ files before
+#       atomic mv, and cleans up temp files on mid-copy failure
 #
 # Usage: ./scripts/smoke-test-backup-restore.sh
 # Requires: bash, tar, node (restore.sh path resolution). sqlite3 is optional (see (c) and (k)).
@@ -3878,6 +3881,121 @@ if ! grep -qF "$SAFETY_BF" <<<"$OUT_BF" && ! grep -qF "$(basename "$SAFETY_BF")"
   fail "(bf) ERR trap output did not name the safety snapshot ($SAFETY_BF): $OUT_BF"
 fi
 pass "(bf) restore.sh uses atomic .restore-tmp + mv and reports the safety snapshot path on apply failure"
+
+echo ""
+echo "==> (bg) restore.sh refuses directory targets for database.sql/.env.generated and stages private files at 0600"
+BG="$WORK/bg"
+mkdir -p "$BG/src" "$BG/dir-env/data/.env.generated" "$BG/dir-sql/data/database.sql" "$BG/atomic/data" "$BG/fail/data" "$BG/bin" "$BG/bin-fail"
+make_fixture "$BG/src/main.sqlite" "bg-archive-main"
+printf 'bg-archive-key\n' >"$BG/src/.api-key"
+printf 'LOG_LEVEL=info\n' >"$BG/src/.env.generated"
+printf -- '-- bg archive dump\n' >"$BG/src/database.sql"
+tar -czf "$BG/archive.tar.gz" -C "$BG/src" .
+
+# Preflight refuses when .env.generated or database.sql is a directory, before taking any snapshot.
+printf 'keep\n' >"$BG/dir-env/data/.env.generated/keep"
+set +e
+OUT_BG_ENV="$(cd "$BG/dir-env" && "$RESTORE" "$BG/archive.tar.gz" --force 2>&1)"
+RC_BG_ENV=$?
+set -e
+if [ "$RC_BG_ENV" -eq 0 ] ||
+  ! grep -qF 'refusing to replace dashboard-generated configuration target that is a directory' <<<"$OUT_BG_ENV" ||
+  [ -n "$(ls -d "$BG/dir-env"/data.pre-restore-* 2>/dev/null || true)" ] ||
+  [ ! -f "$BG/dir-env/data/.env.generated/keep" ]; then
+  fail "(bg) restore did not refuse directory .env.generated cleanly in preflight (rc $RC_BG_ENV): $OUT_BG_ENV"
+fi
+
+printf 'keep\n' >"$BG/dir-sql/data/database.sql/keep"
+set +e
+OUT_BG_SQL="$(cd "$BG/dir-sql" && "$RESTORE" "$BG/archive.tar.gz" --force 2>&1)"
+RC_BG_SQL=$?
+set -e
+if [ "$RC_BG_SQL" -eq 0 ] ||
+  ! grep -qF 'refusing to replace PostgreSQL dump target that is a directory' <<<"$OUT_BG_SQL" ||
+  [ -n "$(ls -d "$BG/dir-sql"/data.pre-restore-* 2>/dev/null || true)" ] ||
+  [ ! -f "$BG/dir-sql/data/database.sql/keep" ]; then
+  fail "(bg) restore did not refuse directory database.sql cleanly in preflight (rc $RC_BG_SQL): $OUT_BG_SQL"
+fi
+
+# Overwriting 0644 files stages via mode-0600 sibling .restore-tmp.$$ BEFORE cp runs (zero 0644 window).
+printf 'bg-old-key\n' >"$BG/atomic/data/.api-key"
+printf 'LOG_LEVEL=debug\n' >"$BG/atomic/data/.env.generated"
+printf -- '-- bg old dump\n' >"$BG/atomic/data/database.sql"
+chmod 644 "$BG/atomic/data/.api-key" "$BG/atomic/data/.env.generated" "$BG/atomic/data/database.sql"
+BG_CP_LOG="$BG/cp-trace.log"
+cat >"$BG/bin/cp" <<EOF
+#!/bin/sh
+last=""
+for arg in "\$@"; do
+  last="\$arg"
+done
+case "\$last" in
+  */.api-key|*/.env.generated|*/database.sql)
+    echo "DIRECT_WRITE:\$last" >>"$BG_CP_LOG"
+    ;;
+  */.api-key.restore-tmp.*|*/.env.generated.restore-tmp.*|*/database.sql.restore-tmp.*)
+    if [ -n "\$(find "\$last" -maxdepth 0 -perm 600 2>/dev/null)" ]; then
+      echo "TEMP_0600:\$(basename "\$last")" >>"$BG_CP_LOG"
+    else
+      echo "TEMP_BAD_MODE:\$(basename "\$last")" >>"$BG_CP_LOG"
+    fi
+    ;;
+esac
+exec "$REAL_CP" "\$@"
+EOF
+chmod +x "$BG/bin/cp"
+(
+  cd "$BG/atomic"
+  umask 0022
+  PATH="$BG/bin:$PATH" "$RESTORE" "$BG/archive.tar.gz" --force >/dev/null
+)
+if grep -qF 'DIRECT_WRITE:' "$BG_CP_LOG" || grep -qF 'TEMP_BAD_MODE:' "$BG_CP_LOG"; then
+  fail "(bg) private file write bypassed 0600 temp staging: $(cat "$BG_CP_LOG")"
+fi
+for f in .api-key .env.generated database.sql; do
+  if ! grep -qF "TEMP_0600:$f.restore-tmp." "$BG_CP_LOG"; then
+    fail "(bg) $f was not staged into a pre-0600 sibling temp file: $(cat "$BG_CP_LOG")"
+  fi
+  if [ -z "$(find "$BG/atomic/data/$f" -maxdepth 0 -perm 600)" ]; then
+    fail "(bg) restored $f is not mode 600"
+  fi
+done
+if [ "$(cat "$BG/atomic/data/.api-key")" != "bg-archive-key" ] ||
+  [ "$(cat "$BG/atomic/data/.env.generated")" != "LOG_LEVEL=info" ] ||
+  [ "$(cat "$BG/atomic/data/database.sql")" != "-- bg archive dump" ]; then
+  fail "(bg) atomic private file contents were not restored"
+fi
+
+# Mid-copy failure removes the temp file and leaves the pre-existing target file untouched.
+printf -- '-- bg intact dump\n' >"$BG/fail/data/database.sql"
+chmod 644 "$BG/fail/data/database.sql"
+cat >"$BG/bin-fail/cp" <<EOF
+#!/bin/sh
+for arg in "\$@"; do
+  case "\$arg" in
+    *database.sql.restore-tmp.*)
+      echo "simulated disk full on database.sql temp" >&2
+      exit 1
+      ;;
+  esac
+done
+exec "$REAL_CP" "\$@"
+EOF
+chmod +x "$BG/bin-fail/cp"
+set +e
+OUT_BG_FAIL="$(cd "$BG/fail" && PATH="$BG/bin-fail:$PATH" "$RESTORE" "$BG/archive.tar.gz" --force 2>&1)"
+RC_BG_FAIL=$?
+set -e
+if [ "$RC_BG_FAIL" -eq 0 ]; then
+  fail "(bg) restore succeeded despite simulated failure writing database.sql temp: $OUT_BG_FAIL"
+fi
+if [ -n "$(ls "$BG/fail/data"/database.sql.restore-tmp.* 2>/dev/null || true)" ]; then
+  fail "(bg) leftover database.sql temp file was not cleaned up"
+fi
+if [ "$(cat "$BG/fail/data/database.sql")" != "-- bg intact dump" ]; then
+  fail "(bg) database.sql was modified despite failed temp copy"
+fi
+pass "(bg) restore.sh refuses directory targets for .env.generated/database.sql and atomically stages private files at 0600"
 
 echo ""
 echo "All smoke tests passed!"

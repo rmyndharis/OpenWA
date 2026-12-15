@@ -22,7 +22,7 @@ from openwa import (
     OpenWARateLimitError,
     OpenWATimeoutError,
 )
-from openwa._http import _redact_message_urls, build_url
+from openwa._http import _redact_message_urls, _redact_url, build_url
 from openwa.errors import OpenWAServiceUnavailableError
 from openwa.resources.catalog import CatalogResource
 from openwa.resources.messages import MessagesResource
@@ -953,6 +953,119 @@ class TestClientCore:
         assert str(caught_prop.value.request.url) == "https://api.example.com/api/sessions"
         for secret in ("proxyuser", "proxypass", "topsecret", "frag"):
             assert secret not in str(caught_prop.value.request.url)
+
+    def test_redact_delimiter_raw_urls_opaque_schemes_and_throwing_exceptions(self) -> None:
+        # Delimiter-bearing raw_url suffixes and subpaths with additional delimiters.
+        assert (
+            _redact_message_urls("err http://host/api/items(1)?token=SECRET", "http://host/api/items(1)")
+            == "err http://host/api/items(1)"
+        )
+        assert (
+            _redact_message_urls("err http://host/api/items(1)/sub?token=SECRET", "http://host/api/items(1)")
+            == "err http://host/api/items(1)/sub"
+        )
+        assert (
+            _redact_message_urls("err http://u:SECRET@host/a(1)/b(2)?k=SECRET2", "http://u:SECRET@host/a(1)")
+            == "err http://host/a(1)/b(2)"
+        )
+        assert (
+            _redact_message_urls("http://u:p@example.com,https://u2:p2@h2/b?s=1")
+            == "http://example.com,https://h2/b"
+        )
+
+        # Opaque, relative-path, and non-RFC-scheme strings containing "://".
+        for raw, expected, forbidden in (
+            ("mailto:foo://user:SECRET@evil.com/x?q=1", "mailto:foo://evil.com/x", ("user:SECRET", "q=1")),
+            ("foo/bar://user:SECRET@evil.com/x?q=1", "foo/bar://evil.com/x", ("user:SECRET", "q=1")),
+            ("bad_scheme://user:SECRET@evil.com/x?q=1", "bad_scheme://evil.com/x", ("user:SECRET", "q=1")),
+            ("123://user:SECRET@evil.com/x?q=1", "123://evil.com/x", ("user:SECRET", "q=1")),
+            ("foo_://u:LEAKME@proxy.local/a?k=1", "foo_://proxy.local/a", ("LEAKME", "k=1")),
+        ):
+            out = _redact_url(raw)
+            assert out == expected
+            for secret in forbidden:
+                assert secret not in out
+
+        # Subclass constructor raising ValueError falls back cleanly without leaking original dirty error on __context__.
+        class ThrowingConnectError(httpx.ConnectError):
+            def __init__(self, message: str, *, request: httpx.Request | None = None, allow: bool = False) -> None:
+                if not allow:
+                    raise ValueError("cannot reconstruct subclass")
+                super().__init__(message, request=request)
+
+        raw_url = "https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag"
+        throwing_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingConnectError(f"boom {raw_url}", request=req, allow=True))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing:
+            throwing_client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert type(caught_throwing.value) is httpx.TransportError
+        assert caught_throwing.value.__context__ is None
+        assert caught_throwing.value.__cause__ is None
+        assert "topsecret" not in str(caught_throwing.value)
+        assert str(caught_throwing.value.request.url) == "https://api.example.com/api/sessions"
+
+        # Custom TimeoutException subclass whose constructor fails falls back to httpx.TimeoutException.
+        class ThrowingTimeoutError(httpx.TimeoutException):
+            def __init__(self, message: str, *, request: httpx.Request | None = None, allow: bool = False) -> None:
+                if not allow:
+                    raise ValueError("cannot reconstruct timeout")
+                super().__init__(message, request=request)
+
+        timeout_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            timeout=2.0,
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingTimeoutError(f"timed out {raw_url}", request=req, allow=True))
+            ),
+        )
+        with pytest.raises(OpenWATimeoutError) as caught_timeout:
+            timeout_client.request("GET", "/api/sessions?token=topsecret#frag")
+        assert type(caught_timeout.value.__cause__) is httpx.TimeoutException
+        assert caught_timeout.value.__context__ is None
+        assert "topsecret" not in str(caught_timeout.value.__cause__)
+
+        # Failing __str__ on a note or chained cause is treated as dirty without crashing.
+        class BrokenNote:
+            def __str__(self) -> str:
+                raise RuntimeError("broken note")
+
+        def raise_broken_note(req: httpx.Request) -> httpx.Response:
+            err = httpx.ConnectError("clean msg", request=req)
+            setattr(err, "__notes__", [BrokenNote()])
+            raise err
+
+        note_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_broken_note),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_broken_note:
+            note_client.sessions.list()
+        assert str(caught_broken_note.value) == "clean msg"
+        assert getattr(caught_broken_note.value, "__notes__", None) is None
+
+        class BrokenStrCause(Exception):
+            def __str__(self) -> str:
+                raise RuntimeError("broken cause str")
+
+        def raise_broken_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("clean msg", request=req) from BrokenStrCause()
+
+        cause_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_broken_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_broken_cause:
+            cause_client.sessions.list()
+        assert str(caught_broken_cause.value) == "clean msg"
+        assert caught_broken_cause.value.__cause__ is None
 
 
 # ── Messages (the critical send-text fix) ──────────────────────────
