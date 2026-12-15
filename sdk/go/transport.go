@@ -610,6 +610,53 @@ type redactedMultiNetError struct {
 func (e *redactedMultiNetError) Timeout() bool   { return e.timeout }
 func (e *redactedMultiNetError) Temporary() bool { return e.temporary }
 
+func safeCallBool(fn func() bool) (res bool) {
+	defer func() {
+		if recover() != nil {
+			res = false
+		}
+	}()
+	return fn()
+}
+
+func safeCallErrorChecked(err error) (text string, panicked bool) {
+	defer func() {
+		if recover() != nil {
+			text = ""
+			panicked = true
+		}
+	}()
+	return err.Error(), false
+}
+
+func safeUnwrapSingle(err error) (inner error, ok bool) {
+	x, matches := err.(interface{ Unwrap() error })
+	if !matches {
+		return nil, false
+	}
+	defer func() {
+		if recover() != nil {
+			inner = nil
+			ok = false
+		}
+	}()
+	return x.Unwrap(), true
+}
+
+func safeUnwrapMulti(err error) (children []error, ok bool) {
+	x, matches := err.(interface{ Unwrap() []error })
+	if !matches {
+		return nil, false
+	}
+	defer func() {
+		if recover() != nil {
+			children = nil
+			ok = false
+		}
+	}()
+	return x.Unwrap(), true
+}
+
 func hasDirectTimeout(err error) bool {
 	if isNilError(err) {
 		return false
@@ -618,23 +665,72 @@ func hasDirectTimeout(err error) bool {
 		return hasTimeoutError(ue.Err)
 	}
 	t, ok := err.(interface{ Timeout() bool })
-	return ok && t.Timeout()
+	return ok && safeCallBool(t.Timeout)
+}
+
+func hasTemporaryError(err error) bool {
+	visits := 0
+	return hasTemporaryErrorWalk(err, &visits, make(map[errorVisitKey]struct{}))
+}
+
+func hasTemporaryErrorWalk(err error, visits *int, visited map[errorVisitKey]struct{}) bool {
+	if isNilError(err) {
+		return false
+	}
+	*visits++
+	if *visits > maxSanitizeVisits {
+		return false
+	}
+	if key, track := errorVisitKeyFor(err); track {
+		if _, seen := visited[key]; seen {
+			return false
+		}
+		visited[key] = struct{}{}
+	}
+	if ue, ok := err.(*url.Error); ok {
+		return hasTemporaryErrorWalk(ue.Err, visits, visited)
+	}
+	if t, ok := err.(interface{ Temporary() bool }); ok {
+		return safeCallBool(t.Temporary)
+	}
+	return false
+}
+
+func safeNetTimeout(orig error) bool {
+	if isNilError(orig) {
+		return false
+	}
+	if ue, ok := orig.(*url.Error); ok {
+		return hasTimeoutError(ue.Err)
+	}
+	if ne, ok := orig.(net.Error); ok {
+		return safeCallBool(ne.Timeout)
+	}
+	return false
+}
+
+func safeNetTemporary(orig error) bool {
+	if isNilError(orig) {
+		return false
+	}
+	if ue, ok := orig.(*url.Error); ok {
+		return hasTemporaryError(ue.Err)
+	}
+	if ne, ok := orig.(net.Error); ok {
+		return safeCallBool(ne.Temporary)
+	}
+	return false
 }
 
 func wrapRedactedError(orig error, msg string, inner error) error {
 	wrapped := redactedError{msg: msg, err: inner}
-	if ue, ok := orig.(*url.Error); ok && ue != nil && isNilError(ue.Err) {
-		return &redactedNetError{
-			redactedError: wrapped,
-			timeout:       false,
-			temporary:     false,
-		}
-	}
-	if ne, ok := orig.(net.Error); ok {
-		return &redactedNetError{
-			redactedError: wrapped,
-			timeout:       ne.Timeout(),
-			temporary:     ne.Temporary(),
+	if !isNilError(orig) {
+		if _, ok := orig.(net.Error); ok {
+			return &redactedNetError{
+				redactedError: wrapped,
+				timeout:       safeNetTimeout(orig),
+				temporary:     safeNetTemporary(orig),
+			}
 		}
 	}
 	if hasDirectTimeout(orig) {
@@ -645,11 +741,13 @@ func wrapRedactedError(orig error, msg string, inner error) error {
 
 func wrapRedactedMultiError(orig error, msg string, errs []error) error {
 	wrapped := redactedMultiError{msg: msg, errs: errs}
-	if ne, ok := orig.(net.Error); ok {
-		return &redactedMultiNetError{
-			redactedMultiError: wrapped,
-			timeout:            ne.Timeout(),
-			temporary:          ne.Temporary(),
+	if !isNilError(orig) {
+		if _, ok := orig.(net.Error); ok {
+			return &redactedMultiNetError{
+				redactedMultiError: wrapped,
+				timeout:            safeNetTimeout(orig),
+				temporary:          safeNetTemporary(orig),
+			}
 		}
 	}
 	if hasDirectTimeout(orig) {
@@ -740,6 +838,33 @@ const (
 type errorVisitKey struct {
 	typ reflect.Type
 	ptr uintptr
+	len int
+}
+
+func errorVisitKeyFor(err error) (errorVisitKey, bool) {
+	rv := reflect.ValueOf(err)
+	if !rv.IsValid() {
+		return errorVisitKey{}, false
+	}
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if rv.IsNil() {
+			return errorVisitKey{}, false
+		}
+		return errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}, true
+	case reflect.Slice:
+		if rv.IsNil() || rv.Len() == 0 {
+			return errorVisitKey{}, false
+		}
+		return errorVisitKey{typ: rv.Type(), ptr: rv.Pointer(), len: rv.Len()}, true
+	case reflect.Map:
+		if rv.IsNil() {
+			return errorVisitKey{}, false
+		}
+		return errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}, true
+	default:
+		return errorVisitKey{}, false
+	}
 }
 
 // sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
@@ -759,7 +884,15 @@ func isNilValue(v any) bool {
 		return true
 	}
 	rv := reflect.ValueOf(v)
-	return !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil())
+	if !rv.IsValid() {
+		return true
+	}
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Func:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 func isNilError(err error) bool {
@@ -767,29 +900,64 @@ func isNilError(err error) bool {
 }
 
 func safeErrorText(err error) string {
+	visits := 0
+	return safeErrorTextWalk(err, 0, &visits, make(map[errorVisitKey]struct{}))
+}
+
+func safeErrorTextWalk(err error, depth int, visits *int, inProgress map[errorVisitKey]struct{}) string {
 	if isNilError(err) {
 		return "<nil>"
 	}
-	if ue, ok := err.(*url.Error); ok && isNilError(ue.Err) {
-		return ue.Op + " " + strconv.Quote(ue.URL) + ": <nil>"
+	if key, track := errorVisitKeyFor(err); track {
+		if _, seen := inProgress[key]; seen {
+			return "<cycle>"
+		}
+		inProgress[key] = struct{}{}
+		defer delete(inProgress, key)
 	}
-	return err.Error()
+	*visits++
+	if depth >= maxSanitizeDepth || *visits > maxSanitizeVisits {
+		if text, panicked := safeCallErrorChecked(err); !panicked {
+			return text
+		}
+		return "<nil>"
+	}
+	if ue, ok := err.(*url.Error); ok {
+		return ue.Op + " " + strconv.Quote(ue.URL) + ": " + safeErrorTextWalk(ue.Err, depth+1, visits, inProgress)
+	}
+	if text, panicked := safeCallErrorChecked(err); !panicked {
+		return text
+	}
+	if children, ok := safeUnwrapMulti(err); ok {
+		parts := make([]string, 0, len(children))
+		for _, child := range children {
+			parts = append(parts, safeErrorTextWalk(child, depth+1, visits, inProgress))
+		}
+		return strings.Join(parts, "\n")
+	}
+	if inner, ok := safeUnwrapSingle(err); ok && inner != nil {
+		return safeErrorTextWalk(inner, depth+1, visits, inProgress)
+	}
+	return "<nil>"
 }
 
 func errorMatchesTarget(err, target error) bool {
-	return errorMatchesTargetWalk(err, target, make(map[errorVisitKey]struct{}))
+	visits := 0
+	return errorMatchesTargetWalk(err, target, &visits, make(map[errorVisitKey]struct{}))
 }
 
-func errorMatchesTargetWalk(err, target error, visited map[errorVisitKey]struct{}) bool {
+func errorMatchesTargetWalk(err, target error, visits *int, visited map[errorVisitKey]struct{}) bool {
 	if target == nil {
 		return err == nil
 	}
 	if isNilError(err) {
 		return false
 	}
-	rv := reflect.ValueOf(err)
-	if rv.IsValid() && rv.Kind() == reflect.Pointer {
-		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+	*visits++
+	if *visits > maxSanitizeVisits {
+		return false
+	}
+	if key, track := errorVisitKeyFor(err); track {
 		if _, seen := visited[key]; seen {
 			return false
 		}
@@ -798,15 +966,15 @@ func errorMatchesTargetWalk(err, target error, visited map[errorVisitKey]struct{
 	if reflect.TypeOf(err).Comparable() && err == target {
 		return true
 	}
-	if x, ok := err.(interface{ Is(error) bool }); ok && x.Is(target) {
+	if x, ok := err.(interface{ Is(error) bool }); ok && safeCallBool(func() bool { return x.Is(target) }) {
 		return true
 	}
-	switch x := err.(type) {
-	case interface{ Unwrap() error }:
-		return errorMatchesTargetWalk(x.Unwrap(), target, visited)
-	case interface{ Unwrap() []error }:
-		for _, child := range x.Unwrap() {
-			if errorMatchesTargetWalk(child, target, visited) {
+	if inner, ok := safeUnwrapSingle(err); ok {
+		return errorMatchesTargetWalk(inner, target, visits, visited)
+	}
+	if children, ok := safeUnwrapMulti(err); ok {
+		for _, child := range children {
+			if errorMatchesTargetWalk(child, target, visits, visited) {
 				return true
 			}
 		}
@@ -815,45 +983,48 @@ func errorMatchesTargetWalk(err, target error, visited map[errorVisitKey]struct{
 }
 
 func hasTimeoutError(err error) bool {
-	return hasTimeoutErrorWalk(err, make(map[errorVisitKey]struct{}))
+	visits := 0
+	return hasTimeoutErrorWalk(err, &visits, make(map[errorVisitKey]struct{}))
 }
 
-func hasTimeoutErrorWalk(err error, visited map[errorVisitKey]struct{}) bool {
+func hasTimeoutErrorWalk(err error, visits *int, visited map[errorVisitKey]struct{}) bool {
 	if isNilError(err) {
 		return false
 	}
-	rv := reflect.ValueOf(err)
-	if rv.IsValid() && rv.Kind() == reflect.Pointer {
-		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+	*visits++
+	if *visits > maxSanitizeVisits {
+		return false
+	}
+	if key, track := errorVisitKeyFor(err); track {
 		if _, seen := visited[key]; seen {
 			return false
 		}
 		visited[key] = struct{}{}
 	}
 	if ue, ok := err.(*url.Error); ok {
-		return hasTimeoutErrorWalk(ue.Err, visited)
+		return hasTimeoutErrorWalk(ue.Err, visits, visited)
 	}
-	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
+	if t, ok := err.(interface{ Timeout() bool }); ok && safeCallBool(t.Timeout) {
 		return true
 	}
 	if x, ok := err.(interface{ As(any) bool }); ok {
 		var timeouter interface{ Timeout() bool }
-		if x.As(&timeouter) && !isNilValue(timeouter) {
+		if safeCallBool(func() bool { return x.As(&timeouter) }) && !isNilValue(timeouter) {
 			if ue, ok := timeouter.(*url.Error); ok {
-				if hasTimeoutErrorWalk(ue.Err, visited) {
+				if hasTimeoutErrorWalk(ue.Err, visits, visited) {
 					return true
 				}
-			} else if timeouter.Timeout() {
+			} else if safeCallBool(timeouter.Timeout) {
 				return true
 			}
 		}
 	}
-	switch x := err.(type) {
-	case interface{ Unwrap() error }:
-		return hasTimeoutErrorWalk(x.Unwrap(), visited)
-	case interface{ Unwrap() []error }:
-		for _, child := range x.Unwrap() {
-			if hasTimeoutErrorWalk(child, visited) {
+	if inner, ok := safeUnwrapSingle(err); ok {
+		return hasTimeoutErrorWalk(inner, visits, visited)
+	}
+	if children, ok := safeUnwrapMulti(err); ok {
+		for _, child := range children {
+			if hasTimeoutErrorWalk(child, visits, visited) {
 				return true
 			}
 		}
@@ -896,15 +1067,10 @@ func sanitizeURLErrorTree(
 	if err == nil {
 		return nil, false, nil
 	}
-	if ue, ok := err.(*url.Error); ok && ue == nil {
+	if isNilError(err) {
 		return err, false, nil
 	}
-	rv := reflect.ValueOf(err)
-	if rv.IsValid() && rv.Kind() == reflect.Pointer {
-		if rv.IsNil() {
-			return err, false, nil
-		}
-		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+	if key, track := errorVisitKeyFor(err); track {
 		if _, seen := inProgress[key]; seen {
 			return nil, true, nil
 		}
@@ -943,8 +1109,7 @@ func sanitizeURLErrorTree(
 			Err: cleanInner,
 		}, true, reps
 	}
-	if multi, ok := err.(interface{ Unwrap() []error }); ok {
-		origErrs := multi.Unwrap()
+	if origErrs, ok := safeUnwrapMulti(err); ok {
 		cleanByIdx := make([]error, len(origErrs))
 		changedByIdx := make([]bool, len(origErrs))
 		newErrs := make([]error, 0, len(origErrs))
@@ -964,12 +1129,12 @@ func sanitizeURLErrorTree(
 				newErrs = append(newErrs, cleanChild)
 			}
 		}
-		origMsg := err.Error()
+		origMsg := safeErrorText(err)
 		msg := origMsg
 		for i, origChild := range origErrs {
 			if changedByIdx[i] && !isNilError(origChild) && !isNilError(cleanByIdx[i]) {
-				if oldText := origChild.Error(); oldText != "" {
-					newText := cleanByIdx[i].Error()
+				if oldText := safeErrorText(origChild); oldText != "" {
+					newText := safeErrorText(cleanByIdx[i])
 					if oldText != newText {
 						msg = replaceInnerErrorText(msg, oldText, newText)
 					}
@@ -983,14 +1148,13 @@ func sanitizeURLErrorTree(
 		}
 		return wrapRedactedMultiError(err, msg, newErrs), true, reps
 	}
-	if single, ok := err.(interface{ Unwrap() error }); ok {
-		origInner := single.Unwrap()
+	if origInner, ok := safeUnwrapSingle(err); ok {
 		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURLs, depth+1, visits, inProgress)
-		origMsg := err.Error()
+		origMsg := safeErrorText(err)
 		msg := origMsg
 		if innerChanged && !isNilError(origInner) && !isNilError(cleanInner) {
-			if oldText := origInner.Error(); oldText != "" {
-				newText := cleanInner.Error()
+			if oldText := safeErrorText(origInner); oldText != "" {
+				newText := safeErrorText(cleanInner)
 				if oldText != newText {
 					msg = replaceInnerErrorText(msg, oldText, newText)
 				}
@@ -1003,7 +1167,7 @@ func sanitizeURLErrorTree(
 		}
 		return wrapRedactedError(err, msg, cleanInner), true, reps
 	}
-	origMsg := err.Error()
+	origMsg := safeErrorText(err)
 	cleanMsg := redactMessageURLsMulti(origMsg, rawURLs)
 	if cleanMsg == origMsg {
 		return err, false, nil

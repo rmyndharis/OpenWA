@@ -456,5 +456,15 @@ describe('toUnixSeconds shared timestamp normalization', () => {
     expect(
       toEditUnixSeconds({ low: NaN, high: 0, unsigned: true }, { low: 1_650_000_000, high: 0, unsigned: true }),
     ).toBe(1_650_000_000);
+    expect(
+      toEditUnixSeconds(
+        {
+          toNumber: () => {
+            throw new Error('corrupt Long');
+          },
+        },
+        1_650_000_000,
+      ),
+    ).toBe(1_650_000_000);
   });
 });

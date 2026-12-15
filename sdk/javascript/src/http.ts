@@ -773,6 +773,20 @@ function isUrlLike(value: unknown): value is URL {
   return safeObjectTag(value) === '[object URL]';
 }
 
+function isBoxedString(value: unknown): value is object {
+  if (value instanceof String) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  return safeObjectTag(value) === '[object String]';
+}
+
+function unboxString(value: object): { ok: true; value: string } | { ok: false } {
+  try {
+    return { ok: true, value: String.prototype.valueOf.call(value) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 function isNativeOrCrossRealmError(value: unknown): value is Error {
   if (value instanceof Error) return true;
   if (typeof value !== 'object' || value === null) return false;
@@ -901,6 +915,7 @@ function sanitizeOwnExtraProps(
   inProgress: Set<object>,
   memo: Map<object, SanitizedResult>,
   depth: number,
+  skipPredicate?: (key: PropertyKey) => boolean,
 ): { changed: boolean; values: Map<PropertyKey, ExtraPropEntry> } {
   const keys = includeSymbols ? safeOwnKeys(obj) : safeOwnStringNames(obj);
   const values = new Map<PropertyKey, ExtraPropEntry>();
@@ -909,7 +924,7 @@ function sanitizeOwnExtraProps(
   }
   let changed = false;
   for (const key of keys) {
-    if (skipKeys.has(key)) continue;
+    if (skipKeys.has(key) || (skipPredicate && skipPredicate(key))) continue;
     const read = safeReadProp(obj, key);
     if (!read.ok) {
       changed = true;
@@ -917,10 +932,10 @@ function sanitizeOwnExtraProps(
     }
     const val = read.value;
     const enumerable = safeIsEnumerable(obj, key);
-    if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
-      const res = redactUrlOrValue(val, rawUrl);
+    if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val) || isBoxedString(val))) {
+      const res = sanitizeUrlFieldValue(val, rawUrl, inProgress, memo, depth + 1);
       if (res.changed) changed = true;
-      values.set(key, { value: res.value, enumerable });
+      if (!res.cyclic) values.set(key, { value: res.value, enumerable });
       continue;
     }
     const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
@@ -933,6 +948,69 @@ function sanitizeOwnExtraProps(
     }
   }
   return { changed, values };
+}
+
+function sanitizeBoxedString(
+  obj: object,
+  raw: string,
+  asUrl: boolean,
+  rawUrl: string,
+  inProgress: Set<object>,
+  memo: Map<object, SanitizedResult>,
+  depth: number,
+): SanitizedResult {
+  if (inProgress.has(obj)) return { value: undefined, changed: true, cyclic: true };
+  if (!asUrl) {
+    const cached = memo.get(obj);
+    if (cached) return cached;
+  }
+  if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
+  inProgress.add(obj);
+  try {
+    const clean = asUrl ? redactMessageUrls(redactUrl(raw), rawUrl) : redactMessageUrls(raw, rawUrl);
+    const extra = sanitizeOwnExtraProps(
+      obj,
+      new Set<PropertyKey>(['length']),
+      true,
+      rawUrl,
+      inProgress,
+      memo,
+      depth,
+      (key) => isArrayIndexKey(key, raw.length),
+    );
+    const changed = clean !== raw || extra.changed;
+    if (!changed) {
+      const res: SanitizedResult = { value: obj, changed: false };
+      if (!asUrl) memo.set(obj, res);
+      return res;
+    }
+    const next = new String(clean);
+    applyExtraProps(next as unknown as Record<PropertyKey, unknown>, extra.values);
+    const res: SanitizedResult = { value: next, changed: true };
+    if (!asUrl) memo.set(obj, res);
+    return res;
+  } finally {
+    inProgress.delete(obj);
+  }
+}
+
+function sanitizeUrlFieldValue(
+  val: unknown,
+  rawUrl: string,
+  inProgress: Set<object>,
+  memo: Map<object, SanitizedResult>,
+  depth: number,
+): SanitizedResult {
+  if (typeof val === 'string' || isUrlLike(val)) {
+    return redactUrlOrValue(val, rawUrl);
+  }
+  if (isBoxedString(val)) {
+    const unboxed = unboxString(val);
+    if (unboxed.ok) {
+      return sanitizeBoxedString(val, unboxed.value, true, rawUrl, inProgress, memo, depth);
+    }
+  }
+  return sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth);
 }
 
 function isArrayIndexKey(key: PropertyKey, len: number): boolean {
@@ -1026,6 +1104,56 @@ function sanitizeUnknownCause(
     if (depth >= MAX_SANITIZE_DEPTH) return { value: '[redacted]', changed: true };
     const tag = safeObjectTag(cause);
 
+    if (isBoxedString(cause)) {
+      const unboxed = unboxString(cause);
+      if (unboxed.ok) {
+        return sanitizeBoxedString(cause, unboxed.value, false, rawUrl, inProgress, memo, depth);
+      }
+    }
+
+    if ((typeof URLSearchParams !== 'undefined' && cause instanceof URLSearchParams) || tag === '[object URLSearchParams]') {
+      inProgress.add(cause);
+      try {
+        let changed = false;
+        const entries: Array<[string, string]> = [];
+        try {
+          for (const [k, v] of (cause as URLSearchParams).entries()) {
+            const cleanK = redactMessageUrls(k, rawUrl);
+            const cleanV = redactMessageUrls(v, rawUrl);
+            if (cleanK !== k || cleanV !== v) changed = true;
+            entries.push([cleanK, cleanV]);
+          }
+        } catch {
+          changed = true;
+        }
+        const extra = sanitizeOwnExtraProps(cause, new Set<PropertyKey>(), true, rawUrl, inProgress, memo, depth);
+        if (extra.changed) changed = true;
+        if (!changed) {
+          const res: SanitizedResult = { value: cause, changed: false };
+          memo.set(cause, res);
+          return res;
+        }
+        let next: unknown;
+        try {
+          const nextParams = new URLSearchParams(entries);
+          applyExtraProps(nextParams as unknown as Record<PropertyKey, unknown>, extra.values);
+          next = nextParams;
+        } catch {
+          const plain: Record<PropertyKey, unknown> = {};
+          for (const [k, v] of entries) {
+            plain[k] = v;
+          }
+          applyExtraProps(plain, extra.values);
+          next = plain;
+        }
+        const res: SanitizedResult = { value: next, changed: true };
+        memo.set(cause, res);
+        return res;
+      } finally {
+        inProgress.delete(cause);
+      }
+    }
+
     if (cause instanceof Map || tag === '[object Map]') {
       inProgress.add(cause);
       try {
@@ -1035,8 +1163,8 @@ function sanitizeUnknownCause(
           for (const [k, v] of (cause as Map<unknown, unknown>).entries()) {
             const subK = sanitizeUnknownCause(k, rawUrl, inProgress, memo, depth + 1);
             const subV =
-              (k === 'input' || k === 'url') && (typeof v === 'string' || isUrlLike(v))
-                ? redactUrlOrValue(v, rawUrl)
+              (k === 'input' || k === 'url') && (typeof v === 'string' || isUrlLike(v) || isBoxedString(v))
+                ? sanitizeUrlFieldValue(v, rawUrl, inProgress, memo, depth + 1)
                 : sanitizeUnknownCause(v, rawUrl, inProgress, memo, depth + 1);
             if (subK.changed || subV.changed) changed = true;
             if (subK.cyclic || (subV as SanitizedResult).cyclic) {
@@ -1341,10 +1469,10 @@ function sanitizeUnknownCause(
         const val = read.value;
         const isOwn = own !== null && own.includes(key);
         const enumerable = isOwn ? safeIsEnumerable(cause, key) : true;
-        if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
-          const res = redactUrlOrValue(val, rawUrl);
+        if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val) || isBoxedString(val))) {
+          const res = sanitizeUrlFieldValue(val, rawUrl, inProgress, memo, depth + 1);
           if (res.changed) changed = true;
-          safeValues.set(key, { value: res.value, enumerable });
+          if (!res.cyclic) safeValues.set(key, { value: res.value, enumerable });
           continue;
         }
         const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);
@@ -1560,10 +1688,10 @@ function sanitizeErrorWithSeen(
       const val = read.value;
       const isOwn = own !== null && own.includes(key);
       const enumerable = isOwn ? safeIsEnumerable(err, key) : true;
-      if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val))) {
-        const res = redactUrlOrValue(val, rawUrl);
+      if ((key === 'input' || key === 'url') && (typeof val === 'string' || isUrlLike(val) || isBoxedString(val))) {
+        const res = sanitizeUrlFieldValue(val, rawUrl, inProgress, memo, depth + 1);
         if (res.changed) changed = true;
-        extraValues.set(key, { value: res.value, enumerable });
+        if (!res.cyclic) extraValues.set(key, { value: res.value, enumerable });
         continue;
       }
       const sub = sanitizeUnknownCause(val, rawUrl, inProgress, memo, depth + 1);

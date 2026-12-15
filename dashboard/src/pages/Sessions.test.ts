@@ -2612,6 +2612,23 @@ test('a failed toggle that lands after its modal closed does not revert another 
   }
 });
 
+test('ignores a second synchronous auto-reject toggle before the first PATCH settles', async () => {
+  const { fireEvent, waitFor } = rtl;
+  resetFetchCalls();
+  sessionConfig = { autoRejectCalls: false, maxReconnectAttempts: null, reconnectBaseDelay: 5000, linkPreview: null };
+  let release!: () => void;
+  configPatchGate = new Promise<void>(resolve => (release = resolve));
+  renderSessions();
+
+  const toggle = await openDetailFor('new-device');
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  await waitFor(() => assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1));
+  release();
+  await waitFor(() => assert.equal(toggle.disabled, false));
+  assert.equal(fetchCalls.filter(c => c.method === 'PATCH').length, 1);
+});
+
 // Cancel stays enabled while a proxy save runs, so another session's proxy modal can be open by the
 // time it answers. That modal must be neither locked by the save nor closed when it lands.
 test('a proxy save that lands after its modal closed leaves another session proxy modal alone', async () => {

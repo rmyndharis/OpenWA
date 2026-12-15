@@ -393,6 +393,28 @@ printf 'webp-bytes' > "$out"
         else process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES = prevMaxBytes;
       }
     });
+
+    it('trims padded FFMPEG_PATH and falls back to default ffmpeg on whitespace-only FFMPEG_PATH', async () => {
+      const prevFfmpeg = process.env.FFMPEG_PATH;
+      const spawned = jest.mocked(spawn);
+      try {
+        spawned.mockClear();
+        process.env.FFMPEG_PATH = `  ${stubPath}  `;
+        const out = await convertVideoToWebpSticker(Buffer.from('video-bytes'));
+        expect(out).toEqual(Buffer.from('converted-output'));
+        expect(spawned).toHaveBeenCalled();
+        expect(spawned.mock.calls[0][0]).toBe(stubPath);
+
+        spawned.mockClear();
+        process.env.FFMPEG_PATH = '   \t ';
+        await convertVideoToWebpSticker(Buffer.from('video-bytes')).catch(() => undefined);
+        expect(spawned).toHaveBeenCalled();
+        expect(spawned.mock.calls[0][0]).toBe('ffmpeg');
+      } finally {
+        if (prevFfmpeg === undefined) delete process.env.FFMPEG_PATH;
+        else process.env.FFMPEG_PATH = prevFfmpeg;
+      }
+    });
   });
 
   describe('temp-directory cleanup resilience', () => {

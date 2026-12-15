@@ -123,11 +123,29 @@ describe('inbound media cap', () => {
     it('parses a numeric string', () => {
       expect(coerceDeclaredSize('4096')).toBe(4096);
     });
-    it("returns 0 for absent/garbage (never NaN — don't pre-gate on unknown)", () => {
+    it('returns 0 for absent/garbage/negative/non-numeric types (never NaN or negative)', () => {
       expect(coerceDeclaredSize(undefined)).toBe(0);
       expect(coerceDeclaredSize(null)).toBe(0);
       expect(coerceDeclaredSize('xyz')).toBe(0);
+      expect(coerceDeclaredSize('   ')).toBe(0);
       expect(coerceDeclaredSize(NaN)).toBe(0);
+      expect(coerceDeclaredSize(Infinity)).toBe(0);
+      expect(coerceDeclaredSize(-5)).toBe(0);
+      expect(coerceDeclaredSize('-4096')).toBe(0);
+      expect(coerceDeclaredSize({ low: -1, high: -1, unsigned: false })).toBe(0);
+      expect(coerceDeclaredSize({ toNumber: () => -10 })).toBe(0);
+      expect(
+        coerceDeclaredSize({
+          toNumber: () => {
+            throw new Error('bad long');
+          },
+        }),
+      ).toBe(0);
+      expect(coerceDeclaredSize(true)).toBe(0);
+      expect(coerceDeclaredSize(false)).toBe(0);
+      expect(coerceDeclaredSize(Symbol('x'))).toBe(0);
+      expect(coerceDeclaredSize(4096n)).toBe(4096);
+      expect(coerceDeclaredSize(-1n)).toBe(0);
       expect(coerceDeclaredSize({})).toBe(0);
     });
   });

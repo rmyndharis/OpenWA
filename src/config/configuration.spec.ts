@@ -440,8 +440,8 @@ describe('resolveNonNegativeIntEnv', () => {
     expect(resolveNonNegativeIntEnv('250', 5000)).toBe(250);
   });
 
-  it('falls back on garbage and non-decimal spellings (matching the boot validator)', () => {
-    for (const bad of ['abc', '-1', '1.5', '1e6', '0x100']) {
+  it('falls back on garbage, non-decimal spellings, and integers above MAX_SAFE_INTEGER', () => {
+    for (const bad of ['abc', '-1', '1.5', '1e6', '0x100', '9007199254740992', '999999999999999999999']) {
       expect(resolveNonNegativeIntEnv(bad, 5000)).toBe(5000);
     }
   });
@@ -741,6 +741,7 @@ describe('configuration database name and SQLite path trimming', () => {
     const testKeys = [
       'PORT',
       'PLUGIN_STATE_DIR',
+      'REQUEST_TIMEOUT_MS',
       'HEADERS_TIMEOUT_MS',
       'KEEPALIVE_TIMEOUT_MS',
       'SEARCH_PROVIDER',
@@ -786,6 +787,7 @@ describe('configuration database name and SQLite path trimming', () => {
       const cfg = configuration();
       expect(cfg.port).toBe(2785);
       expect(cfg.dataDir).toBe(DEFAULT_DATA_DIR);
+      expect(cfg.http.requestTimeoutMs).toBe(300000);
       expect(cfg.http.headersTimeoutMs).toBe(65000);
       expect(cfg.http.keepAliveTimeoutMs).toBe(5000);
       expect(cfg.search.provider).toBe('auto');
@@ -834,6 +836,21 @@ describe('configuration database name and SQLite path trimming', () => {
         if (savedExtra[k] === undefined) delete process.env[k];
         else process.env[k] = savedExtra[k];
       }
+    }
+  });
+
+  it('falls back to DATABASE_PORT before 5432 when MAIN_DATABASE_PORT is non-numeric', () => {
+    const prevMainPort = process.env.MAIN_DATABASE_PORT;
+    const prevDataPort = process.env.DATABASE_PORT;
+    try {
+      process.env.MAIN_DATABASE_PORT = 'not-a-port';
+      process.env.DATABASE_PORT = '6432';
+      expect(configuration().database.port).toBe(6432);
+    } finally {
+      if (prevMainPort === undefined) delete process.env.MAIN_DATABASE_PORT;
+      else process.env.MAIN_DATABASE_PORT = prevMainPort;
+      if (prevDataPort === undefined) delete process.env.DATABASE_PORT;
+      else process.env.DATABASE_PORT = prevDataPort;
     }
   });
 });

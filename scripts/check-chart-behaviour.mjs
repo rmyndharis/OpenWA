@@ -802,6 +802,52 @@ for (const [label, args] of [
   );
 }
 
+// Null values inside env/secretEnv (for keys not in values.yaml) are omitted rather than rendered
+// as bare YAML null, and null resources/containerSecurityContext omit their blocks cleanly.
+{
+  const problems = [];
+  try {
+    const out = render(
+      '--set',
+      'env.EXTRA_NULL=null',
+      '--set',
+      'secretEnv.EXTRA_SECRET_NULL=null',
+      '--set',
+      'resources=null',
+      '--set',
+      'containerSecurityContext=null',
+    );
+    const cm = byKind(out, 'ConfigMap')[0] ?? '';
+    const sec = byKind(out, 'Secret')[0] ?? '';
+    const sts = byKind(out, 'StatefulSet')[0] ?? '';
+    if (/^\s*EXTRA_NULL:/m.test(cm)) {
+      problems.push('ConfigMap rendered null env.EXTRA_NULL key');
+    }
+    if (/^\s*EXTRA_SECRET_NULL:/m.test(sec)) {
+      problems.push('Secret rendered null secretEnv.EXTRA_SECRET_NULL key');
+    }
+    if (/^\s*null\s*$/m.test(sts)) {
+      problems.push('StatefulSet rendered a bare null block for resources or containerSecurityContext');
+    }
+    const containersBlock = (sts.split(/^\s*containers:\s*$/m)[1] ?? '').split(/^\s*volumes:\s*$/m)[0] ?? '';
+    if (/^\s*securityContext:/m.test(containersBlock)) {
+      problems.push('StatefulSet container rendered securityContext when containerSecurityContext=null');
+    }
+    if (/^\s*resources:/m.test(containersBlock)) {
+      problems.push('StatefulSet container rendered resources when resources=null');
+    }
+  } catch (error) {
+    problems.push(`null env/secretEnv/resources/containerSecurityContext failed: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'null-env-and-container-blocks-omitted',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'null env/secretEnv entries and null resources/containerSecurityContext blocks are omitted cleanly',
+  );
+}
+
 const failed = results.filter(r => !r.ok);
 if (failed.length) {
   console.error('\n✖ Chart behaviour check failed:');
