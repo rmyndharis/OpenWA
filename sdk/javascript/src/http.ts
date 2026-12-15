@@ -241,7 +241,7 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
   if (sep === -1) return out;
   let result = '';
   let emitted = 0;
-  let cursor = 0;
+  const len = out.length;
   while (sep !== -1) {
     let schemeStart = sep;
     while (schemeStart > emitted && isSchemeChar(out.charCodeAt(schemeStart - 1))) {
@@ -250,28 +250,56 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
     while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
       schemeStart++;
     }
+    const nextSep = out.indexOf('://', sep + 3);
     if (schemeStart < sep) {
       let urlEnd = sep + 3;
-      while (urlEnd < out.length && !isUrlDelimiter(out.charCodeAt(urlEnd))) {
+      let hasQueryOrFragment = false;
+      while (urlEnd < len && !isUrlDelimiter(out.charCodeAt(urlEnd))) {
+        const code = out.charCodeAt(urlEnd);
+        if (code === 0x3f /* ? */ || code === 0x23 /* # */) {
+          hasQueryOrFragment = true;
+        }
+        if (!hasQueryOrFragment && nextSep !== -1 && urlEnd === nextSep) {
+          break;
+        }
         urlEnd++;
+      }
+      if (!hasQueryOrFragment && nextSep !== -1 && urlEnd === nextSep) {
+        let nextSchemeStart = nextSep;
+        while (nextSchemeStart > sep + 3 && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
+          nextSchemeStart--;
+        }
+        while (nextSchemeStart < nextSep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
+          nextSchemeStart++;
+        }
+        urlEnd = nextSchemeStart;
       }
       if (urlEnd > sep + 3) {
         result += out.slice(emitted, schemeStart) + redactUrl(out.slice(schemeStart, urlEnd));
         emitted = urlEnd;
-        cursor = urlEnd;
-        sep = out.indexOf('://', cursor);
+        sep = nextSep !== -1 && nextSep >= urlEnd ? nextSep : out.indexOf('://', urlEnd);
         continue;
       }
     }
-    cursor = sep + 3;
-    sep = out.indexOf('://', cursor);
+    sep = nextSep;
   }
   return emitted === 0 ? out : result + out.slice(emitted);
 }
 
+function startsWithUrlScheme(value: string): boolean {
+  const sep = value.indexOf('://');
+  if (sep <= 0 || !isAsciiAlpha(value.charCodeAt(0))) return false;
+  for (let i = 1; i < sep; i++) {
+    if (!isSchemeChar(value.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
 function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; changed: boolean } {
   if (typeof value === 'string') {
-    const clean = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? redactUrl(value) : redactMessageUrls(value, rawUrl);
+    const clean = startsWithUrlScheme(value)
+      ? redactMessageUrls(redactUrl(value), rawUrl)
+      : redactMessageUrls(value, rawUrl);
     return { value: clean, changed: clean !== value };
   }
   if (value instanceof URL) {
@@ -287,11 +315,18 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
   return { value, changed: false };
 }
 
+interface SanitizedResult {
+  value: unknown;
+  changed: boolean;
+  cyclic?: boolean;
+}
+
 function sanitizeUnknownCause(
   cause: unknown,
   rawUrl: string,
-  seen: WeakSet<object>,
-): { value: unknown; changed: boolean } {
+  inProgress: Set<object>,
+  memo: Map<object, SanitizedResult>,
+): SanitizedResult {
   if (typeof cause === 'string') {
     const clean = redactMessageUrls(cause, rawUrl);
     return { value: clean, changed: clean !== cause };
@@ -300,47 +335,94 @@ function sanitizeUnknownCause(
     return redactUrlOrValue(cause, rawUrl);
   }
   if (cause instanceof Error) {
-    if (seen.has(cause)) return { value: cause, changed: false };
-    const clean = sanitizeErrorWithSeen(cause, rawUrl, seen);
-    return { value: clean, changed: clean !== cause };
+    if (inProgress.has(cause)) return { value: undefined, changed: true, cyclic: true };
+    const cached = memo.get(cause);
+    if (cached) return cached;
+    const clean = sanitizeErrorWithSeen(cause, rawUrl, inProgress, memo);
+    const res: SanitizedResult = { value: clean, changed: clean !== cause };
+    memo.set(cause, res);
+    return res;
   }
   if (typeof cause === 'object' && cause !== null) {
-    if (seen.has(cause)) return { value: cause, changed: false };
-    seen.add(cause);
-    const rec = cause as Record<string, unknown>;
-    let changed = false;
-    const updates: Record<string, unknown> = {};
-    for (const key of ['input', 'url'] as const) {
-      if (Object.prototype.hasOwnProperty.call(rec, key)) {
-        const res = redactUrlOrValue(rec[key], rawUrl);
-        if (res.changed) {
-          changed = true;
-          updates[key] = res.value;
+    if (inProgress.has(cause)) return { value: undefined, changed: true, cyclic: true };
+    const cached = memo.get(cause);
+    if (cached) return cached;
+    inProgress.add(cause);
+    try {
+      const rec = cause as Record<string, unknown>;
+      let changed = false;
+      let dropCause = false;
+      const updates: Record<string, unknown> = {};
+      for (const key of ['input', 'url'] as const) {
+        if (Object.prototype.hasOwnProperty.call(rec, key)) {
+          const res = redactUrlOrValue(rec[key], rawUrl);
+          if (res.changed) {
+            changed = true;
+            updates[key] = res.value;
+          }
         }
       }
-    }
-    if (Object.prototype.hasOwnProperty.call(rec, 'message') && typeof rec.message === 'string') {
-      const cleanMsg = redactMessageUrls(rec.message, rawUrl);
-      if (cleanMsg !== rec.message) {
-        changed = true;
-        updates.message = cleanMsg;
+      if (Object.prototype.hasOwnProperty.call(rec, 'message') && typeof rec.message === 'string') {
+        const cleanMsg = redactMessageUrls(rec.message, rawUrl);
+        if (cleanMsg !== rec.message) {
+          changed = true;
+          updates.message = cleanMsg;
+        }
       }
-    }
-    if (Object.prototype.hasOwnProperty.call(rec, 'cause')) {
-      const sub = sanitizeUnknownCause(rec.cause, rawUrl, seen);
-      if (sub.changed) {
-        changed = true;
-        updates.cause = sub.value;
+      if (Object.prototype.hasOwnProperty.call(rec, 'cause')) {
+        const sub = sanitizeUnknownCause(rec.cause, rawUrl, inProgress, memo);
+        if (sub.changed) {
+          changed = true;
+          if (sub.cyclic) {
+            dropCause = true;
+          } else {
+            updates.cause = sub.value;
+          }
+        }
       }
+      if (Array.isArray(rec.errors)) {
+        const cleanErrors: unknown[] = [];
+        let errorsChanged = false;
+        for (const item of rec.errors) {
+          const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo);
+          if (sub.changed) errorsChanged = true;
+          if (!sub.cyclic) cleanErrors.push(sub.value);
+        }
+        if (errorsChanged) {
+          changed = true;
+          updates.errors = cleanErrors;
+        }
+      }
+      if (!changed) {
+        const res: SanitizedResult = { value: cause, changed: false };
+        memo.set(cause, res);
+        return res;
+      }
+      const next: Record<string, unknown> = { ...rec, ...updates };
+      if (dropCause) {
+        delete next.cause;
+      }
+      const res: SanitizedResult = { value: next, changed: true };
+      memo.set(cause, res);
+      return res;
+    } finally {
+      inProgress.delete(cause);
     }
-    if (!changed) return { value: cause, changed: false };
-    return { value: { ...rec, ...updates }, changed: true };
   }
   return { value: cause, changed: false };
 }
 
-function cloneSanitizedError(err: Error, cleanMessage: string, hasCause: boolean, cleanCause: unknown): Error {
+function cloneSanitizedError(
+  err: Error,
+  cleanMessage: string,
+  hasCause: boolean,
+  cleanCause: unknown,
+  cleanErrors?: unknown[],
+): Error {
   const opts = hasCause ? { cause: cleanCause } : undefined;
+  if (err instanceof AggregateError) {
+    return new AggregateError(cleanErrors ?? [], cleanMessage, opts);
+  }
   if (err.constructor === TypeError) return new TypeError(cleanMessage, opts);
   if (err.constructor === RangeError) return new RangeError(cleanMessage, opts);
   if (err.constructor === URIError) return new URIError(cleanMessage, opts);
@@ -353,50 +435,91 @@ function cloneSanitizedError(err: Error, cleanMessage: string, hasCause: boolean
   return fallback;
 }
 
-function sanitizeErrorWithSeen(err: Error, rawUrl: string, seen: WeakSet<object>): Error {
-  seen.add(err);
-  const cleanMessage = redactMessageUrls(err.message, rawUrl);
-  let changed = cleanMessage !== err.message;
+function sanitizeErrorWithSeen(
+  err: Error,
+  rawUrl: string,
+  inProgress: Set<object>,
+  memo: Map<object, SanitizedResult>,
+): Error {
+  inProgress.add(err);
+  try {
+    const cleanMessage = redactMessageUrls(err.message, rawUrl);
+    let changed = cleanMessage !== err.message;
 
-  const rec = err as unknown as Record<string, unknown>;
-  const extraUpdates: Record<string, unknown> = {};
-  for (const key of ['input', 'url'] as const) {
-    if (Object.prototype.hasOwnProperty.call(rec, key)) {
-      const res = redactUrlOrValue(rec[key], rawUrl);
-      if (res.changed) {
-        changed = true;
-        extraUpdates[key] = res.value;
+    const rec = err as unknown as Record<string, unknown>;
+    const extraUpdates: Record<string, unknown> = {};
+    for (const key of ['input', 'url'] as const) {
+      if (Object.prototype.hasOwnProperty.call(rec, key)) {
+        const res = redactUrlOrValue(rec[key], rawUrl);
+        if (res.changed) {
+          changed = true;
+          extraUpdates[key] = res.value;
+        }
       }
     }
-  }
 
-  const hasCause = 'cause' in err && err.cause !== undefined;
-  let cleanCause: unknown = undefined;
-  if (hasCause) {
-    const sub = sanitizeUnknownCause(err.cause, rawUrl, seen);
-    cleanCause = sub.value;
-    if (sub.changed) changed = true;
-  }
+    const origHasCause = 'cause' in err && err.cause !== undefined;
+    let hasCause = origHasCause;
+    let cleanCause: unknown = undefined;
+    if (origHasCause) {
+      const sub = sanitizeUnknownCause(err.cause, rawUrl, inProgress, memo);
+      if (sub.changed) changed = true;
+      if (sub.cyclic) {
+        hasCause = false;
+        cleanCause = undefined;
+      } else {
+        cleanCause = sub.value;
+      }
+    }
 
-  if (!changed) return err;
+    const hasErrors = err instanceof AggregateError || Array.isArray(rec.errors);
+    let cleanErrors: unknown[] | undefined = undefined;
+    if (hasErrors) {
+      const rawErrors = Array.isArray(rec.errors) ? rec.errors : [];
+      const nextErrors: unknown[] = [];
+      let errorsChanged = false;
+      for (const item of rawErrors) {
+        const sub = sanitizeUnknownCause(item, rawUrl, inProgress, memo);
+        if (sub.changed) errorsChanged = true;
+        if (!sub.cyclic) nextErrors.push(sub.value);
+      }
+      if (errorsChanged) changed = true;
+      cleanErrors = nextErrors;
+      if (!(err instanceof AggregateError) && errorsChanged) {
+        extraUpdates.errors = cleanErrors;
+      }
+    }
 
-  const cleanErr = cloneSanitizedError(err, cleanMessage, hasCause, cleanCause);
-  if (err.name && cleanErr.name !== err.name) {
-    cleanErr.name = err.name;
+    if (!changed) return err;
+
+    const cleanErr = cloneSanitizedError(err, cleanMessage, hasCause, cleanCause, cleanErrors);
+    if (err.name && cleanErr.name !== err.name) {
+      cleanErr.name = err.name;
+    }
+    if (typeof err.stack === 'string') {
+      cleanErr.stack = redactMessageUrls(err.stack, rawUrl);
+    }
+    const cleanRec = cleanErr as unknown as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      if (
+        key === 'message' ||
+        key === 'name' ||
+        key === 'stack' ||
+        key === 'cause' ||
+        (err instanceof AggregateError && key === 'errors')
+      ) {
+        continue;
+      }
+      cleanRec[key] = key in extraUpdates ? extraUpdates[key] : rec[key];
+    }
+    return cleanErr;
+  } finally {
+    inProgress.delete(err);
   }
-  if (typeof err.stack === 'string') {
-    cleanErr.stack = redactMessageUrls(err.stack, rawUrl);
-  }
-  const cleanRec = cleanErr as unknown as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (key === 'message' || key === 'name' || key === 'stack' || key === 'cause') continue;
-    cleanRec[key] = key in extraUpdates ? extraUpdates[key] : rec[key];
-  }
-  return cleanErr;
 }
 
 function sanitizeTransportError(err: Error, rawUrl: string): Error {
-  return sanitizeErrorWithSeen(err, rawUrl, new WeakSet<object>());
+  return sanitizeErrorWithSeen(err, rawUrl, new Set<object>(), new Map<object, SanitizedResult>());
 }
 
 /**

@@ -2625,3 +2625,142 @@ test('ChatThread blocks synchronous double-clicks on prompt buttons before React
   });
   assert.equal(callCount, 2, 'settled prompt must remain blocked against further clicks');
 });
+
+test('ChatThread keeps an in-flight prompt locked across Chat A -> B -> A switches without leaking to Chat B', async () => {
+  const chatB: Chat = { ...CHAT, id: '15559876543@c.us', name: 'Bob' };
+  const promptA: ChatMessageView = {
+    ...PROMPT,
+    id: 'shared-id',
+    waMessageId: 'wamid.shared',
+    chatId: CHAT.id,
+    from: CHAT.id,
+    metadata: {
+      buttons: [
+        { id: 'y', text: 'Yes' },
+        { id: 'n', text: 'No' },
+      ],
+    },
+  };
+  const promptB: ChatMessageView = {
+    ...promptA,
+    chatId: chatB.id,
+    from: chatB.id,
+  };
+
+  let callCount = 0;
+  let settleFirst!: (err?: Error) => void;
+  const view = renderThread('operator', [promptA], CHAT, {
+    onClickButton: () => {
+      callCount += 1;
+      return new Promise<void>((resolve, reject) => {
+        settleFirst = err => (err ? reject(err) : resolve());
+      });
+    },
+  });
+
+  // Start request 1 on Chat A.
+  rtl.act(() => {
+    rtl.screen.getByRole('button', { name: 'Yes' }).click();
+  });
+  assert.equal(callCount, 1);
+
+  // Switch to Chat B with the exact same message id: Chat B's prompt must stay unlocked.
+  view.rerenderProps({ activeChat: chatB });
+  view.rerenderWith([promptB]);
+  const yesB = rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement;
+  assert.equal(yesB.disabled, false, 'in-flight prompt on Chat A must not lock Chat B');
+
+  // Return to Chat A while request 1 is still pending: prompt P1 must remain locked.
+  view.rerenderProps({ activeChat: CHAT });
+  view.rerenderWith([promptA]);
+  const [yesA, noA] = Array.from(view.container.querySelectorAll<HTMLButtonElement>('.message-prompt-button'));
+  assert.ok(yesA && noA, 'expected both prompt buttons on Chat A');
+  assert.equal(yesA.disabled, true, 'returning to Chat A must re-hydrate the in-flight lock');
+  assert.equal(noA.disabled, true, 'sibling button must also stay locked while in flight');
+  assert.ok(yesA.querySelector('.animate-spin'), 'loading spinner must re-hydrate for the in-flight button');
+
+  rtl.act(() => {
+    yesA.click();
+    noA.click();
+  });
+  assert.equal(callCount, 1, 'clicking after Chat A -> B -> A must not fire a duplicate request');
+
+  // Settling request 1 while back on Chat A transitions P1 to answered and keeps it locked.
+  await rtl.act(async () => {
+    settleFirst();
+    await Promise.resolve();
+  });
+  const settledYesA = rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement;
+  assert.equal(settledYesA.disabled, true);
+  assert.equal(settledYesA.classList.contains('answered'), true);
+  assert.equal(settledYesA.classList.contains('selected'), true);
+});
+
+test('ChatThread unlocks a prompt on failure after Chat A -> B -> A round-trip and retains settled state if resolved on Chat B', async () => {
+  const chatB: Chat = { ...CHAT, id: '15559876543@c.us', name: 'Bob' };
+  const promptA: ChatMessageView = {
+    ...PROMPT,
+    id: 'p-roundtrip',
+    waMessageId: 'wamid.roundtrip',
+    chatId: CHAT.id,
+    from: CHAT.id,
+  };
+  const promptB: ChatMessageView = {
+    ...promptA,
+    id: 'p-b',
+    waMessageId: 'wamid.b',
+    chatId: chatB.id,
+    from: chatB.id,
+  };
+
+  let callCount = 0;
+  let settle!: (err?: Error) => void;
+  const view = renderThread('operator', [promptA], CHAT, {
+    onClickButton: () => {
+      callCount += 1;
+      return new Promise<void>((resolve, reject) => {
+        settle = err => (err ? reject(err) : resolve());
+      });
+    },
+  });
+
+  // First click -> A -> B -> A -> fails -> unlocks for retry.
+  rtl.act(() => {
+    rtl.screen.getByRole('button', { name: 'Yes' }).click();
+  });
+  view.rerenderProps({ activeChat: chatB });
+  view.rerenderWith([promptB]);
+  view.rerenderProps({ activeChat: CHAT });
+  view.rerenderWith([promptA]);
+
+  await rtl.act(async () => {
+    settle(new Error('network blip'));
+    await Promise.resolve();
+  });
+  const yesA = rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement;
+  assert.equal(yesA.disabled, false, 'failed request must unlock prompt after returning to Chat A');
+
+  // Second click -> switch to Chat B -> resolves while on Chat B -> return to Chat A sees answered state.
+  rtl.act(() => {
+    yesA.click();
+  });
+  assert.equal(callCount, 2);
+  view.rerenderProps({ activeChat: chatB });
+  view.rerenderWith([promptB]);
+
+  await rtl.act(async () => {
+    settle();
+    await Promise.resolve();
+  });
+  assert.equal(
+    (rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement).disabled,
+    false,
+    'settling Chat A while viewing Chat B must not affect Chat B',
+  );
+
+  view.rerenderProps({ activeChat: CHAT });
+  view.rerenderWith([promptA]);
+  const settledYesA = rtl.screen.getByRole('button', { name: 'Yes' }) as HTMLButtonElement;
+  assert.equal(settledYesA.disabled, true);
+  assert.equal(settledYesA.classList.contains('answered'), true);
+});

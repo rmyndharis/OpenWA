@@ -28,6 +28,29 @@ const SAFE_STATUS_MIMETYPE = /^(image|video|audio)\/[a-z0-9][a-z0-9.+-]*$/;
 // quadratically, and one request of padded spaces held the event loop for minutes.
 const BASE64_TEXT = /^[A-Za-z0-9+/_\-\s]*(?:=+\s*)?$/;
 
+/**
+ * Whether a string matching BASE64_TEXT decodes to at least one byte (at least two base64 data
+ * characters, ignoring whitespace and padding). Runs in O(n) with no allocation.
+ */
+function hasBase64Bytes(data: string): boolean {
+  let digits = 0;
+  for (let i = 0; i < data.length; i++) {
+    const code = data.charCodeAt(i);
+    if (
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      (code >= 48 && code <= 57) ||
+      code === 43 ||
+      code === 47 ||
+      code === 45 ||
+      code === 95
+    ) {
+      if (++digits >= 2) return true;
+    }
+  }
+  return false;
+}
+
 @Injectable()
 export class StatusService {
   private readonly logger = createLogger('StatusService');
@@ -64,19 +87,31 @@ export class StatusService {
    * (`message.service.ts`). Here the size guard runs before the gate too, so a plugin cannot use a
    * rewrite to slip past `MEDIA_DOWNLOAD_MAX_BYTES`.
    */
-  private guardGatedMedia(media: { mimetype: string; data: string }): { mimetype: string; data: string } {
-    // `data` carries either a URL or base64 — the two are indistinguishable once merged into one
+  private guardGatedMedia(media: unknown): { mimetype: string; data: string } {
+    if (typeof media !== 'object' || media === null || Array.isArray(media)) {
+      throw new BadRequestException('media must be an object with non-empty mimetype and string data');
+    }
+    const proto = Object.getPrototypeOf(media) as unknown;
+    if (proto !== Object.prototype && proto !== null) {
+      throw new BadRequestException('media must be an object with non-empty mimetype and string data');
+    }
+    const candidate = media as { mimetype?: unknown; data?: unknown };
+    if (typeof candidate.mimetype !== 'string' || !candidate.mimetype.trim() || typeof candidate.data !== 'string') {
+      throw new BadRequestException('media must be an object with non-empty mimetype and string data');
+    }
+    // `data` carries either a URL or base64: the two are indistinguishable once merged into one
     // field. Both helpers are safe over either form: stripping a data-URI prefix leaves a URL
     // untouched, and the decoded-byte cap on a URL-length string is trivially satisfied.
-    const data = stripBase64DataUri(media.data) ?? media.data;
+    const data = stripBase64DataUri(candidate.data) ?? candidate.data;
     // Both engines fetch only an http(s) URL and decode anything else as base64, so a value with another
     // scheme, or with a character base64 does not use (a path with an extension), would be posted as
     // noise. A path made only of base64 characters cannot be told apart from base64 and is sent as such.
-    if (!isMediaUrl(data) && !BASE64_TEXT.test(data)) {
+    // Whitespace-only or empty base64 decodes to zero bytes and is rejected here too.
+    if (!isMediaUrl(data) && (!BASE64_TEXT.test(data) || !hasBase64Bytes(data))) {
       throw new BadRequestException('media must be an absolute http(s) URL or base64');
     }
     assertBase64WithinMediaCap(data);
-    return { mimetype: media.mimetype, data };
+    return { mimetype: candidate.mimetype.trim(), data };
   }
 
   // Reads come from the store (StatusStoreService ingests status broadcasts as they arrive, plus a
@@ -173,9 +208,8 @@ export class StatusService {
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
     const gated = await this.gate(sessionId, 'status-image', { media: payload, options });
-    return this.recordedPost(sessionId, 'image', () =>
-      engine.postImageStatus(this.guardGatedMedia(gated.media), gated.options),
-    );
+    const guardedMedia = this.guardGatedMedia(gated.media);
+    return this.recordedPost(sessionId, 'image', () => engine.postImageStatus(guardedMedia, gated.options));
   }
 
   async postVideoStatus(
@@ -189,9 +223,8 @@ export class StatusService {
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
     const gated = await this.gate(sessionId, 'status-video', { media: payload, options });
-    return this.recordedPost(sessionId, 'video', () =>
-      engine.postVideoStatus(this.guardGatedMedia(gated.media), gated.options),
-    );
+    const guardedMedia = this.guardGatedMedia(gated.media);
+    return this.recordedPost(sessionId, 'video', () => engine.postVideoStatus(guardedMedia, gated.options));
   }
 
   /**
@@ -215,9 +248,8 @@ export class StatusService {
       () => new NotFoundException(`Session ${sessionId} not found or not connected`),
     );
     const gated = await this.gate(sessionId, 'status-voice', { media: payload, options });
-    return this.recordedPost(sessionId, 'voice', () =>
-      engine.postVoiceStatus(this.guardGatedMedia(gated.media), gated.options),
-    );
+    const guardedMedia = this.guardGatedMedia(gated.media);
+    return this.recordedPost(sessionId, 'voice', () => engine.postVoiceStatus(guardedMedia, gated.options));
   }
 
   async deleteStatus(sessionId: string, statusId: string): Promise<void> {

@@ -194,6 +194,12 @@ function ChatComposer({
     activeThreadKeyRef.current = activeThreadKey;
     currentInputRef.current = messageInput;
   }, [activeThreadKey, messageInput]);
+  useEffect(
+    () => () => {
+      activeThreadKeyRef.current = '';
+    },
+    [],
+  );
 
   // Fallback sync from `draftsRef` when switching threads without an explicit `initialDraft` prop.
   useLayoutEffect(() => {
@@ -662,7 +668,7 @@ function ChatComposer({
         if (closedAtSend && sameEmptyThread) {
           setSlashClosedFor(messageInput);
         }
-        if (currentReplyingTo && sameEmptyThread) {
+        if (currentReplyingTo && !currentAttachment && sameEmptyThread) {
           setReplyingTo(prev => prev ?? currentReplyingTo);
         }
         const retryKey = currentAttachment || !shouldRetainRetryKey(err) ? undefined : idempotencyKey;

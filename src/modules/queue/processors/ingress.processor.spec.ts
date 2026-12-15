@@ -4,6 +4,7 @@ import { DataSource, In } from 'typeorm';
 import { MAX_WORKER_CLOSE_WAIT_MS } from './close-worker';
 import { BUSY_KEY_REQUEUE_DELAY_MS, IngressProcessor } from './ingress.processor';
 import { IntegrationDeliveryFailure } from '../../integration/entities/integration-delivery-failure.entity';
+import { IngressEvent } from '../../integration/entities/ingress-event.entity';
 import { PluginInstance } from '../../integration/entities/plugin-instance.entity';
 
 function job(overrides = {}) {
@@ -196,9 +197,14 @@ describe('IngressProcessor', () => {
     );
 
     await proc.process(job({ id: 'ing-abc' }));
-    // An original job retires only a row that is still pending, and closes no dead letter.
+    // An original or redrive job settles pending, held-dispatched, or failed rows, and closes no dead letter.
     expect(events.update).toHaveBeenCalledWith(
-      { pluginId: 'chatwoot', instanceId: 'acct1', providerDeliveryId: 'd1', dispatchState: 'pending' },
+      {
+        pluginId: 'chatwoot',
+        instanceId: 'acct1',
+        providerDeliveryId: 'd1',
+        dispatchState: In(['pending', 'dispatched', 'failed']),
+      },
       { dispatchState: 'dispatched', lastDispatchAt: expect.any(Date) as Date, payload: null },
     );
     expect(failures.update).not.toHaveBeenCalled();
@@ -222,11 +228,11 @@ describe('IngressProcessor', () => {
   // The row keeps its payload while the job is queued, so a job that Redis loses can be replayed from it; once the
   // delivery settles the row lets go.
   describe('the event row of a queued delivery', () => {
-    const pending = {
+    const settleable = {
       pluginId: 'chatwoot',
       instanceId: 'acct1',
       providerDeliveryId: 'd1',
-      dispatchState: 'pending',
+      dispatchState: In(['pending', 'dispatched', 'failed']),
     };
     const deadLetteredWhere = {
       pluginId: 'chatwoot',
@@ -249,7 +255,7 @@ describe('IngressProcessor', () => {
 
       await proc.process(job());
       expect(events.update).toHaveBeenCalledTimes(1);
-      expect(events.update).toHaveBeenCalledWith(pending, settled);
+      expect(events.update).toHaveBeenCalledWith(settleable, settled);
 
       events.update.mockRejectedValue(new Error('db down'));
       await expect(proc.process(job())).resolves.toBeUndefined();
@@ -1127,6 +1133,74 @@ describe('IngressProcessor dead letter beside other writes on one SQLite connect
       // The refused dead letter sent the delivery back to the queue, and the other write stayed.
       expect(queue.add).toHaveBeenCalledTimes(1);
       expect((await instances.findOneByOrFail({ id: 'chatwoot:acct1' })).enabled).toBe(false);
+    } finally {
+      await ds.destroy();
+    }
+  });
+
+  it('settles pending, held-dispatched, and failed event rows on worker success while leaving legacy null rows untouched', async () => {
+    const ds = await new DataSource({
+      type: 'better-sqlite3',
+      database: ':memory:',
+      entities: [IngressEvent, IntegrationDeliveryFailure],
+      synchronize: true,
+    }).initialize();
+    try {
+      const events = ds.getRepository(IngressEvent);
+      const payload = { headers: {}, query: {}, body: '{}', rawBody: '{}' };
+      for (const [id, deliveryId, dispatchState] of [
+        ['ev-pending', 'd-pending', 'pending'],
+        ['ev-held', 'd-held', 'dispatched'],
+        ['ev-failed', 'd-failed', 'failed'],
+        ['ev-legacy', 'd-legacy', null],
+      ] as const) {
+        await events.insert({
+          id,
+          pluginId: 'chatwoot',
+          instanceId: 'acct1',
+          providerDeliveryId: deliveryId,
+          route: 'chatwoot',
+          payload: dispatchState === 'failed' ? null : payload,
+          dispatchState,
+          dispatchAttempts: 0,
+        });
+      }
+
+      const proc = new IngressProcessor(
+        {
+          isRestorePending: () => false,
+          dispatchWebhookForInstance: jest.fn().mockResolvedValue(undefined),
+        } as never,
+        ds.getRepository(IntegrationDeliveryFailure),
+        { execute: jest.fn() } as never,
+        {} as never,
+        events,
+      );
+
+      for (const deliveryId of ['d-pending', 'd-held', 'd-failed', 'd-legacy']) {
+        await proc.process(
+          job({
+            id: `job-${deliveryId}`,
+            data: {
+              pluginId: 'chatwoot',
+              instanceId: 'acct1',
+              route: 'chatwoot',
+              deliveryId,
+              payload,
+            },
+          }),
+        );
+      }
+
+      for (const id of ['ev-pending', 'ev-held', 'ev-failed']) {
+        const row = await events.findOneByOrFail({ id });
+        expect(row.dispatchState).toBe('dispatched');
+        expect(row.payload).toBeNull();
+        expect(row.lastDispatchAt).toBeInstanceOf(Date);
+      }
+      const legacy = await events.findOneByOrFail({ id: 'ev-legacy' });
+      expect(legacy.dispatchState).toBeNull();
+      expect(legacy.lastDispatchAt).toBeNull();
     } finally {
       await ds.destroy();
     }

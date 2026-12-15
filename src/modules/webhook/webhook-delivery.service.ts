@@ -2181,21 +2181,24 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
 
   /** Finish a spent outbox replay budget only after its failure record is durable. */
   async recordReplayExhaustion(row: ReplayableDelivery, url: string): Promise<boolean> {
+    const heldDelivery = { sessionId: row.sessionId, event: row.event, data: row.payload };
+    if (this.isMessageHeld(row.idempotencyKey, row.webhookId, heldDelivery)) {
+      return false;
+    }
+    const changed = await this.messageChange(row.webhookId, row.idempotencyKey, {
+      sessionId: row.sessionId,
+      event: row.event,
+      baseData: row.payload,
+    });
+    if (this.isMessageHeld(row.idempotencyKey, row.webhookId, heldDelivery) || changed === 'unread') {
+      return false;
+    }
+    if (changed === null) {
+      return true;
+    }
     let replayPayload: Record<string, unknown> | undefined = this.keepsFailurePayload() ? row.payload : undefined;
     if (replayPayload) {
-      const heldDelivery = { sessionId: row.sessionId, event: row.event, data: row.payload };
-      const changed = await this.messageChange(row.webhookId, row.idempotencyKey, {
-        sessionId: row.sessionId,
-        event: row.event,
-        baseData: row.payload,
-      });
-      if (
-        this.isMessageHeld(row.idempotencyKey, row.webhookId, heldDelivery) ||
-        changed === null ||
-        changed === 'unread'
-      ) {
-        replayPayload = undefined;
-      } else if (changed === 'lost') {
+      if (changed === 'lost') {
         if (this.outbox.unwrittenCopy(row.webhookId, row.idempotencyKey, row.event) === null) {
           replayPayload = undefined;
         }
@@ -2483,14 +2486,15 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               sessionId: payload.sessionId,
               event: payload.event,
               data: baseData,
-            })
+            }) ||
+            changed === 'unread'
           ) {
             replayData = undefined;
           } else if (changed === 'lost') {
             if (this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) === null) {
               replayData = undefined;
             }
-          } else if (changed !== undefined && changed !== 'unread') replayData = changed ?? undefined;
+          } else if (changed !== undefined) replayData = changed ?? undefined;
         }
         const recorded = await recordTerminalFailure(this.failureRepository, this.logger, {
           webhookId: webhook.id,

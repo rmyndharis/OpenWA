@@ -179,14 +179,20 @@ export class IngressProcessor extends WorkerHost {
 
   /**
    * The delivery reached the plugin: the event row, which kept its payload so a job that Redis loses
-   * could be replayed from it, no longer needs it. Only while the row is 'pending', so one that a
-   * recovery pass already failed or settled is not touched. Never rejects: the dispatch succeeded and a retry would
-   * deliver it again, and a row left 'pending' is settled by the reconciler once it finds the job completed.
+   * could be replayed from it, no longer needs it. Matches 'pending', 'dispatched' (held by RedriveService),
+   * and 'failed' (redrive jobs replaying a previously dead-lettered event), while leaving legacy NULL rows
+   * untouched. Never rejects: the dispatch succeeded and a retry would deliver it again, and a row left
+   * 'pending' is settled by the reconciler once it finds the job completed.
    */
   private async retireSettled(d: IngressJobData): Promise<void> {
     try {
       await this.events.update(
-        { pluginId: d.pluginId, instanceId: d.instanceId, providerDeliveryId: d.deliveryId, dispatchState: 'pending' },
+        {
+          pluginId: d.pluginId,
+          instanceId: d.instanceId,
+          providerDeliveryId: d.deliveryId,
+          dispatchState: In(['pending', 'dispatched', 'failed']),
+        },
         { dispatchState: 'dispatched', lastDispatchAt: new Date(), payload: null },
       );
     } catch (err) {

@@ -1,5 +1,6 @@
 import type { RecoveryLoss, RecoveryRecord } from '../../common/utils/recovery-queue';
 import type { IncomingMessage } from '../../engine/interfaces/whatsapp-engine.interface';
+import type { StatusUpdate } from '../status-store/entities/status-update.entity';
 
 /** What a kept received row runs, through the projector: its insert, and the log of a loss. */
 export interface ReceivedRowSteps {
@@ -100,6 +101,8 @@ export class KeptInbound implements RecoveryRecord {
   readonly lane = 'receive' as const;
   /** True when restored from the recovery journal after a process restart. */
   restored = false;
+  /** Newly ingested status row cached in memory so a retry after a post-ingest check failure still dispatches it. */
+  ingestedRow?: StatusUpdate;
 
   constructor(
     readonly key: string,

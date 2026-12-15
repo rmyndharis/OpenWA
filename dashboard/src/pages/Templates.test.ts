@@ -827,3 +827,30 @@ test('switching sessions or losing the selected session clears a pending delete 
   assert.equal(screen.queryByRole('dialog'), null, 'auto-fallback session switch left stale delete modal open');
   assert.deepEqual(deletePaths, []);
 });
+
+test('switching sessions while a delete is pending clears the stale confirmation once the delete fails', async () => {
+  const { screen, fireEvent, within, waitFor } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  deleteStatus = 500;
+  let release!: () => void;
+  deleteGate = new Promise<void>(resolve => (release = resolve));
+  renderTemplates();
+
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await waitFor(() => assert.equal(deleted.length, 1));
+
+  // Switch to sess-2 while the DELETE on sess-1 is still pending.
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-2' } });
+  await screen.findByText('support-greeting');
+
+  // Once the pending delete fails, the stale confirmation for sess-1 must close automatically.
+  release();
+  await screen.findByText(/template delete refused/);
+  await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+  assert.deepEqual(deletePaths, ['/api/sessions/sess-1/templates/tpl-1']);
+});

@@ -1197,7 +1197,8 @@ export const sessionApi = {
         ...(options?.proxyUrl ? { proxyUrl: options.proxyUrl } : {}),
       }),
     }),
-  delete: (id: string) => request<void>(`/sessions/${enc(id)}`, { method: 'DELETE' }),
+  delete: (id: string) =>
+    request<void>(`/sessions/${enc(id)}`, { method: 'DELETE', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   getConfig: (id: string) => request<SessionConfig>(`/sessions/${enc(id)}/config`),
   // PATCH merges: only the keys sent are touched. Send null to clear one back to its default.
   updateConfig: (id: string, patch: Partial<Record<keyof SessionConfig, boolean | number | null>>) =>
@@ -1211,15 +1212,18 @@ export const sessionApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  start: (id: string) => request<Session>(`/sessions/${enc(id)}/start`, { method: 'POST' }),
+  start: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/start`, { method: 'POST', timeoutMs: DATA_MIGRATION_TIMEOUT_MS }),
   stop: (id: string) => request<Session>(`/sessions/${enc(id)}/stop`, { method: 'POST' }),
-  logout: (id: string) => request<Session>(`/sessions/${enc(id)}/logout`, { method: 'POST' }),
+  logout: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/logout`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   forceKill: (id: string) => request<Session>(`/sessions/${enc(id)}/force-kill`, { method: 'POST' }),
   getQR: (id: string) => request<{ qrCode: string; status: string }>(`/sessions/${enc(id)}/qr`),
   requestPairingCode: (id: string, phoneNumber: string) =>
     request<{ pairingCode: string; status: string }>(`/sessions/${enc(id)}/pairing-code`, {
       method: 'POST',
       body: JSON.stringify({ phoneNumber }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   getStats: () => request<SessionStats>('/sessions/stats/overview'),
   getGroups: (id: string) =>
@@ -1247,6 +1251,7 @@ export const sessionApi = {
     request<GroupAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/picture`, {
       method: 'PUT',
       body: JSON.stringify({ base64, mimetype }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   addGroupParticipants: (id: string, groupId: string, participants: string[]) =>
     request<GroupParticipantsAck>(`/sessions/${enc(id)}/groups/${enc(groupId)}/participants`, {
@@ -1346,18 +1351,24 @@ export const sessionApi = {
   getChatHistory: (id: string, chatId: string, limit = 100, includeMedia = false) =>
     request<EngineHistoryMessage[]>(
       `/sessions/${enc(id)}/messages/${enc(chatId)}/history?limit=${limit}${includeMedia ? '&includeMedia=true' : ''}`,
+      includeMedia ? { timeoutMs: LONG_REQUEST_TIMEOUT_MS } : undefined,
     ),
   // A message's stored media, fetched on demand. The message list carries its media inline only up to
   // MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES; past that budget the payload arrives as the
   // `{ omitted: true, sizeBytes }` marker and the bytes are only reachable here. Served as an
   // attachment (Content-Disposition), so callers download it rather than rendering it inline.
-  getMessageMediaBlob: (id: string, chatId: string, messageId: string, signal?: AbortSignal, timeoutMs?: number) =>
-    requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
+  getMessageMediaBlob: (
+    id: string,
+    chatId: string,
+    messageId: string,
+    signal?: AbortSignal,
+    timeoutMs = LONG_REQUEST_TIMEOUT_MS,
+  ) => requestBlob(`/sessions/${enc(id)}/messages/${enc(chatId)}/${enc(messageId)}/media`, signal, timeoutMs),
   getSubscribedChannels: (id: string) => request<Channel[]>(`/sessions/${enc(id)}/channels`),
   getChannelMessages: (id: string, channelId: string, limit = 50) =>
     request<ChannelMessage[]>(`/sessions/${enc(id)}/channels/${enc(channelId)}/messages?limit=${limit}`),
   getContactStatuses: (id: string) => request<{ statuses: StatusUpdate[] }>(`/sessions/${enc(id)}/status`),
-  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal, timeoutMs?: number) =>
+  getStatusMediaBlob: (id: string, statusId: string, signal?: AbortSignal, timeoutMs = LONG_REQUEST_TIMEOUT_MS) =>
     requestBlob(`/sessions/${enc(id)}/status/${enc(statusId)}/media`, signal, timeoutMs),
   postTextStatus: (
     id: string,
@@ -1627,6 +1638,7 @@ export const messageApi = {
     request<BulkBatchResponse>(`/sessions/${enc(sessionId)}/messages/send-bulk`, {
       method: 'POST',
       body: JSON.stringify(data),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   getBatchStatus: (sessionId: string, batchId: string, options?: { timeoutMs?: number }) =>
     request<BatchStatusResponse>(`/sessions/${enc(sessionId)}/messages/batch/${enc(batchId)}`, {
@@ -1872,10 +1884,12 @@ export const pluginsApi = {
   enable: (id: string) =>
     request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/enable`, {
       method: 'POST',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   disable: (id: string) =>
     request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/disable`, {
       method: 'POST',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   updateConfig: (id: string, config: Record<string, unknown>) =>
     request<{ success: boolean; message: string }>(`/plugins/${enc(id)}/config`, {
@@ -1895,7 +1909,11 @@ export const pluginsApi = {
   install: (file: File) => {
     const form = new FormData();
     form.append('file', file);
-    return request<Plugin>('/plugins/install', { method: 'POST', body: form });
+    return request<Plugin>('/plugins/install', {
+      method: 'POST',
+      body: form,
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    });
   },
   installFromUrl: (url: string) =>
     request<Plugin>('/plugins/install-url', {
@@ -1913,7 +1931,10 @@ export const pluginsApi = {
   /** Fetch a plugin's sandboxed config-UI entry HTML (the API key stays here, in the parent). */
   getConfigUi: (id: string) => requestText(`/plugins/${enc(id)}/config-ui`),
   uninstall: (id: string) =>
-    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}`, { method: 'DELETE' }),
+    request<{ success: boolean; message: string }>(`/plugins/${enc(id)}`, {
+      method: 'DELETE',
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   getEngines: () => request<Engine[]>('/infra/engines'),
   getCurrentEngine: () => request<{ engineType: string }>('/infra/engines/current'),
 };

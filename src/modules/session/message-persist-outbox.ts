@@ -33,7 +33,7 @@ import { InboundTurn, InboundTurnCoordinator } from './inbound-turn-coordinator'
 import { StatusInboundProjector } from './status-inbound-projector';
 import { MessageRecoveryPark } from './message-recovery-park';
 import { MessageAckRevokeProjector } from './message-ack-revoke-projector';
-import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
+import { SessionOwnershipService, nodeOwnsOrUncontested, nodeOwnsSession } from './session-ownership.service';
 import {
   PERSIST_RETRY_DELAY_MS,
   applyHeldChanges,
@@ -543,9 +543,27 @@ export class MessagePersistOutbox {
     // again by their webhooks' filters, which a change of the payload alone would not do. Null for an engine revoke.
     const final = withChangesMadeInFlight(message, entry);
     if (final && committed?.length && (entry.revoked || edited)) {
-      // The prepared rows may never have been written (the row can be the send path's): correct them, open none.
-      const openNew = outcome.landed === 'yes';
-      await this.webhookService.reconcilePreparedDeliveries?.(committed, id, event, final, committed, openNew);
+      let allowReconcile = true;
+      if (!entry.revoked && edited) {
+        try {
+          allowReconcile = nodeOwnsSession(this.ownership, id) ? true : await nodeOwnsOrUncontested(this.ownership, id);
+        } catch (err) {
+          this.logger.warn(
+            'Skipping retired outbox edit reconciliation because session ownership could not be verified',
+            {
+              sessionId: id,
+              messageId: message.id,
+              error: err instanceof Error ? err.message : String(err),
+            },
+          );
+          allowReconcile = false;
+        }
+      }
+      if (allowReconcile) {
+        // The prepared rows may never have been written (the row can be the send path's): correct them, open none.
+        const openNew = outcome.landed === 'yes';
+        await this.webhookService.reconcilePreparedDeliveries?.(committed, id, event, final, committed, openNew);
+      }
     }
     // Judged by the message as the engine reported it, which its row keeps when a handler filed it elsewhere.
     const engineOf = this.engines.get(id);
@@ -919,7 +937,8 @@ export class MessagePersistOutbox {
         // No row: the commit did not land, and nothing is left to change.
         if (!verdict.exists) return;
       }
-      await this.recoveryPark.runOrPark(id, waMessageId, slots, true, engine);
+      const announce = engine !== undefined && this.isOwnedLive(id, engine);
+      await this.recoveryPark.runOrPark(id, waMessageId, slots, announce, engine);
     });
   }
 

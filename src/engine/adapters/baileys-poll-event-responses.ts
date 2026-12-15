@@ -378,6 +378,7 @@ export class BaileysPollEventResponses {
     const envelope = rsvp.eventResponseMessageKey;
     if (!callback || !eventKey?.id || !eventKey.remoteJid || !envelope?.id) return;
     const generation = redelivered?.generation ?? this.guard.getStoredWriteGeneration();
+    if (generation !== this.guard.getStoredWriteGeneration()) return;
     // Learned before any id below is canonicalized, as an inbound message does, so a guest answering
     // for the first time is not reported by lid once and by phone number afterwards.
     this.host.recordKeyLidMappings(envelope);

@@ -2,6 +2,7 @@ package com.rmyndharis.openwa;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -193,6 +194,7 @@ class ConfigTest {
             assertFalse(ioErr.getMessage().contains(secret), ioErr.getMessage());
         }
         assertTrue(ioErr.getMessage().contains("socks5h://proxy.local:1080/p"), ioErr.getMessage());
+        assertNull(ioErr.getCause());
 
         // InterruptedException strips query/fragment from path.
         HttpTransport intrTx = req -> {
@@ -237,5 +239,43 @@ class ConfigTest {
         assertFalse(apiErr.getMessage().contains("topsecret"), apiErr.getMessage());
         assertFalse(apiErr.getMessage().contains("frag"), apiErr.getMessage());
         assertTrue(apiErr.getMessage().contains("GET /api/sessions:"), apiErr.getMessage());
+    }
+
+    @Test
+    void transportErrorDropsDirtyCauseOrSuppressedButPreservesCleanCause() {
+        // Clean outer IOException wrapping a dirty cause drops cause.
+        HttpTransport dirtyCauseTx = req -> {
+            IOException inner = new IOException("proxy socks5h://su:sp@proxy.local:1080/p?token=secret refused");
+            throw new IOException("connect failed", inner);
+        };
+        OpenWAClient dirtyCauseClient = new OpenWAClient(base().transport(dirtyCauseTx).build());
+        OpenWAError dirtyCauseErr = assertThrows(
+            OpenWAError.class,
+            () -> dirtyCauseClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
+        assertTrue(dirtyCauseErr.getMessage().contains("connect failed"), dirtyCauseErr.getMessage());
+        assertNull(dirtyCauseErr.getCause());
+
+        // Clean outer IOException carrying a dirty suppressed throwable drops cause.
+        HttpTransport dirtySuppressedTx = req -> {
+            IOException outer = new IOException("connect failed");
+            outer.addSuppressed(new IOException("fallback https://u:p@backup.example/x?k=secret failed"));
+            throw outer;
+        };
+        OpenWAClient dirtySuppressedClient = new OpenWAClient(base().transport(dirtySuppressedTx).build());
+        OpenWAError dirtySuppressedErr = assertThrows(
+            OpenWAError.class,
+            () -> dirtySuppressedClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
+        assertNull(dirtySuppressedErr.getCause());
+
+        // Clean ConnectException with clean cause preserves exact cause identity.
+        ConnectException cleanConn = new ConnectException("connection refused");
+        HttpTransport cleanTx = req -> {
+            throw cleanConn;
+        };
+        OpenWAClient cleanClient = new OpenWAClient(base().transport(cleanTx).build());
+        OpenWAError cleanErr = assertThrows(
+            OpenWAError.class,
+            () -> cleanClient.request(HttpMethod.GET, "/api/sessions", null, null, SuccessResult.class));
+        assertSame(cleanConn, cleanErr.getCause());
     }
 }

@@ -148,6 +148,17 @@ export function Templates() {
   }, [selectedSessionId, sessions, deleteMutation.isPending]);
 
   useEffect(() => {
+    if (
+      !deleteMutation.isPending &&
+      deleteTarget &&
+      deleteTarget.sessionId &&
+      deleteTarget.sessionId !== selectedSessionId
+    ) {
+      setDeleteTarget(null);
+    }
+  }, [deleteMutation.isPending, deleteTarget, selectedSessionId]);
+
+  useEffect(() => {
     // Built as own entries: an assignment to `__proto__` would set the prototype instead of a value.
     setPreviewValues(current => Object.fromEntries(placeholders.map(({ key }) => [key, ownValue(current, key) || ''])));
   }, [placeholders]);

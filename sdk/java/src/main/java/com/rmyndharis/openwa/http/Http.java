@@ -114,20 +114,39 @@ public final class Http {
             while (schemeStart < sep && !isAsciiAlpha(out.charAt(schemeStart))) {
                 schemeStart++;
             }
+            int nextSep = out.indexOf("://", sep + 3);
             if (schemeStart < sep) {
                 int urlEnd = sep + 3;
+                boolean hasQueryOrFragment = false;
                 while (urlEnd < len && !isUrlDelimiter(out.charAt(urlEnd))) {
+                    char ch = out.charAt(urlEnd);
+                    if (ch == '?' || ch == '#') {
+                        hasQueryOrFragment = true;
+                    }
+                    if (!hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep) {
+                        break;
+                    }
                     urlEnd++;
+                }
+                if (!hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep) {
+                    int nextSchemeStart = nextSep;
+                    while (nextSchemeStart > sep + 3 && isSchemeChar(out.charAt(nextSchemeStart - 1))) {
+                        nextSchemeStart--;
+                    }
+                    while (nextSchemeStart < nextSep && !isAsciiAlpha(out.charAt(nextSchemeStart))) {
+                        nextSchemeStart++;
+                    }
+                    urlEnd = nextSchemeStart;
                 }
                 if (urlEnd > sep + 3) {
                     sb.append(out, emitted, schemeStart);
                     sb.append(redactUrl(out.substring(schemeStart, urlEnd)));
                     emitted = urlEnd;
-                    sep = out.indexOf("://", urlEnd);
+                    sep = (nextSep >= 0 && nextSep >= urlEnd) ? nextSep : out.indexOf("://", urlEnd);
                     continue;
                 }
             }
-            sep = out.indexOf("://", sep + 3);
+            sep = nextSep;
         }
         if (emitted == 0) {
             return out;

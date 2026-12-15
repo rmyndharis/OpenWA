@@ -27,12 +27,16 @@ const PLUGIN = {
   sessionConfig: {},
 };
 
+let pluginsFixture = [PLUGIN];
+const requestedPaths: string[] = [];
+
 function installFetchStub(): void {
   globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.replace(/^https?:\/\/[^/]+/, '');
     const method = init?.method ?? 'GET';
-    if (method === 'GET' && path === '/api/plugins') return Promise.resolve(jsonResponse([PLUGIN]));
+    requestedPaths.push(`${method} ${path}`);
+    if (method === 'GET' && path === '/api/plugins') return Promise.resolve(jsonResponse(pluginsFixture));
     if (method === 'GET' && path === '/api/sessions') return Promise.resolve(jsonResponse([]));
     return Promise.resolve(jsonResponse([]));
   }) as typeof fetch;
@@ -41,6 +45,7 @@ function installFetchStub(): void {
 let rtl: typeof import('@testing-library/react');
 let Plugins: (typeof import('./Plugins.tsx'))['default'];
 let ToastProvider: (typeof import('../components/Toast.tsx'))['ToastProvider'];
+let RoleProvider: (typeof import('../components/RoleProvider.tsx'))['RoleProvider'];
 let queryClient: QueryClient | undefined;
 
 before(async () => {
@@ -61,6 +66,7 @@ before(async () => {
   await i18nReady;
   rtl = await import('@testing-library/react');
   ({ ToastProvider } = await import('../components/Toast.tsx'));
+  ({ RoleProvider } = await import('../components/RoleProvider.tsx'));
   ({ default: Plugins } = await import('./Plugins.tsx'));
 });
 
@@ -68,6 +74,10 @@ afterEach(() => {
   rtl.cleanup();
   queryClient?.clear();
   queryClient = undefined;
+  pluginsFixture = [PLUGIN];
+  requestedPaths.length = 0;
+  window.sessionStorage.removeItem('openwa_user_role');
+  window.sessionStorage.removeItem('openwa_denied_permissions');
 });
 
 function renderPlugins(): void {
@@ -105,5 +115,49 @@ test('the install dialog exposes Upload and Catalog as tabs with the shown one s
   assert.deepEqual(
     tabs.map(tab => tab.getAttribute('aria-selected')),
     ['true', 'false'],
+  );
+});
+
+test('the Instances tab is hidden when integrations:manage is denied and shown when allowed', async () => {
+  const ingressPlugin = { ...PLUGIN, id: 'chatwoot', name: 'Chatwoot', ingressCapable: true, sessionScoped: false };
+  pluginsFixture = [ingressPlugin];
+
+  // Denied integrations:manage: no Instances tab, no tab bar on a non-session-scoped plugin, no instances query.
+  window.sessionStorage.setItem('openwa_user_role', 'admin');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['integrations:manage']));
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Plugins))),
+    ),
+  );
+  rtl.fireEvent.click(await rtl.screen.findByTitle('Configure'));
+  await rtl.screen.findByRole('dialog');
+  assert.deepEqual(rtl.screen.queryAllByRole('tab'), [], 'tab bar must not render when Instances is gated off');
+  assert.equal(
+    requestedPaths.some(p => p.includes('/integration/plugins/')),
+    false,
+    'instances endpoint must not be fetched when integrations:manage is denied',
+  );
+
+  // Without the denial, the Instances tab is offered.
+  rtl.cleanup();
+  queryClient.clear();
+  window.sessionStorage.removeItem('openwa_denied_permissions');
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(RoleProvider, null, createElement(ToastProvider, null, createElement(Plugins))),
+    ),
+  );
+  rtl.fireEvent.click(await rtl.screen.findByTitle('Configure'));
+  await rtl.screen.findByRole('dialog');
+  assert.deepEqual(
+    rtl.screen.queryAllByRole('tab').map(tab => tab.textContent),
+    ['Configuration', 'Instances'],
   );
 });

@@ -15,6 +15,7 @@ import { CHAT_FLAGS_CHANNEL, chatFlagsChange, readChatFlagsChange } from '../uti
 import type { ChatRowActions } from '../components/chats/chatActionItems';
 import type { MuteDuration } from '../components/chats/ChatDialogs';
 import { useToastActions } from './useToast';
+import { useDeniedPermissions } from './useRole';
 import { messagesQueryKey } from './useChatMessages';
 import { resolvedPhoneQuery } from './useResolvedPhone';
 import { readKey, type ChatsSessionList } from './useChatsSessionList';
@@ -71,6 +72,7 @@ export function useChatRowActions({
   } = sessionList;
   const { t } = useTranslation();
   const { error: showErrorToast, success: showSuccessToast } = useToastActions();
+  const canReadGroups = !useDeniedPermissions().includes('groups:read');
   const queryClient = useQueryClient();
 
   // The group whose info dialog is open, from its row's menu or from the open room's.
@@ -94,6 +96,8 @@ export function useChatRowActions({
   const [groupDialogSession, setGroupDialogSession] = useState<string>(selectedSessionId);
   if (groupDialogSession !== selectedSessionId) {
     setGroupDialogSession(selectedSessionId);
+    setGroupDialogChat(null);
+  } else if (!canReadGroups && groupDialogChat !== null) {
     setGroupDialogChat(null);
   }
 
@@ -319,7 +323,7 @@ export function useChatRowActions({
   const rowActions: ChatRowActions = {
     // Only what a key that can write offers reads the address book (Save or Rename); a read-only menu has no such entry.
     onMenuOpen: canWrite ? () => setMenuOpenedFor(selectedSessionId) : undefined,
-    onGroupInfo: setGroupDialogChat,
+    onGroupInfo: canReadGroups ? setGroupDialogChat : undefined,
     onContactInfo: chat => {
       setActiveTab('chats');
       setActiveChat(chat);

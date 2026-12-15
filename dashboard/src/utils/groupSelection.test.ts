@@ -108,3 +108,11 @@ test('a 400 ends a run only when it says the session is not active or not starte
   assert.equal(isGatewayRefusal(withStatus('')), false);
   assert.equal(isGatewayRefusal(Object.assign(new Error('Session is not started'), { status: 404 })), false);
 });
+
+test('per-key 409 idempotency conflicts do not abort remaining groups while other 409 errors still do', () => {
+  const conflict = (code?: string) => Object.assign(new Error('conflict'), { status: 409, ...(code ? { code } : {}) });
+  assert.equal(isGatewayRefusal(conflict('IDEMPOTENCY_OUTCOME_UNKNOWN')), false);
+  assert.equal(isGatewayRefusal(conflict('IDEMPOTENCY_KEY_IN_PROGRESS')), false);
+  assert.equal(isGatewayRefusal(conflict('SESSION_NOT_READY')), true);
+  assert.equal(isGatewayRefusal(conflict()), true);
+});

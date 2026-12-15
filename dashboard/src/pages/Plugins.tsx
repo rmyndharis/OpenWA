@@ -691,6 +691,8 @@ export default function Plugins() {
   const { t, i18n } = useTranslation();
   useDocumentTitle(t('plugins.title'));
   const toast = useToast();
+  const deniedPermissions = useDeniedPermissions();
+  const canManageIntegrations = !deniedPermissions.includes('integrations:manage');
   const queryClient = useQueryClient();
   const {
     data: plugins = [],
@@ -1401,9 +1403,11 @@ export default function Plugins() {
         configPlugin &&
         (() => {
           const lz = localizePlugin(configPlugin, i18n.language);
+          const showInstancesTab = configPlugin.ingressCapable && canManageIntegrations;
           // Session-scoped plugins get a Configuration/Sessions split; ingress-capable plugins add an
-          // Instances tab. Either (or both) turns the modal into a tabbed view.
-          const showTabs = configPlugin.sessionScoped !== false || configPlugin.ingressCapable;
+          // Instances tab when the key can manage integrations. Either (or both) turns the modal into a tabbed view.
+          const showTabs = configPlugin.sessionScoped !== false || showInstancesTab;
+          const activeConfigTab = configTab === 'instances' && !showInstancesTab ? 'config' : configTab;
           return (
             <Modal
               open
@@ -1417,10 +1421,10 @@ export default function Plugins() {
                   <div className="modal-tabs" role="tablist" onKeyDown={onTabListKeyDown}>
                     <button
                       role="tab"
-                      aria-selected={configTab === 'config'}
-                      tabIndex={configTab === 'config' ? 0 : -1}
+                      aria-selected={activeConfigTab === 'config'}
+                      tabIndex={activeConfigTab === 'config' ? 0 : -1}
                       disabled={configModalBusy}
-                      className={`modal-tab ${configTab === 'config' ? 'active' : ''}`}
+                      className={`modal-tab ${activeConfigTab === 'config' ? 'active' : ''}`}
                       onClick={() => !configModalBusy && setConfigTab('config')}
                     >
                       {t('plugins.config.tabConfig')}
@@ -1428,22 +1432,22 @@ export default function Plugins() {
                     {configPlugin.sessionScoped !== false && (
                       <button
                         role="tab"
-                        aria-selected={configTab === 'sessions'}
-                        tabIndex={configTab === 'sessions' ? 0 : -1}
+                        aria-selected={activeConfigTab === 'sessions'}
+                        tabIndex={activeConfigTab === 'sessions' ? 0 : -1}
                         disabled={configModalBusy}
-                        className={`modal-tab ${configTab === 'sessions' ? 'active' : ''}`}
+                        className={`modal-tab ${activeConfigTab === 'sessions' ? 'active' : ''}`}
                         onClick={() => !configModalBusy && setConfigTab('sessions')}
                       >
                         {t('plugins.config.tabSessions')}
                       </button>
                     )}
-                    {configPlugin.ingressCapable && (
+                    {showInstancesTab && (
                       <button
                         role="tab"
-                        aria-selected={configTab === 'instances'}
-                        tabIndex={configTab === 'instances' ? 0 : -1}
+                        aria-selected={activeConfigTab === 'instances'}
+                        tabIndex={activeConfigTab === 'instances' ? 0 : -1}
                         disabled={configModalBusy}
-                        className={`modal-tab ${configTab === 'instances' ? 'active' : ''}`}
+                        className={`modal-tab ${activeConfigTab === 'instances' ? 'active' : ''}`}
                         onClick={() => !configModalBusy && setConfigTab('instances')}
                       >
                         {t('plugins.instances.title')}
@@ -1464,7 +1468,7 @@ export default function Plugins() {
                   {/* The Sessions and Instances tabs have their own actions; the footer Save is config-tab
                       only. A plugin with its own editor saves through that editor, so the footer Save is
                       omitted rather than left to save a form the operator cannot see. */}
-                  {(showTabs && (configTab === 'sessions' || configTab === 'instances')) ||
+                  {(showTabs && (activeConfigTab === 'sessions' || activeConfigTab === 'instances')) ||
                   configPlugin.configUi ? null : Object.keys(lz.configSchema?.properties ?? {}).length > 0 ? (
                     <button className="btn-primary" onClick={handleSaveSchemaConfig} disabled={configModalBusy}>
                       {savingConfig ? <Loader2 size={16} className="animate-spin" /> : t('plugins.config.save')}
@@ -1473,9 +1477,9 @@ export default function Plugins() {
                 </>
               }
             >
-              {showTabs && configTab === 'instances' && configPlugin.ingressCapable ? (
+              {showTabs && activeConfigTab === 'instances' && showInstancesTab ? (
                 <PluginInstances pluginId={configPlugin.id} />
-              ) : showTabs && configTab === 'sessions' && configPlugin.sessionScoped !== false ? (
+              ) : showTabs && activeConfigTab === 'sessions' && configPlugin.sessionScoped !== false ? (
                 <SessionsTab plugin={configPlugin} onBusyDelta={onChildBusyDelta} />
               ) : /* A plugin that ships its own editor owns the whole config: rendering the generic
                      form underneath it too produced a second copy of every field and a second Save

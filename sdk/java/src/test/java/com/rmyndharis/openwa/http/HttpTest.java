@@ -192,4 +192,16 @@ class HttpTest {
             assertFalse(text.contains(secret), text);
         }
     }
+
+    @Test
+    void redactMessageUrlsHandlesAdjacentAndNestedUrls() {
+        assertEquals("https://h/a,https://h2/b", Http.redactMessageUrls("https://u:p@h/a,https://u2:p2@h2/b", null));
+        assertEquals("https://h/a;https://h2/b", Http.redactMessageUrls("https://u:p@h/a;https://u2:p2@h2/b", null));
+        assertEquals("[https://h/a,https://h2/b]", Http.redactMessageUrls("[https://u:p@h/a,https://u2:p2@h2/b]", null));
+        assertEquals("http://http://h/a", Http.redactMessageUrls("http://http://u:p@h/a", null));
+        assertEquals("https://h/proxy/https://t/b", Http.redactMessageUrls("https://h/proxy/https://u:p@t/b", null));
+        assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a?tokens=secret1,secret2", null));
+        assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a?next=https://u2:p2@h2/b&x=1", null));
+        assertEquals("https://h/a", Http.redactMessageUrls("https://u:p@h/a#https://u2:p2@h2/b", null));
+    }
 }

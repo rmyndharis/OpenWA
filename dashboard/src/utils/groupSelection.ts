@@ -63,9 +63,13 @@ export function planGroupSend(selectedIds: readonly string[], messageType: strin
 // A failure the rest of a run would meet too, so the run stops instead of recording one failure per remaining target:
 // one of the statuses above, a 400 that says the session is not running, or a fetch that got no answer at all (it
 // rejects with a TypeError). An error the page raised itself, or an answer it could not read, fails that call only.
+// Per-key 409 idempotency conflicts belong to that single target's key, not the session or gateway as a whole.
 export function isGatewayRefusal(err: unknown): boolean {
   if (err instanceof TypeError) return true;
-  const { status, message } = (err ?? {}) as { status?: unknown; message?: unknown };
+  const { status, code, message } = (err ?? {}) as { status?: unknown; code?: unknown; message?: unknown };
   if (status === 400) return typeof message === 'string' && SESSION_NOT_RUNNING.test(message);
+  if (status === 409 && (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN' || code === 'IDEMPOTENCY_KEY_IN_PROGRESS')) {
+    return false;
+  }
   return typeof status === 'number' && GATEWAY_REFUSAL_STATUSES.includes(status);
 }

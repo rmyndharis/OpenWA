@@ -22,7 +22,7 @@ from openwa import (
     OpenWARateLimitError,
     OpenWATimeoutError,
 )
-from openwa._http import build_url
+from openwa._http import _redact_message_urls, build_url
 from openwa.errors import OpenWAServiceUnavailableError
 from openwa.resources.catalog import CatalogResource
 from openwa.resources.messages import MessagesResource
@@ -755,6 +755,69 @@ class TestClientCore:
         with pytest.raises(httpx.ConnectError) as caught_clean:
             clean_client.sessions.list()
         assert caught_clean.value is clean_err
+
+        # DecodingError (a direct httpx.RequestError subclass) is also redacted.
+        def raise_dirty_decoding(req: httpx.Request) -> httpx.Response:
+            raise httpx.DecodingError(f"failed decoding via {proxy_url} for {raw_url}", request=req)
+
+        decoding_client = OpenWAClient(
+            base_url="https://proxyuser:proxypass@api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_decoding),
+        )
+        with pytest.raises(httpx.DecodingError) as caught_decoding:
+            decoding_client.request("GET", "/api/sessions?token=topsecret#frag", query={"q": "private"})
+        assert type(caught_decoding.value) is httpx.DecodingError
+        assert caught_decoding.value.__cause__ is None
+        assert caught_decoding.value.__context__ is None
+        for secret in secrets:
+            assert secret not in str(caught_decoding.value)
+            assert secret not in str(caught_decoding.value.request.url)
+        assert str(caught_decoding.value.request.url) == "https://api.example.com/api/sessions"
+        assert "socks5h://proxy.internal:1080/tunnel" in str(caught_decoding.value)
+
+        # Clean outer ConnectError wrapping a dirty __cause__ drops the dirty chain.
+        def raise_dirty_cause(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("connection failed", request=req) from OSError(f"proxy {proxy_url} refused")
+
+        cause_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_cause),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_cause:
+            cause_client.sessions.list()
+        assert str(caught_cause.value) == "connection failed"
+        assert caught_cause.value.__cause__ is None
+        assert caught_cause.value.__context__ is None
+
+        # Clean outer ConnectError with a dirty implicit __context__ drops the dirty chain.
+        def raise_dirty_context(req: httpx.Request) -> httpx.Response:
+            try:
+                raise RuntimeError(f"proxy {proxy_url} failed")
+            except RuntimeError:
+                raise httpx.ConnectError("connection failed", request=req)
+
+        context_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(raise_dirty_context),
+        )
+        with pytest.raises(httpx.ConnectError) as caught_context:
+            context_client.sessions.list()
+        assert str(caught_context.value) == "connection failed"
+        assert caught_context.value.__cause__ is None
+        assert caught_context.value.__context__ is None
+
+    def test_redact_message_urls_handles_adjacent_and_nested_urls(self) -> None:
+        assert _redact_message_urls("https://u:p@h/a,https://u2:p2@h2/b") == "https://h/a,https://h2/b"
+        assert _redact_message_urls("https://u:p@h/a;https://u2:p2@h2/b") == "https://h/a;https://h2/b"
+        assert _redact_message_urls("[https://u:p@h/a,https://u2:p2@h2/b]") == "[https://h/a,https://h2/b]"
+        assert _redact_message_urls("http://http://u:p@h/a") == "http://http://h/a"
+        assert _redact_message_urls("https://h/proxy/https://u:p@t/b") == "https://h/proxy/https://t/b"
+        assert _redact_message_urls("https://u:p@h/a?tokens=secret1,secret2") == "https://h/a"
+        assert _redact_message_urls("https://u:p@h/a?next=https://u2:p2@h2/b&x=1") == "https://h/a"
+        assert _redact_message_urls("https://u:p@h/a#https://u2:p2@h2/b") == "https://h/a"
 
 
 # ── Messages (the critical send-text fix) ──────────────────────────

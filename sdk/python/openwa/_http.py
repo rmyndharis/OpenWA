@@ -103,24 +103,77 @@ def _redact_message_urls(message: str, raw_url: str = "") -> str:
             scheme_start -= 1
         while scheme_start < sep and not _is_ascii_alpha(message[scheme_start]):
             scheme_start += 1
+        next_sep = message.find("://", sep + 3)
         if scheme_start < sep:
             url_end = sep + 3
+            has_query_or_fragment = False
             while url_end < length and message[url_end] not in _URL_DELIMITERS and not message[url_end].isspace():
+                ch = message[url_end]
+                if ch == "?" or ch == "#":
+                    has_query_or_fragment = True
+                if not has_query_or_fragment and next_sep != -1 and url_end == next_sep:
+                    break
                 url_end += 1
+            if not has_query_or_fragment and next_sep != -1 and url_end == next_sep:
+                next_scheme_start = next_sep
+                while next_scheme_start > sep + 3 and _is_scheme_char(message[next_scheme_start - 1]):
+                    next_scheme_start -= 1
+                while next_scheme_start < next_sep and not _is_ascii_alpha(message[next_scheme_start]):
+                    next_scheme_start += 1
+                url_end = next_scheme_start
             if url_end > sep + 3:
                 parts.append(message[emitted:scheme_start])
                 parts.append(_redact_url(message[scheme_start:url_end]))
                 emitted = url_end
-                sep = message.find("://", url_end)
+                sep = next_sep if next_sep != -1 and next_sep >= url_end else message.find("://", url_end)
                 continue
-        sep = message.find("://", sep + 3)
+        sep = next_sep
     if emitted == 0:
         return message
     parts.append(message[emitted:])
     return "".join(parts)
 
 
-def _sanitize_transport_error(exc: httpx.TransportError, raw_url: str) -> httpx.TransportError:
+def _has_dirty_exception_chain(root: BaseException, raw_url: str) -> bool:
+    seen: set[int] = {id(root)}
+    stack: list[BaseException] = []
+    if root.__cause__ is not None:
+        stack.append(root.__cause__)
+    if root.__context__ is not None:
+        stack.append(root.__context__)
+    while stack:
+        current = stack.pop()
+        obj_id = id(current)
+        if obj_id in seen:
+            continue
+        seen.add(obj_id)
+        req = getattr(current, "_request", None)
+        if not isinstance(req, httpx.Request):
+            try:
+                req_prop = getattr(current, "request", None)
+            except RuntimeError:
+                req_prop = None
+            req = req_prop if isinstance(req_prop, httpx.Request) else None
+        if req is not None:
+            raw_req_url = str(req.url)
+            if _redact_url(raw_req_url) != raw_req_url:
+                return True
+        raw_msg = str(current)
+        if _redact_message_urls(raw_msg, raw_url) != raw_msg:
+            return True
+        if current.__cause__ is not None:
+            stack.append(current.__cause__)
+        if current.__context__ is not None:
+            stack.append(current.__context__)
+        sub_excs = getattr(current, "exceptions", None)
+        if isinstance(sub_excs, tuple):
+            for sub in sub_excs:
+                if isinstance(sub, BaseException):
+                    stack.append(sub)
+    return False
+
+
+def _sanitize_transport_error(exc: httpx.RequestError, raw_url: str) -> httpx.RequestError:
     req = getattr(exc, "_request", None)
     req_needs_redaction = False
     clean_req: httpx.Request | None = req if isinstance(req, httpx.Request) else None
@@ -132,12 +185,15 @@ def _sanitize_transport_error(exc: httpx.TransportError, raw_url: str) -> httpx.
             clean_req = httpx.Request(clean_req.method, clean_req_url)
     raw_msg = str(exc)
     clean_msg = _redact_message_urls(raw_msg, raw_url)
-    if not req_needs_redaction and clean_msg == raw_msg:
+    chain_dirty = _has_dirty_exception_chain(exc, raw_url)
+    if not req_needs_redaction and clean_msg == raw_msg and not chain_dirty:
         return exc
     try:
         return type(exc)(clean_msg, request=clean_req)
     except TypeError:
-        return httpx.TransportError(clean_msg, request=clean_req)
+        if isinstance(exc, httpx.TransportError):
+            return httpx.TransportError(clean_msg, request=clean_req)
+        return httpx.RequestError(clean_msg, request=clean_req)
 
 
 def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) -> str:
@@ -358,14 +414,14 @@ class HttpExecutor:
                 raise ValueError("Idempotency-Key must contain 1-255 visible ASCII characters")
             headers = {"Idempotency-Key": idempotency_key}
         url = build_url(self._base_url, path, query)
-        timeout_cause: httpx.TransportError | None = None
-        sanitized_error: httpx.TransportError | None = None
+        timeout_cause: httpx.RequestError | None = None
+        sanitized_error: httpx.RequestError | None = None
         res: httpx.Response | None = None
         try:
             res = self._client.request(method, url, json=body if body is not None else None, headers=headers)
         except httpx.TimeoutException as e:
             timeout_cause = _sanitize_transport_error(e, url)
-        except httpx.TransportError as e:
+        except httpx.RequestError as e:
             sanitized = _sanitize_transport_error(e, url)
             if sanitized is e:
                 raise
@@ -373,7 +429,7 @@ class HttpExecutor:
         if timeout_cause is not None:
             raise OpenWATimeoutError(self._timeout or 0) from timeout_cause
         if sanitized_error is not None:
-            raise sanitized_error
+            raise sanitized_error from None
         assert res is not None
         # Treat any non-2xx as an error, including 3xx: redirects are deliberately not followed
         # (so the API key is never re-sent to the target), which makes an unfollowed 3xx unusable

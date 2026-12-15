@@ -1,6 +1,6 @@
 import { hostname } from 'node:os';
 import { DataSource, Repository } from 'typeorm';
-import { SessionOwnershipService } from './session-ownership.service';
+import { MAX_LEASE_LOST_TRACKED, SessionOwnershipService } from './session-ownership.service';
 import { Session } from './entities/session.entity';
 import { SessionStatus } from './entities/session.entity';
 
@@ -1620,6 +1620,61 @@ describe('SessionOwnershipService', () => {
         pairedNodeId: 'pod-a',
         pairedNodeUrl: 'http://pod-a:2785',
       });
+    });
+
+    it('bounds leaseLost to MAX_LEASE_LOST_TRACKED entries while retaining recently touched and latest IDs', async () => {
+      const qb = {
+        select: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        andWhere: jest.fn().mockReturnThis(),
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        getMany: jest.fn().mockResolvedValue([]),
+        execute: jest.fn().mockResolvedValue({ affected: 0 }),
+      };
+      const mockRepo = {
+        createQueryBuilder: jest.fn(() => qb),
+        find: jest.fn().mockResolvedValue([]),
+        manager: { connection: { options: { type: 'better-sqlite3' } } },
+      } as unknown as Repository<Session>;
+
+      const owner = new SessionOwnershipService(mockRepo, nodeConfig('node-bound'));
+      const internal = owner as unknown as {
+        owned: Set<string>;
+        claimGen: Map<string, number>;
+        leaseLost: Set<string>;
+      };
+
+      // First batch fills leaseLost to the cap.
+      for (let i = 0; i < MAX_LEASE_LOST_TRACKED; i++) {
+        const sid = `sess-${i}`;
+        internal.owned.add(sid);
+        internal.claimGen.set(sid, i + 1);
+      }
+      await owner.renew();
+      expect(internal.leaseLost.size).toBe(MAX_LEASE_LOST_TRACKED);
+
+      // Touching an early entry keeps it hot in LRU order when overflow arrives.
+      expect(owner.hasLostLease('sess-0')).toBe(true);
+
+      // Overflow by 25 new lease-lost sessions.
+      const overflow = 25;
+      for (let i = 0; i < overflow; i++) {
+        const sid = `sess-overflow-${i}`;
+        internal.owned.add(sid);
+        internal.claimGen.set(sid, MAX_LEASE_LOST_TRACKED + i + 1);
+      }
+      await owner.renew();
+
+      expect(internal.leaseLost.size).toBe(MAX_LEASE_LOST_TRACKED);
+      // sess-0 was touched before overflow so it survives; untouched sess-1..sess-25 were evicted.
+      expect(owner.hasLostLease('sess-0')).toBe(true);
+      expect(owner.hasLostLease('sess-1')).toBe(false);
+      expect(owner.hasLostLease(`sess-${overflow}`)).toBe(false);
+      expect(owner.hasLostLease(`sess-${overflow + 1}`)).toBe(true);
+      // Most recent lease-lost IDs stay tracked.
+      expect(owner.hasLostLease('sess-overflow-0')).toBe(true);
+      expect(owner.hasLostLease(`sess-overflow-${overflow - 1}`)).toBe(true);
     });
   });
 });

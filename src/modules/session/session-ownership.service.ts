@@ -26,6 +26,8 @@ import { shareRestoreLock } from '../../database/postgres-restore-lock';
 /** How soon a claim release a PostgreSQL restore held off is tried again, and the longest wait after failed tries. */
 const RESTORE_RETRY_MS = 500;
 const RELEASE_RETRY_MAX_MS = 30_000;
+/** Maximum number of involuntary lease-loss session IDs retained in memory per node. */
+export const MAX_LEASE_LOST_TRACKED = 10_000;
 
 /** What a captured release asks before it hands a claim back; see SessionOwnershipService.release. */
 export interface CapturedReleaseChecks {
@@ -109,6 +111,8 @@ export class SessionOwnershipService {
   /**
    * Sessions whose lease this process involuntarily lost (observed by `renew()`) and has not
    * reclaimed since. Voluntary `release()` / `releaseAll()` calls do not set this mark.
+   * Bounded to {@link MAX_LEASE_LOST_TRACKED} entries in LRU order so long-running nodes with high
+   * session churn and cross-node deletes never grow unboundedly.
    */
   private readonly leaseLost = new Set<string>();
   /**
@@ -924,7 +928,7 @@ export class SessionOwnershipService {
     for (const id of lost) {
       this.owned.delete(id);
       this.claimGen.delete(id);
-      this.leaseLost.add(id);
+      this.markLeaseLost(id);
     }
     this.logger.warn(`Lost the claim on ${lost.length} session(s); another node now holds them`, {
       nodeId: this.nodeId,
@@ -1231,7 +1235,21 @@ export class SessionOwnershipService {
    * false so local kept changes can still flush unless another node claims the session.
    */
   hasLostLease(sessionId: string): boolean {
-    return this.leaseLost.has(sessionId);
+    if (!this.leaseLost.has(sessionId)) return false;
+    // Refresh insertion order so sessions still actively queried are not evicted before stale ones.
+    this.leaseLost.delete(sessionId);
+    this.leaseLost.add(sessionId);
+    return true;
+  }
+
+  private markLeaseLost(sessionId: string): void {
+    this.leaseLost.delete(sessionId);
+    this.leaseLost.add(sessionId);
+    while (this.leaseLost.size > MAX_LEASE_LOST_TRACKED) {
+      const oldest = this.leaseLost.values().next().value;
+      if (oldest === undefined) break;
+      this.leaseLost.delete(oldest);
+    }
   }
 }
 

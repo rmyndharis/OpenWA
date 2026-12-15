@@ -356,6 +356,192 @@ describe('A chat state write the database refused', () => {
     await turns();
     expect(store.get(SID, PHONE)).toMatchObject({ archived: true });
   });
+
+  it('fences a queued replayWrite when clearSession runs so an unlinked account row is not resurrected', async () => {
+    const store = new ChatStateStoreService(repo);
+    let releaseFirstRead!: (value: ChatState | null) => void;
+    const firstReadReached = new Promise<void>(reached => {
+      jest.spyOn(repo, 'findOne').mockImplementationOnce(() => {
+        reached();
+        return new Promise<ChatState | null>(resolve => {
+          releaseFirstRead = resolve;
+        });
+      });
+    });
+    const updateSpy = jest.spyOn(repo, 'update');
+
+    const firstWrite = store.remember(SID, PHONE, { archived: true });
+    await firstReadReached;
+
+    // Queue replayWrite behind the in-flight remember on the same chat, then clear the session.
+    const replaying = store.replayWrite({
+      sessionId: SID,
+      chatId: PHONE,
+      columns: { pinned: true },
+      create: true,
+      at: 5_000,
+    });
+    const clearing = store.clearSession(SID);
+
+    releaseFirstRead(null);
+    await Promise.all([firstWrite, replaying, clearing]);
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(await row(PHONE)).toBeNull();
+    expect(store.get(SID, PHONE)).toBeUndefined();
+  });
+
+  it('waits for an in-flight replayWrite during clearSession so the delete removes its row', async () => {
+    const store = new ChatStateStoreService(repo);
+    const realUpdate = repo.update.bind(repo);
+    let releaseUpdate!: () => void;
+    const updateReached = new Promise<void>(reached => {
+      jest.spyOn(repo, 'update').mockImplementationOnce((criteria, partial) => {
+        reached();
+        return new Promise(resolve => {
+          releaseUpdate = () => resolve(realUpdate(criteria, partial));
+        });
+      });
+    });
+    const deleteSpy = jest.spyOn(repo, 'delete');
+
+    const replaying = store.replayWrite({
+      sessionId: SID,
+      chatId: PHONE,
+      columns: { pinned: true },
+      create: true,
+      at: 5_000,
+    });
+    await updateReached;
+
+    const clearing = store.clearSession(SID);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    releaseUpdate();
+    await Promise.all([replaying, clearing]);
+
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
+    expect(await row(PHONE)).toBeNull();
+    expect(store.get(SID, PHONE)).toBeUndefined();
+  });
+
+  it('serializes forget with replayWrite in both directions', async () => {
+    const turns = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const store = new ChatStateStoreService(repo);
+    const realUpdate = repo.update.bind(repo);
+    let releaseUpdate!: () => void;
+    const updateReached = new Promise<void>(reached => {
+      jest.spyOn(repo, 'update').mockImplementationOnce((criteria, partial) => {
+        reached();
+        return new Promise(resolve => {
+          releaseUpdate = () => resolve(realUpdate(criteria, partial));
+        });
+      });
+    });
+    const deleteSpy = jest.spyOn(repo, 'delete');
+
+    // Direction 1: forget queued while replayWrite is in flight deletes after replay finishes.
+    const replaying1 = store.replayWrite({
+      sessionId: SID,
+      chatId: PHONE,
+      columns: { pinned: true },
+      create: true,
+      at: 5_000,
+    });
+    await updateReached;
+
+    const forgetting1 = store.forget(SID, [PHONE]);
+    for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve));
+    expect(deleteSpy).not.toHaveBeenCalled();
+
+    releaseUpdate();
+    await Promise.all([replaying1, forgetting1]);
+
+    expect(await row(PHONE)).toBeNull();
+    expect(store.get(SID, PHONE)).toBeUndefined();
+
+    // Direction 2: replayWrite queued while forget is in flight runs after forget and clears absence marks.
+    const realDelete = repo.delete.bind(repo);
+    let releaseDelete!: () => void;
+    const deleteReached = new Promise<void>(reached => {
+      jest.spyOn(repo, 'delete').mockImplementationOnce(criteria => {
+        reached();
+        return new Promise(resolve => {
+          releaseDelete = () => resolve(realDelete(criteria));
+        });
+      });
+    });
+    const forgetting2 = store.forget(SID, [PHONE]);
+    await deleteReached;
+
+    const replaying2 = store.replayWrite({
+      sessionId: SID,
+      chatId: PHONE,
+      columns: { archived: true },
+      create: true,
+      at: 6_000,
+    });
+    releaseDelete();
+    await Promise.all([forgetting2, replaying2]);
+
+    expect(await row(PHONE)).toMatchObject({ archived: true });
+    store.get(SID, PHONE);
+    await turns();
+    expect(store.get(SID, PHONE)).toMatchObject({ archived: true });
+  });
+
+  it('invalidates absent and completeSessions caches even when insert succeeds and update throws in replayWrite', async () => {
+    const turns = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+
+    // Case 1: session marked complete after an empty refreshSession.
+    const completeStore = new ChatStateStoreService(repo);
+    await completeStore.refreshSession(SID);
+    expect(completeStore.get(SID, PHONE)).toBeUndefined();
+
+    jest.spyOn(repo, 'update').mockRejectedValueOnce(unavailable());
+    await expect(
+      completeStore.replayWrite({
+        sessionId: SID,
+        chatId: PHONE,
+        columns: { pinned: true },
+        create: true,
+        at: 5_000,
+      }),
+    ).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+
+    // insert().orIgnore() committed the row before update() threw.
+    expect(await row(PHONE)).toMatchObject({ pinned: true });
+    // Because completeSessions was invalidated in finally, get() reads through and warms the committed row.
+    completeStore.get(SID, PHONE);
+    await turns();
+    expect(completeStore.get(SID, PHONE)).toMatchObject({ pinned: true });
+
+    // Case 2: incomplete session with an explicit absent entry for another chat.
+    const absentStore = new ChatStateStoreService(repo);
+    expect(absentStore.get(SID, LID)).toBeUndefined();
+    await turns();
+
+    jest.spyOn(repo, 'update').mockRejectedValueOnce(unavailable());
+    await expect(
+      absentStore.replayWrite({
+        sessionId: SID,
+        chatId: LID,
+        columns: { archived: true },
+        create: true,
+        at: 6_000,
+      }),
+    ).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+
+    expect(await row(LID)).toMatchObject({ archived: true });
+    absentStore.get(SID, LID);
+    await turns();
+    expect(absentStore.get(SID, LID)).toMatchObject({ archived: true });
+  });
 });
 
 describe('Chat states an unlinked account left, hidden while its clear is kept', () => {

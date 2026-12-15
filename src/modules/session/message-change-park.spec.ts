@@ -1129,4 +1129,71 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
       jest.useRealTimers();
     }
   });
+
+  it('serializes concurrent parkChange calls for revoke and acks into separate records with ageCapped false on revoke', async () => {
+    const recoveryPark = (
+      projector as unknown as {
+        recoveryPark: {
+          parkChange: (
+            sessionId: string,
+            waMessageId: string,
+            slots: Record<string, unknown>,
+            error: unknown,
+          ) => Promise<void>;
+        };
+      }
+    ).recoveryPark;
+
+    // Exercise both arrival orders concurrently on distinct message ids.
+    await Promise.all([
+      recoveryPark.parkChange(
+        sessionId,
+        'CONC-RA',
+        { revoke: { source: { kind: 'revoke', chatId: LID, fromMe: false }, announced: true, notify: true } },
+        ioerr(),
+      ),
+      recoveryPark.parkChange(
+        sessionId,
+        'CONC-RA',
+        { acks: { judge: { kind: 'reaction', chatId: '' }, acks: new Map([['', 'read']]) } },
+        ioerr(),
+      ),
+    ]);
+
+    await Promise.all([
+      recoveryPark.parkChange(
+        sessionId,
+        'CONC-AR',
+        { acks: { judge: { kind: 'reaction', chatId: '' }, acks: new Map([['', 'read']]) } },
+        ioerr(),
+      ),
+      recoveryPark.parkChange(
+        sessionId,
+        'CONC-AR',
+        { revoke: { source: { kind: 'revoke', chatId: LID, fromMe: false }, announced: true, notify: true } },
+        ioerr(),
+      ),
+    ]);
+
+    for (const msgId of ['CONC-RA', 'CONC-AR']) {
+      const records = [...projector.recoveryQueue().records('change')].filter(record =>
+        ((record as { key?: string }).key ?? '').startsWith(`${sessionId}:${msgId}#`),
+      ) as unknown as Array<{
+        slots: { revoke?: unknown; acks?: unknown };
+        ageCapped(): boolean;
+        expendable(): boolean;
+      }>;
+
+      expect(records).toHaveLength(2);
+      const revokeRecords = records.filter(r => r.slots.revoke !== undefined);
+      const ackRecords = records.filter(r => r.slots.acks !== undefined);
+      expect(revokeRecords).toHaveLength(1);
+      expect(ackRecords).toHaveLength(1);
+      expect(revokeRecords[0]).not.toBe(ackRecords[0]);
+      expect(revokeRecords[0].slots.acks).toBeUndefined();
+      expect(revokeRecords[0].ageCapped()).toBe(false);
+      expect(ackRecords[0].slots.revoke).toBeUndefined();
+      expect(ackRecords[0].expendable()).toBe(true);
+    }
+  });
 });

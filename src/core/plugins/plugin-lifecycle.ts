@@ -864,6 +864,7 @@ export class PluginLifecycle {
 
       if (this.pluginStorage.isPostgresBacked?.() && this.pluginStorage.patchPluginSessionConfigEntryDurable) {
         let appliedEntryValue: Record<string, unknown> | undefined;
+        let hasAppliedEntry = false;
         const persisted = await this.pluginStorage.patchPluginSessionConfigEntryDurable(
           pluginId,
           sessionId,
@@ -879,6 +880,7 @@ export class PluginLifecycle {
             if (builtInBase) builtInBaseByPlugin.set(livePlugin, builtInBase);
             const resolved = typeof config === 'function' ? config(livePlugin, dbStored) : config;
             appliedEntryValue = resolved && Object.keys(resolved).length > 0 ? resolved : undefined;
+            hasAppliedEntry = true;
             return appliedEntryValue;
           },
           opts,
@@ -891,7 +893,7 @@ export class PluginLifecycle {
           if (configChanged) {
             this.notifyConfigChange(plugin, pluginId);
           }
-        } else {
+        } else if (hasAppliedEntry) {
           const next = { ...(plugin.sessionConfig ?? {}) };
           if (appliedEntryValue) {
             next[sessionId] = appliedEntryValue;

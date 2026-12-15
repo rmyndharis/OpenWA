@@ -13,6 +13,7 @@ import {
   OpenWATimeoutError,
 } from '../src';
 import type { FetchLike } from '../src';
+import { redactMessageUrls } from '../src/http';
 import { MockTransport, type MockResponseSpec } from './helpers';
 
 function client(transport: MockTransport): OpenWAClient {
@@ -1044,5 +1045,67 @@ describe('OpenWAClient', () => {
     const c3 = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: cleanFetch });
     const caughtClean = await c3.sessions.list().catch((e: unknown) => e);
     expect(caughtClean).toBe(cleanErr);
+  });
+
+  it('sanitizes AggregateError children and cyclic cause graphs without leaking original dirty errors', async () => {
+    const proxyUrl = 'socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f';
+
+    // AggregateError with clean outer message and dirty child error.
+    const aggDirtyChildFetch: FetchLike = async () => {
+      const child1 = new Error('dial refused');
+      const child2 = new Error(`connect failed via ${proxyUrl}`);
+      throw new AggregateError([child1, child2], 'all connection attempts failed');
+    };
+    const c1 = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: aggDirtyChildFetch });
+    const aggErr1 = (await c1.sessions.list().catch((e: unknown) => e)) as AggregateError;
+    expect(aggErr1).toBeInstanceOf(AggregateError);
+    expect(aggErr1.message).toBe('all connection attempts failed');
+    expect(aggErr1.errors).toHaveLength(2);
+    expect((aggErr1.errors[0] as Error).message).toBe('dial refused');
+    expect((aggErr1.errors[1] as Error).message).toBe('connect failed via socks5h://proxy.internal:1080/tunnel');
+    expect((aggErr1.errors[1] as Error).message).not.toContain('socksuser');
+    expect((aggErr1.errors[1] as Error).message).not.toContain('sockspass');
+    expect((aggErr1.errors[1] as Error).message).not.toContain('hidden');
+
+    // AggregateError with dirty outer message preserves instanceof AggregateError and clean children.
+    const aggDirtyOuterFetch: FetchLike = async () => {
+      throw new AggregateError([new Error('ECONNREFUSED')], `failed via ${proxyUrl}`);
+    };
+    const c2 = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: aggDirtyOuterFetch });
+    const aggErr2 = (await c2.sessions.list().catch((e: unknown) => e)) as AggregateError;
+    expect(aggErr2).toBeInstanceOf(AggregateError);
+    expect(aggErr2.message).toBe('failed via socks5h://proxy.internal:1080/tunnel');
+    expect(aggErr2.errors).toHaveLength(1);
+    expect((aggErr2.errors[0] as Error).message).toBe('ECONNREFUSED');
+
+    // Cyclic cause graph with dirty root breaks the back-edge so original dirty root is unreachable.
+    const rootDirty = new TypeError(`fetch failed for ${proxyUrl}`);
+    const innerCycle = new Error('inner cycle node', { cause: rootDirty });
+    (rootDirty as { cause?: unknown }).cause = innerCycle;
+    const cyclicFetch: FetchLike = async () => {
+      throw rootDirty;
+    };
+    const c3 = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: cyclicFetch });
+    const cyclicErr = (await c3.sessions.list().catch((e: unknown) => e)) as TypeError & {
+      cause?: Error & { cause?: unknown };
+    };
+    expect(cyclicErr).toBeInstanceOf(TypeError);
+    expect(cyclicErr).not.toBe(rootDirty);
+    expect(cyclicErr.message).toBe('fetch failed for socks5h://proxy.internal:1080/tunnel');
+    expect(cyclicErr.cause).toBeInstanceOf(Error);
+    expect(cyclicErr.cause).not.toBe(innerCycle);
+    expect(cyclicErr.cause?.message).toBe('inner cycle node');
+    expect(cyclicErr.cause?.cause).toBeUndefined();
+  });
+
+  it('redacts adjacent and nested URLs without truncating comma-separated query parameters', () => {
+    expect(redactMessageUrls('https://u:p@h/a,https://u2:p2@h2/b')).toBe('https://h/a,https://h2/b');
+    expect(redactMessageUrls('https://u:p@h/a;https://u2:p2@h2/b')).toBe('https://h/a;https://h2/b');
+    expect(redactMessageUrls('[https://u:p@h/a,https://u2:p2@h2/b]')).toBe('[https://h/a,https://h2/b]');
+    expect(redactMessageUrls('http://http://u:p@h/a')).toBe('http://http://h/a');
+    expect(redactMessageUrls('https://h/proxy/https://u:p@t/b')).toBe('https://h/proxy/https://t/b');
+    expect(redactMessageUrls('https://u:p@h/a?tokens=secret1,secret2')).toBe('https://h/a');
+    expect(redactMessageUrls('https://u:p@h/a?next=https://u2:p2@h2/b&x=1')).toBe('https://h/a');
+    expect(redactMessageUrls('https://u:p@h/a#https://u2:p2@h2/b')).toBe('https://h/a');
   });
 });

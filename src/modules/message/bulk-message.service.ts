@@ -169,6 +169,19 @@ function isForeignKeyViolation(error: unknown): boolean {
   return /FOREIGN KEY constraint failed/i.test(message);
 }
 
+/** Maximum code points stored in `message_batch_results.messageId` (`varchar(255)` on PostgreSQL). */
+const BATCH_RESULT_MESSAGE_ID_MAX_CHARS = 255;
+
+function clampResultMessageId(messageId: string | undefined): string | null {
+  if (messageId == null) return null;
+  const cleaned = messageId.includes('\u0000') ? messageId.replaceAll('\u0000', '') : messageId;
+  if (cleaned.length <= BATCH_RESULT_MESSAGE_ID_MAX_CHARS) return cleaned;
+  const codePoints = Array.from(cleaned);
+  return codePoints.length <= BATCH_RESULT_MESSAGE_ID_MAX_CHARS
+    ? cleaned
+    : codePoints.slice(0, BATCH_RESULT_MESSAGE_ID_MAX_CHARS).join('');
+}
+
 const TAKEOVER_REASON = 'session taken from a lapsed node';
 
 /** The reap of a takeover the database refused, kept in the session lane to run once it answers (see keepReap). */
@@ -398,7 +411,7 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       itemIndex,
       chatId: result.chatId,
       status: result.status,
-      messageId: result.messageId ?? null,
+      messageId: clampResultMessageId(result.messageId),
       error: result.error ? JSON.stringify(result.error) : null,
       sentAt: result.sentAt
         ? result.sentAt instanceof Date
@@ -502,15 +515,23 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
     repository = this.batchRepository,
     unpersistedResults?: Array<{ index: number; result: BatchMessageResult }>,
   ): Promise<boolean> {
+    let flushed = true;
     if (unpersistedResults?.length) {
-      await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+      try {
+        await this.flushUnpersistedResults(batch.id, unpersistedResults, true);
+      } catch (error) {
+        flushed = false;
+        this.logger.warn(
+          `Could not flush ${unpersistedResults.length} unpersisted result(s) for batch ${batch.id} before failing it: ${String(error)}`,
+        );
+      }
     }
     const set: QueryDeepPartialEntity<MessageBatch> = { status: BatchStatus.FAILED, completedAt: new Date() };
     if (batch.messages) {
       stripBatchMediaPayloads(batch.messages);
       set.messages = batch.messages as QueryDeepPartialEntity<MessageBatch>['messages'];
     }
-    if (withRunState) {
+    if (withRunState && flushed) {
       if (batch.progress) set.progress = batch.progress;
       if (batch.results && !this.batchResultRepository) set.results = batch.results;
       if (batch.currentIndex !== undefined) set.currentIndex = batch.currentIndex;
@@ -777,11 +798,6 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       throw new BadRequestException(`Batch '${batchId}' is already ${batch.status}`);
     }
 
-    // Signal cancellation to this process's run of the batch. Only that run removes the marker, so a
-    // batch run elsewhere (or already finished here) must not get one: it would leak, and it would
-    // make a later takeover reap skip the batch.
-    if (this.processingBatches.has(batch.id)) this.processingBatches.set(batch.id, false);
-
     // Update status — guarded to the non-terminal statuses IN the UPDATE, so a batch that reached a
     // terminal state between the read above and this write is not relabelled CANCELLED after the
     // fact (same exclusivity the upfront check enforces, but race-safe).
@@ -804,6 +820,11 @@ export class BulkMessageService implements OnModuleInit, OnApplicationBootstrap,
       const fresh = await this.batchRepository.findOne({ where: { id: batch.id }, select: { status: true } });
       throw new BadRequestException(`Batch '${batchId}' is already ${fresh?.status ?? 'gone'}`);
     }
+    // Signal cancellation to this process's run of the batch only after the DB transition commits,
+    // so a transient DB write failure does not cancel a running batch in memory after returning an
+    // error. Only that run removes the marker, so a batch run elsewhere (or already finished here)
+    // must not get one: it would leak, and it would make a later takeover reap skip the batch.
+    if (this.processingBatches.has(batch.id)) this.processingBatches.set(batch.id, false);
     this.batchAborts.get(batch.id)?.abort();
     batch.results = await this.loadMergedBatchResults(batch);
     this.logger.log(`Cancelled batch ${batchId}`);

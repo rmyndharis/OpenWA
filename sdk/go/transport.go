@@ -120,6 +120,99 @@ func sanitizePath(path string) string {
 	return path
 }
 
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isSchemeByte(b byte) bool {
+	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
+}
+
+func isURLDelimiter(b byte) bool {
+	return b <= ' ' || b == '"' || b == '\'' || b == '(' || b == ')' || b == '<' || b == '>'
+}
+
+func indexSchemeSep(s string, from int) int {
+	if from >= len(s) {
+		return -1
+	}
+	rel := strings.Index(s[from:], "://")
+	if rel < 0 {
+		return -1
+	}
+	return from + rel
+}
+
+// redactMessageUrls redacts embedded URLs (including non-HTTP proxy schemes) in O(n) time.
+func redactMessageUrls(msg, rawURL string) string {
+	if msg == "" {
+		return msg
+	}
+	out := msg
+	if rawURL != "" {
+		cleanRaw := redactRawURL(rawURL)
+		if cleanRaw != rawURL {
+			out = strings.ReplaceAll(out, rawURL, cleanRaw)
+		}
+	}
+	sep := indexSchemeSep(out, 0)
+	if sep < 0 {
+		return out
+	}
+	var b strings.Builder
+	emitted := 0
+	for sep >= 0 {
+		schemeStart := sep
+		for schemeStart > emitted && isSchemeByte(out[schemeStart-1]) {
+			schemeStart--
+		}
+		for schemeStart < sep && !isASCIIAlpha(out[schemeStart]) {
+			schemeStart++
+		}
+		nextSep := indexSchemeSep(out, sep+3)
+		if schemeStart < sep {
+			urlEnd := sep + 3
+			hasQueryOrFragment := false
+			for urlEnd < len(out) && !isURLDelimiter(out[urlEnd]) {
+				if out[urlEnd] == '?' || out[urlEnd] == '#' {
+					hasQueryOrFragment = true
+				}
+				if !hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep {
+					break
+				}
+				urlEnd++
+			}
+			if !hasQueryOrFragment && nextSep >= 0 && urlEnd == nextSep {
+				nextSchemeStart := nextSep
+				for nextSchemeStart > sep+3 && isSchemeByte(out[nextSchemeStart-1]) {
+					nextSchemeStart--
+				}
+				for nextSchemeStart < nextSep && !isASCIIAlpha(out[nextSchemeStart]) {
+					nextSchemeStart++
+				}
+				urlEnd = nextSchemeStart
+			}
+			if urlEnd > sep+3 {
+				b.WriteString(out[emitted:schemeStart])
+				b.WriteString(redactRawURL(out[schemeStart:urlEnd]))
+				emitted = urlEnd
+				if nextSep >= 0 && nextSep >= urlEnd {
+					sep = nextSep
+				} else {
+					sep = indexSchemeSep(out, urlEnd)
+				}
+				continue
+			}
+		}
+		sep = nextSep
+	}
+	if emitted == 0 {
+		return out
+	}
+	b.WriteString(out[emitted:])
+	return b.String()
+}
+
 type redactedError struct {
 	msg string
 	err error
@@ -163,19 +256,19 @@ func applyURLReplacements(msg string, reps [][2]string) string {
 }
 
 // sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
-// with its redacted form while preserving error unwrapping (errors.Is / errors.As)
-// and timeout checks.
+// and embedded URLs in error messages with their redacted form while preserving
+// error unwrapping (errors.Is / errors.As) and timeout checks.
 func sanitizeURLError(err error) error {
 	sanitized, _ := sanitizeURLErrorChanged(err)
 	return sanitized
 }
 
 func sanitizeURLErrorChanged(err error) (error, bool) {
-	sanitized, changed, _ := sanitizeURLErrorTree(err)
+	sanitized, changed, _ := sanitizeURLErrorTree(err, "")
 	return sanitized, changed
 }
 
-func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
+func sanitizeURLErrorTree(err error, rawURL string) (error, bool, [][2]string) {
 	if err == nil {
 		return nil, false, nil
 	}
@@ -183,8 +276,12 @@ func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 		if ue == nil {
 			return err, false, nil
 		}
+		innerRaw := rawURL
+		if ue.URL != "" {
+			innerRaw = ue.URL
+		}
 		cleanURL := redactRawURL(ue.URL)
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err)
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err, innerRaw)
 		if cleanURL == ue.URL && !innerChanged {
 			return err, false, nil
 		}
@@ -203,17 +300,15 @@ func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 		changed := false
 		var reps [][2]string
 		for i, child := range origErrs {
-			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child)
+			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child, rawURL)
 			newErrs[i] = cleanChild
 			if childChanged {
 				changed = true
 				reps = append(reps, childReps...)
 			}
 		}
-		if !changed {
-			return err, false, nil
-		}
-		msg := err.Error()
+		origMsg := err.Error()
+		msg := origMsg
 		for i, origChild := range origErrs {
 			if origChild != nil && newErrs[i] != nil {
 				if oldText := origChild.Error(); oldText != "" {
@@ -225,6 +320,10 @@ func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 			}
 		}
 		msg = applyURLReplacements(msg, reps)
+		msg = redactMessageUrls(msg, rawURL)
+		if !changed && msg == origMsg {
+			return err, false, nil
+		}
 		wrapped := redactedMultiError{msg: msg, errs: newErrs}
 		if hasDirectTimeout(err) {
 			return &redactedMultiTimeoutError{redactedMultiError: wrapped}, true, reps
@@ -233,11 +332,9 @@ func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 	}
 	if single, ok := err.(interface{ Unwrap() error }); ok {
 		origInner := single.Unwrap()
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner)
-		if !innerChanged {
-			return err, false, nil
-		}
-		msg := err.Error()
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURL)
+		origMsg := err.Error()
+		msg := origMsg
 		if origInner != nil && cleanInner != nil {
 			if oldText := origInner.Error(); oldText != "" {
 				newText := cleanInner.Error()
@@ -247,13 +344,26 @@ func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 			}
 		}
 		msg = applyURLReplacements(msg, reps)
+		msg = redactMessageUrls(msg, rawURL)
+		if !innerChanged && msg == origMsg {
+			return err, false, nil
+		}
 		wrapped := redactedError{msg: msg, err: cleanInner}
 		if hasDirectTimeout(err) {
 			return &redactedTimeoutError{redactedError: wrapped}, true, reps
 		}
 		return &wrapped, true, reps
 	}
-	return err, false, nil
+	origMsg := err.Error()
+	cleanMsg := redactMessageUrls(origMsg, rawURL)
+	if cleanMsg == origMsg {
+		return err, false, nil
+	}
+	wrapped := redactedError{msg: cleanMsg}
+	if hasDirectTimeout(err) {
+		return &redactedTimeoutError{redactedError: wrapped}, true, nil
+	}
+	return &wrapped, true, nil
 }
 
 // loggingMiddleware logs one record per attempt at debug level, and errors at

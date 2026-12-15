@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { messageApi } from '../services/api';
@@ -6,6 +6,8 @@ import { applyOwnReaction, patchMatchingMessage, toggleOwnReaction, type ChatMes
 import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import { useToastActions } from './useToast';
 import { messagesQueryKey, updateCachedMessages } from './useChatMessages';
+
+const MAX_BUTTON_RETRY_KEYS = 200;
 
 interface UseChatMessageActionsParams {
   selectedSessionId: string;
@@ -22,6 +24,12 @@ export function useChatMessageActions({
   const { error: showErrorToast, warning: showWarningToast } = useToastActions();
   const queryClient = useQueryClient();
   const buttonRetryKeysRef = useRef(new Map<string, string>());
+  const selectedSessionIdRef = useRef(selectedSessionId);
+
+  useEffect(() => {
+    selectedSessionIdRef.current = selectedSessionId;
+    buttonRetryKeysRef.current.clear();
+  }, [selectedSessionId]);
 
   const handleReactMessage = useCallback(
     async (msg: ChatMessageView, emoji: string) => {
@@ -101,7 +109,7 @@ export function useChatMessageActions({
       const sessionId = selectedSessionId;
       const chatId = activeChatId;
       const msgId = msg.waMessageId || msg.id;
-      const retryScope = `${sessionId}:${chatId}:${msgId}:${button.id}`;
+      const retryScope = `${sessionId}\u0000${chatId}\u0000${msgId}\u0000${button.id}`;
       const idempotencyKey = buttonRetryKeysRef.current.get(retryScope) ?? mintIdempotencyKey();
       buttonRetryKeysRef.current.delete(retryScope);
       try {
@@ -116,8 +124,15 @@ export function useChatMessageActions({
           idempotencyKey,
         );
       } catch (err) {
-        if (shouldRetainRetryKey(err)) {
-          buttonRetryKeysRef.current.set(retryScope, idempotencyKey);
+        if (shouldRetainRetryKey(err) && selectedSessionIdRef.current === sessionId) {
+          const retryKeys = buttonRetryKeysRef.current;
+          if (retryKeys.has(retryScope)) retryKeys.delete(retryScope);
+          retryKeys.set(retryScope, idempotencyKey);
+          while (retryKeys.size > MAX_BUTTON_RETRY_KEYS) {
+            const oldest = retryKeys.keys().next().value;
+            if (oldest === undefined) break;
+            retryKeys.delete(oldest);
+          }
         }
         if (isUncertainSendOutcome(err)) {
           showWarningToast(t('chats.errors.sendUncertainTitle'), t('chats.errors.sendUncertain'));

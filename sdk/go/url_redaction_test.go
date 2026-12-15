@@ -325,7 +325,120 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("embedded URLs in url.Error.Err and leaf errors are redacted while preserving Timeout()", func(t *testing.T) {
+		proxyURL := "socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f"
+
+		// Dirty proxy URL inside url.Error.Err with clean outer url.Error.URL.
+		dirtyInner := &url.Error{
+			Op:  "Get",
+			URL: "https://api.example.com/api/sessions",
+			Err: errors.New("proxyconnect tcp: dial via " + proxyURL),
+		}
+		sanitizedInner := sanitizeURLError(dirtyInner)
+		msg := sanitizedInner.Error()
+		for _, leak := range []string{"socksuser", "sockspass", "hidden", "#f"} {
+			if strings.Contains(msg, leak) {
+				t.Errorf("url.Error.Err leaked %q: %s", leak, msg)
+			}
+		}
+		if !strings.Contains(msg, "socks5h://proxy.internal:1080/tunnel") {
+			t.Errorf("expected redacted proxy URL in %q", msg)
+		}
+		var ue *url.Error
+		if !errors.As(sanitizedInner, &ue) {
+			t.Fatalf("expected *url.Error, got %T", sanitizedInner)
+		}
+		if errors.Unwrap(ue.Err) != nil {
+			t.Errorf("dirty leaf error should not retain raw wrapped error, got %v", errors.Unwrap(ue.Err))
+		}
+
+		// Non-*url.Error leaf error redacts embedded URLs without retaining raw leaf.
+		rawLeaf := errors.New("connect failed for https://u:p@target.example/p?token=topsecret#frag")
+		sanitizedLeaf := sanitizeURLError(rawLeaf)
+		for _, leak := range []string{"u:p", "topsecret", "frag"} {
+			if strings.Contains(sanitizedLeaf.Error(), leak) {
+				t.Errorf("leaf error leaked %q: %s", leak, sanitizedLeaf.Error())
+			}
+		}
+		if sanitizedLeaf.Error() != "connect failed for https://target.example/p" {
+			t.Errorf("sanitized leaf = %q", sanitizedLeaf.Error())
+		}
+		if errors.Unwrap(sanitizedLeaf) != nil {
+			t.Errorf("sanitized leaf retained raw inner error: %v", errors.Unwrap(sanitizedLeaf))
+		}
+
+		// Dirty timeout leaf preserves Timeout() both directly and through Client.Do.
+		dirtyTimeoutLeaf := directTimeoutError{msg: "dial timeout via " + proxyURL}
+		sanitizedTimeout := sanitizeURLError(dirtyTimeoutLeaf)
+		if !isTimeout(sanitizedTimeout) {
+			t.Fatalf("expected Timeout() preserved on sanitized leaf, got %T", sanitizedTimeout)
+		}
+		for _, leak := range []string{"socksuser", "sockspass", "hidden"} {
+			if strings.Contains(sanitizedTimeout.Error(), leak) {
+				t.Errorf("timeout leaf leaked %q: %s", leak, sanitizedTimeout.Error())
+			}
+		}
+		if errors.Unwrap(sanitizedTimeout) != nil {
+			t.Errorf("sanitized timeout leaf retained raw inner error: %v", errors.Unwrap(sanitizedTimeout))
+		}
+
+		rt := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			return nil, dirtyTimeoutLeaf
+		})
+		c, err := New("https://api.example.com", "k", WithTransport(rt))
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		doErr := c.Do(context.Background(), "GET", "/api/sessions", nil, nil, nil)
+		var te *TimeoutError
+		if !errors.As(doErr, &te) {
+			t.Fatalf("expected *TimeoutError, got %v", doErr)
+		}
+		for _, leak := range []string{"socksuser", "sockspass", "hidden"} {
+			if strings.Contains(doErr.Error(), leak) {
+				t.Errorf("TimeoutError leaked %q: %s", leak, doErr.Error())
+			}
+		}
+	})
+
+	t.Run("redactMessageUrls handles adjacent and nested URLs without truncating query commas", func(t *testing.T) {
+		cases := []struct {
+			in   string
+			want string
+		}{
+			{"https://u:p@h/a,https://u2:p2@h2/b", "https://h/a,https://h2/b"},
+			{"https://u:p@h/a;https://u2:p2@h2/b", "https://h/a;https://h2/b"},
+			{"http://http://u:p@h/a", "http://http://h/a"},
+			{"https://h/proxy/https://u:p@t/b", "https://h/proxy/https://t/b"},
+			{"https://u:p@h/a?tokens=secret1,secret2", "https://h/a"},
+			{"https://u:p@h/a?next=https://u2:p2@h2/b&x=1", "https://h/a"},
+			{"https://u:p@h/a#https://u2:p2@h2/b", "https://h/a"},
+		}
+		for _, tc := range cases {
+			got := redactMessageUrls(tc.in, "")
+			if got != tc.want {
+				t.Errorf("redactMessageUrls(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+		bracketed := redactMessageUrls("[https://u:p@h/a,https://u2:p2@h2/b]", "")
+		for _, leak := range []string{"u:p", "u2:p2"} {
+			if strings.Contains(bracketed, leak) {
+				t.Errorf("bracketed URLs leaked %q: %q", leak, bracketed)
+			}
+		}
+		if !strings.Contains(bracketed, "https://h/a,https://h2/b") {
+			t.Errorf("unexpected bracketed output: %q", bracketed)
+		}
+	})
 }
+
+type directTimeoutError struct {
+	msg string
+}
+
+func (e directTimeoutError) Error() string { return e.msg }
+func (directTimeoutError) Timeout() bool   { return true }
 
 type nonComparableSliceError struct {
 	tags []string

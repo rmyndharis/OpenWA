@@ -179,6 +179,7 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       const webhookService = {
         dispatch: jest.fn().mockResolvedValue(undefined),
         changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+        reconcilePreparedDeliveries: jest.fn().mockResolvedValue([]),
         holdMessage: jest.fn(),
         recoveryQueue: () => recovery,
       };
@@ -346,6 +347,7 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       const webhookService = {
         dispatch: jest.fn().mockResolvedValue(undefined),
         changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+        reconcilePreparedDeliveries: jest.fn().mockResolvedValue([]),
         holdMessage: jest.fn(),
         recoveryQueue: () => recovery,
       };
@@ -505,6 +507,7 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       const webhookService = {
         dispatch: jest.fn().mockResolvedValue(undefined),
         changeMessageCopies: jest.fn().mockResolvedValue(undefined),
+        reconcilePreparedDeliveries: jest.fn().mockResolvedValue([]),
         holdMessage: jest.fn(),
         recoveryQueue: () => recovery,
       };
@@ -994,6 +997,329 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       const reacted = await repo.findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
       expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
       expect([...nodeA.recovery.records('change')]).toEqual([]);
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
+
+    it('fences parkedOutboxSteps for parked edits after lease loss or peer takeover while still applying revokes', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-outbox-fence.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      // Seed a row for the revoke target as well.
+      await ds.getRepository(Message).save(
+        ds.getRepository(Message).create({
+          sessionId: SESSION_ID,
+          waMessageId: 'M-REVOKE',
+          chatId: CHAT_ID,
+          from: CHAT_ID,
+          to: '628999@c.us',
+          body: 'to be revoked',
+          type: 'text',
+          direction: MessageDirection.INCOMING,
+          status: MessageStatus.SENT,
+          timestamp: 1_700_000_002,
+          metadata: {},
+        }),
+      );
+
+      const dbErr = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      const findSpy = jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValue(dbErr);
+      nodeA.webhookService.changeMessageCopies.mockRejectedValue(dbErr);
+
+      nodeA.projector.applyMessageEditQueued(SESSION_ID, {
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'stale parked edit',
+        fromMe: false,
+        timestamp: 40,
+      } as never);
+      await nodeA.projector.recordRevoke(
+        SESSION_ID,
+        'M-REVOKE',
+        { kind: 'revoke', chatId: CHAT_ID, fromMe: false },
+        true,
+      );
+
+      await waitUntil(() => [...nodeA.recovery.records('change')].length === 2);
+      const parkedBefore = [...nodeA.recovery.records('change')] as unknown as Array<{
+        slots: { edit?: { outboxSettled?: boolean }; revoke?: { outboxSettled?: boolean } };
+      }>;
+      expect(parkedBefore.find(r => r.slots.edit)?.slots.edit?.outboxSettled).toBeUndefined();
+      expect(parkedBefore.find(r => r.slots.revoke)?.slots.revoke?.outboxSettled).toBeUndefined();
+
+      findSpy.mockRestore();
+      nodeA.webhookService.changeMessageCopies.mockReset().mockResolvedValue(undefined);
+
+      // Peer takes over and Node A observes involuntary lease loss.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await nodeA.ownership.renew();
+      nodeA.engines.delete(SESSION_ID);
+      expect(nodeA.ownership.hasLostLease(SESSION_ID)).toBe(true);
+
+      await nodeA.projector.retryParkedChanges();
+      await flush();
+
+      // Parked edit must NOT rewrite outbox copies or overwrite the stored row.
+      expect(nodeA.webhookService.changeMessageCopies).not.toHaveBeenCalledWith(
+        SESSION_ID,
+        'M-EDIT',
+        expect.objectContaining({ kind: 'rewrite' }),
+        expect.anything(),
+      );
+      const editRow = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(editRow.body).toBe('before edit');
+
+      // Parked revoke STILL closes outbox copies and clears the stored row.
+      expect(nodeA.webhookService.changeMessageCopies).toHaveBeenCalledWith(
+        SESSION_ID,
+        'M-REVOKE',
+        expect.objectContaining({ kind: 'close' }),
+        expect.anything(),
+      );
+      const revokeRow = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REVOKE' });
+      expect(revokeRow.type).toBe('revoked');
+      expect(revokeRow.body).toBe('');
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
+
+    it('retries parkedOutboxSteps for a parked edit after a transient DB error during ownership verification', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-outbox-db-retry.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      const dbErr = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      const findSpy = jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValue(dbErr);
+      nodeA.webhookService.changeMessageCopies.mockRejectedValue(dbErr);
+
+      nodeA.projector.applyMessageEditQueued(SESSION_ID, {
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'edit after voluntary stop',
+        fromMe: false,
+        timestamp: 41,
+      } as never);
+      await waitUntil(() => [...nodeA.recovery.records('change')].length === 1);
+      findSpy.mockRestore();
+      nodeA.webhookService.changeMessageCopies.mockReset().mockResolvedValue(undefined);
+
+      // Voluntary release leaves session unowned; ownership check transiently fails once.
+      nodeA.engines.delete(SESSION_ID);
+      await nodeA.ownership.release(SESSION_ID);
+      const peerSpy = jest
+        .spyOn(nodeA.ownership, 'isHeldByOtherNode')
+        .mockRejectedValueOnce(Object.assign(new Error('connection terminated'), { code: 'ECONNREFUSED' }));
+
+      await nodeA.projector.retryParkedChanges();
+      await flush();
+
+      // Outbox step was not run and the record stays parked with outboxSettled still unset.
+      expect(nodeA.webhookService.changeMessageCopies).not.toHaveBeenCalled();
+      const parked = [...nodeA.recovery.records('change')] as unknown as Array<{
+        slots: { edit?: { outboxSettled?: boolean } };
+      }>;
+      expect(parked).toHaveLength(1);
+      expect(parked[0].slots.edit?.outboxSettled).toBeUndefined();
+
+      peerSpy.mockRestore();
+      await nodeA.projector.retryParkedChanges();
+      await flush();
+
+      expect(nodeA.webhookService.changeMessageCopies).toHaveBeenCalledWith(
+        SESSION_ID,
+        'M-EDIT',
+        { kind: 'rewrite', body: 'edit after voluntary stop' },
+        expect.anything(),
+      );
+      const editRow = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(editRow.body).toBe('edit after voluntary stop');
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
+
+    it('fences settleOnRetire outbox reconciliation and runOrPark edits/reactions after lease loss while still applying acks and revokes', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-settle-retire-fence.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      // Peer takes over and Node A loses lease.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await nodeA.ownership.renew();
+      nodeA.engines.delete(SESSION_ID);
+      expect(nodeA.ownership.hasLostLease(SESSION_ID)).toBe(true);
+
+      const persistOutbox = (
+        nodeA.projector as unknown as {
+          persistOutbox: {
+            settleOnRetire: (
+              id: string,
+              event: 'message.received' | 'message.sent',
+              message: Record<string, unknown>,
+              entry: Record<string, unknown>,
+              outcome: Record<string, unknown>,
+              prepared: unknown[] | undefined,
+              identity: Record<string, unknown>,
+            ) => Promise<void>;
+          };
+        }
+      ).persistOutbox;
+
+      const prepared = [{ idempotencyKey: 'k1', webhookId: 'w1', deliveryId: 'd1' }];
+      await persistOutbox.settleOnRetire(
+        SESSION_ID,
+        'message.received',
+        { id: 'M-EDIT', chatId: CHAT_ID, fromMe: false, body: 'before edit' },
+        {
+          editedBody: 'stale retired edit',
+          edited: true,
+          reactions: { [CHAT_ID]: 'stale-react' },
+          acks: new Map([[CHAT_ID, MessageStatus.READ]]),
+        },
+        { landed: 'yes', openedDeliveries: prepared },
+        prepared,
+        { chatId: CHAT_ID, fromMe: false },
+      );
+
+      // Stale edit must NOT reconcile prepared outbox deliveries or overwrite the DB row.
+      expect(nodeA.webhookService.reconcilePreparedDeliveries).not.toHaveBeenCalled();
+      const row = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(row.body).toBe('before edit');
+      expect((row.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      // Receipts still advance safely even after lease loss.
+      expect(row.status).toBe(MessageStatus.READ);
+
+      // A revoke in settleOnRetire still reconciles API-delete outbox copies and clears the row.
+      await persistOutbox.settleOnRetire(
+        SESSION_ID,
+        'message.received',
+        { id: 'M-REACT', chatId: CHAT_ID, fromMe: false, body: 'react target' },
+        { revoked: true, revokeAnnounced: false },
+        { landed: 'yes', openedDeliveries: prepared },
+        prepared,
+        { chatId: CHAT_ID, fromMe: false },
+      );
+      expect(nodeA.webhookService.reconcilePreparedDeliveries).toHaveBeenCalledTimes(1);
+      const revokedRow = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect(revokedRow.type).toBe('revoked');
+      expect(revokedRow.body).toBe('');
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
+
+    it('re-evaluates announce and ownership in applyChangesMadeInFlight when lease is lost before the queued task runs', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-inflight-fence.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      let releaseEditBlocker!: () => void;
+      let releaseRevokeBlocker!: () => void;
+      nodeA.projector.enqueueMessageMutation(
+        SESSION_ID,
+        'M-EDIT',
+        () => new Promise<void>(resolve => (releaseEditBlocker = resolve)),
+      );
+      nodeA.projector.enqueueMessageMutation(
+        SESSION_ID,
+        'M-REACT',
+        () => new Promise<void>(resolve => (releaseRevokeBlocker = resolve)),
+      );
+
+      const editRowBefore = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      const revokeRowBefore = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+
+      const persistOutbox = (
+        nodeA.projector as unknown as {
+          persistOutbox: {
+            applyChangesMadeInFlight: (
+              id: string,
+              message: { id: string; chatId: string; fromMe: boolean },
+              pending: Record<string, unknown>,
+              insertedCleared?: boolean,
+              lostInsert?: unknown,
+              unrevokedOnly?: boolean,
+              inserted?: { id: string },
+            ) => void;
+          };
+        }
+      ).persistOutbox;
+
+      // Enqueue while engineA is live and owned.
+      persistOutbox.applyChangesMadeInFlight(
+        SESSION_ID,
+        { id: 'M-EDIT', chatId: CHAT_ID, fromMe: false },
+        { editedBody: 'stale inflight edit', edited: true, reactions: { [CHAT_ID]: 'x' } },
+        false,
+        undefined,
+        false,
+        { id: editRowBefore.id },
+      );
+      persistOutbox.applyChangesMadeInFlight(
+        SESSION_ID,
+        { id: 'M-REACT', chatId: CHAT_ID, fromMe: false },
+        { revoked: true, revokeAnnounced: true },
+        false,
+        undefined,
+        false,
+        { id: revokeRowBefore.id },
+      );
+
+      // Lose lease to Node B before either queued mutation executes.
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await nodeA.ownership.renew();
+      expect(nodeA.ownership.owns(SESSION_ID)).toBe(false);
+      expect(nodeA.ownership.hasLostLease(SESSION_ID)).toBe(true);
+
+      nodeA.hookManager.execute.mockClear();
+      releaseEditBlocker();
+      releaseRevokeBlocker();
+      await flush();
+      await flush();
+
+      // Edit and reaction are dropped on lease loss; row stays untouched and nothing is announced.
+      const editRowAfter = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(editRowAfter.body).toBe('before edit');
+      expect((editRowAfter.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+
+      // Revoke still clears the row, but does NOT announce message:persisted because ownership dropped.
+      const revokeRowAfter = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect(revokeRowAfter.type).toBe('revoked');
+      expect(revokeRowAfter.body).toBe('');
+      expect(nodeA.hookManager.execute).not.toHaveBeenCalledWith(
+        'message:persisted',
+        expect.anything(),
+        expect.anything(),
+      );
 
       await nodeA.recovery.drain(0);
       nodeA.journal.close();

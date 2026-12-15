@@ -287,6 +287,40 @@ describe('StatusStoreService (ingest / list / getMedia)', () => {
     expect(textOnly.mediaUrl).toBeUndefined();
   });
 
+  it('percent-encodes sessionId and waStatusId in mediaUrl when they contain URL-reserved characters', async () => {
+    const reservedStatusId = 'st/1?a=2#frag%25';
+    await service.ingest('sess', {
+      waStatusId: reservedStatusId,
+      contactJid: '628444@c.us',
+      type: 'image',
+      media: { mimetype: 'image/jpeg', data: Buffer.from('img').toString('base64') },
+      postedAt: Date.now(),
+    });
+
+    const [fromContact] = await service.listByContact('sess', '628444@c.us');
+    expect(fromContact.id).toBe(reservedStatusId);
+    expect(fromContact.mediaUrl).toBe('/api/sessions/sess/status/st%2F1%3Fa%3D2%23frag%2525/media');
+
+    const reservedSessionId = 's/1?x=2#h%p';
+    const now = Date.now();
+    await repository.insert({
+      sessionId: reservedSessionId,
+      contactJid: '628444@c.us',
+      waStatusId: reservedStatusId,
+      type: 'image',
+      mediaPath: 'statuses/safe/file.jpg',
+      mediaMimetype: 'image/jpeg',
+      mediaOmitted: false,
+      postedAt: now,
+      expiresAt: now + 24 * 60 * 60 * 1000,
+    });
+
+    const [fromReservedSession] = await service.list(reservedSessionId);
+    expect(fromReservedSession.mediaUrl).toBe(
+      '/api/sessions/s%2F1%3Fx%3D2%23h%25p/status/st%2F1%3Fa%3D2%23frag%2525/media',
+    );
+  });
+
   it('list and listByContact exclude already-expired rows (the purge sweep only runs every 15 min)', async () => {
     await service.ingest('sess', {
       waStatusId: 'stale',

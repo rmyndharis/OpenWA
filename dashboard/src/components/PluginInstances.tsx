@@ -88,12 +88,17 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
     }
   };
 
+  const togglePendingRef = useRef(false);
   const toggleEnabled = async (inst: InstanceView) => {
+    if (togglePendingRef.current || toggleM.isPending) return;
+    togglePendingRef.current = true;
     try {
       await toggleM.mutateAsync({ instanceId: inst.instanceId, body: { enabled: !inst.enabled } });
       toast.success(t('plugins.instances.toasts.updated'), inst.instanceId);
     } catch (err) {
       toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
+    } finally {
+      togglePendingRef.current = false;
     }
   };
 
@@ -206,6 +211,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
                 <button
                   className="icon-btn"
                   onClick={() => void toggleEnabled(inst)}
+                  disabled={toggleM.isPending}
                   title={t(`plugins.instances.actions.${inst.enabled ? 'disable' : 'enable'}`)}
                 >
                   <Power size={16} />

@@ -770,3 +770,178 @@ test('ChatComposer restores replyingTo when a reply fails and retries via messag
     globalThis.fetch = fetchOriginal;
   }
 });
+
+test('unmounting ChatComposer while a reply is in flight does not leak replyingTo back into parent state', async () => {
+  const { fireEvent, waitFor, act } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  let rejectSend!: () => void;
+
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    return new Promise<Response>(resolve => {
+      rejectSend = () =>
+        resolve(
+          new Response(JSON.stringify({ message: 'send failed' }), {
+            status: 500,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+    });
+  }) as typeof fetch;
+
+  try {
+    const quoted: ChatMessageView = {
+      id: 'm-unmount',
+      waMessageId: 'wamid.unmount-1',
+      chatId: chat.id,
+      from: chat.id,
+      to: 'me',
+      body: 'quoted before unmount',
+      type: 'text',
+      direction: 'incoming',
+      status: 'read',
+      timestamp: 1_700_000_000,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    let latestReplyingTo: ChatMessageView | null = quoted;
+
+    function ParentWrapper({ mounted }: { mounted: boolean }) {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>(null);
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingToState] = useState<ChatMessageView | null>(quoted);
+      const setReplyingTo: typeof setReplyingToState = value => {
+        setReplyingToState(prev => {
+          const next = typeof value === 'function' ? value(prev) : value;
+          latestReplyingTo = next;
+          return next;
+        });
+      };
+      if (!mounted) return null;
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        initialDraft: '',
+        draftsRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container, rerender } = rtl.render(wrap(createElement(ParentWrapper, { mounted: true })));
+    const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: 'reply text' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+    await waitFor(() => assert.equal(typeof rejectSend, 'function'));
+    assert.equal(latestReplyingTo, null);
+
+    // Unmount the composer (as happens when closing a chat room or switching sessions) before the send fails.
+    rerender(wrap(createElement(ParentWrapper, { mounted: false })));
+    await act(async () => {
+      rejectSend();
+      await Promise.resolve();
+    });
+    assert.equal(latestReplyingTo, null, 'unmounted composer must not restore replyingTo into parent state');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test('a failed attachment reply does not restore replyingTo without the attachment', async () => {
+  const { fireEvent, waitFor, act } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const requests: string[] = [];
+
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    requests.push(path);
+    return Promise.resolve(
+      new Response(JSON.stringify({ message: 'media send failed' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const quoted: ChatMessageView = {
+      id: 'm-att-reply',
+      waMessageId: 'wamid.att-reply-1',
+      chatId: chat.id,
+      from: chat.id,
+      to: 'me',
+      body: 'please send the pdf',
+      type: 'text',
+      direction: 'incoming',
+      status: 'read',
+      timestamp: 1_700_000_000,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+
+    function AttachmentReplyHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>(null);
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(quoted);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey, quotedMessageId) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(
+            `${sessionId}\u0000${chatId}`,
+            text,
+            idempotencyKey,
+            quotedMessageId,
+          );
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(AttachmentReplyHarness)));
+    const file = new window.File(['%PDF-1.4 stub'], 'contract.pdf', { type: 'application/pdf' });
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    await act(async () => heldReads[0]());
+    assert.ok(container.querySelector('.attachment-preview-banner'));
+    assert.ok(container.querySelector('.replying-preview-banner'));
+
+    const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: 'here is the contract' } });
+    fireEvent.keyDown(field, { key: 'Enter' });
+
+    await waitFor(() => assert.equal(requests.length, 1));
+    assert.ok(requests[0].endsWith('/messages/send-document'));
+    await waitFor(() => assert.equal(field.value, 'here is the contract'));
+    assert.equal(container.querySelector('.attachment-preview-banner'), null);
+    assert.equal(
+      container.querySelector('.replying-preview-banner'),
+      null,
+      'failed attachment reply must not restore replyingTo without the attachment',
+    );
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});

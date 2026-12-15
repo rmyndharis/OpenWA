@@ -338,9 +338,12 @@ export async function useAtomicMultiFileAuthState(
   };
 
   const close = async (): Promise<void> => {
-    openStores.delete(storeHandle);
     if (closed) {
-      await Promise.allSettled([...inFlight]);
+      try {
+        await Promise.allSettled([...inFlight]);
+      } finally {
+        openStores.delete(storeHandle);
+      }
       await drainAuthFolder(folder);
       return;
     }
@@ -350,7 +353,11 @@ export async function useAtomicMultiFileAuthState(
     if (secretsDirty) {
       void flushSecrets(true);
     }
-    await Promise.allSettled([...inFlight]);
+    try {
+      await Promise.allSettled([...inFlight]);
+    } finally {
+      openStores.delete(storeHandle);
+    }
     await drainAuthFolder(folder);
   };
 
@@ -362,8 +369,15 @@ export async function useAtomicMultiFileAuthState(
   }
   if (!folderInfo) await fsp.mkdir(folder, { recursive: true });
 
+  const discardOpenStoresInFolder = (): void => {
+    for (const store of [...openStores]) {
+      if (isInsideFolder(store.folder, folder)) store.discard();
+    }
+  };
+
   const credsFile = filePath('creds.json');
   let credsQuarantined = false;
+  let quarantinedDir: string | undefined;
   const creds = await serialized(credsFile, async (): Promise<AuthenticationCreds> => {
     let raw: string;
     try {
@@ -378,17 +392,36 @@ export async function useAtomicMultiFileAuthState(
     } catch {
       parsed = undefined;
     }
-    // Baileys dereferences creds unconditionally, so `null` or a bare value is as unusable as bad JSON.
-    if (parsed && typeof parsed === 'object') return parsed as AuthenticationCreds;
+    // Baileys dereferences creds unconditionally, so `null`, an array, or a bare value is as unusable as bad JSON.
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as AuthenticationCreds;
+    // Discard prior open stores and drain non-creds file chains before moving files aside so in-flight Signal key
+    // writes settle and are quarantined with the corrupt identity.
+    const credsKey = path.resolve(credsFile);
+    for (;;) {
+      discardOpenStoresInFolder();
+      const pending: Promise<unknown>[] = [];
+      for (const [file, chain] of fileChains) {
+        if (file !== credsKey && isInsideFolder(file, folder)) pending.push(chain);
+      }
+      if (pending.length === 0) break;
+      await Promise.allSettled(pending);
+    }
     // Move the key files aside too: a new identity must not reuse the old one's Signal sessions and pre-keys.
     const quarantined = await fsp.mkdtemp(path.join(folder, `corrupt-${Date.now()}-`));
     for (const entry of await fsp.readdir(folder)) {
       const from = path.join(folder, entry);
-      if (!entry.startsWith('corrupt-') && from !== credsFile) await fsp.rename(from, path.join(quarantined, entry));
+      if (!entry.startsWith('corrupt-') && from !== credsFile) {
+        try {
+          await fsp.rename(from, path.join(quarantined, entry));
+        } catch (err) {
+          if (!isMissing(err)) throw err;
+        }
+      }
     }
     // creds.json goes last: an interrupted move keeps the trigger in place, so the next connect quarantines again.
     await fsp.rename(credsFile, path.join(quarantined, 'creds.json'));
     credsQuarantined = true;
+    quarantinedDir = quarantined;
     logger.error(
       `Stored Baileys credentials could not be parsed; moved them to ${quarantined}. The session needs a new QR link.`,
     );
@@ -397,14 +430,28 @@ export async function useAtomicMultiFileAuthState(
 
   // Flush any prior open instance's pending debounced message-secret writes for this folder before reading
   // message-secrets.json (reconnect opens the next auth state before closing the previous one). When creds.json
-  // was just quarantined, discard all prior open instances for this folder and wait for any in-flight writes
-  // so quarantined secrets can never be written back into the fresh folder.
+  // was just quarantined, discard any remaining prior open instances for this folder, drain pending chains, and
+  // sweep any straggler files that landed during the drain so the fresh folder starts clean.
   if (credsQuarantined) {
-    for (const store of [...openStores]) {
-      if (isInsideFolder(store.folder, folder)) store.discard();
-    }
+    discardOpenStoresInFolder();
     await drainAuthFolder(folder);
-    await serialized(secretsFile, () => fsp.rm(secretsFile, { force: true }).catch(() => undefined));
+    const remaining = await fsp.readdir(folder).catch((err: unknown): string[] => {
+      if (isMissing(err)) return [];
+      throw err;
+    });
+    for (const entry of remaining) {
+      if (entry.startsWith('corrupt-')) continue;
+      const from = path.join(folder, entry);
+      const moved = quarantinedDir
+        ? await fsp
+            .rename(from, path.join(quarantinedDir, entry))
+            .then(() => true)
+            .catch(err => isMissing(err))
+        : false;
+      if (!moved) {
+        await fsp.rm(from, { force: true, recursive: true }).catch(() => undefined);
+      }
+    }
   } else {
     const visited = new Set<PendingFlusher>();
     const secretsKey = path.resolve(secretsFile);

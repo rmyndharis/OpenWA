@@ -167,6 +167,14 @@ export class PluginRegistryWriteError extends Error {
   }
 }
 
+/** Internal sentinel distinguishing caller-callback exceptions from PostgreSQL persistence failures. */
+class CallbackRejectedError extends Error {
+  constructor(readonly original: unknown) {
+    super('Registry patch callback rejected');
+    this.name = 'CallbackRejectedError';
+  }
+}
+
 /**
  * Whether a registry write must reach the disk. An operator's change through the plugin API must: one that
  * cannot be stored is refused. Every other write is best-effort (the entry changes, a disk fault is logged),
@@ -1608,7 +1616,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         const result = await this.patchConfigLockedRow(
           pluginId,
           dbEntry => {
-            computedChange = computeChange(dbEntry);
+            try {
+              computedChange = computeChange(dbEntry);
+            } catch (error) {
+              throw new CallbackRejectedError(error);
+            }
             return computedChange;
           },
           updatedAt,
@@ -1643,6 +1655,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         return persisted;
       } catch (error) {
+        if (error instanceof CallbackRejectedError) throw error.original;
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
           pluginId,
@@ -1921,7 +1934,11 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           pluginId,
           sessionId,
           dbEntry => {
-            computedValue = computeEntry(dbEntry);
+            try {
+              computedValue = computeEntry(dbEntry);
+            } catch (error) {
+              throw new CallbackRejectedError(error);
+            }
             hasComputed = true;
             return computedValue;
           },
@@ -1949,6 +1966,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         return persisted;
       } catch (error) {
+        if (error instanceof CallbackRejectedError) throw error.original;
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
           pluginId,
