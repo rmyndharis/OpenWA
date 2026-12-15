@@ -68,8 +68,8 @@ describe('listing an S3 store unioned with its local fallback dir', () => {
     await new Promise(resolve => setImmediate(resolve)); // the boot HeadBucket marks the bucket available
   });
 
-  afterEach(() => {
-    storage.onModuleDestroy();
+  afterEach(async () => {
+    await storage.onModuleDestroy();
     jest.restoreAllMocks();
     process.env = { ...saved };
     fs.rmSync(dir, { recursive: true, force: true });

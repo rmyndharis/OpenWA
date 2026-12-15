@@ -1,5 +1,6 @@
 package com.rmyndharis.openwa;
 
+import com.rmyndharis.openwa.http.Http;
 import com.rmyndharis.openwa.http.HttpTransport;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -22,7 +23,7 @@ public final class ClientConfig {
         try {
             new URI(url);
         } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("OpenWAClient: baseUrl is not a valid URL: " + url);
+            throw new IllegalArgumentException("OpenWAClient: baseUrl is not a valid URL: " + Http.redactUrl(url));
         }
         String key = b.apiKey == null ? null : b.apiKey.strip();
         if (key == null || key.isEmpty()) {

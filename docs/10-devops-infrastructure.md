@@ -61,7 +61,7 @@ RUN npm ci --omit=dev --ignore-scripts --fetch-retries=3 --fetch-retry-mintimeou
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/lib/node_modules/corepack /usr/local/bin/corepack /root/.npm
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f "http://localhost:${PORT:-2785}/api/health/ready" || exit 1
+    CMD curl -f "http://127.0.0.1:${PORT:-2785}/api/health/ready" || exit 1
 
 # dumb-init is PID 1; the entrypoint runs as root, fixes /app/data ownership, then drops to the
 # openwa user with gosu before it execs the command.
@@ -204,7 +204,7 @@ services:
       # this volume loses the linked WhatsApp sessions and the API keys.
       - openwa-data:/app/data
     healthcheck:
-      test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+      test: ['CMD', 'curl', '-f', 'http://127.0.0.1:2785/api/health/ready']
       interval: 30s
       timeout: 10s
       retries: 3

@@ -566,6 +566,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     'PLUGIN_DOWNLOAD_MAX_BYTES',
     'PLUGIN_STORAGE_MAX_BYTES',
     'PLUGIN_CAP_TIMEOUT_MS',
+    'PLUGIN_REGISTRY_RESYNC_INTERVAL_MS',
     'TEMPLATE_RENDER_MAX_CHARS',
     'STORAGE_IMPORT_MAX_BYTES',
     'STORAGE_IMPORT_MAX_ENTRIES',
@@ -625,6 +626,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     ['RATE_LIMIT_LONG_TTL', 'each hit expires after 1 ms and that rate-limit tier never blocks'],
     ['INGRESS_INSTANCE_TTL', 'each hit expires after 1 ms and the ingress rate limits never block'],
     ['SSRF_DNS_TIMEOUT_MS', 'every guarded DNS lookup times out, failing webhook deliveries and URL downloads'],
+    ['PLUGIN_REGISTRY_RESYNC_INTERVAL_MS', 'the plugin registry resync timer reruns every millisecond'],
     // 0 still disables these three, so they carry only the ceiling, not the positive-only check.
     ['MESSAGE_REAPER_INTERVAL_MS', 'the pending message reaper reruns every millisecond'],
     ['WEBHOOK_RECONCILE_INTERVAL_MS', 'the webhook reconciler reruns every millisecond'],

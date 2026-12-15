@@ -3,7 +3,7 @@ import { QueryDeepPartialEntity, Repository } from 'typeorm';
 import { Message, MessageStatus } from '../message/entities/message.entity';
 import { EngineRegistry } from '../../engine/engine-registry.service';
 import { captureSessionWrites } from '../../common/utils/session-write-scope';
-import { SessionOwnershipService, nodeOwnsSession } from './session-ownership.service';
+import { SessionOwnershipService, nodeOwnsOrUncontested, nodeOwnsSession } from './session-ownership.service';
 import { LidMappingStoreService } from '../../engine/identity/lid-mapping-store.service';
 import { ChatMediaArchiveService } from '../chat-media/chat-media-archive.service';
 import { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
@@ -98,14 +98,14 @@ export class MessageRecoveryPark {
     pending: change => this.rowPending(change.sessionId, change.waMessageId),
     apply: change =>
       this.onChain(change.sessionId, change.waMessageId, async () => {
-        // Right after a restart (especially with AUTO_START_SESSIONS=false), this process has not
-        // claimed the session in memory yet. Restored records are therefore judged against whether
-        // another node currently holds a live lease rather than against the empty in-memory set;
-        // a failed DB check throws so the queue keeps waiting instead of dropping the record.
-        let owned = nodeOwnsSession(this.ownership, change.sessionId);
-        if (!owned && change.restored && this.ownership) {
-          owned = !(await this.ownership.isHeldByOtherNode(change.sessionId));
-        }
+        // Right after a restart (especially with AUTO_START_SESSIONS=false) or after a voluntary
+        // stop/forceKill that released the claim, this process has not claimed the session in memory.
+        // Unless this node involuntarily lost its lease to another node, judge ownership against
+        // whether another node currently holds a live lease; a failed DB check throws so the queue
+        // keeps waiting instead of dropping the record.
+        const owned = nodeOwnsSession(this.ownership, change.sessionId)
+          ? true
+          : await nodeOwnsOrUncontested(this.ownership, change.sessionId);
         return this.runSlots(change.sessionId, change.waMessageId, change.slots, {
           // One the journal restored announces its row whether or not the engine runs yet: the one it came from is
           // gone, and the plugins it reaches are back before it is tried.
@@ -567,12 +567,13 @@ export class MessageRecoveryPark {
       keptOf: (record: ParkedChange) => MutationSource | false | undefined,
       by: MutationSource | undefined,
       kind: string,
+      sender?: string,
     ): Promise<{ record: ParkedChange; agrees: boolean }> => {
       for (const record of records) {
         const kept = keptOf(record);
         if (kept !== false && (await this.claimsAgree(kept, by))) return { record, agrees: true };
       }
-      this.boundVariants(records, keptOf, kind);
+      this.boundVariants(records, keptOf, kind, sender);
       const free = records.find(
         record => keptOf(record) === false && (kind === 'revoke' ? !content(record) : !record.slots.revoke),
       );
@@ -619,6 +620,7 @@ export class MessageRecoveryPark {
         r => r.slots.reactions?.has(sender) === true && r.slots.reactions.get(sender)!.judge,
         reaction.judge,
         'reactions',
+        sender,
       );
       (record.slots.reactions ??= new Map()).set(sender, reaction);
       touched.add(record);
@@ -677,6 +679,7 @@ export class MessageRecoveryPark {
     records: ParkedChange[],
     keptOf: (record: ParkedChange) => MutationSource | false | undefined,
     kind: string,
+    sender?: string,
   ): void {
     const holding = records.filter(record => keptOf(record) !== false);
     for (const record of holding.slice(0, Math.max(0, holding.length - PARKED_VARIANTS_MAX + 1))) {
@@ -694,7 +697,12 @@ export class MessageRecoveryPark {
       if (kind === 'revoke') delete record.slots.revoke;
       else if (kind === 'edit') delete record.slots.edit;
       else if (kind === 'acks') delete record.slots.acks;
-      else record.slots.reactions?.clear();
+      else if (sender !== undefined) {
+        record.slots.reactions?.delete(sender);
+        if (record.slots.reactions && !record.slots.reactions.size) delete record.slots.reactions;
+      } else {
+        record.slots.reactions?.clear();
+      }
       if (record.empty()) this.recovery.settle('change', record.key);
       else {
         record.measure();

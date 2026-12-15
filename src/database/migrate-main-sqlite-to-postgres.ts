@@ -162,6 +162,27 @@ function parseSqliteBoolean(raw: unknown): boolean {
   return raw === true || raw === 1 || raw === '1' || raw === 'true';
 }
 
+/**
+ * Strip NUL bytes (which PostgreSQL UTF-8 text/varchar rejects with 22021) and optionally clamp
+ * to a PostgreSQL varchar(N) character limit without splitting UTF-16 surrogate pairs.
+ */
+function sanitizePgString(raw: unknown, maxLength?: number): string | null {
+  if (raw === null || raw === undefined) return null;
+  let str: string;
+  if (typeof raw === 'string') {
+    str = raw;
+  } else if (typeof raw === 'number' || typeof raw === 'boolean' || typeof raw === 'bigint') {
+    str = String(raw);
+  } else if (Buffer.isBuffer(raw)) {
+    str = raw.toString('utf8');
+  } else {
+    str = JSON.stringify(raw);
+  }
+  const cleaned = str.includes('\u0000') ? str.split('\u0000').join('') : str;
+  if (maxLength === undefined || cleaned.length <= maxLength) return cleaned;
+  return Array.from(cleaned).slice(0, maxLength).join('');
+}
+
 function recordOutcome(counter: TableMigrationCount, inserted: boolean): void {
   counter.read++;
   if (inserted) counter.inserted++;
@@ -211,15 +232,15 @@ export async function migrateMainSqliteToPostgres(
              ON CONFLICT DO NOTHING
              RETURNING "id"`,
             [
-              row.id,
-              row.name,
+              sanitizePgString(row.id) ?? '',
+              sanitizePgString(row.name, 100) ?? '',
               row.keyHash,
-              row.keyPrefix,
-              row.role ?? 'operator',
-              row.allowedIps ?? null,
-              row.allowedSessions ?? null,
-              hasAllowedChats ? (row.allowedChats ?? null) : null,
-              hasDeniedPermissions ? (row.deniedPermissions ?? null) : null,
+              sanitizePgString(row.keyPrefix, 12) ?? '',
+              sanitizePgString(row.role ?? 'operator', 20) || 'operator',
+              sanitizePgString(row.allowedIps),
+              sanitizePgString(row.allowedSessions),
+              hasAllowedChats ? sanitizePgString(row.allowedChats) : null,
+              hasDeniedPermissions ? sanitizePgString(row.deniedPermissions) : null,
               parseSqliteBoolean(row.isActive),
               parseSqliteUtcTimestamp(row.expiresAt),
               parseSqliteUtcTimestamp(row.lastUsedAt),
@@ -246,20 +267,20 @@ export async function migrateMainSqliteToPostgres(
              ON CONFLICT ("id") DO NOTHING
              RETURNING "id"`,
             [
-              row.id,
-              row.action,
-              row.severity ?? 'info',
-              row.apiKeyId ?? null,
-              row.apiKeyName ?? null,
-              row.sessionId ?? null,
-              row.sessionName ?? null,
-              row.ipAddress ?? null,
-              row.userAgent ?? null,
-              row.method ?? null,
-              row.path ?? null,
+              sanitizePgString(row.id) ?? '',
+              sanitizePgString(row.action, 50) ?? '',
+              sanitizePgString(row.severity ?? 'info', 10) || 'info',
+              sanitizePgString(row.apiKeyId, 36),
+              sanitizePgString(row.apiKeyName, 100),
+              sanitizePgString(row.sessionId, 36),
+              sanitizePgString(row.sessionName, 100),
+              sanitizePgString(row.ipAddress, 45),
+              sanitizePgString(row.userAgent, 500),
+              sanitizePgString(row.method, 10),
+              sanitizePgString(row.path, 500),
               row.statusCode ?? null,
-              row.metadata ?? null,
-              row.errorMessage ?? null,
+              sanitizePgString(row.metadata),
+              sanitizePgString(row.errorMessage),
               createdAt,
             ],
           );

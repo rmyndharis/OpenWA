@@ -291,6 +291,7 @@
       "name": "Nama grup",
       "picture": "Foto grup",
       "pictureHint": "Klik kolom ini untuk memilih foto grup baru.",
+      "pictureUnsupported": "Hanya gambar JPEG, PNG, dan WebP yang didukung.",
       "readOnlyHint": "Hanya admin grup yang dapat mengubah grup ini.",
       "description": "Deskripsi",
       "descriptionPlaceholder": "Deskripsi grup (opsional)",

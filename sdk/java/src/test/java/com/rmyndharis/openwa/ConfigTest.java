@@ -6,12 +6,15 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.rmyndharis.openwa.errors.OpenWAApiError;
 import com.rmyndharis.openwa.errors.OpenWAError;
 import com.rmyndharis.openwa.http.HttpMethod;
 import com.rmyndharis.openwa.http.HttpTransport;
 import com.rmyndharis.openwa.model.SuccessResult;
 import com.rmyndharis.openwa.support.MockTransport;
+import java.io.IOException;
 import java.net.ConnectException;
+import java.net.URI;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
@@ -141,5 +144,98 @@ class ConfigTest {
             () -> c.request(HttpMethod.GET, "/x", null, null, SuccessResult.class));
         assertTrue(e.getMessage().endsWith(": ConnectException"), e.getMessage());
         assertSame(refused, e.getCause());
+    }
+
+    @Test
+    void malformedBaseUrlErrorRedactsCredentialsQueryAndFragment() {
+        IllegalArgumentException e = assertThrows(
+            IllegalArgumentException.class,
+            () -> ClientConfig.builder()
+                .baseUrl("http://proxyuser:proxypass@my host:2785/gw?token=topsecret#frag")
+                .apiKey("owa_k1_x")
+                .build());
+        assertTrue(e.getMessage().contains("http://my host:2785/gw"), e.getMessage());
+        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag"}) {
+            assertFalse(e.getMessage().contains(secret), e.getMessage());
+        }
+    }
+
+    @Test
+    void clientErrorPathsAndTransportExceptionsRedactQueryFragmentAndUrls() {
+        String dirtyPath = "/api/sessions?token=topsecret#frag";
+        String dirtyBase = "https://proxyuser:proxypass@api.example.com";
+
+        // URI.create IllegalArgumentException (e.g. illegal space in path/query) redacts URL and path.
+        HttpTransport uriCreateTx = req -> {
+            URI.create(req.url());
+            return null;
+        };
+        OpenWAClient uriClient = new OpenWAClient(
+            ClientConfig.builder().baseUrl(dirtyBase).apiKey("owa_k1_x").transport(uriCreateTx).build());
+        OpenWAError badUriErr = assertThrows(
+            OpenWAError.class,
+            () -> uriClient.request(HttpMethod.GET, "/api/bad path?token=topsecret#frag", null, null, SuccessResult.class));
+        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag"}) {
+            assertFalse(badUriErr.getMessage().contains(secret), badUriErr.getMessage());
+        }
+        assertTrue(badUriErr.getMessage().contains("GET /api/bad path"), badUriErr.getMessage());
+
+        // IOException with embedded proxy/request URLs redacts both message URLs and path.
+        HttpTransport ioTx = req -> {
+            throw new IOException("connect failed via socks5h://su:sp@proxy.local:1080/p?a=1 for " + req.url());
+        };
+        OpenWAClient ioClient = new OpenWAClient(
+            ClientConfig.builder().baseUrl(dirtyBase).apiKey("owa_k1_x").transport(ioTx).build());
+        OpenWAError ioErr = assertThrows(
+            OpenWAError.class,
+            () -> ioClient.request(HttpMethod.GET, dirtyPath, null, null, SuccessResult.class));
+        for (String secret : new String[] {"proxyuser", "proxypass", "topsecret", "frag", "su:sp", "a=1"}) {
+            assertFalse(ioErr.getMessage().contains(secret), ioErr.getMessage());
+        }
+        assertTrue(ioErr.getMessage().contains("socks5h://proxy.local:1080/p"), ioErr.getMessage());
+
+        // InterruptedException strips query/fragment from path.
+        HttpTransport intrTx = req -> {
+            throw new InterruptedException("stop");
+        };
+        OpenWAClient intrClient = new OpenWAClient(
+            ClientConfig.builder().baseUrl(dirtyBase).apiKey("owa_k1_x").transport(intrTx).build());
+        try {
+            OpenWAError intrErr = assertThrows(
+                OpenWAError.class,
+                () -> intrClient.request(HttpMethod.GET, dirtyPath, null, null, SuccessResult.class));
+            assertFalse(intrErr.getMessage().contains("topsecret"), intrErr.getMessage());
+            assertFalse(intrErr.getMessage().contains("frag"), intrErr.getMessage());
+            assertTrue(intrErr.getMessage().contains("GET /api/sessions"), intrErr.getMessage());
+        } finally {
+            Thread.interrupted();
+        }
+
+        // JSON decode errors (request and requestList) and API errors strip query/fragment from path.
+        MockTransport mock = new MockTransport()
+            .respond(200, "not-json")
+            .respond(200, "not-json")
+            .respond(400, "{\"statusCode\":400,\"message\":\"bad\"}");
+        OpenWAClient mockClient = new OpenWAClient(
+            ClientConfig.builder().baseUrl(dirtyBase).apiKey("owa_k1_x").transport(mock).build());
+
+        OpenWAError parseErr = assertThrows(
+            OpenWAError.class,
+            () -> mockClient.request(HttpMethod.GET, dirtyPath, null, null, SuccessResult.class));
+        assertFalse(parseErr.getMessage().contains("topsecret"), parseErr.getMessage());
+        assertFalse(parseErr.getMessage().contains("frag"), parseErr.getMessage());
+
+        OpenWAError listParseErr = assertThrows(
+            OpenWAError.class,
+            () -> mockClient.requestList(HttpMethod.GET, dirtyPath, null, null, SuccessResult.class));
+        assertFalse(listParseErr.getMessage().contains("topsecret"), listParseErr.getMessage());
+        assertFalse(listParseErr.getMessage().contains("frag"), listParseErr.getMessage());
+
+        OpenWAApiError apiErr = assertThrows(
+            OpenWAApiError.class,
+            () -> mockClient.request(HttpMethod.GET, dirtyPath, null, null, SuccessResult.class));
+        assertFalse(apiErr.getMessage().contains("topsecret"), apiErr.getMessage());
+        assertFalse(apiErr.getMessage().contains("frag"), apiErr.getMessage());
+        assertTrue(apiErr.getMessage().contains("GET /api/sessions:"), apiErr.getMessage());
     }
 }

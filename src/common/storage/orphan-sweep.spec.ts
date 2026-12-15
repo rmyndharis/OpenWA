@@ -228,9 +228,9 @@ describe('sweepOrphanedFiles over a store with a directory it cannot read', () =
     jest.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     jest.restoreAllMocks();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     fs.rmSync(baseDir, { recursive: true, force: true });
   });
 

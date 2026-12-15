@@ -702,5 +702,301 @@ describe('announced revokes across engine replacement, keepsRetired parking, and
       expect(restarted.eventsGateway.emitStatusReceived).toHaveBeenCalledTimes(1);
       restarted.journal.close();
     });
+
+    it('preserves live-parked edit, reaction, and story (status.received) after a voluntary single-node stop()', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-voluntary-stop.sqlite');
+      const node = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engine = { id: 'live-1' } as unknown as IWhatsAppEngine;
+      node.engines.set(SESSION_ID, engine);
+      await node.ownership.claim(SESSION_ID);
+
+      // Force DB outage while live edit, reaction, and story arrive and park (restored === false).
+      const dbErr = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      const findSpy = jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValue(dbErr);
+      node.statusStore.ingest.mockRejectedValueOnce(dbErr);
+
+      node.projector.applyMessageEditQueued(SESSION_ID, {
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'edited before stop',
+        fromMe: false,
+        timestamp: 20,
+      } as never);
+      node.projector.applyReactionQueued(SESSION_ID, {
+        messageId: 'M-REACT',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'ok',
+      });
+      node.projector.handleInboundMessage(SESSION_ID, engine, {
+        id: 'ST-LIVE-STOP',
+        chatId: 'status@broadcast',
+        from: 'status@broadcast',
+        author: CHAT_ID,
+        to: '628999@c.us',
+        body: 'story before stop',
+        type: 'text',
+        timestamp: Math.floor(Date.now() / 1000),
+        fromMe: false,
+        isGroup: false,
+        isStatusBroadcast: true,
+        kind: 'status',
+      });
+
+      await waitUntil(() => [...node.recovery.records('change')].length === 2);
+      await waitUntil(() => [...node.recovery.records('receive')].length === 1);
+
+      // Voluntary stop(): engine evicted and ownership claim released (not an involuntary lease loss).
+      node.engines.delete(SESSION_ID);
+      await node.ownership.release(SESSION_ID);
+      expect(node.ownership.owns(SESSION_ID)).toBe(false);
+      expect(node.ownership.hasLostLease(SESSION_ID)).toBe(false);
+
+      // DB recovers on single-node (no other node holds the session).
+      findSpy.mockRestore();
+      await node.projector.retryParkedChanges();
+      await flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('edited before stop');
+      expect((edited.metadata as { edited?: boolean }).edited).toBe(true);
+
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toEqual({ [CHAT_ID]: 'ok' });
+
+      expect(node.eventsGateway.emitStatusReceived).toHaveBeenCalledWith(
+        SESSION_ID,
+        expect.objectContaining({ statusId: 'ST-LIVE-STOP' }),
+      );
+      expect(node.webhookService.dispatch).toHaveBeenCalledWith(
+        SESSION_ID,
+        'status.received',
+        expect.objectContaining({ statusId: 'ST-LIVE-STOP' }),
+      );
+
+      await node.recovery.drain(0);
+      node.journal.close();
+    });
+
+    it('drops live-parked edit, reaction, and story after involuntary lease loss even if the peer later releases', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-lease-loss.sqlite');
+      const node = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const engine = { id: 'live-2' } as unknown as IWhatsAppEngine;
+      node.engines.set(SESSION_ID, engine);
+      await node.ownership.claim(SESSION_ID);
+
+      const dbErr = Object.assign(new Error('SQLITE_BUSY: database is locked'), { code: 'SQLITE_BUSY' });
+      const findSpy = jest.spyOn(ds.getRepository(Message), 'findOne').mockRejectedValue(dbErr);
+      node.statusStore.ingest.mockRejectedValueOnce(dbErr);
+
+      node.projector.applyMessageEditQueued(SESSION_ID, {
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'stale after lease loss',
+        fromMe: false,
+        timestamp: 21,
+      } as never);
+      node.projector.applyReactionQueued(SESSION_ID, {
+        messageId: 'M-REACT',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'stale',
+      });
+      node.projector.handleInboundMessage(SESSION_ID, engine, {
+        id: 'ST-LEASE-LOST',
+        chatId: 'status@broadcast',
+        from: 'status@broadcast',
+        author: CHAT_ID,
+        to: '628999@c.us',
+        body: 'story before lease loss',
+        type: 'text',
+        timestamp: Math.floor(Date.now() / 1000),
+        fromMe: false,
+        isGroup: false,
+        isStatusBroadcast: true,
+        kind: 'status',
+      });
+
+      await waitUntil(() => [...node.recovery.records('change')].length === 2);
+      await waitUntil(() => [...node.recovery.records('receive')].length === 1);
+      node.statusStore.ingest.mockClear();
+
+      // DB recovers, peer takes over, and Node A's heartbeat detects involuntary lease loss.
+      findSpy.mockRestore();
+      await ds
+        .getRepository(Session)
+        .update({ id: SESSION_ID }, { nodeId: 'node-b', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await node.ownership.renew();
+      node.engines.delete(SESSION_ID);
+      expect(node.ownership.owns(SESSION_ID)).toBe(false);
+      expect(node.ownership.hasLostLease(SESSION_ID)).toBe(true);
+
+      // Even if Node B subsequently releases the claim, Node A's pre-loss parked items must stay dropped.
+      await ds.getRepository(Session).update({ id: SESSION_ID }, { nodeId: null, leaseExpiresAt: null });
+
+      await node.projector.retryParkedChanges();
+      await flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('before edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      expect(node.statusStore.ingest).not.toHaveBeenCalled();
+      expect(node.eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+      expect(node.webhookService.dispatch).not.toHaveBeenCalledWith(SESSION_ID, 'status.received', expect.anything());
+
+      // Re-claiming on Node A clears the lease-loss mark.
+      expect(await node.ownership.claim(SESSION_ID)).toBe(true);
+      expect(node.ownership.hasLostLease(SESSION_ID)).toBe(false);
+
+      await node.recovery.drain(0);
+      node.journal.close();
+    });
+
+    it('blocks stale keepsRetired edit and reaction writes on Node A after voluntary stop() and claim by Node B', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-keeps-retired-peer.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const ownershipB = new SessionOwnershipService(ds.getRepository(Session), {
+        get: (k: string) => ({ 'session.nodeId': 'node-b', 'session.leaseTtlMs': 60_000 })[k],
+      } as never);
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      let keptRetired = false;
+      const host = {
+        isLiveEngine: (id: string, e: IWhatsAppEngine) => nodeA.engines.isLive(id, e),
+        ownsSession: (id: string) => nodeA.ownership.owns(id),
+        keepsRetired: (_id: string, e: IWhatsAppEngine) => keptRetired && e === engineA,
+        messages: nodeA.projector,
+      } as unknown as SessionEngineWiringHost;
+      const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+      const cb = wiring.buildCallbacks(SESSION_ID, engineA, 'boot-session', host);
+
+      let releaseEditBlocker!: () => void;
+      let releaseReactBlocker!: () => void;
+      nodeA.projector.enqueueMessageMutation(
+        SESSION_ID,
+        'M-EDIT',
+        () => new Promise<void>(resolve => (releaseEditBlocker = resolve)),
+      );
+      nodeA.projector.enqueueMessageMutation(
+        SESSION_ID,
+        'M-REACT',
+        () => new Promise<void>(resolve => (releaseReactBlocker = resolve)),
+      );
+
+      // Queue edit and reaction on Node A while engineA is still live and owned.
+      cb.onMessageEdited?.({
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'stale node-a edit',
+        fromMe: false,
+        timestamp: 30,
+      } as never);
+      cb.onMessageReaction?.({
+        messageId: 'M-REACT',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'stale-node-a',
+      });
+      await flush();
+
+      // Node A voluntarily stops: keepsRetired stays armed and DB claim is released (onLeaseLoss never fires).
+      keptRetired = true;
+      nodeA.engines.delete(SESSION_ID);
+      await nodeA.ownership.release(SESSION_ID);
+
+      // Node B claims the session in the shared database.
+      expect(await ownershipB.claim(SESSION_ID)).toBe(true);
+
+      // Unblock Node A's queued mutations: both must see Node B's live lease and drop without writing or parking.
+      releaseEditBlocker();
+      releaseReactBlocker();
+      await flush();
+      await flush();
+
+      const edited = await ds.getRepository(Message).findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('before edit');
+      const reacted = await ds
+        .getRepository(Message)
+        .findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      expect([...nodeA.recovery.records('change')]).toEqual([]);
+      expect(nodeA.eventsGateway.emitMessageEdited).not.toHaveBeenCalled();
+      expect(nodeA.eventsGateway.emitMessageReaction).not.toHaveBeenCalled();
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
+
+    it('blocks stale keepsRetired edit and reaction writes when Node B claims during storedRowVerdict', async () => {
+      const journalPath = path.join(tmpDir, 'recovery-keeps-retired-midflight.sqlite');
+      const nodeA = buildBootedProjector(journalPath, { nodeId: 'node-a' });
+      const ownershipB = new SessionOwnershipService(ds.getRepository(Session), {
+        get: (k: string) => ({ 'session.nodeId': 'node-b', 'session.leaseTtlMs': 60_000 })[k],
+      } as never);
+      const engineA = { id: 'engine-a' } as unknown as IWhatsAppEngine;
+      nodeA.engines.set(SESSION_ID, engineA);
+      await nodeA.ownership.claim(SESSION_ID);
+
+      let keptRetired = false;
+      const host = {
+        isLiveEngine: (id: string, e: IWhatsAppEngine) => nodeA.engines.isLive(id, e),
+        ownsSession: (id: string) => nodeA.ownership.owns(id),
+        keepsRetired: (_id: string, e: IWhatsAppEngine) => keptRetired && e === engineA,
+        messages: nodeA.projector,
+      } as unknown as SessionEngineWiringHost;
+      const wiring = new SessionEngineEventWiring({ logger: createLogger('test') });
+      const cb = wiring.buildCallbacks(SESSION_ID, engineA, 'boot-session', host);
+
+      const repo = ds.getRepository(Message);
+      const realFindOne = repo.findOne.bind(repo);
+      const releases: Array<() => void> = [];
+      const findSpy = jest.spyOn(repo, 'findOne').mockImplementation(async options => {
+        const result = await realFindOne(options);
+        await new Promise<void>(resolve => releases.push(resolve));
+        return result;
+      });
+
+      cb.onMessageEdited?.({
+        messageId: 'M-EDIT',
+        chatId: CHAT_ID,
+        body: 'midflight node-a edit',
+        fromMe: false,
+        timestamp: 31,
+      } as never);
+      cb.onMessageReaction?.({
+        messageId: 'M-REACT',
+        chatId: CHAT_ID,
+        senderId: CHAT_ID,
+        reaction: 'midflight-node-a',
+      });
+      await waitUntil(() => releases.length === 2);
+
+      // Node A voluntarily stops and releases while storedRowVerdict is suspended; Node B claims.
+      keptRetired = true;
+      nodeA.engines.delete(SESSION_ID);
+      await nodeA.ownership.release(SESSION_ID);
+      expect(await ownershipB.claim(SESSION_ID)).toBe(true);
+
+      findSpy.mockRestore();
+      for (const release of releases) release();
+      await flush();
+      await flush();
+
+      const edited = await repo.findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-EDIT' });
+      expect(edited.body).toBe('before edit');
+      const reacted = await repo.findOneByOrFail({ sessionId: SESSION_ID, waMessageId: 'M-REACT' });
+      expect((reacted.metadata as { reactions?: Record<string, string> }).reactions).toBeUndefined();
+      expect([...nodeA.recovery.records('change')]).toEqual([]);
+
+      await nodeA.recovery.drain(0);
+      nodeA.journal.close();
+    });
   });
 });

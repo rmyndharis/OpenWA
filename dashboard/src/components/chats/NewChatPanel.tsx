@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Check, Loader2, Phone, Search, Users, X } from 'lucide-react';
 import { contactApi, sessionApi, type Chat, type Contact } from '../../services/api';
 import { formatPhoneForDisplay, isolateNumber } from '../../utils/formatPhone';
+import { useDeniedPermissions } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import ChatAvatar from './ChatAvatar';
 import { normalizePhoneDigits, normalizePhoneText, phoneQueryDigits } from '../../utils/phone';
@@ -74,6 +75,7 @@ const draftChat = (id: string, name: string, kind: Chat['kind'], timestamp = 0):
 function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewChatPanelProps) {
   const { t } = useTranslation();
   const { error: showErrorToast, success: showSuccessToast } = useToast();
+  const canReadContacts = !useDeniedPermissions().includes('contacts:read');
 
   const [mode, setMode] = useState<Mode>('chat');
   const [query, setQuery] = useState('');
@@ -96,7 +98,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
   const contactsQuery = useQuery({
     queryKey: ['contacts', sessionId],
     queryFn: () => contactApi.list(sessionId),
-    enabled: Boolean(sessionId),
+    enabled: Boolean(sessionId) && canReadContacts,
     staleTime: 5 * 60 * 1000,
     // contactApi.list already retried a throttled page; another attempt would walk every page again.
     retry: false,

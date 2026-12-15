@@ -1,6 +1,6 @@
 import { DelayedError, Job, Worker } from 'bullmq';
 import { EventEmitter } from 'node:events';
-import { DataSource } from 'typeorm';
+import { DataSource, In } from 'typeorm';
 import { MAX_WORKER_CLOSE_WAIT_MS } from './close-worker';
 import { BUSY_KEY_REQUEUE_DELAY_MS, IngressProcessor } from './ingress.processor';
 import { IntegrationDeliveryFailure } from '../../integration/entities/integration-delivery-failure.entity';
@@ -199,7 +199,7 @@ describe('IngressProcessor', () => {
     // An original job retires only a row that is still pending, and closes no dead letter.
     expect(events.update).toHaveBeenCalledWith(
       { pluginId: 'chatwoot', instanceId: 'acct1', providerDeliveryId: 'd1', dispatchState: 'pending' },
-      { dispatchState: 'dispatched', payload: null },
+      { dispatchState: 'dispatched', lastDispatchAt: expect.any(Date) as Date, payload: null },
     );
     expect(failures.update).not.toHaveBeenCalled();
     events.update.mockClear();
@@ -207,7 +207,7 @@ describe('IngressProcessor', () => {
     await proc.process(job({ id: 'ing-abc-requeued-1' }));
     expect(events.update).toHaveBeenCalledWith(
       { pluginId: 'chatwoot', instanceId: 'acct1', providerDeliveryId: 'd1' },
-      { dispatchState: 'dispatched', payload: null },
+      { dispatchState: 'dispatched', lastDispatchAt: expect.any(Date) as Date, payload: null },
     );
     expect(failures.update).toHaveBeenCalledWith(
       { direction: 'inbound', pluginId: 'chatwoot', instanceId: 'acct1', deliveryId: 'd1', redriven: false },
@@ -228,7 +228,14 @@ describe('IngressProcessor', () => {
       providerDeliveryId: 'd1',
       dispatchState: 'pending',
     };
-    const retired = { dispatchState: 'dispatched', payload: null };
+    const deadLetteredWhere = {
+      pluginId: 'chatwoot',
+      instanceId: 'acct1',
+      providerDeliveryId: 'd1',
+      dispatchState: In(['pending', 'dispatched']),
+    };
+    const settled = { dispatchState: 'dispatched', lastDispatchAt: expect.any(Date) as Date, payload: null };
+    const deadLettered = { dispatchState: 'failed', payload: null };
 
     it('is retired once the dispatch succeeds, and a failed write does not fail the job that delivered', async () => {
       const events = { update: jest.fn().mockResolvedValue(undefined) };
@@ -242,7 +249,7 @@ describe('IngressProcessor', () => {
 
       await proc.process(job());
       expect(events.update).toHaveBeenCalledTimes(1);
-      expect(events.update).toHaveBeenCalledWith(pending, retired);
+      expect(events.update).toHaveBeenCalledWith(pending, settled);
 
       events.update.mockRejectedValue(new Error('db down'));
       await expect(proc.process(job())).resolves.toBeUndefined();
@@ -266,7 +273,7 @@ describe('IngressProcessor', () => {
       expect(events.update).not.toHaveBeenCalled();
     });
 
-    it('is retired once the dead letter of a failed final attempt is written, and not before', async () => {
+    it('is marked failed once the dead letter of a failed final attempt is written, and not before', async () => {
       const order: string[] = [];
       const failures = {
         save: jest.fn(() => {
@@ -295,10 +302,10 @@ describe('IngressProcessor', () => {
       await expect(proc.process(job({ attemptsMade: 2, opts: { attempts: 3 } }))).rejects.toThrow('boom');
 
       expect(order).toEqual(['dead letter', 'retire']);
-      expect(events.update).toHaveBeenCalledWith(pending, retired);
+      expect(events.update).toHaveBeenCalledWith(deadLetteredWhere, deadLettered);
     });
 
-    it('is retired once the dead letter of a job that stalled out is written', async () => {
+    it('is marked failed once the dead letter of a job that stalled out is written', async () => {
       const events = { update: jest.fn().mockResolvedValue(undefined) };
       const proc = new IngressProcessor(
         {} as never,
@@ -313,7 +320,7 @@ describe('IngressProcessor', () => {
         new Error('job stalled more than allowable limit'),
       );
 
-      expect(events.update).toHaveBeenCalledWith(pending, retired);
+      expect(events.update).toHaveBeenCalledWith(deadLetteredWhere, deadLettered);
     });
 
     it('keeps its payload when the dead-letter write fails and the delivery goes back on the queue', async () => {

@@ -112,7 +112,7 @@ describe('a received status its poster deleted', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
     await db.destroy();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

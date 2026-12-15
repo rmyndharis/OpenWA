@@ -797,3 +797,33 @@ test('a completed delete does not dismiss a newer confirmation', async () => {
   assert.ok(secondDialog.textContent?.includes('invoice'));
   assert.deepEqual(deletePaths, ['/api/sessions/sess-1/templates/tpl-1']);
 });
+
+test('switching sessions or losing the selected session clears a pending delete confirmation modal', async () => {
+  const { screen, fireEvent, within, act } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  renderTemplates();
+
+  // 1. Manual session switch clears the open delete dialog.
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  assert.ok(await screen.findByRole('dialog'));
+
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-2' } });
+  await screen.findByText('support-greeting');
+  assert.equal(screen.queryByRole('dialog'), null, 'manual session switch left stale delete modal open');
+
+  // 2. Switching back to sess-1, opening delete, and having sess-1 disappear also clears the dialog.
+  fireEvent.change(screen.getByLabelText('Session'), { target: { value: 'sess-1' } });
+  await screen.findByText('welcome');
+  const rowAgain = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(rowAgain).getByRole('button', { name: 'Delete' }));
+  assert.ok(await screen.findByRole('dialog'));
+
+  firstSessionGone = true;
+  await act(() => queryClient!.refetchQueries({ queryKey: ['sessions'], exact: true }));
+  await screen.findByText('support-greeting');
+  assert.equal(screen.queryByRole('dialog'), null, 'auto-fallback session switch left stale delete modal open');
+  assert.deepEqual(deletePaths, []);
+});

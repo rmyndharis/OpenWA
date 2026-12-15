@@ -915,4 +915,134 @@ describe('OpenWAClient', () => {
     expect(seen[0]['X-Tenant']).toBe('alpha');
     expect(seen[0]['X-Injected']).toBeUndefined();
   });
+
+  it('sets .name to the concrete subclass name on every OpenWAApiError subclass', async () => {
+    const cases: Array<[number, string]> = [
+      [401, 'OpenWAAuthError'],
+      [403, 'OpenWAForbiddenError'],
+      [404, 'OpenWANotFoundError'],
+      [409, 'OpenWAConflictError'],
+      [429, 'OpenWARateLimitError'],
+      [501, 'OpenWANotImplementedError'],
+      [503, 'OpenWAServiceUnavailableError'],
+      [500, 'OpenWAApiError'],
+    ];
+    for (const [status, expectedName] of cases) {
+      const t = new MockTransport().on('GET', '/api/sessions', {
+        status,
+        body: { statusCode: status, message: 'boom', error: 'Err' },
+      });
+      const err = (await client(t)
+        .sessions.list()
+        .catch((e: unknown) => e)) as OpenWAApiError;
+      expect(err.name).toBe(expectedName);
+    }
+  });
+
+  it('strips multiple trailing slashes from baseUrl in buildUrl and send', async () => {
+    expect(buildUrl('http://localhost:2785///', '/api/sessions')).toBe('http://localhost:2785/api/sessions');
+    expect(buildUrl('http://h/openwa///', '/api/sessions', { limit: 5 })).toBe('http://h/openwa/api/sessions?limit=5');
+    const t = new MockTransport().passthrough({ status: 200, body: [] });
+    const c = new OpenWAClient({ baseUrl: 'http://h/openwa///', apiKey: 'k', fetch: t.asFetch() });
+    await c.sessions.list();
+    expect(t.lastCall!.url).toBe('http://h/openwa/api/sessions');
+  });
+
+  it('strips query, fragment, and URL credentials from path validation and API error contexts', async () => {
+    const t = new MockTransport().passthrough({
+      status: 400,
+      body: { statusCode: 400, message: 'bad', error: 'Bad Request' },
+    });
+    const c = client(t);
+
+    for (const badPath of [
+      'api/sessions?token=topsecret#frag',
+      'https://u:p@evil.example/x?token=topsecret#frag',
+      '/api/sessions/../x?token=topsecret#frag',
+      '/api/sessions/\u0000?token=topsecret#frag',
+    ]) {
+      const err = (await c.request({ method: 'GET', path: badPath }).catch((e: unknown) => e)) as Error;
+      expect(err).toBeInstanceOf(TypeError);
+      for (const secret of ['topsecret', 'frag', 'u:p']) {
+        expect(err.message).not.toContain(secret);
+      }
+    }
+
+    const apiErr = (await c
+      .request({ method: undefined as never, path: '/api/sessions?token=topsecret#frag' })
+      .catch((e: unknown) => e)) as OpenWAApiError;
+    expect(apiErr).toBeInstanceOf(OpenWAApiError);
+    expect(apiErr.message).toContain('GET /api/sessions');
+    expect(apiErr.message).not.toContain('undefined');
+    expect(apiErr.message).not.toContain('topsecret');
+    expect(apiErr.message).not.toContain('frag');
+  });
+
+  it('redacts URL credentials, query strings, and causes on transport errors while preserving clean error identity', async () => {
+    const rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret&q=private#frag';
+    const proxyUrl = 'socks5h://socksuser:sockspass@proxy.internal:1080/tunnel?auth=hidden#f';
+    const malformedUrl = 'http://baduser:p@ss@api.example.com:notaport/api/sessions?token=malformedsecret#badfrag';
+
+    const failingFetch: FetchLike = async () => {
+      const inner = new Error(`connect failed via ${proxyUrl} and ${malformedUrl}`);
+      throw new TypeError(`fetch failed for ${rawUrl}`, { cause: inner });
+    };
+    const c = new OpenWAClient({
+      baseUrl: 'https://proxyuser:proxypass@api.example.com',
+      apiKey: 'k',
+      fetch: failingFetch,
+    });
+    const err = (await c
+      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'private' } })
+      .catch((e: unknown) => e)) as TypeError & { cause?: Error };
+
+    expect(err).toBeInstanceOf(TypeError);
+    for (const secret of [
+      'topsecret',
+      'private',
+      'proxyuser',
+      'proxypass',
+      'frag',
+      'socksuser',
+      'sockspass',
+      'hidden',
+      'baduser',
+      'p@ss',
+      'malformedsecret',
+      'badfrag',
+    ]) {
+      expect(err.message).not.toContain(secret);
+      expect(err.stack ?? '').not.toContain(secret);
+      expect(err.cause?.message ?? '').not.toContain(secret);
+    }
+    expect(err.message).toContain('https://api.example.com/api/sessions');
+    expect(err.cause?.message).toContain('socks5h://proxy.internal:1080/tunnel');
+
+    // Object cause carrying `input` URL is also redacted without mutating unrelated fields.
+    const objCauseFetch: FetchLike = async () => {
+      throw new TypeError('fetch failed', {
+        cause: { input: rawUrl, code: 'ECONNREFUSED' },
+      });
+    };
+    const c2 = new OpenWAClient({
+      baseUrl: 'https://proxyuser:proxypass@api.example.com',
+      apiKey: 'k',
+      fetch: objCauseFetch,
+    });
+    const err2 = (await c2
+      .request({ method: 'GET', path: '/api/sessions?token=topsecret#frag', query: { q: 'private' } })
+      .catch((e: unknown) => e)) as TypeError & { cause?: { input?: string; code?: string } };
+    expect(err2).toBeInstanceOf(TypeError);
+    expect(err2.cause?.input).toBe('https://api.example.com/api/sessions');
+    expect(err2.cause?.code).toBe('ECONNREFUSED');
+
+    // Clean error preserves exact object identity.
+    const cleanErr = new TypeError('fetch failed');
+    const cleanFetch: FetchLike = async () => {
+      throw cleanErr;
+    };
+    const c3 = new OpenWAClient({ baseUrl: 'https://api.example.com', apiKey: 'k', fetch: cleanFetch });
+    const caughtClean = await c3.sessions.list().catch((e: unknown) => e);
+    expect(caughtClean).toBe(cleanErr);
+  });
 });

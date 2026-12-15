@@ -120,7 +120,7 @@ describe('S3 media download routes once every download place is held', () => {
   afterEach(async () => {
     for (const body of bodies.splice(0)) body.destroy();
     await app?.close();
-    storage?.onModuleDestroy();
+    await storage?.onModuleDestroy();
     process.env = { ...saved };
     fs.rmSync(dir, { recursive: true, force: true });
   });

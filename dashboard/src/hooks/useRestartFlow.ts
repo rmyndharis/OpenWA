@@ -221,7 +221,7 @@ export function useRestartFlow(): RestartFlow {
       if (!isCurrent()) return;
       // Given up on after its bound: the server awaits its container work before it answers and shuts down, so it
       // may still restart. Not a failure, and not something the poll below could settle: the old process answers.
-      if (request.signal.aborted) {
+      if (request.signal.aborted || (err instanceof Error && err.name === 'TimeoutError')) {
         stopCountdown();
         setRestartCountdown(0);
         setRestartStatus('unknown');

@@ -79,7 +79,7 @@ describe('a send a sandboxed hook starts while a keyed send is in flight', () =>
   let order: string[];
   const previousTyping = process.env.SIMULATE_TYPING;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     process.env.SIMULATE_TYPING = 'false';
     order = [];
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-keyed-hook-send-'));
@@ -156,7 +156,7 @@ describe('a send a sandboxed hook starts while a keyed send is in flight', () =>
       get: (k: string) => (k === 'dataDir' ? tmpDir : k === 'plugins.dir' ? path.join(tmpDir, 'plugins') : undefined),
     } as unknown as ConfigService;
     loader = new LoaderWithTsWorker(config, hookManager, new PluginStorageService(config), moduleRef);
-    loader.onModuleInit();
+    await loader.onModuleInit();
   });
 
   afterEach(async () => {

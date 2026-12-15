@@ -121,3 +121,19 @@ func TestDefaultRetryPolicy503BackoffUsesElevatedBaseAndJitter(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryAfterHeaderTrimsWhitespace(t *testing.T) {
+	if d, ok := retryAfterHeader(http.Header{"Retry-After": {"  7  "}}); !ok || d != 7*time.Second {
+		t.Fatalf("trimmed seconds = (%v, %v), want (7s, true)", d, ok)
+	}
+	if d, ok := retryAfterHeader(http.Header{"Retry-After": {"\t 0 \t"}}); !ok || d != 0 {
+		t.Fatalf("trimmed zero = (%v, %v), want (0, true)", d, ok)
+	}
+	if _, ok := retryAfterHeader(http.Header{"Retry-After": {"   "}}); ok {
+		t.Fatalf("whitespace-only Retry-After should not parse")
+	}
+	future := time.Now().UTC().Add(5 * time.Second).Format(http.TimeFormat)
+	if d, ok := retryAfterHeader(http.Header{"Retry-After": {"  " + future + "  "}}); !ok || d <= 0 || d > 6*time.Second {
+		t.Fatalf("trimmed HTTP-date = (%v, %v), want (0, 6s] and true", d, ok)
+	}
+}

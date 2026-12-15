@@ -1,7 +1,6 @@
 package openwa
 
 import (
-	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -99,7 +98,18 @@ func redactRawURL(raw string) string {
 	if u, err := url.Parse(raw); err == nil {
 		return redactURL(u)
 	}
-	return sanitizePath(raw)
+	s := sanitizePath(raw)
+	if i := strings.Index(s, "://"); i >= 0 {
+		authStart := i + 3
+		authEnd := len(s)
+		if slash := strings.IndexByte(s[authStart:], '/'); slash >= 0 {
+			authEnd = authStart + slash
+		}
+		if at := strings.LastIndexByte(s[authStart:authEnd], '@'); at >= 0 {
+			s = s[:authStart] + s[authStart+at+1:]
+		}
+	}
+	return s
 }
 
 // sanitizePath removes any query string or fragment from a request path before logging or formatting errors.
@@ -108,6 +118,48 @@ func sanitizePath(path string) string {
 		return path[:i]
 	}
 	return path
+}
+
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+type redactedTimeoutError struct {
+	redactedError
+}
+
+func (*redactedTimeoutError) Timeout() bool { return true }
+
+type redactedMultiError struct {
+	msg  string
+	errs []error
+}
+
+func (e *redactedMultiError) Error() string   { return e.msg }
+func (e *redactedMultiError) Unwrap() []error { return e.errs }
+
+type redactedMultiTimeoutError struct {
+	redactedMultiError
+}
+
+func (*redactedMultiTimeoutError) Timeout() bool { return true }
+
+func hasDirectTimeout(err error) bool {
+	t, ok := err.(interface{ Timeout() bool })
+	return ok && t.Timeout()
+}
+
+func applyURLReplacements(msg string, reps [][2]string) string {
+	for _, rep := range reps {
+		if rep[0] != "" && rep[0] != rep[1] {
+			msg = strings.ReplaceAll(msg, rep[0], rep[1])
+		}
+	}
+	return msg
 }
 
 // sanitizeURLError replaces any embedded *url.Error URL (including nested ones)
@@ -119,23 +171,89 @@ func sanitizeURLError(err error) error {
 }
 
 func sanitizeURLErrorChanged(err error) (error, bool) {
+	sanitized, changed, _ := sanitizeURLErrorTree(err)
+	return sanitized, changed
+}
+
+func sanitizeURLErrorTree(err error) (error, bool, [][2]string) {
 	if err == nil {
-		return nil, false
+		return nil, false, nil
 	}
-	var ue *url.Error
-	if !errors.As(err, &ue) {
-		return err, false
+	if ue, ok := err.(*url.Error); ok {
+		if ue == nil {
+			return err, false, nil
+		}
+		cleanURL := redactRawURL(ue.URL)
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err)
+		if cleanURL == ue.URL && !innerChanged {
+			return err, false, nil
+		}
+		if cleanURL != ue.URL {
+			reps = append(reps, [2]string{ue.URL, cleanURL})
+		}
+		return &url.Error{
+			Op:  ue.Op,
+			URL: cleanURL,
+			Err: cleanInner,
+		}, true, reps
 	}
-	cleanURL := redactRawURL(ue.URL)
-	cleanInner, innerChanged := sanitizeURLErrorChanged(ue.Err)
-	if cleanURL == ue.URL && !innerChanged {
-		return err, false
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		origErrs := multi.Unwrap()
+		newErrs := make([]error, len(origErrs))
+		changed := false
+		var reps [][2]string
+		for i, child := range origErrs {
+			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child)
+			newErrs[i] = cleanChild
+			if childChanged {
+				changed = true
+				reps = append(reps, childReps...)
+			}
+		}
+		if !changed {
+			return err, false, nil
+		}
+		msg := err.Error()
+		for i, origChild := range origErrs {
+			if origChild != nil && newErrs[i] != nil {
+				if oldText := origChild.Error(); oldText != "" {
+					newText := newErrs[i].Error()
+					if oldText != newText {
+						msg = strings.ReplaceAll(msg, oldText, newText)
+					}
+				}
+			}
+		}
+		msg = applyURLReplacements(msg, reps)
+		wrapped := redactedMultiError{msg: msg, errs: newErrs}
+		if hasDirectTimeout(err) {
+			return &redactedMultiTimeoutError{redactedMultiError: wrapped}, true, reps
+		}
+		return &wrapped, true, reps
 	}
-	return &url.Error{
-		Op:  ue.Op,
-		URL: cleanURL,
-		Err: cleanInner,
-	}, true
+	if single, ok := err.(interface{ Unwrap() error }); ok {
+		origInner := single.Unwrap()
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner)
+		if !innerChanged {
+			return err, false, nil
+		}
+		msg := err.Error()
+		if origInner != nil && cleanInner != nil {
+			if oldText := origInner.Error(); oldText != "" {
+				newText := cleanInner.Error()
+				if oldText != newText {
+					msg = strings.ReplaceAll(msg, oldText, newText)
+				}
+			}
+		}
+		msg = applyURLReplacements(msg, reps)
+		wrapped := redactedError{msg: msg, err: cleanInner}
+		if hasDirectTimeout(err) {
+			return &redactedTimeoutError{redactedError: wrapped}, true, reps
+		}
+		return &wrapped, true, reps
+	}
+	return err, false, nil
 }
 
 // loggingMiddleware logs one record per attempt at debug level, and errors at

@@ -291,6 +291,7 @@
       "name": "群组名称",
       "picture": "群组头像",
       "pictureHint": "点击此处选择新的群组头像。",
+      "pictureUnsupported": "仅支持 JPEG、PNG 和 WebP 图片。",
       "readOnlyHint": "只有群管理员可以修改此群组。",
       "description": "描述",
       "descriptionPlaceholder": "群组描述（可选）",

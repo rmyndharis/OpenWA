@@ -378,8 +378,8 @@ function ChatSidebar({
           )}
         </div>
 
-        {/* Compose a new status — only meaningful on the Status tab. */}
-        {activeTab === 'status' && canWrite && (
+        {/* Compose a new status - only meaningful on the Status tab when status:send is allowed. */}
+        {activeTab === 'status' && canWrite && !deniedPermissions.includes('status:send') && (
           <button type="button" className="btn-primary status-compose-trigger" onClick={onComposeStatus}>
             <Plus size={16} />
             {t('chats.status.compose')}

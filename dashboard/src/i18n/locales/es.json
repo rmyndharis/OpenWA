@@ -296,6 +296,7 @@
       "name": "Nombre del grupo",
       "picture": "Imagen del grupo",
       "pictureHint": "Haz clic en este campo para elegir una nueva imagen del grupo.",
+      "pictureUnsupported": "Solo se admiten imágenes JPEG, PNG y WebP.",
       "readOnlyHint": "Solo los admins del grupo pueden cambiarlo.",
       "description": "Descripción",
       "descriptionPlaceholder": "Descripción del grupo (opcional)",

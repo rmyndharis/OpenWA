@@ -889,7 +889,7 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
         builtIn: false,
       };
       (loaderB as unknown as { plugins: Map<string, unknown> }).plugins.set('sync-plugin', livePlugin);
-      loaderB.onModuleInit();
+      await loaderB.onModuleInit();
 
       const publishBSpy = jest.spyOn(cacheB, 'publish');
       const setStatusBSpy = jest.spyOn(storageB, 'setPluginStatus');

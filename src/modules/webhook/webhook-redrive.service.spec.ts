@@ -23,7 +23,10 @@ describe('WebhookRedriveService', () => {
   let otherSession: Webhook;
   let retentionHours: number;
   let drainMs: number;
-  let delivery: { redeliver: jest.MockedFunction<WebhookDeliveryService['redeliver']> };
+  let delivery: {
+    redeliver: jest.MockedFunction<WebhookDeliveryService['redeliver']>;
+    isMessageHeld: jest.MockedFunction<WebhookDeliveryService['isMessageHeld']>;
+  };
   let service: WebhookRedriveService;
 
   const addFailure = (overrides: Partial<WebhookDeliveryFailure> = {}): Promise<WebhookDeliveryFailure> =>
@@ -71,6 +74,10 @@ describe('WebhookRedriveService', () => {
     retentionHours = 24;
     drainMs = 5000;
     delivery = {
+      isMessageHeld: jest.fn<
+        ReturnType<WebhookDeliveryService['isMessageHeld']>,
+        Parameters<WebhookDeliveryService['isMessageHeld']>
+      >(() => false),
       redeliver: jest.fn<
         ReturnType<WebhookDeliveryService['redeliver']>,
         Parameters<WebhookDeliveryService['redeliver']>
@@ -219,6 +226,36 @@ describe('WebhookRedriveService', () => {
     });
     expect(delivery.redeliver).toHaveBeenCalledTimes(4);
     expect(delivery.redeliver.mock.calls.map(call => call[3])).not.toContain(rows[4].idempotencyKey);
+  });
+
+  it('skips a row whose message is held without delivering or bumping attempts', async () => {
+    const heldKey = `msg_${primary.sessionId}_m-held_${primary.id}`;
+    const heldRow = await addFailure({
+      idempotencyKey: heldKey,
+      attempts: 3,
+      payload: { id: 'm-held', body: 'secret' },
+    });
+    const normalRow = await addFailure({ payload: { id: 'm-ok', body: 'ok' } });
+    delivery.isMessageHeld.mockImplementation(key => key === heldKey);
+
+    const res = await service.redrive({});
+
+    expect(res).toEqual({
+      redriven: 1,
+      delivered: 1,
+      enqueued: 0,
+      failed: 0,
+      skipped: 1,
+      remaining: 1,
+    });
+    expect(delivery.isMessageHeld).toHaveBeenCalledWith(heldKey, primary.id, {
+      sessionId: primary.sessionId,
+      event: 'message.received',
+      data: { id: 'm-held', body: 'secret' },
+    });
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver.mock.calls[0][3]).toBe(normalRow.idempotencyKey);
+    expect((await failures.findOneByOrFail({ id: heldRow.id })).attempts).toBe(3);
   });
 
   it('selects eligible subscriptions before the batch limit, past more than 100 old unavailable rows', async () => {

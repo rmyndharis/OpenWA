@@ -6,7 +6,10 @@ import assert from 'node:assert/strict';
 import { createElement } from 'react';
 
 let rtl: typeof import('@testing-library/react');
-let render: (engineType?: string) => ReturnType<typeof import('@testing-library/react').render>;
+let render: (
+  engineType?: string,
+  deniedPermissions?: string[],
+) => ReturnType<typeof import('@testing-library/react').render>;
 let queryClient: import('@tanstack/react-query').QueryClient;
 
 let reads = 0;
@@ -59,26 +62,27 @@ before(async () => {
   const { RoleContext } = await import('../../hooks/useRole.tsx');
   const { default: StatusComposeModal } = await import('./StatusComposeModal.tsx');
   queryClient = new QueryClient();
-  const role = (engineType: string) => ({
+  const role = (engineType: string, deniedPermissions: string[] = []) => ({
     role: 'operator' as const,
     setRole: () => undefined,
     isAdmin: false,
     isOperator: true,
     isViewer: false,
     canWrite: true,
+    deniedPermissions,
     engineType,
     setEngineType: () => undefined,
     scoped: false,
     setScoped: () => undefined,
   });
-  render = (engineType = 'whatsapp-web.js') =>
+  render = (engineType = 'whatsapp-web.js', deniedPermissions: string[] = []) =>
     rtl.render(
       createElement(
         QueryClientProvider,
         { client: queryClient },
         createElement(
           RoleContext.Provider,
-          { value: role(engineType) },
+          { value: role(engineType, deniedPermissions) },
           createElement(
             ToastProvider,
             null,
@@ -285,4 +289,10 @@ test('the status kind toggle says which kind is chosen', () => {
   fireEvent.click(image);
   assert.equal(image.getAttribute('aria-pressed'), 'true');
   assert.equal(text.getAttribute('aria-pressed'), 'false');
+});
+
+test('does not request contacts on Baileys when contacts:read is denied', async () => {
+  render('baileys', ['contacts:read']);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(contactReads, 0, 'StatusComposeModal must not call contactApi.list when contacts:read is denied');
 });

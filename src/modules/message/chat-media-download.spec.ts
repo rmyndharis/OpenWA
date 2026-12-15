@@ -153,7 +153,7 @@ describe('GET /sessions/:sessionId/messages/:chatId/:messageId/media', () => {
 
   afterEach(async () => {
     await app?.close();
-    storage?.onModuleDestroy();
+    await storage?.onModuleDestroy();
     process.env = { ...saved };
     fs.rmSync(dir, { recursive: true, force: true });
   });

@@ -10,7 +10,7 @@
  * @packageDocumentation
  */
 
-import { classifyApiError, OpenWAApiError, OpenWATimeoutError } from './errors.js';
+import { classifyApiError, OpenWAApiError, OpenWAError, OpenWATimeoutError } from './errors.js';
 
 /** Subset of the WHATWG `fetch` signature the SDK relies on. */
 export type FetchLike = typeof globalThis.fetch;
@@ -72,12 +72,18 @@ export function encodeSegment(segment: string | number): string {
   }
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f /* / */) end--;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * Build a URL with serialized query params, omitting `undefined`/`null` values. `query` is a plain object, a
  * `URLSearchParams` or a `Map`; the last two are iterated, since `Object.entries` lists none of their entries.
  */
 export function buildUrl(baseUrl: string, path: string, query?: object): string {
-  const base = baseUrl.replace(/\/$/, '');
+  const base = trimTrailingSlashes(baseUrl);
   if (!query) return `${base}${path}`;
   const params = new URLSearchParams();
   const entries = query instanceof URLSearchParams || query instanceof Map ? query : Object.entries(query);
@@ -164,6 +170,235 @@ export function toTimeoutMs(value: unknown): number {
   return ms;
 }
 
+/** Strip query string and fragment from a path before including it in errors. */
+export function stripQueryAndFragment(path: string): string {
+  const idx = path.search(/[?#]/);
+  return idx === -1 ? path : path.slice(0, idx);
+}
+
+/** Strip credentials, query string, and fragment from a URL before including it in errors. */
+export function redactUrl(raw: string): string {
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    let cleaned = stripQueryAndFragment(raw);
+    const schemeIdx = cleaned.indexOf('://');
+    if (schemeIdx !== -1) {
+      const authStart = schemeIdx + 3;
+      const slashIdx = cleaned.indexOf('/', authStart);
+      const authEnd = slashIdx === -1 ? cleaned.length : slashIdx;
+      const atIdx = cleaned.lastIndexOf('@', authEnd - 1);
+      if (atIdx >= authStart) {
+        cleaned = cleaned.slice(0, authStart) + cleaned.slice(atIdx + 1);
+      }
+    }
+    return cleaned;
+  }
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isSchemeChar(code: number): boolean {
+  return (
+    isAsciiAlpha(code) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b /* + */ ||
+    code === 0x2d /* - */ ||
+    code === 0x2e /* . */
+  );
+}
+
+function isUrlDelimiter(code: number): boolean {
+  return (
+    code <= 0x20 ||
+    code === 0x22 /* " */ ||
+    code === 0x27 /* ' */ ||
+    code === 0x28 /* ( */ ||
+    code === 0x29 /* ) */ ||
+    code === 0x3c /* < */ ||
+    code === 0x3e /* > */
+  );
+}
+
+/** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
+export function redactMessageUrls(message: string, rawUrl?: string): string {
+  let out = message;
+  if (rawUrl) {
+    const cleanRaw = redactUrl(rawUrl);
+    if (cleanRaw !== rawUrl) {
+      out = out.split(rawUrl).join(cleanRaw);
+    }
+  }
+  let sep = out.indexOf('://');
+  if (sep === -1) return out;
+  let result = '';
+  let emitted = 0;
+  let cursor = 0;
+  while (sep !== -1) {
+    let schemeStart = sep;
+    while (schemeStart > emitted && isSchemeChar(out.charCodeAt(schemeStart - 1))) {
+      schemeStart--;
+    }
+    while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
+      schemeStart++;
+    }
+    if (schemeStart < sep) {
+      let urlEnd = sep + 3;
+      while (urlEnd < out.length && !isUrlDelimiter(out.charCodeAt(urlEnd))) {
+        urlEnd++;
+      }
+      if (urlEnd > sep + 3) {
+        result += out.slice(emitted, schemeStart) + redactUrl(out.slice(schemeStart, urlEnd));
+        emitted = urlEnd;
+        cursor = urlEnd;
+        sep = out.indexOf('://', cursor);
+        continue;
+      }
+    }
+    cursor = sep + 3;
+    sep = out.indexOf('://', cursor);
+  }
+  return emitted === 0 ? out : result + out.slice(emitted);
+}
+
+function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; changed: boolean } {
+  if (typeof value === 'string') {
+    const clean = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? redactUrl(value) : redactMessageUrls(value, rawUrl);
+    return { value: clean, changed: clean !== value };
+  }
+  if (value instanceof URL) {
+    const raw = value.toString();
+    const clean = redactUrl(raw);
+    if (clean === raw) return { value, changed: false };
+    try {
+      return { value: new URL(clean), changed: true };
+    } catch {
+      return { value: clean, changed: true };
+    }
+  }
+  return { value, changed: false };
+}
+
+function sanitizeUnknownCause(
+  cause: unknown,
+  rawUrl: string,
+  seen: WeakSet<object>,
+): { value: unknown; changed: boolean } {
+  if (typeof cause === 'string') {
+    const clean = redactMessageUrls(cause, rawUrl);
+    return { value: clean, changed: clean !== cause };
+  }
+  if (cause instanceof URL) {
+    return redactUrlOrValue(cause, rawUrl);
+  }
+  if (cause instanceof Error) {
+    if (seen.has(cause)) return { value: cause, changed: false };
+    const clean = sanitizeErrorWithSeen(cause, rawUrl, seen);
+    return { value: clean, changed: clean !== cause };
+  }
+  if (typeof cause === 'object' && cause !== null) {
+    if (seen.has(cause)) return { value: cause, changed: false };
+    seen.add(cause);
+    const rec = cause as Record<string, unknown>;
+    let changed = false;
+    const updates: Record<string, unknown> = {};
+    for (const key of ['input', 'url'] as const) {
+      if (Object.prototype.hasOwnProperty.call(rec, key)) {
+        const res = redactUrlOrValue(rec[key], rawUrl);
+        if (res.changed) {
+          changed = true;
+          updates[key] = res.value;
+        }
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(rec, 'message') && typeof rec.message === 'string') {
+      const cleanMsg = redactMessageUrls(rec.message, rawUrl);
+      if (cleanMsg !== rec.message) {
+        changed = true;
+        updates.message = cleanMsg;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(rec, 'cause')) {
+      const sub = sanitizeUnknownCause(rec.cause, rawUrl, seen);
+      if (sub.changed) {
+        changed = true;
+        updates.cause = sub.value;
+      }
+    }
+    if (!changed) return { value: cause, changed: false };
+    return { value: { ...rec, ...updates }, changed: true };
+  }
+  return { value: cause, changed: false };
+}
+
+function cloneSanitizedError(err: Error, cleanMessage: string, hasCause: boolean, cleanCause: unknown): Error {
+  const opts = hasCause ? { cause: cleanCause } : undefined;
+  if (err.constructor === TypeError) return new TypeError(cleanMessage, opts);
+  if (err.constructor === RangeError) return new RangeError(cleanMessage, opts);
+  if (err.constructor === URIError) return new URIError(cleanMessage, opts);
+  if (err.constructor === SyntaxError) return new SyntaxError(cleanMessage, opts);
+  if (err.constructor === ReferenceError) return new ReferenceError(cleanMessage, opts);
+  if (err.constructor === EvalError) return new EvalError(cleanMessage, opts);
+  if (err.constructor === Error) return new Error(cleanMessage, opts);
+  const fallback = new Error(cleanMessage, opts);
+  fallback.name = err.name;
+  return fallback;
+}
+
+function sanitizeErrorWithSeen(err: Error, rawUrl: string, seen: WeakSet<object>): Error {
+  seen.add(err);
+  const cleanMessage = redactMessageUrls(err.message, rawUrl);
+  let changed = cleanMessage !== err.message;
+
+  const rec = err as unknown as Record<string, unknown>;
+  const extraUpdates: Record<string, unknown> = {};
+  for (const key of ['input', 'url'] as const) {
+    if (Object.prototype.hasOwnProperty.call(rec, key)) {
+      const res = redactUrlOrValue(rec[key], rawUrl);
+      if (res.changed) {
+        changed = true;
+        extraUpdates[key] = res.value;
+      }
+    }
+  }
+
+  const hasCause = 'cause' in err && err.cause !== undefined;
+  let cleanCause: unknown = undefined;
+  if (hasCause) {
+    const sub = sanitizeUnknownCause(err.cause, rawUrl, seen);
+    cleanCause = sub.value;
+    if (sub.changed) changed = true;
+  }
+
+  if (!changed) return err;
+
+  const cleanErr = cloneSanitizedError(err, cleanMessage, hasCause, cleanCause);
+  if (err.name && cleanErr.name !== err.name) {
+    cleanErr.name = err.name;
+  }
+  if (typeof err.stack === 'string') {
+    cleanErr.stack = redactMessageUrls(err.stack, rawUrl);
+  }
+  const cleanRec = cleanErr as unknown as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (key === 'message' || key === 'name' || key === 'stack' || key === 'cause') continue;
+    cleanRec[key] = key in extraUpdates ? extraUpdates[key] : rec[key];
+  }
+  return cleanErr;
+}
+
+function sanitizeTransportError(err: Error, rawUrl: string): Error {
+  return sanitizeErrorWithSeen(err, rawUrl, new WeakSet<object>());
+}
+
 /**
  * Shared transport for {@link request} and {@link requestBytes}: builds the
  * URL/headers, performs the fetch under the per-request timeout, translates a
@@ -178,10 +413,12 @@ async function send<T>(
   // The path is appended to the base URL, so one without a leading `/` could move the host
   // (`.example.net/x`, `@example.net/x`) and send the API key there.
   if (!options.path.startsWith('/')) {
-    throw new TypeError(`OpenWA: path must begin with "/": ${JSON.stringify(options.path)}`);
+    const safePath = options.path.includes('://') ? redactUrl(options.path) : stripQueryAndFragment(options.path);
+    throw new TypeError(`OpenWA: path must begin with "/": ${JSON.stringify(safePath)}`);
   }
+  const safePath = stripQueryAndFragment(options.path);
   if (options.path.includes(BLANK_SEGMENT)) {
-    throw new TypeError(`OpenWA: empty or dot path segment in ${JSON.stringify(options.path)}`);
+    throw new TypeError(`OpenWA: empty or dot path segment in ${JSON.stringify(safePath)}`);
   }
   const url = buildUrl(config.baseUrl, options.path, options.query);
   // fetch resolves `.` and `..` segments before sending, so such a segment would reach the parent
@@ -189,7 +426,7 @@ async function send<T>(
   // as `/`, treats %2e as a dot, and trims trailing C0 controls and spaces, which end the path only
   // when no query or fragment follows it. Empty segments, such as a trailing slash, are sent as
   // written; a blank id is refused above.
-  const tail = url.slice(config.baseUrl.replace(/\/$/, '').length);
+  const tail = url.slice(trimTrailingSlashes(config.baseUrl).length);
   const rawPath = tail.split(/[?#]/, 1)[0];
   let pathOnly = rawPath.replace(/[\t\n\r]/g, '');
   if (rawPath.length === tail.length) {
@@ -202,7 +439,7 @@ async function send<T>(
   for (const segment of pathOnly.split(/[/\\]|%2f|%5c/i).slice(1)) {
     const dots = segment.replace(/%2e/gi, '.');
     if (dots === '.' || dots === '..') {
-      throw new TypeError(`OpenWA: dot path segment in ${JSON.stringify(options.path)}`);
+      throw new TypeError(`OpenWA: dot path segment in ${JSON.stringify(safePath)}`);
     }
   }
   // fetch upper-cases GET, POST, PUT and DELETE itself but sends PATCH and any other verb as written, and the
@@ -250,15 +487,21 @@ async function send<T>(
     });
 
     if (!res.ok) {
-      const context = `${method} ${options.path}`;
+      const context = `${method ?? 'GET'} ${safePath}`;
       const apiError = await OpenWAApiError.fromResponse(res, context);
       throw classifyApiError(apiError.status, apiError.message, apiError.body, apiError.errorKind, apiError.headers);
     }
 
     return await consume(res);
   } catch (err) {
+    if (err instanceof OpenWAError) {
+      throw err;
+    }
     if (err instanceof Error && err.name === 'AbortError') {
       throw new OpenWATimeoutError(timeoutMs);
+    }
+    if (err instanceof Error) {
+      throw sanitizeTransportError(err, url);
     }
     throw err;
   } finally {

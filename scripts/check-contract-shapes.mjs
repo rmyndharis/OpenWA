@@ -2072,6 +2072,27 @@ function extractJavaOperationBindings(rootDir) {
       .sort()
       .map(f => `${resDir}/${f}`),
   ];
+  const resolveJavaPathExpr = (expr, locals) => {
+    const trimmed = expr.trim();
+    if (/^[A-Za-z_]\w*$/.test(trimmed) && locals.has(trimmed)) {
+      return locals.get(trimmed);
+    }
+    let built = '';
+    let last = 0;
+    for (const lm of expr.matchAll(/"(\/[^"\n]*)"/g)) {
+      const between = expr.slice(last, lm.index);
+      if (!built && /^[A-Za-z_]\w*\s*\+$/.test(between.trim())) {
+        const ident = between.trim().replace(/\s*\+$/, '');
+        if (locals.has(ident)) built = locals.get(ident);
+      } else if (built && /\S/.test(between.replace(/["+\s]+/g, ''))) {
+        built += '*';
+      }
+      built += lm[1];
+      last = lm.index + lm[0].length;
+    }
+    if (built && expr.slice(last).replace(/["+\s,;)\n]+/g, '')) built += '*';
+    return built.startsWith('/api/') ? normalizeOpPath(built) : null;
+  };
   const bindings = [];
   for (const file of files) {
     const src = stripCStyleComments(readFileSync(file, 'utf8'));
@@ -2080,6 +2101,11 @@ function extractJavaOperationBindings(rootDir) {
     for (const m of src.matchAll(methodRe)) {
       const [, sigRet, methodName, params, body] = m;
       if (['request', 'requestList', 'requestVoid', 'requestBytes', 'close'].includes(methodName)) continue;
+      const locals = new Map();
+      for (const lm of body.matchAll(/\b(?:final\s+)?String\s+([A-Za-z_]\w*)\s*=\s*([^;]+);/g)) {
+        const resolved = resolveJavaPathExpr(lm[2], locals);
+        if (resolved) locals.set(lm[1], resolved);
+      }
       let verb = null;
       let path = null;
       let reqArg = null;
@@ -2097,17 +2123,7 @@ function extractJavaOperationBindings(rootDir) {
         const fnKind = reqM[1];
         verb = reqM[2];
         const args = splitTopLevelCommas(reqM[3]);
-        const pathExpr = args[0] ?? '';
-        let built = '';
-        let last = 0;
-        for (const lm of pathExpr.matchAll(/"(\/[^"\n]*)"/g)) {
-          const between = pathExpr.slice(last, lm.index);
-          if (built && /\S/.test(between.replace(/["+\s]+/g, ''))) built += '*';
-          built += lm[1];
-          last = lm.index + lm[0].length;
-        }
-        if (built && pathExpr.slice(last).replace(/["+\s,;)\n]+/g, '')) built += '*';
-        path = built.startsWith('/api/') ? normalizeOpPath(built) : null;
+        path = resolveJavaPathExpr(args[0] ?? '', locals);
         reqArg = args[2] === 'null' ? null : (args[2] ?? null);
         if (fnKind === 'requestVoid') {
           callRet = 'void';
@@ -2290,8 +2306,8 @@ export function operationBindingProblems(openapi, rootDir, unexposed, clientMapp
         if (reqErr) problems.push(`${label} ${b.methodName} (${b.op}): ${reqErr}`);
       }
     }
-    if (seenOps.size < 135) {
-      problems.push(`${label}: bound only ${seenOps.size} exposed operations (expected >= 135; extractor drifted)`);
+    if (seenOps.size < 147) {
+      problems.push(`${label}: bound only ${seenOps.size} exposed operations (expected >= 147; extractor drifted)`);
     }
   }
   return { totalChecked, problems };

@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugins (HA): wire `PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` to `plugins.registryResyncIntervalMs` so operators can tune the PostgreSQL registry resync fallback interval (default `15000` ms).
+
 ### Fixed
 
+- Integrations: mark BullMQ-dead-lettered ingress events `failed` instead of `dispatched`, require a post-dead-letter `lastDispatchAt` before skipping redrive, and skip duplicate redrive jobs when a live or completed reconciler job already exists.
+- Webhooks: omit `replayData` on `fromKeptCopy` redrives, enforce `isMessageHeld` on direct delivery failures and operator redrive, and re-check live outbox state before persisting replay-exhaustion payloads.
+- Plugins (HA): preserve built-in base config on PostgreSQL row-locked config updates, serialize per-session config writes with `SELECT ... FOR UPDATE`, and fall back cleanly on malformed `updatedAt` values during legacy `registry.json` import.
+- Baileys: strip all protocol noise keys including `senderKeyDistributionMessage` when forwarding messages, discard open prior auth stores on corrupt-creds quarantine and retain failed secret flushes for reconnect, remove only OpenWA listeners on socket detach so Baileys internal cleanup runs, invalidate `absent` and write-sequence fences in `ChatStateStoreService.replayWrite`, and respect `AbortSignal` in `BaileysVersionResolver`.
+- whatsapp-web.js: keep active LID-addressed groups in `getGroups` when self LID is unavailable or participant WIDs cannot be read.
+- Sessions & database: preserve the intact on-disk recovery journal when runtime compaction fails, retain live-parked mutations and stories across voluntary `stop`/`forceKill` while fencing retired writes against peer ownership, evict only the overflowing sender's reaction in `MessageRecoveryPark.boundVariants`, match paired-node proxy routes case-insensitively, and sanitize NUL bytes and `varchar` lengths during `migrate-main-sqlite-to-postgres`.
+- Dashboard: prevent the 30-second default timeout from cutting short `infraApi.restart` and long media/plugin requests, stop reusing rejected `Idempotency-Key` values after `409`/`422`/`400` key errors, restore reply targets on failed sends, preserve per-group retry keys and uncertain alerts on partial multi-group sends, guard `clickButton` against double-clicks with `Idempotency-Key`, clear stale template delete targets on session switch, gate `contacts:read` and `status:send` UI actions on `deniedPermissions`, and disable `GroupInfoDialog` inputs while saving.
+- SDKs: catch and sanitize Guzzle 8 `TransferException` subclasses and fix non-envelope/array API error formatting in PHP, redact malformed URLs and multi-unwrap error trees and trim `Retry-After` in Go, add linear-time URL/path redaction across JavaScript, Python, Java, and PHP, report subclass `.name` in JavaScript errors, and strip multi-slash `baseUrl` tails in JavaScript and Java.
+- Docker & docs: probe `127.0.0.1` instead of `localhost` in container healthchecks, harden the raw Kubernetes `StatefulSet` manifest example, and correct paginated endpoint names in `docs/18-sdk-design.md`.
 - Harden Puppeteer argument parsing and JavaScript SDK path trimming against quadratic regex backtracking, restrict dashboard group-picture uploads to JPEG/PNG/WebP, and tighten inline containment checks on filesystem and plugin path helpers.
 
 ### Dependencies

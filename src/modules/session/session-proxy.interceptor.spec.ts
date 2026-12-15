@@ -1557,4 +1557,84 @@ describe('SessionProxyInterceptor URL defense-in-depth and paired-node 409 wordi
       message: `Session ${SID} is hosted on another node; browser sessions are node-local, so connect directly to that node or authenticate with an API key header.`,
     });
   });
+
+  it('matches static sessions/start segments case-insensitively on paired-node routes while keeping sessionId case-exact', async () => {
+    const received: Array<{ method?: string; url?: string }> = [];
+    const peer = http.createServer((req, res) => {
+      received.push({ method: req.method, url: req.url });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>(resolve => peer.listen(0, '127.0.0.1', resolve));
+    const peerUrl = `http://127.0.0.1:${(peer.address() as AddressInfo).port}`;
+
+    try {
+      const makeCase = (method: string, originalUrl: string, paramId = SID) => {
+        const findPairedNode = jest.fn().mockResolvedValue({
+          id: SID,
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: peerUrl,
+        });
+        const res = {
+          status: jest.fn().mockReturnThis(),
+          setHeader: jest.fn().mockReturnThis(),
+          json: jest.fn().mockReturnThis(),
+          send: jest.fn().mockReturnThis(),
+          end: jest.fn().mockReturnThis(),
+        };
+        const req = {
+          method,
+          originalUrl,
+          url: originalUrl,
+          params: { id: paramId },
+          headers: { 'x-api-key': 'k-1' },
+        };
+        const interceptor = new SessionProxyInterceptor(
+          { getAllAndOverride: jest.fn().mockReturnValue(true) } as never,
+          {} as never,
+          {
+            nodeId: 'pod-b',
+            nodeUrl: 'http://pod-b:2785',
+            findLiveOwner: jest.fn().mockResolvedValue(null),
+            findPairedNode,
+          } as never,
+          { get: jest.fn((_k: string, d?: unknown) => d) } as never,
+        );
+        const context = {
+          getType: () => 'http',
+          getHandler: () => undefined,
+          getClass: () => undefined,
+          switchToHttp: () => ({ getRequest: () => req, getResponse: () => res }),
+        } as unknown as ExecutionContext;
+        const handle = jest.fn(() => of('local'));
+        return { interceptor, context, next: { handle }, findPairedNode, res, handle };
+      };
+
+      const startUpper = makeCase('POST', `/api/SESSIONS/${SID}/START`);
+      await startUpper.interceptor.intercept(startUpper.context, startUpper.next);
+      expect(startUpper.findPairedNode).toHaveBeenCalledWith(SID);
+      expect(startUpper.handle).not.toHaveBeenCalled();
+      expect(startUpper.res.status).toHaveBeenCalledWith(200);
+
+      const deleteUpper = makeCase('DELETE', `/api/SESSIONS/${SID}`);
+      await deleteUpper.interceptor.intercept(deleteUpper.context, deleteUpper.next);
+      expect(deleteUpper.findPairedNode).toHaveBeenCalledWith(SID);
+      expect(deleteUpper.handle).not.toHaveBeenCalled();
+      expect(deleteUpper.res.status).toHaveBeenCalledWith(200);
+
+      expect(received).toEqual([
+        { method: 'POST', url: `/api/SESSIONS/${SID}/START` },
+        { method: 'DELETE', url: `/api/SESSIONS/${SID}` },
+      ]);
+
+      // sessionId itself stays case-exact: a mismatched case in the URL does not match.
+      const mismatchedId = makeCase('POST', `/api/SESSIONS/${SID.toUpperCase()}/START`, SID);
+      await mismatchedId.interceptor.intercept(mismatchedId.context, mismatchedId.next);
+      expect(mismatchedId.findPairedNode).not.toHaveBeenCalled();
+      expect(mismatchedId.handle).toHaveBeenCalledTimes(1);
+    } finally {
+      peer.closeAllConnections();
+      await new Promise<void>(resolve => peer.close(() => resolve()));
+    }
+  });
 });

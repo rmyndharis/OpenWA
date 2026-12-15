@@ -590,6 +590,69 @@ describe('useAtomicMultiFileAuthState', () => {
     expect(parsed.entries.map(([id]) => id).sort()).toEqual(['a', 'b']);
     await first.close();
   });
+
+  it('discards prior open stores on corrupt-creds quarantine so neither their timer nor close recreates message-secrets.json', async () => {
+    const first = await load({ flushDebounceMs: 30 });
+    await first.state.keys.set({ 'message-secret': { stale: { secret: Buffer.alloc(32, 8) } } });
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
+
+    // Corrupt creds.json while the prior store still has a pending debounced secret write.
+    fs.writeFileSync(path.join(dir, 'creds.json'), '{corrupt');
+
+    const fresh = await load({ flushDebounceMs: 30 });
+
+    // Waiting past the prior store's debounce window and closing it must not recreate message-secrets.json.
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await first.close();
+
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
+    expect(await fresh.state.keys.get('message-secret', ['stale'])).toEqual({ stale: null });
+    await fresh.close();
+  });
+
+  it('preserves dirty secrets after a transient flush failure so the next store flushes and loads them', async () => {
+    const first = await load({ flushDebounceMs: 15 });
+    const secretA = { secret: Buffer.alloc(32, 11) };
+
+    const realRename = fs.promises.rename.bind(fs.promises);
+    let failedOnce = false;
+    jest.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!failedOnce && String(to).endsWith('message-secrets.json')) {
+        failedOnce = true;
+        throw new Error('ENOSPC');
+      }
+      return realRename(from, to);
+    });
+
+    await first.state.keys.set({ 'message-secret': { a: secretA } });
+    // Wait for the debounced flush attempt to run and fail once.
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(failedOnce).toBe(true);
+    expect(fs.existsSync(path.join(dir, 'message-secrets.json'))).toBe(false);
+
+    // Reconnect opens the next store; it must retry the prior store's dirty flusher and load secretA.
+    const second = await load({ flushDebounceMs: 500 });
+    expect(await second.state.keys.get('message-secret', ['a'])).toEqual({ a: secretA });
+
+    await first.close();
+    await second.close();
+  });
+
+  it('terminates drainAuthFolder cleanly on a persistent write failure without looping infinitely', async () => {
+    const first = await load({ flushDebounceMs: 500 });
+    await first.state.keys.set({ 'message-secret': { a: { secret: Buffer.alloc(32, 12) } } });
+
+    const renameSpy = jest.spyOn(fs.promises, 'rename').mockRejectedValue(new Error('EROFS'));
+
+    await drainAuthFolder(dir);
+
+    expect(renameSpy).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'Failed to persist Baileys message secrets',
+      expect.objectContaining({ error: 'EROFS' }),
+    );
+    await first.close();
+  });
 });
 
 // scripts/smoke-test-engine-libs.sh imports the real Baileys module in the built image and fails on a

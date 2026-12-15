@@ -291,6 +291,7 @@
       "name": "그룹 이름",
       "picture": "그룹 사진",
       "pictureHint": "이 영역을 클릭해 새 그룹 사진을 선택하세요.",
+      "pictureUnsupported": "JPEG, PNG 및 WebP 이미지만 지원됩니다.",
       "readOnlyHint": "그룹 관리자만 이 그룹을 변경할 수 있습니다.",
       "description": "설명",
       "descriptionPlaceholder": "그룹 설명(선택)",

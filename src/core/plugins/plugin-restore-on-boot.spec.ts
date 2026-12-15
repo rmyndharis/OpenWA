@@ -143,7 +143,7 @@ describe('PluginLoaderService — restoring the operator enable decision across 
     );
     const enable = jest.spyOn(loader2, 'enablePlugin').mockResolvedValue(undefined);
 
-    loader2.onModuleInit();
+    await loader2.onModuleInit();
 
     expect(loader2.getPlugin(idle.id)).toBeDefined();
     expect(enable).not.toHaveBeenCalled();

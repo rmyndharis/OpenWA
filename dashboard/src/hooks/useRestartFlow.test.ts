@@ -375,3 +375,27 @@ test('a restart request that never answers ends with the outcome unknown at its 
   });
   assert.equal(readySignals.length, 0);
 });
+
+test('a TimeoutError on the restart request settles to unknown without polling readiness', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1800000000000 });
+  restartAnswer = () => Promise.reject(new DOMException('The operation timed out', 'TimeoutError'));
+  readyAnswer = () => Promise.resolve(jsonResponse({ status: 'ok', details: {} }));
+
+  const { result } = rtl.renderHook(() => useRestartFlow());
+  await rtl.act(async () => {
+    void result.current.start();
+    await settleRestartReply();
+  });
+
+  assert.equal(result.current.restartStatus, 'unknown');
+  assert.equal(result.current.restartError, null);
+  assert.equal(result.current.restartCountdown, 0);
+
+  await rtl.act(async () => {
+    mock.timers.tick(60_000);
+    await settleRestartReply();
+  });
+
+  assert.equal(result.current.restartStatus, 'unknown');
+  assert.equal(readySignals.length, 0, 'TimeoutError must not fall through to readiness polling');
+});

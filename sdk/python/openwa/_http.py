@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from typing import Any, Mapping
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 import httpx
 
@@ -35,6 +35,111 @@ def quote_segment(segment: Any) -> str:
     return quote(text, safe="@:+")
 
 
+_URL_DELIMITERS = frozenset(" \t\r\n\f\v'\"<>()")
+
+
+def _is_scheme_char(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9") or ch in "+.-"
+
+
+def _is_ascii_alpha(ch: str) -> bool:
+    return ("a" <= ch <= "z") or ("A" <= ch <= "Z")
+
+
+def _strip_query_and_fragment(path: str) -> str:
+    q = path.find("?")
+    h = path.find("#")
+    if q == -1 and h == -1:
+        return path
+    if q == -1:
+        return path[:h]
+    if h == -1:
+        return path[:q]
+    return path[: min(q, h)]
+
+
+def _redact_url_fallback(raw: str) -> str:
+    cleaned = _strip_query_and_fragment(raw)
+    scheme_idx = cleaned.find("://")
+    if scheme_idx != -1:
+        auth_start = scheme_idx + 3
+        slash_idx = cleaned.find("/", auth_start)
+        auth_end = len(cleaned) if slash_idx == -1 else slash_idx
+        at_idx = cleaned.rfind("@", auth_start, auth_end)
+        if at_idx != -1:
+            cleaned = cleaned[:auth_start] + cleaned[at_idx + 1 :]
+    return cleaned
+
+
+def _redact_url(raw: str) -> str:
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        # Access port to validate numeric port values; malformed ports fall through to fallback.
+        _ = parts.port
+    except ValueError:
+        return _redact_url_fallback(raw)
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+
+
+def _redact_message_urls(message: str, raw_url: str = "") -> str:
+    if raw_url:
+        clean_raw = _redact_url(raw_url)
+        if clean_raw != raw_url:
+            message = message.replace(raw_url, clean_raw)
+    sep = message.find("://")
+    if sep == -1:
+        return message
+    parts: list[str] = []
+    emitted = 0
+    length = len(message)
+    while sep != -1:
+        scheme_start = sep
+        while scheme_start > emitted and _is_scheme_char(message[scheme_start - 1]):
+            scheme_start -= 1
+        while scheme_start < sep and not _is_ascii_alpha(message[scheme_start]):
+            scheme_start += 1
+        if scheme_start < sep:
+            url_end = sep + 3
+            while url_end < length and message[url_end] not in _URL_DELIMITERS and not message[url_end].isspace():
+                url_end += 1
+            if url_end > sep + 3:
+                parts.append(message[emitted:scheme_start])
+                parts.append(_redact_url(message[scheme_start:url_end]))
+                emitted = url_end
+                sep = message.find("://", url_end)
+                continue
+        sep = message.find("://", sep + 3)
+    if emitted == 0:
+        return message
+    parts.append(message[emitted:])
+    return "".join(parts)
+
+
+def _sanitize_transport_error(exc: httpx.TransportError, raw_url: str) -> httpx.TransportError:
+    req = getattr(exc, "_request", None)
+    req_needs_redaction = False
+    clean_req: httpx.Request | None = req if isinstance(req, httpx.Request) else None
+    if clean_req is not None:
+        raw_req_url = str(clean_req.url)
+        clean_req_url = _redact_url(raw_req_url)
+        if clean_req_url != raw_req_url:
+            req_needs_redaction = True
+            clean_req = httpx.Request(clean_req.method, clean_req_url)
+    raw_msg = str(exc)
+    clean_msg = _redact_message_urls(raw_msg, raw_url)
+    if not req_needs_redaction and clean_msg == raw_msg:
+        return exc
+    try:
+        return type(exc)(clean_msg, request=clean_req)
+    except TypeError:
+        return httpx.TransportError(clean_msg, request=clean_req)
+
+
 def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) -> str:
     """Build a URL, serializing query params and skipping ``None`` values.
 
@@ -44,13 +149,14 @@ def build_url(base_url: str, path: str, query: Mapping[str, Any] | None = None) 
     API key there.
     """
     if not path.startswith("/"):
-        raise ValueError(f"OpenWA: path must begin with '/': {path!r}")
+        safe = _redact_url(path) if "://" in path else _strip_query_and_fragment(path)
+        raise ValueError(f"OpenWA: path must begin with '/': {safe!r}")
     raw_path = path.split("?", 1)[0].split("#", 1)[0]
     # Decoded before it is split: a proxy that decodes %2F before it resolves dot segments reads an id
     # sent as "..%2Fx" as "../x" and sends the call to another route.
     for seg in unquote(raw_path).replace("\\", "/").split("/"):
         if seg in (".", ".."):
-            raise ValueError(f"OpenWA: path must not contain a dot path segment: {path!r}")
+            raise ValueError(f"OpenWA: path must not contain a dot path segment: {_strip_query_and_fragment(path)!r}")
     url = f"{base_url.rstrip('/')}{path}"
     if not query:
         return url
@@ -252,16 +358,29 @@ class HttpExecutor:
                 raise ValueError("Idempotency-Key must contain 1-255 visible ASCII characters")
             headers = {"Idempotency-Key": idempotency_key}
         url = build_url(self._base_url, path, query)
+        timeout_cause: httpx.TransportError | None = None
+        sanitized_error: httpx.TransportError | None = None
+        res: httpx.Response | None = None
         try:
             res = self._client.request(method, url, json=body if body is not None else None, headers=headers)
         except httpx.TimeoutException as e:
-            raise OpenWATimeoutError(self._timeout or 0) from e
+            timeout_cause = _sanitize_transport_error(e, url)
+        except httpx.TransportError as e:
+            sanitized = _sanitize_transport_error(e, url)
+            if sanitized is e:
+                raise
+            sanitized_error = sanitized
+        if timeout_cause is not None:
+            raise OpenWATimeoutError(self._timeout or 0) from timeout_cause
+        if sanitized_error is not None:
+            raise sanitized_error
+        assert res is not None
         # Treat any non-2xx as an error, including 3xx: redirects are deliberately not followed
         # (so the API key is never re-sent to the target), which makes an unfollowed 3xx unusable
         # rather than a success. A final 1xx from a custom transport is no more usable. Matches the JS
         # transport's `!res.ok`.
         if not 200 <= res.status_code < 300:
-            context = f"{method} {path}"
+            context = f"{method} {_strip_query_and_fragment(path)}"
             raise OpenWAApiError.from_response(
                 res.status_code, res.text, context, headers=res.headers, reason=res.reason_phrase
             )

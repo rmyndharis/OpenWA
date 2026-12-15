@@ -2181,11 +2181,33 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
 
   /** Finish a spent outbox replay budget only after its failure record is durable. */
   async recordReplayExhaustion(row: ReplayableDelivery, url: string): Promise<boolean> {
+    let replayPayload: Record<string, unknown> | undefined = this.keepsFailurePayload() ? row.payload : undefined;
+    if (replayPayload) {
+      const heldDelivery = { sessionId: row.sessionId, event: row.event, data: row.payload };
+      const changed = await this.messageChange(row.webhookId, row.idempotencyKey, {
+        sessionId: row.sessionId,
+        event: row.event,
+        baseData: row.payload,
+      });
+      if (
+        this.isMessageHeld(row.idempotencyKey, row.webhookId, heldDelivery) ||
+        changed === null ||
+        changed === 'unread'
+      ) {
+        replayPayload = undefined;
+      } else if (changed === 'lost') {
+        if (this.outbox.unwrittenCopy(row.webhookId, row.idempotencyKey, row.event) === null) {
+          replayPayload = undefined;
+        }
+      } else if (changed !== undefined) {
+        replayPayload = changed;
+      }
+    }
     const existing = await this.failureRepository.count({
       where: { webhookId: row.webhookId, idempotencyKey: row.idempotencyKey, attempts: MoreThan(0) },
     });
     if (existing > 0) {
-      if (this.keepsFailurePayload()) {
+      if (replayPayload) {
         try {
           await this.failureRepository.update(
             {
@@ -2195,7 +2217,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
               payload: IsNull(),
               createdAt: MoreThan(new Date(Date.now() - this.payloadRetentionHours() * 60 * 60 * 1000)),
             },
-            { payload: row.payload } as QueryDeepPartialEntity<WebhookDeliveryFailure>,
+            { payload: replayPayload } as QueryDeepPartialEntity<WebhookDeliveryFailure>,
           );
         } catch (error) {
           this.logger.error(
@@ -2223,9 +2245,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       lastError: unsent?.lastError
         ? `Webhook replay budget exhausted; last error: ${unsent.lastError}`
         : 'Webhook replay budget exhausted',
-      ...(this.keepsFailurePayload()
-        ? { payload: row.payload, payloadRetentionHours: this.payloadRetentionHours() }
-        : {}),
+      ...(replayPayload ? { payload: replayPayload, payloadRetentionHours: this.payloadRetentionHours() } : {}),
     });
     if (recorded === true) incrementWebhookDeliveryFailures();
     return recorded !== null;
@@ -2249,7 +2269,7 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
       yieldSlot: ctx.yieldSlot,
       baseData: ctx.fromKeptCopy ? undefined : ctx.baseData,
       storedHash: ctx.storedHash,
-      replayData: this.keepsFailurePayload() ? ctx.baseData : undefined,
+      replayData: !ctx.fromKeptCopy && this.keepsFailurePayload() ? ctx.baseData : undefined,
       singleAttempt: ctx.singleAttempt || ctx.oneDirectAttempt,
       signal: ctx.signal,
       copyLost: ctx.copyLost,
@@ -2458,7 +2478,15 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
             baseData,
             storedHash,
           });
-          if (changed === 'lost') {
+          if (
+            this.isMessageHeld(payload.idempotencyKey, webhook.id, {
+              sessionId: payload.sessionId,
+              event: payload.event,
+              data: baseData,
+            })
+          ) {
+            replayData = undefined;
+          } else if (changed === 'lost') {
             if (this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) === null) {
               replayData = undefined;
             }
@@ -2495,7 +2523,14 @@ export class WebhookDeliveryService implements OnModuleInit, OnModuleDestroy {
     replayData?: Record<string, unknown>,
   ): Promise<Error> {
     const error = new Error(LOST_COPY_ERROR);
-    const kept = replayData && this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) !== null;
+    const kept =
+      replayData &&
+      this.outbox.unwrittenCopy(webhook.id, payload.idempotencyKey, payload.event) !== null &&
+      !this.isMessageHeld(payload.idempotencyKey, webhook.id, {
+        sessionId: payload.sessionId,
+        event: payload.event,
+        data: replayData,
+      });
     const recorded = await recordTerminalFailure(this.failureRepository, this.logger, {
       webhookId: webhook.id,
       sessionId: payload.sessionId,

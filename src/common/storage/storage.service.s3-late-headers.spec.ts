@@ -66,7 +66,7 @@ describe('StorageService S3 downloads whose headers came late', () => {
 
   afterEach(async () => {
     for (const stream of streams.splice(0)) stream.destroy();
-    storage.onModuleDestroy();
+    await storage.onModuleDestroy();
     const clients = storage as unknown as Record<string, S3Client | null>;
     for (const key of ['s3Client', 's3StreamClient']) clients[key]?.destroy();
     stub.closeAllConnections();

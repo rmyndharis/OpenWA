@@ -5,13 +5,14 @@ import { DateTransformer } from '../../../common/transformers/date.transformer';
 // The enqueue-outcome lifecycle of a persisted event, recorded AFTER the fast ack (persist-before-ack
 // means the row always exists before dispatch is attempted):
 //  - 'pending'    — written by recordOrSkip; dispatch not (yet) confirmed. The reconciler sweeps these.
-//  - 'dispatched': the delivery settled: delivered inline, finished by its BullMQ job, or its
-//                   dead letter written once the job's attempts were exhausted. A row whose job
-//                   is queued stays 'pending' until then, so a job Redis loses is replayed from it.
-//  - 'failed'     — terminal: the reconciler exhausted its replay budget or found the queue job failed,
-//                   or the row aged past INGRESS_DEDUP_RETENTION_DAYS undispatched; recovery continues
-//                   via the integration_delivery_failures row + RedriveService (none is written when the
-//                   instance or session was deleted).
+//  - 'dispatched': delivery confirmed: delivered inline, finished by its BullMQ job, or taken by
+//                   a redrive. A row whose job is queued stays 'pending' until then, so a job
+//                   Redis loses is replayed from it.
+//  - 'failed':     terminal: the BullMQ worker dead-lettered the job after exhausting attempts,
+//                   the reconciler exhausted its replay budget or found the queue job failed, or
+//                   the row aged past INGRESS_DEDUP_RETENTION_DAYS undispatched; recovery continues
+//                   via the integration_delivery_failures row + RedriveService (none is written when
+//                   the instance or session was deleted).
 // NULL marks rows that predate these columns on synchronize-bootstrapped DBs (no backfill ran there);
 // NULL reads as "not watched" — the reconciler never sweeps it, so an upgrade can never mass-replay
 // the historical dedup log.
@@ -21,12 +22,13 @@ export type IngressDispatchState = 'pending' | 'dispatched' | 'failed';
 // instanceId is only unique within a plugin, so pluginId must be part of the key or two plugins sharing an
 // instanceId string would drop each other's deliveries as false duplicates.
 //
-// Storage shape: the FULL payload is carried only while the row is the sole durability handle — from
-// recordOrSkip until the delivery settles ('dispatched': delivered inline, finished by its BullMQ job, or
-// dead-lettered by the worker) or the reconciler dead-letters it ('failed'). While a job is queued the row
-// still carries it, so a job that Redis loses is replayed from the row. Once the plugin has the payload or
-// the DLQ row holds it, the row's payload is retired to NULL, leaving a slim dedup marker (~hundreds of
-// bytes instead of up to 2× maxBodyBytes). payloadHash is kept permanently as the content fingerprint.
+// Storage shape: the FULL payload is carried only while the row is the sole durability handle: from
+// recordOrSkip until delivery is confirmed ('dispatched': delivered inline or finished by its BullMQ
+// job) or dead-lettered ('failed': dead-lettered by the BullMQ worker or the reconciler). While a job
+// is queued the row still carries it, so a job that Redis loses is replayed from the row. Once the
+// plugin has the payload or the DLQ row holds it, the row's payload is retired to NULL, leaving a slim
+// dedup marker (~hundreds of bytes instead of up to 2x maxBodyBytes). payloadHash is kept permanently
+// as the content fingerprint.
 @Entity('ingress_events')
 @Index('UQ_ingress_events_instance_delivery', ['pluginId', 'instanceId', 'providerDeliveryId'], { unique: true })
 @Index('IDX_ingress_events_createdAt', ['createdAt'])

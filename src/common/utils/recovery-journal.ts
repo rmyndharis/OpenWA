@@ -75,6 +75,8 @@ export class RecoveryJournal {
   private readonly digests = new Map<string, string>();
   private liveBytes = 0;
   private fileBytes = 0;
+  // Minimum fileBytes before compact() runs again after a failed compaction attempt.
+  private compactAfterBytes = 0;
   // What the last process left, by lane, until the lane's owner takes it.
   private readonly restored = new Map<JournalLane, Array<[string, unknown]>>();
   private readonly snapshots = new Map<JournalLane, () => Iterable<[string, unknown]>>();
@@ -121,7 +123,7 @@ export class RecoveryJournal {
     this.liveBytes += line.length - (this.live.get(id) ?? 0);
     this.live.set(id, line.length);
     this.digests.set(id, digest);
-    if (this.fileBytes > 2 * this.liveBytes + COMPACT_SLACK) this.compact();
+    if (this.fileBytes > Math.max(2 * this.liveBytes + COMPACT_SLACK, this.compactAfterBytes)) this.compact();
     return true;
   }
 
@@ -233,6 +235,7 @@ export class RecoveryJournal {
       // Leave the existing file intact when boot compaction fails (for example ENOSPC or a read-only
       // directory) so restored records stay durable on disk instead of being truncated.
       this.setLive(kept, text.length);
+      this.compactAfterBytes = Math.max(this.fileBytes, 2 * this.liveBytes) + COMPACT_SLACK;
       this.needsLeadingNewline = text.length > 0 && !text.endsWith('\n');
       this.stale = false;
       this.logger.warn('Could not rewrite the recovery journal on load; keeping existing file intact', {
@@ -285,6 +288,7 @@ export class RecoveryJournal {
       const fd = openSync(temp, 'w', 0o600);
       createdTemp = true;
       try {
+        chmodSync(temp, 0o600);
         writeSync(fd, text);
         fsyncSync(fd);
       } finally {
@@ -304,6 +308,7 @@ export class RecoveryJournal {
       throw error;
     }
     this.setLive(lines, text.length);
+    this.compactAfterBytes = 0;
     this.needsLeadingNewline = false;
     this.stale = false;
   }
@@ -312,7 +317,10 @@ export class RecoveryJournal {
     try {
       this.writeSnapshot(lines);
     } catch (error) {
-      this.fail(error);
+      // Leave the existing file and in-memory live state intact when compaction fails (for example
+      // ENOSPC or a read-only directory), and back off compaction until enough new bytes accumulate.
+      this.compactAfterBytes = Math.max(this.fileBytes, 2 * this.liveBytes) + COMPACT_SLACK;
+      this.warn('Could not compact the recovery journal; keeping existing file intact', error);
     }
   }
 
@@ -368,6 +376,7 @@ export class RecoveryJournal {
       return false;
     }
     this.fileBytes = 0;
+    this.compactAfterBytes = 0;
     this.needsLeadingNewline = false;
     this.stale = false;
     return true;

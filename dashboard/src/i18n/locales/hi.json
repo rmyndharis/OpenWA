@@ -291,6 +291,7 @@
       "name": "समूह का नाम",
       "picture": "समूह की तस्वीर",
       "pictureHint": "नई समूह तस्वीर चुनने के लिए इस क्षेत्र पर क्लिक करें।",
+      "pictureUnsupported": "केवल JPEG, PNG और WebP चित्र समर्थित हैं।",
       "readOnlyHint": "केवल समूह एडमिन इस समूह को बदल सकते हैं।",
       "description": "विवरण",
       "descriptionPlaceholder": "समूह विवरण (वैकल्पिक)",

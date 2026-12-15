@@ -20,8 +20,15 @@ describe('RedriveService', () => {
       increment: jest.fn().mockResolvedValue(undefined),
       count: jest.fn().mockResolvedValue(0),
     };
-    events = { update: jest.fn().mockResolvedValue({ affected: 1 }), count: jest.fn().mockResolvedValue(0) };
-    ingressEnqueue = { enqueue: jest.fn().mockResolvedValue({ outcome: 'queued' }) };
+    events = {
+      update: jest.fn().mockResolvedValue({ affected: 1 }),
+      findOne: jest.fn().mockResolvedValue(null),
+      count: jest.fn().mockResolvedValue(0),
+    };
+    ingressEnqueue = {
+      enqueue: jest.fn().mockResolvedValue({ outcome: 'queued' }),
+      existingJobState: jest.fn().mockResolvedValue(undefined),
+    };
   });
 
   function setRows(rows: Array<{ id: string }>): void {
@@ -770,5 +777,89 @@ describe('RedriveService', () => {
         logged.mockRestore();
       }
     });
+  });
+
+  describe('already-dispatched and queued-job guards', () => {
+    const makeRow = (overrides: Record<string, unknown> = {}) => ({
+      id: 'f-guard',
+      direction: 'inbound',
+      pluginId: 'p',
+      instanceId: 'i',
+      deliveryId: 'd-guard',
+      payload: { route: 'chatwoot', ingress: { headers: {}, query: {}, body: '{}', rawBody: '{}' } },
+      sessionId: 's',
+      redriven: false,
+      claimedAt: null,
+      attempts: 0,
+      createdAt: new Date('2026-01-01T00:01:00.000Z'),
+      ...overrides,
+    });
+
+    it('redrives a pre-upgrade row whose dispatched event has null lastDispatchAt', async () => {
+      setRows([makeRow()]);
+      (events.update as jest.Mock).mockResolvedValueOnce({ affected: 0 });
+      (events.findOne as jest.Mock).mockResolvedValueOnce({ lastDispatchAt: null });
+
+      const res = await makeSvc().redriveInstance('p', 'i', null);
+
+      expect(res.redriven).toBe(1);
+      expect(ingressEnqueue.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('redrives a row whose event was dispatched before the dead letter was created', async () => {
+      setRows([makeRow({ createdAt: new Date('2026-01-01T00:02:00.000Z') })]);
+      (events.update as jest.Mock).mockResolvedValueOnce({ affected: 0 });
+      (events.findOne as jest.Mock).mockResolvedValueOnce({ lastDispatchAt: new Date('2026-01-01T00:01:00.000Z') });
+
+      const res = await makeSvc().redriveInstance('p', 'i', null);
+
+      expect(res.redriven).toBe(1);
+      expect(ingressEnqueue.enqueue).toHaveBeenCalledTimes(1);
+    });
+
+    it('retires without enqueueing when the event was dispatched at or after dead-letter creation', async () => {
+      setRows([makeRow({ createdAt: new Date('2026-01-01T00:01:00.000Z') })]);
+      (events.update as jest.Mock).mockResolvedValueOnce({ affected: 0 });
+      (events.findOne as jest.Mock).mockResolvedValueOnce({ lastDispatchAt: new Date('2026-01-01T00:01:05.000Z') });
+
+      const res = await makeSvc().redriveInstance('p', 'i', null);
+
+      expect(res.redriven).toBe(0);
+      expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+      expect(repo.update).toHaveBeenLastCalledWith({ id: 'f-guard' }, { redriven: true, claimedAt: null });
+    });
+
+    it('retires and clears event payload without enqueueing when a reconciler job already completed', async () => {
+      setRows([makeRow()]);
+      (ingressEnqueue.existingJobState as jest.Mock).mockResolvedValueOnce('completed');
+
+      const res = await makeSvc().redriveInstance('p', 'i', null);
+
+      expect(res.redriven).toBe(0);
+      expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+      expect(repo.update).toHaveBeenLastCalledWith({ id: 'f-guard' }, { redriven: true, claimedAt: null });
+      expect(events.update).toHaveBeenLastCalledWith(
+        { pluginId: 'p', instanceId: 'i', providerDeliveryId: 'd-guard', dispatchState: 'dispatched' },
+        { payload: null },
+      );
+    });
+
+    it.each(['waiting', 'active', 'delayed', 'prioritized', 'waiting-children'] as const)(
+      'restores event to pending and retires DLQ row without enqueueing when an existing job is %s',
+      async state => {
+        setRows([makeRow()]);
+        (ingressEnqueue.existingJobState as jest.Mock).mockResolvedValueOnce(state);
+
+        const res = await makeSvc().redriveInstance('p', 'i', null);
+
+        expect(res.redriven).toBe(0);
+        expect(ingressEnqueue.enqueue).not.toHaveBeenCalled();
+        expect(events.update).toHaveBeenLastCalledWith(
+          { pluginId: 'p', instanceId: 'i', providerDeliveryId: 'd-guard', dispatchState: 'dispatched' },
+          { dispatchState: 'pending' },
+        );
+        expect(repo.update).toHaveBeenLastCalledWith({ id: 'f-guard' }, { redriven: true, claimedAt: null });
+      },
+    );
   });
 });

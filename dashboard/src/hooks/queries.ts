@@ -9,6 +9,7 @@ import {
   pluginsApi,
   pluginInstancesApi,
   statsApi,
+  type ApiKeyCapability,
   type CreateWebhookRequest,
   type UpdateWebhookRequest,
   type MessageTemplate,
@@ -215,6 +216,7 @@ export function useCreateApiKeyMutation() {
       allowedIps?: string[];
       allowedSessions?: string[];
       allowedChats?: string[];
+      deniedPermissions?: ApiKeyCapability[];
       expiresAt?: string;
     }) => apiKeyApi.create(data),
     onSuccess: () => {
@@ -237,6 +239,7 @@ export function useUpdateApiKeyMutation() {
         allowedIps?: string[];
         allowedSessions?: string[];
         allowedChats?: string[];
+        deniedPermissions?: ApiKeyCapability[];
         expiresAt?: string | null;
       };
     }) => apiKeyApi.update(id, data),

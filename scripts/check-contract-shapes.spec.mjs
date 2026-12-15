@@ -1504,4 +1504,24 @@ test('per-operation type binding gate catches swapped request or response schema
   assert.equal(javaWrongRes.status, 1, javaWrongRes.output);
   assert.match(javaWrongRes.output, /POST \/api\/sessions\/\*\/messages\/send-text/);
   assert.match(javaWrongRes.output, /AlbumResponse/);
+
+  // Java: SessionsResource.start builds its path in a local String variable and must still be extracted and validated
+  const javaSessions = 'sdk/java/src/main/java/com/rmyndharis/openwa/resources/SessionsResource.java';
+  const javaStartWrongRes = runGateOnCopy({
+    sdk: {
+      [javaSessions]: src =>
+        editSource(
+          src,
+          '        if (relink == null) {\n' +
+            '            return client.request(HttpMethod.POST, path, null, null, SessionResponse.class);\n' +
+            '        }',
+          '        if (relink == null) {\n' +
+            '            return client.request(HttpMethod.POST, path, null, null, AlbumResponse.class);\n' +
+            '        }',
+        ),
+    },
+  });
+  assert.equal(javaStartWrongRes.status, 1, javaStartWrongRes.output);
+  assert.match(javaStartWrongRes.output, /POST \/api\/sessions\/\*\/start/);
+  assert.match(javaStartWrongRes.output, /AlbumResponse/);
 });

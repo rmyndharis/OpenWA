@@ -48,7 +48,7 @@ export class OpenWAApiError extends OpenWAError {
 
   constructor(message: string, status: number, body: unknown, errorKind?: string, headers?: Headers) {
     super(message);
-    this.name = 'OpenWAApiError';
+    this.name = new.target.name;
     this.status = status;
     this.body = body;
     this.errorKind = errorKind;

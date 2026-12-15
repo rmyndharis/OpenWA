@@ -835,6 +835,65 @@ describe('Changes the database refused, kept until it answers (SQLite)', () => {
           }),
         );
       });
+
+      it('evicts only the overflowing sender reaction on conflicting chat claims while preserving another sender in the same record', async () => {
+        await storeRow('R-BOUND');
+        outage = 'on';
+
+        // Seed alice's first conflicting claim and bob's valid claim so both live in the first ParkedChange record.
+        projector.applyReactionQueued(sessionId, {
+          messageId: 'R-BOUND',
+          chatId: '6280001@c.us',
+          senderId: 'alice',
+          reaction: '1',
+        });
+        await settle();
+        projector.applyReactionQueued(sessionId, {
+          messageId: 'R-BOUND',
+          chatId: CHAT,
+          senderId: 'bob',
+          reaction: 'b',
+        });
+        await settle();
+
+        // Fill remaining variant slots for alice with conflicting foreign chat claims, then overflow with a 5th claim.
+        const aliceClaims = [
+          { chatId: '6280002@c.us', reaction: '2' },
+          { chatId: '6280003@c.us', reaction: '3' },
+          { chatId: '6280004@c.us', reaction: '4' },
+          { chatId: CHAT, reaction: '5' },
+        ];
+        expect(aliceClaims.length + 1).toBe(PARKED_VARIANTS_MAX + 1);
+        for (const claim of aliceClaims) {
+          projector.applyReactionQueued(sessionId, {
+            messageId: 'R-BOUND',
+            chatId: claim.chatId,
+            senderId: 'alice',
+            reaction: claim.reaction,
+          });
+          await settle();
+        }
+
+        expect(changesLost()).toHaveLength(1);
+        expect(lost()).toHaveBeenCalledWith(
+          expect.any(String),
+          undefined,
+          expect.objectContaining({
+            messageId: 'R-BOUND',
+            slots: ['reactions'],
+            reason: 'conflict',
+            action: 'message_change_lost',
+          }),
+        );
+
+        await recover();
+
+        const row = await rowOf('R-BOUND');
+        expect((row?.metadata as { reactions?: Record<string, string> } | undefined)?.reactions).toEqual({
+          bob: 'b',
+          alice: '5',
+        });
+      });
     });
 
     it('drops what a removed session kept', async () => {

@@ -419,6 +419,107 @@ describe('the chat and group lists read the page walk', () => {
     ]);
   });
 
+  it('getGroups preserves LID-addressed groups when self LID is unavailable and keeps groups whose participant WIDs are unreadable', async () => {
+    const lidGroup = {
+      id: { _serialized: '120372@g.us' },
+      formattedTitle: 'LID Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '777888999@lid' }, isAdmin: true },
+          { id: { _serialized: '111222333@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const unreadableRosterGroup = {
+      id: { _serialized: '120373@g.us' },
+      formattedTitle: 'Unreadable Roster Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: {}, isAdmin: true },
+          { id: null, isAdmin: false },
+        ],
+      },
+    };
+    const leftEmpty = {
+      id: { _serialized: '120374@g.us' },
+      formattedTitle: 'Left Empty Group',
+      isGroup: true,
+      groupMetadata: { participants: [] },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([lidGroup, unreadableRosterGroup, leftEmpty])
+        : Promise.resolve({ ok: true, lid: null }),
+    );
+    const client = { info: { wid: { _serialized: '628000@c.us' } }, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120372@g.us', name: 'LID Active Group', participantsCount: 2, isAdmin: false, linkedParentJID: null },
+      {
+        id: '120373@g.us',
+        name: 'Unreadable Roster Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+    ]);
+  });
+
+  it('getGroups filters out a left LID group when self LID is known and absent from participants', async () => {
+    const activeLidGroup = {
+      id: { _serialized: '120375@g.us' },
+      formattedTitle: 'Active LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '777888999@lid' }, isAdmin: true },
+          { id: { _serialized: '111222333@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const leftLidGroup = {
+      id: { _serialized: '120376@g.us' },
+      formattedTitle: 'Left LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '111222333@lid' }, isAdmin: true },
+          { id: { _serialized: '444555666@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([activeLidGroup, leftLidGroup])
+        : Promise.resolve({ ok: true, lid: '777888999@lid' }),
+    );
+    const client = { info: { wid: { _serialized: '628000@c.us' } }, pupPage: { evaluate }, getChats: jest.fn() };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      { id: '120375@g.us', name: 'Active LID Group', participantsCount: 2, isAdmin: true, linkedParentJID: null },
+    ]);
+  });
+
   it('getGroups and getChats list a group the page walk served from local metadata', async () => {
     // Drive the real in-page walk, then hand its output to the delegates as page.evaluate would.
     const failing = {

@@ -386,6 +386,151 @@ describe('migrateMainSqliteToPostgres', () => {
       isActive: false,
     });
   });
+
+  it('sanitizes NUL bytes and clamps over-length audit_logs and api_keys varchar columns so plugin tables still migrate', async () => {
+    const config = {
+      get: (key: string, fallback?: unknown) => (key === 'database.database' ? sqlitePath : fallback),
+    } as unknown as ConfigService;
+    const ds: DataSource = await createMainDataSource(mainConnectionOptions(config));
+
+    try {
+      await ds.query(
+        `INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "allowedIps", "allowedSessions", "allowedChats", "deniedPermissions", "isActive", "usageCount", "createdAt", "updatedAt")
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'key-dirty',
+          `Admin\u0000Key-${'n'.repeat(140)}`,
+          'a'.repeat(64),
+          'owa_\u0000k1_123456789',
+          'operator\u0000extra-role-overflow',
+          '10.0.0.1\u0000,10.0.0.2',
+          'sess-1\u0000,sess-2',
+          '123@c.us\u0000,456@g.us',
+          'sessions:delete\u0000,webhooks:write',
+          1,
+          3,
+          '2026-01-01 00:00:00.000',
+          '2026-01-01 00:00:00.000',
+        ],
+      );
+      await ds.query(
+        `INSERT INTO "audit_logs" ("id", "action", "severity", "apiKeyId", "apiKeyName", "sessionId", "sessionName", "ipAddress", "userAgent", "method", "path", "statusCode", "metadata", "errorMessage", "createdAt")
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          'audit-dirty',
+          `action_\u0000${'a'.repeat(80)}`,
+          `warn_\u0000${'s'.repeat(20)}`,
+          `ak_\u0000${'k'.repeat(60)}`,
+          `keyname_\u0000${'n'.repeat(140)}`,
+          `sid_\u0000${'i'.repeat(60)}`,
+          `sname_\u0000${'m'.repeat(140)}`,
+          `2001:db8::\u0000${'f'.repeat(80)}`,
+          `${'u'.repeat(499)}😀\u0000${'z'.repeat(200)}`,
+          `PROPFIND\u0000${'M'.repeat(20)}`,
+          `/api/\u0000${'p'.repeat(700)}`,
+          400,
+          `{"note":"bad\u0000meta"}`,
+          `err\u0000message`,
+          '2026-01-01 00:00:01.000',
+        ],
+      );
+      await ds.query(`INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES (?, ?, ?)`, [
+        'after-audit-plugin',
+        JSON.stringify({ id: 'after-audit-plugin', enabled: true }),
+        '2026-04-01 09:00:00.000',
+      ]);
+      await ds.query(
+        `INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt") VALUES (?, ?, ?, ?, ?)`,
+        ['after-audit-plugin', 'cursor', '{"v":1}', 7, '2026-04-01 09:00:00.000'],
+      );
+    } finally {
+      await ds.destroy();
+    }
+
+    const pg = createFakePostgresTarget();
+    const baseQuery = pg.target.query;
+    const assertPgString = (label: string, value: unknown, maxChars?: number): void => {
+      if (typeof value !== 'string') return;
+      if (value.includes('\u0000')) {
+        throw Object.assign(new Error(`invalid byte sequence for encoding "UTF8": 0x00 (${label})`), { code: '22021' });
+      }
+      if (maxChars !== undefined && Array.from(value).length > maxChars) {
+        throw Object.assign(new Error(`value too long for type character varying(${maxChars}) (${label})`), {
+          code: '22001',
+        });
+      }
+    };
+    const strictTarget: PostgresQueryTarget = {
+      query: (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO "api_keys"')) {
+          assertPgString('api_keys.id', params[0]);
+          assertPgString('api_keys.name', params[1], 100);
+          assertPgString('api_keys.keyHash', params[2], 64);
+          assertPgString('api_keys.keyPrefix', params[3], 12);
+          assertPgString('api_keys.role', params[4], 20);
+          assertPgString('api_keys.allowedIps', params[5]);
+          assertPgString('api_keys.allowedSessions', params[6]);
+          assertPgString('api_keys.allowedChats', params[7]);
+          assertPgString('api_keys.deniedPermissions', params[8]);
+        } else if (sql.includes('INSERT INTO "audit_logs"')) {
+          assertPgString('audit_logs.id', params[0]);
+          assertPgString('audit_logs.action', params[1], 50);
+          assertPgString('audit_logs.severity', params[2], 10);
+          assertPgString('audit_logs.apiKeyId', params[3], 36);
+          assertPgString('audit_logs.apiKeyName', params[4], 100);
+          assertPgString('audit_logs.sessionId', params[5], 36);
+          assertPgString('audit_logs.sessionName', params[6], 100);
+          assertPgString('audit_logs.ipAddress', params[7], 45);
+          assertPgString('audit_logs.userAgent', params[8], 500);
+          assertPgString('audit_logs.method', params[9], 10);
+          assertPgString('audit_logs.path', params[10], 500);
+          assertPgString('audit_logs.metadata', params[12]);
+          assertPgString('audit_logs.errorMessage', params[13]);
+        }
+        return baseQuery(sql, params);
+      },
+    };
+
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: strictTarget,
+      log: () => undefined,
+      warn: () => undefined,
+    });
+
+    expect(counts).toEqual({
+      apiKeys: { read: 1, inserted: 1, skipped: 0 },
+      auditLogs: { read: 1, inserted: 1, skipped: 0 },
+      pluginRegistry: { read: 1, inserted: 1, skipped: 0 },
+      pluginKv: { read: 1, inserted: 1, skipped: 0 },
+    });
+
+    const migratedKey = pg.apiKeys.get('key-dirty')!;
+    expect(migratedKey.name).toBe(`AdminKey-${'n'.repeat(91)}`);
+    expect(migratedKey.keyPrefix).toBe('owa_k1_12345');
+    expect(migratedKey.allowedIps).toBe('10.0.0.1,10.0.0.2');
+    expect(migratedKey.allowedSessions).toBe('sess-1,sess-2');
+    expect(migratedKey.allowedChats).toBe('123@c.us,456@g.us');
+    expect(migratedKey.deniedPermissions).toBe('sessions:delete,webhooks:write');
+
+    const migratedAudit = pg.auditLogs.get('audit-dirty')!;
+    expect(Array.from(migratedAudit.action as string)).toHaveLength(50);
+    expect(Array.from(migratedAudit.severity as string)).toHaveLength(10);
+    expect(Array.from(migratedAudit.apiKeyId as string)).toHaveLength(36);
+    expect(Array.from(migratedAudit.apiKeyName as string)).toHaveLength(100);
+    expect(Array.from(migratedAudit.sessionId as string)).toHaveLength(36);
+    expect(Array.from(migratedAudit.sessionName as string)).toHaveLength(100);
+    expect(Array.from(migratedAudit.ipAddress as string)).toHaveLength(45);
+    expect(Array.from(migratedAudit.userAgent as string)).toHaveLength(500);
+    expect(migratedAudit.userAgent).toBe(`${'u'.repeat(499)}😀`);
+    expect(Array.from(migratedAudit.method as string)).toHaveLength(10);
+    expect(Array.from(migratedAudit.path as string)).toHaveLength(500);
+    expect(migratedAudit.metadata).toBe('{"note":"badmeta"}');
+    expect(migratedAudit.errorMessage).toBe('errmessage');
+    expect(pg.pluginRegistry.has('after-audit-plugin')).toBe(true);
+    expect(pg.pluginKv.has('after-audit-plugin\u0000cursor')).toBe(true);
+  });
 });
 
 describe('AuthService PostgreSQL boot warning when local main.sqlite has existing keys', () => {

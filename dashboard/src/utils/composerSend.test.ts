@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quotedIdOf, buildMediaSendPayload, buildOptimisticMetadata } from './composerSend.ts';
+import { quotedIdOf, buildMediaSendPayload, buildOptimisticMetadata, shouldRetainRetryKey } from './composerSend.ts';
 
 /**
  * Replying with an attachment used to drop the quote silently.
@@ -73,4 +73,16 @@ test('a quoted non-text message previews as its labelled type', () => {
 
 test('no attachment and no reply produces no metadata', () => {
   assert.equal(buildOptimisticMetadata(null, null, label), undefined);
+});
+
+test('shouldRetainRetryKey rejects non-reusable gateway idempotency codes and allows normal retries', () => {
+  for (const code of ['IDEMPOTENCY_OUTCOME_UNKNOWN', 'IDEMPOTENCY_KEY_REUSED', 'IDEMPOTENCY_KEY_INVALID']) {
+    const err = Object.assign(new Error('rejected'), { code });
+    assert.equal(shouldRetainRetryKey(err), false, `expected ${code} to drop retry key`);
+  }
+  assert.equal(shouldRetainRetryKey(Object.assign(new Error('busy'), { status: 503 })), true);
+  assert.equal(shouldRetainRetryKey(Object.assign(new Error('not ready'), { code: 'ENGINE_NOT_READY' })), true);
+  assert.equal(shouldRetainRetryKey(new DOMException('Timed out', 'TimeoutError')), true);
+  assert.equal(shouldRetainRetryKey(null), true);
+  assert.equal(shouldRetainRetryKey(undefined), true);
 });

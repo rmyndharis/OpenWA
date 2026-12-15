@@ -241,6 +241,17 @@ export class WebhookRedriveService implements OnModuleDestroy {
         result.skipped++;
         return;
       }
+      if (
+        row.idempotencyKey &&
+        this.delivery.isMessageHeld?.(row.idempotencyKey, row.webhookId, {
+          sessionId: row.sessionId,
+          event: row.event,
+          data: payload,
+        })
+      ) {
+        result.skipped++;
+        return;
+      }
       const outcome = await this.delivery.redeliver(webhook, row.sessionId, row.event, row.idempotencyKey, payload, {
         singleAttempt: true,
         fromKeptCopy: true,

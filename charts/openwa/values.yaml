@@ -4,7 +4,7 @@
 # or existingSecret). When replicaCount > 1 the chart automatically injects Downward-API
 # NODE_ID and headless-Service NODE_URL unless explicitly overridden in env.
 # Per-pod credential affinity: session auth files stay on each StatefulSet pod's own PVC
-# (/app/data/sessions), so sessions remain pinned to the pod that paired them. Cross-pod
+# (/app/data/sessions and /app/data/baileys), so sessions remain pinned to the pod that paired them. Cross-pod
 # start/delete requests forward while the pairing pod is alive; when the pairing pod is down,
 # another pod refuses blind QR takeover unless the caller explicitly requests relink=true.
 # Third-party .zip plugin code bundles remain pod-local and must be deployed or mounted

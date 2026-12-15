@@ -132,7 +132,7 @@ describe('GET /sessions/:sessionId/status/:statusId/media', () => {
 
   afterEach(async () => {
     await app?.close();
-    storage?.onModuleDestroy();
+    await storage?.onModuleDestroy();
     jest.restoreAllMocks();
     process.env = { ...saved };
     fs.rmSync(dir, { recursive: true, force: true });
