@@ -1801,14 +1801,15 @@ describe('WebhookProcessor', () => {
         expect((failureRepo.insert.mock.calls as unknown[][])[0][0]).not.toHaveProperty('payload');
       });
 
-      it("is the job's copy when the row cannot be read then", async () => {
+      it('is none when the row cannot be read then', async () => {
         outbox.currentMessagePayload
           .mockResolvedValueOnce({ ...queuedData })
           .mockRejectedValueOnce(new Error('connection terminated'));
 
         await expect(processor.process(queuedJob(2))).rejects.toThrow('HTTP 503');
 
-        expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ payload: queuedData }));
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        expect((failureRepo.insert.mock.calls as unknown[][])[0][0]).not.toHaveProperty('payload');
       });
 
       it('is what the row holds for a job that stalled past the limit', async () => {
@@ -1820,6 +1821,39 @@ describe('WebhookProcessor', () => {
         );
 
         expect(failureRepo.insert).toHaveBeenCalledWith(expect.objectContaining({ payload: rowData }));
+      });
+
+      it('is none for a stalled job when the row cannot be read', async () => {
+        outbox.currentMessagePayload.mockRejectedValue(new Error('connection terminated'));
+
+        await processor.onWorkerFailed(
+          Object.assign(queuedJob(1), { deferredFailure: 'job stalled more than allowable limit' }),
+          new Error('job stalled more than allowable limit'),
+        );
+
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        expect((failureRepo.insert.mock.calls as unknown[][])[0][0]).not.toHaveProperty('payload');
+      });
+
+      it('withholds DLQ payload in stopLostCopy when currentMessagePayload fails with a non-transient SyntaxError', async () => {
+        outbox.currentMessagePayload
+          .mockResolvedValueOnce(undefined)
+          .mockRejectedValueOnce(new SyntaxError('Unexpected token'));
+        (outbox as unknown as { unwrittenCopy: jest.Mock }).unwrittenCopy = jest.fn().mockReturnValue(undefined);
+        const job = queuedJob(0);
+        Object.assign(job.data, { unwritten: queuedData, unwrittenLost: 'kept' as const });
+        const redisClient = { get: jest.fn().mockResolvedValue(null) };
+        (processor as unknown as { webhookQueue: unknown }).webhookQueue = {
+          toKey: (type: string) => `bull:webhook:${type}`,
+          getBackend: () => ({ client: Promise.resolve(redisClient) }),
+          getJob: jest.fn().mockResolvedValue(job),
+        };
+
+        const result = await processor.process(job);
+
+        expect(result.success).toBe(false);
+        expect(failureRepo.insert).toHaveBeenCalledTimes(1);
+        expect((failureRepo.insert.mock.calls as unknown[][])[0][0]).not.toHaveProperty('payload');
       });
 
       it('withholds DLQ payload on final failure when a change of the message is locally held on this node', async () => {
