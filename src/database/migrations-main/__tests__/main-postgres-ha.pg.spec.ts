@@ -353,8 +353,8 @@ async function waitForCondition(predicate: () => boolean, timeoutMs = 5000): Pro
           res.end(JSON.stringify({ authenticated: Boolean(validated), apiKeyId: validated?.apiKey.id ?? null }));
         },
         err => {
-          res.writeHead(500);
-          res.end(String(err));
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: String(err) }));
         },
       );
     });

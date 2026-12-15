@@ -1650,7 +1650,7 @@ class TestCallLink:
         assert backend.calls[-1].method == "POST"
         assert backend.calls[-1].url.endswith("/sessions/s/calls/link")
         assert backend.calls[-1].body == {"type": "video", "startTime": 1800000000000}
-        assert "call.whatsapp.com" in res["link"]
+        assert res["link"] == "https://call.whatsapp.com/video/AbC"
 
     def test_a_fractional_start_time_is_a_type_error(self):
         # The gateway refuses a fraction with 400, so startTime is typed int. mypy reports the float on the

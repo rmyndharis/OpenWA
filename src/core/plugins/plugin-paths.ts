@@ -5,9 +5,14 @@ function isContainedPath(base: string, target: string): boolean {
   return target === base || target.startsWith(base + path.sep);
 }
 
-export function lstatIfPresent(targetPath: string): fs.Stats | null {
+export function lstatIfPresent(targetPath: string, baseDir: string): fs.Stats | null {
+  const absBase = path.resolve(baseDir);
+  const absTarget = path.resolve(targetPath);
+  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
+    return null;
+  }
   try {
-    return fs.lstatSync(targetPath);
+    return fs.lstatSync(absTarget);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENAMETOOLONG' || code === 'ENOTDIR') return null;
@@ -27,10 +32,10 @@ export function assertPathContainedNoSymlinkEscape(
 ): void {
   const absBase = path.resolve(baseDir);
   const absTarget = path.resolve(targetPath);
-  if (!isContainedPath(absBase, absTarget)) {
+  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
     throw errorFactory('escapes the plugin directory');
   }
-  const baseStat = lstatIfPresent(absBase);
+  const baseStat = lstatIfPresent(absBase, absBase);
   if (!baseStat) return;
   if (baseStat.isSymbolicLink()) {
     throw errorFactory('resolves through a symbolic link');
@@ -42,7 +47,7 @@ export function assertPathContainedNoSymlinkEscape(
   let current = absBase;
   for (const segment of rel.split(path.sep)) {
     current = path.join(current, segment);
-    const stat = lstatIfPresent(current);
+    const stat = lstatIfPresent(current, absBase);
     if (!stat) break;
     if (stat.isSymbolicLink()) {
       let resolved: string;
@@ -69,10 +74,10 @@ export function assertWritePathNoSymlinks(
 ): void {
   const absBase = path.resolve(baseDir);
   const absTarget = path.resolve(absBase, relPath);
-  if (!isContainedPath(absBase, absTarget)) {
+  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
     throw errorFactory('escapes the plugin directory');
   }
-  const baseStat = lstatIfPresent(absBase);
+  const baseStat = lstatIfPresent(absBase, absBase);
   if (!baseStat) return;
   if (baseStat.isSymbolicLink()) {
     throw errorFactory('resolves through a symbolic link');
@@ -83,7 +88,7 @@ export function assertWritePathNoSymlinks(
   let current = absBase;
   for (const segment of rel.split(path.sep)) {
     current = path.join(current, segment);
-    const stat = lstatIfPresent(current);
+    const stat = lstatIfPresent(current, absBase);
     if (!stat) break;
     if (stat.isSymbolicLink()) {
       throw errorFactory('traverses or targets a symbolic link');
@@ -98,8 +103,15 @@ export function assertWritePathNoSymlinks(
  * rejected BEFORE require().
  */
 export function resolvePluginMainPath(pluginsDir: string, pluginId: string, main: string): string {
-  const base = path.resolve(pluginsDir, pluginId);
+  const root = path.resolve(pluginsDir);
+  const base = path.resolve(root, pluginId);
+  if (!base.startsWith(root + path.sep)) {
+    throw new Error(`Plugin ${pluginId} directory escapes the plugins root`);
+  }
   const mainPath = path.resolve(base, main);
+  if (!mainPath.startsWith(base + path.sep)) {
+    throw new Error(`Plugin ${pluginId} main path escapes the plugin directory`);
+  }
   assertPathContainedNoSymlinkEscape(base, mainPath, detail => new Error(`Plugin ${pluginId} main path ${detail}`));
   return mainPath;
 }

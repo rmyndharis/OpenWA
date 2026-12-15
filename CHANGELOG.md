@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Harden Puppeteer argument parsing and JavaScript SDK path trimming against quadratic regex backtracking, restrict dashboard group-picture uploads to JPEG/PNG/WebP, and tighten inline containment checks on filesystem and plugin path helpers.
+
 ### Dependencies
 
 - Override transitive `glob` to `^14.0.9` and update transitive `minimatch` to `11.0.13` in the server lockfile.

@@ -106,7 +106,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pickPicture = (file: File | undefined) => {
     if (!file) return;
-    if (!file.type.startsWith('image/')) return;
+    if (file.type !== 'image/jpeg' && file.type !== 'image/png' && file.type !== 'image/webp') return;
     if (file.size > MEDIA_UPLOAD_MAX_BYTES) {
       showError(t('chats.errors.fileTooLarge'));
       return;

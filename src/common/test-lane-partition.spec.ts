@@ -40,7 +40,7 @@ describe('Test lane partition', () => {
     (jestConfig.testPathIgnorePatterns ?? []).filter(pattern => pattern !== '/node_modules/');
 
   /** A spec path as the ignore patterns write it: dots escaped, anchored at the end. */
-  const asPattern = (path: string): string => `${path.replace(/\./g, '\\.')}$`;
+  const asPattern = (path: string): string => `${path.replace(/[\\.]/g, '\\$&')}$`;
 
   /** An ignore pattern back as the spec path. */
   const asPath = (pattern: string): string => pattern.replace(/\\\./g, '.').replace(/\$$/, '');

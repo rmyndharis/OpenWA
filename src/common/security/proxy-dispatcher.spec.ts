@@ -67,7 +67,12 @@ describe('createProxyDispatcher over real SOCKS proxies', () => {
   let proxy: SocksProxyServer | undefined;
 
   beforeAll(async () => {
-    origin = await listen(http.createServer((req, res) => res.end(`origin saw ${req.url}`)));
+    origin = await listen(
+      http.createServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(`origin saw ${req.url}`);
+      }),
+    );
   });
   afterAll(async () => {
     origin.closeAllConnections();

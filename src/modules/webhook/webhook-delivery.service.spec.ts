@@ -4294,7 +4294,7 @@ describe('WebhookDeliveryService', () => {
         const receipts = burst(1, 'sess-m');
         await settle(() => hangingReceipts.length >= 4);
         const other = service.dispatch('sess-o', 'message.received', {});
-        await settle(() => urlsCalled().includes('https://other.example/hook'));
+        await settle(() => urlsCalled().some(url => url === 'https://other.example/hook'));
         try {
           expect(hangingReceipts).toHaveLength(4);
           expect(urlsCalled()).toContain('https://other.example/hook');

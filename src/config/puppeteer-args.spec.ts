@@ -85,4 +85,12 @@ describe('puppeteer-args allowlist', () => {
     expect(puppeteerArgsError('--no-sandbox\r--disable-gpu')).toMatch(/control characters/);
     expect(puppeteerArgsError('--no-sandbox\0--disable-gpu')).toMatch(/control characters/);
   });
+
+  it('parses repeated commas in linear time without backtracking', () => {
+    expect(parsePuppeteerArgs(',,,,--no-sandbox,,,,--disable-gpu,,,,')).toEqual(['--no-sandbox', '--disable-gpu']);
+    expect(parsePuppeteerArgs('--a=1,,,2')).toEqual(['--a=1,,,2']);
+    const start = Date.now();
+    expect(parsePuppeteerArgs(`${','.repeat(50_000)}--no-sandbox${','.repeat(50_000)}`)).toEqual(['--no-sandbox']);
+    expect(Date.now() - start).toBeLessThan(1000);
+  });
 });
