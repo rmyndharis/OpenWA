@@ -59,7 +59,9 @@ const isOwnAccount = (participant: GroupInfo['participants'][number], session: S
 function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialogProps) {
   const { t } = useTranslation();
   const { canWrite } = useRole();
-  const canReadGroups = !useDeniedPermissions().includes('groups:read');
+  const deniedPermissions = useDeniedPermissions();
+  const canReadGroups = !deniedPermissions.includes('groups:read');
+  const canReadContacts = !deniedPermissions.includes('contacts:read');
   const { success: showSuccess, error: showError } = useToast();
   const queryClient = useQueryClient();
 
@@ -193,16 +195,21 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
       setPending(null);
     }
   };
-  // A number is checked first, as in the new-chat panel: the gateway resolves it to the id WhatsApp uses.
+  // A number is checked first when contacts:read is allowed, as in the new-chat panel: the gateway resolves it
+  // to the id WhatsApp uses. When contacts:read is denied, pass the neutral @c.us JID directly.
   const addMember = async () => {
     if (pendingRef.current !== null || savingRef.current) return;
     const added = await runMemberAction('add', async () => {
-      const check = await contactApi.checkNumber(session.id, memberDigits);
-      if (!check.exists || !check.whatsappId) {
-        const number = isolateNumber(formatPhoneForDisplay(memberDigits) ?? `+${memberDigits}`);
-        throw new Error(t('chats.newChat.notOnWhatsApp', { number }));
+      let participantId = `${memberDigits}@c.us`;
+      if (canReadContacts) {
+        const check = await contactApi.checkNumber(session.id, memberDigits);
+        if (!check.exists || !check.whatsappId) {
+          const number = isolateNumber(formatPhoneForDisplay(memberDigits) ?? `+${memberDigits}`);
+          throw new Error(t('chats.newChat.notOnWhatsApp', { number }));
+        }
+        participantId = check.whatsappId;
       }
-      return sessionApi.addGroupParticipants(session.id, group.id, [check.whatsappId]);
+      return sessionApi.addGroupParticipants(session.id, group.id, [participantId]);
     });
     if (added) setNewMember('');
   };

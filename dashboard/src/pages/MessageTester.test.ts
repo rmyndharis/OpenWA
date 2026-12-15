@@ -1768,3 +1768,113 @@ test('MessageTester skips contact checkNumber when contacts:read is denied and h
     messageId: 'wamid.fwd-1',
   });
 });
+
+test('MessageTester hides Forward and skips bulk batch polling while keeping Cancel when messages:read is denied', async t => {
+  const calls: Array<{ method: string; path: string }> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    const method = init?.method ?? 'GET';
+    calls.push({ method, path });
+    if (path === '/api/sessions') {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (method === 'POST' && path === '/api/sessions/s1/messages/send-bulk') {
+      return Promise.resolve(jsonResponse({ batchId: 'batch-no-read-1', status: 'pending', totalMessages: 2 }, 202));
+    }
+    if (method === 'POST' && path === '/api/sessions/s1/messages/batch/batch-no-read-1/cancel') {
+      return Promise.resolve(jsonResponse({ batchId: 'batch-no-read-1', status: 'cancelled' }, 200));
+    }
+    return Promise.resolve(jsonResponse({ message: `unexpected ${method} ${path}` }, 403));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  const { container } = rtl.render(
+    createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
+  );
+  await rtl.screen.findByRole('option', { name: /Main/ });
+
+  // Forward mode must be hidden when messages:read is denied.
+  assert.equal(rtl.screen.queryByRole('button', { name: 'Forward' }), null);
+
+  // Bulk submit shows batchId, Cancel button, and progress-unavailable note without polling batch status.
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Bulk' }));
+    type(container, '#mt-11', '+628123456789\n+628987654321');
+    type(container, '#mt-12', 'Announcement');
+    rtl.fireEvent.click(sendButton());
+
+    await rtl.screen.findByText('batch-no-read-1');
+    assert.ok(rtl.screen.getByText('Live progress polling requires the messages:read permission.'));
+    const cancelBtn = rtl.screen.getByRole('button', { name: 'Cancel Batch' }) as HTMLButtonElement;
+    assert.equal(cancelBtn.disabled, false);
+
+    // Advancing past several polling intervals must not trigger GET /messages/batch/:id.
+    rtl.act(() => t.mock.timers.tick(6_000));
+    assert.equal(
+      calls.some(c => c.method === 'GET' && c.path.includes('/messages/batch/')),
+      false,
+      'bulk batch status polling must not run when messages:read is denied',
+    );
+
+    // Cancel Batch only needs messages:send and still works.
+    rtl.fireEvent.click(cancelBtn);
+    await rtl.screen.findByText('Cancelled');
+    assert.ok(
+      calls.some(c => c.method === 'POST' && c.path === '/api/sessions/s1/messages/batch/batch-no-read-1/cancel'),
+    );
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test('MessageTester resets messageType from forward to text if messages:read becomes denied', async () => {
+  const { RoleContext } = await import('../hooks/useRole.tsx');
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  const roleValue = (deniedPermissions: readonly string[]) => ({
+    role: 'operator' as const,
+    setRole: () => undefined,
+    isAdmin: false,
+    isOperator: true,
+    isViewer: false,
+    canWrite: true,
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    deniedPermissions,
+  });
+
+  const view = rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(RoleContext.Provider, { value: roleValue([]) }, createElement(MessageTester)),
+    ),
+  );
+  await rtl.screen.findByRole('option', { name: /Main/ });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Forward' }));
+  assert.ok(rtl.screen.getByLabelText('Message ID'));
+
+  view.rerender(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(RoleContext.Provider, { value: roleValue(['messages:read']) }, createElement(MessageTester)),
+    ),
+  );
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('button', { name: 'Forward' }), null));
+  assert.equal(rtl.screen.queryByLabelText('Message ID'), null);
+  assert.equal(rtl.screen.getByRole('button', { name: 'Text' }).getAttribute('aria-pressed'), 'true');
+});

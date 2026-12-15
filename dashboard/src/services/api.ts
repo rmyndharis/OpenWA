@@ -1212,9 +1212,13 @@ export const sessionApi = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  start: (id: string) =>
-    request<Session>(`/sessions/${enc(id)}/start`, { method: 'POST', timeoutMs: DATA_MIGRATION_TIMEOUT_MS }),
-  stop: (id: string) => request<Session>(`/sessions/${enc(id)}/stop`, { method: 'POST' }),
+  start: (id: string, options?: { relink?: boolean }) =>
+    request<Session>(`/sessions/${enc(id)}/start${options?.relink ? '?relink=true' : ''}`, {
+      method: 'POST',
+      timeoutMs: DATA_MIGRATION_TIMEOUT_MS,
+    }),
+  stop: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/stop`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   logout: (id: string) =>
     request<Session>(`/sessions/${enc(id)}/logout`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   forceKill: (id: string) => request<Session>(`/sessions/${enc(id)}/force-kill`, { method: 'POST' }),
@@ -1515,6 +1519,7 @@ export const contactApi = {
   profilePictures: (sessionId: string, contactIds: string[]) =>
     request<{ pictures: Record<string, string | null> }>(
       `/sessions/${enc(sessionId)}/contacts/profile-pictures?ids=${contactIds.slice(0, 50).map(enc).join(',')}`,
+      { timeoutMs: LONG_REQUEST_TIMEOUT_MS },
     ),
 };
 

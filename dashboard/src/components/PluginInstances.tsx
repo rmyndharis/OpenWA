@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Plus, Copy, Check, RefreshCw, Pencil, Trash2, Loader2, Power, AlertTriangle } from 'lucide-react';
 import type { InstanceView, MintedInstance } from '../services/api';
@@ -18,7 +18,13 @@ import './PluginInstances.css';
 
 const emptyForm = { instanceId: '', sessionScope: '', verifyToken: '', secret: '', config: '' };
 
-export function PluginInstances({ pluginId }: { pluginId: string }) {
+export function PluginInstances({
+  pluginId,
+  onBusyDelta,
+}: {
+  pluginId: string;
+  onBusyDelta?: (delta: number) => void;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const { data: instances = [], isLoading, isError } = usePluginInstancesQuery(pluginId, true);
@@ -39,6 +45,49 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
   const [confirm, setConfirm] = useState<{ type: 'delete' | 'regenerate'; inst: InstanceView } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
+  const createPendingRef = useRef(false);
+  const togglePendingRef = useRef(false);
+  const editPendingRef = useRef(false);
+  const confirmPendingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onBusyDeltaRef = useRef(onBusyDelta);
+  const busyReportedRef = useRef(0);
+
+  useEffect(() => {
+    onBusyDeltaRef.current = onBusyDelta;
+  }, [onBusyDelta]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (busyReportedRef.current > 0) {
+        const pending = busyReportedRef.current;
+        busyReportedRef.current = 0;
+        for (let i = 0; i < pending; i += 1) {
+          onBusyDeltaRef.current?.(-1);
+        }
+      }
+    };
+  }, []);
+
+  const beginBusy = () => {
+    busyReportedRef.current += 1;
+    onBusyDeltaRef.current?.(1);
+  };
+
+  const endBusy = () => {
+    if (busyReportedRef.current <= 0) return;
+    busyReportedRef.current -= 1;
+    onBusyDeltaRef.current?.(-1);
+  };
+
+  const isAnyRefPending = () =>
+    createPendingRef.current || togglePendingRef.current || editPendingRef.current || confirmPendingRef.current;
+
+  const confirmPending = deleteM.isPending || regenM.isPending;
+  const anyMutationPending = createM.isPending || toggleM.isPending || editM.isPending || confirmPending;
+
   const copy = async (text: string, id: string) => {
     if (await copyToClipboard(text)) {
       setCopied(id);
@@ -47,12 +96,14 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
   };
 
   const openCreate = () => {
+    if (isAnyRefPending() || anyMutationPending) return;
     setForm(emptyForm);
     setFormError(null);
     setShowForm(true);
   };
 
   const submitCreate = async () => {
+    if (createPendingRef.current || isAnyRefPending() || anyMutationPending) return;
     if (!isValidInstanceId(form.instanceId)) {
       setFormError(t('plugins.instances.errors.invalidId'));
       return;
@@ -69,6 +120,8 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
       );
       return;
     }
+    createPendingRef.current = true;
+    beginBusy();
     try {
       const created = await createM.mutateAsync({
         instanceId: form.instanceId,
@@ -77,34 +130,43 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
         secret: form.secret.trim() || undefined,
         config: parsed.value,
       });
-      setShowForm(false);
-      setForm(emptyForm);
-      setMintedKind('created');
-      setMinted(created);
-      toast.success(t('plugins.instances.toasts.created'), created.instanceId);
+      if (mountedRef.current) {
+        setShowForm(false);
+        setForm(emptyForm);
+        setMintedKind('created');
+        setMinted(created);
+        toast.success(t('plugins.instances.toasts.created'), created.instanceId);
+      }
     } catch (err) {
       const e = err as Error & { status?: number };
-      setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : e.message);
+      if (mountedRef.current) {
+        setFormError(e.status === 409 ? t('plugins.instances.errors.duplicateId') : e.message);
+      }
+    } finally {
+      createPendingRef.current = false;
+      endBusy();
     }
   };
 
-  const togglePendingRef = useRef(false);
   const toggleEnabled = async (inst: InstanceView) => {
-    if (togglePendingRef.current || toggleM.isPending) return;
+    if (togglePendingRef.current || isAnyRefPending() || anyMutationPending) return;
     togglePendingRef.current = true;
+    beginBusy();
     try {
       await toggleM.mutateAsync({ instanceId: inst.instanceId, body: { enabled: !inst.enabled } });
-      toast.success(t('plugins.instances.toasts.updated'), inst.instanceId);
+      if (mountedRef.current) toast.success(t('plugins.instances.toasts.updated'), inst.instanceId);
     } catch (err) {
-      toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
+      if (mountedRef.current) toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
     } finally {
       togglePendingRef.current = false;
+      endBusy();
     }
   };
 
   const editVisit = useRef<object | null>(null);
 
   const openEdit = (inst: InstanceView) => {
+    if (isAnyRefPending() || anyMutationPending) return;
     editVisit.current = {};
     setEditing(inst);
     setEditForm({
@@ -121,7 +183,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
   };
 
   const submitEdit = async () => {
-    if (!editing || editM.isPending) return;
+    if (!editing || editPendingRef.current || isAnyRefPending() || anyMutationPending) return;
     const visit = editVisit.current;
     const instanceId = editing.instanceId;
     const parsed = parseInstanceConfig(editForm.config);
@@ -129,40 +191,52 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
       setEditError(t('plugins.instances.errors.invalidJson'));
       return;
     }
+    editPendingRef.current = true;
+    beginBusy();
     try {
       await editM.mutateAsync({
         instanceId,
         // Blank means all sessions (null, or omitted when already unscoped). Never '': the API rejects it.
         body: { sessionScope: parseEditScope(editing.sessionScope, editForm.sessionScope), config: parsed.value ?? {} },
       });
-      if (editVisit.current === visit) closeEdit();
-      toast.success(t('plugins.instances.toasts.updated'), instanceId);
+      if (mountedRef.current) {
+        if (editVisit.current === visit) closeEdit();
+        toast.success(t('plugins.instances.toasts.updated'), instanceId);
+      }
     } catch (err) {
-      if (editVisit.current === visit) setEditError((err as Error).message);
+      if (mountedRef.current && editVisit.current === visit) setEditError((err as Error).message);
+    } finally {
+      editPendingRef.current = false;
+      endBusy();
     }
   };
 
   // A created or regenerated secret is shown once, from its request's answer, by this component. Its dialog stays until
   // that answer is in: on top of the plugin dialog it keeps an Escape or a click from closing that dialog, and this
   // component with it, while the request runs (a regenerate has already retired the old secret by then).
-  const confirmPending = deleteM.isPending || regenM.isPending;
   const runConfirm = async () => {
-    if (!confirm || confirmPending) return;
+    if (!confirm || confirmPendingRef.current || isAnyRefPending() || anyMutationPending) return;
     const { type, inst } = confirm;
+    confirmPendingRef.current = true;
+    beginBusy();
     try {
       if (type === 'delete') {
         await deleteM.mutateAsync(inst.instanceId);
-        toast.success(t('plugins.instances.toasts.deleted'), inst.instanceId);
+        if (mountedRef.current) toast.success(t('plugins.instances.toasts.deleted'), inst.instanceId);
       } else {
         const res = await regenM.mutateAsync(inst.instanceId);
-        setMintedKind('regenerated');
-        setMinted(res);
-        toast.success(t('plugins.instances.toasts.secretRegenerated'), inst.instanceId);
+        if (mountedRef.current) {
+          setMintedKind('regenerated');
+          setMinted(res);
+          toast.success(t('plugins.instances.toasts.secretRegenerated'), inst.instanceId);
+        }
       }
     } catch (err) {
-      toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
+      if (mountedRef.current) toast.error(t('plugins.instances.toasts.actionFailed'), (err as Error).message);
     } finally {
-      setConfirm(null);
+      confirmPendingRef.current = false;
+      endBusy();
+      if (mountedRef.current) setConfirm(null);
     }
   };
 
@@ -170,7 +244,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
     <div className="plugin-instances">
       <div className="pi-header">
         <p className="pi-desc">{t('plugins.instances.description')}</p>
-        <button className="btn-primary" onClick={openCreate}>
+        <button className="btn-primary" onClick={openCreate} disabled={anyMutationPending}>
           <Plus size={16} />
           {t('plugins.instances.create')}
         </button>
@@ -211,24 +285,31 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
                 <button
                   className="icon-btn"
                   onClick={() => void toggleEnabled(inst)}
-                  disabled={toggleM.isPending}
+                  disabled={anyMutationPending}
                   title={t(`plugins.instances.actions.${inst.enabled ? 'disable' : 'enable'}`)}
                 >
                   <Power size={16} />
                 </button>
                 <button
                   className="icon-btn"
-                  onClick={() => setConfirm({ type: 'regenerate', inst })}
+                  onClick={() => !anyMutationPending && setConfirm({ type: 'regenerate', inst })}
+                  disabled={anyMutationPending}
                   title={t('plugins.instances.actions.regenerate')}
                 >
                   <RefreshCw size={16} />
                 </button>
-                <button className="icon-btn" onClick={() => openEdit(inst)} title={t('plugins.instances.actions.edit')}>
+                <button
+                  className="icon-btn"
+                  onClick={() => openEdit(inst)}
+                  disabled={anyMutationPending}
+                  title={t('plugins.instances.actions.edit')}
+                >
                   <Pencil size={16} />
                 </button>
                 <button
                   className="icon-btn danger"
-                  onClick={() => setConfirm({ type: 'delete', inst })}
+                  onClick={() => !anyMutationPending && setConfirm({ type: 'delete', inst })}
+                  disabled={anyMutationPending}
                   title={t('plugins.instances.actions.delete')}
                 >
                   <Trash2 size={16} />
@@ -255,7 +336,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
               <button
                 className="btn-primary"
                 onClick={() => void submitCreate()}
-                disabled={createM.isPending || !form.instanceId}
+                disabled={anyMutationPending || !form.instanceId}
               >
                 {createM.isPending ? <Loader2 className="animate-spin" size={16} /> : t('common.create')}
               </button>
@@ -385,7 +466,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
               <button className="btn-secondary" onClick={closeEdit} disabled={editM.isPending}>
                 {t('common.cancel')}
               </button>
-              <button className="btn-primary" onClick={() => void submitEdit()} disabled={editM.isPending}>
+              <button className="btn-primary" onClick={() => void submitEdit()} disabled={anyMutationPending}>
                 {editM.isPending ? <Loader2 className="animate-spin" size={16} /> : t('plugins.instances.actions.save')}
               </button>
             </>
@@ -430,7 +511,7 @@ export function PluginInstances({ pluginId }: { pluginId: string }) {
               <button
                 className={confirm.type === 'delete' ? 'btn-danger' : 'btn-primary'}
                 onClick={() => void runConfirm()}
-                disabled={confirmPending}
+                disabled={anyMutationPending}
               >
                 {confirmPending ? (
                   <Loader2 className="animate-spin" size={16} />

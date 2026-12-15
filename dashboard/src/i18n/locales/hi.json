@@ -189,7 +189,12 @@
       "post": "पोस्ट करें",
       "posted": "स्टेटस पोस्ट किया गया",
       "postFailed": "स्टेटस पोस्ट नहीं किया जा सका",
-      "imageFile": "स्टेटस छवि"
+      "imageFile": "स्टेटस छवि",
+      "manualRecipientPlaceholder": "फ़ोन नंबर या JID (उदा. +628123456789)",
+      "manualRecipientsEmpty": "कम से कम एक फ़ोन नंबर या JID जोड़ें।",
+      "invalidRecipient": "कंट्री कोड के साथ एक मान्य फ़ोन नंबर या WhatsApp ID (@c.us, @s.whatsapp.net, या @lid) दर्ज करें।",
+      "addRecipient": "जोड़ें",
+      "removeRecipient": "{{recipient}} हटाएँ"
     },
     "channels": {
       "notSupported": "Baileys इंजन पर चैनल समर्थित नहीं हैं।",
@@ -504,6 +509,12 @@
       "teardownPendingTitle": "सत्र शुरू हो रहा है",
       "teardownPending": "इस सत्र के लिए क्रेडेंशियल टियरडाउन अभी भी सेटल हो रहा है। कुछ क्षण प्रतीक्षा करें और पुनः प्रयास करें।",
       "errorTitle": "शुरू करना विफल"
+    },
+    "relink": {
+      "title": "इस नोड पर सत्र फिर से लिंक करें",
+      "message": "सत्र <strong>\"{{name}}\"</strong> के सहेजे गए क्रेडेंशियल किसी अन्य नोड पर हैं।",
+      "warning": "फिर से लिंक करने से इस नोड पर नया पेयरिंग शुरू होता है और इसके लिए नया QR कोड स्कैन करना या पेयरिंग कोड दर्ज करना आवश्यक है।",
+      "confirm": "सत्र फिर से लिंक करें"
     },
     "qr": {
       "title": "QR कोड स्कैन करें",
@@ -1081,7 +1092,8 @@
       },
       "progress": "{{total}} में से {{sent}} भेजे गए · {{failed}} विफल · {{pending}} लंबित",
       "cancel": "बैच रद्द करें",
-      "cancelling": "रद्द किया जा रहा है..."
+      "cancelling": "रद्द किया जा रहा है...",
+      "progressUnavailable": "लाइव प्रगति पोलिंग के लिए messages:read अनुमति आवश्यक है।"
     },
     "uncertainLabel": "परिणाम अनिश्चित",
     "sendUncertain": "परिणाम अनिश्चित है। दोबारा भेजने से पहले चैट जांच लें।"

@@ -144,16 +144,20 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
   ): Promise<string | null> => {
     setChecking(true);
     try {
-      const res = await contactApi.checkNumber(sessionId, digits);
-      if (!openRef.current) return null;
-      if (!res.exists || !res.whatsappId) {
-        showErrorToast(t('chats.newChat.notOnWhatsApp', { number: label }));
-        return null;
+      let whatsappId = `${digits}@c.us`;
+      if (canReadContacts) {
+        const res = await contactApi.checkNumber(sessionId, digits);
+        if (!openRef.current) return null;
+        if (!res.exists || !res.whatsappId) {
+          showErrorToast(t('chats.newChat.notOnWhatsApp', { number: label }));
+          return null;
+        }
+        whatsappId = res.whatsappId;
       }
       // A conversation the list keeps under another id of the same contact is the one to open. Failing to
       // find it is no reason to fail the number, which opens a new chat as it would for any other.
-      const listed = listedAs ? await listedAs(res.whatsappId, () => openRef.current).catch(() => null) : null;
-      return listed ?? res.whatsappId;
+      const listed = listedAs ? await listedAs(whatsappId, () => openRef.current).catch(() => null) : null;
+      return listed ?? whatsappId;
     } catch (err) {
       if (openRef.current) {
         showErrorToast(t('chats.newChat.checkFailed'), err instanceof Error ? err.message : undefined);

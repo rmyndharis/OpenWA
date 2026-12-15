@@ -189,7 +189,12 @@
       "post": "Posting",
       "posted": "Status diposting",
       "postFailed": "Gagal memposting status",
-      "imageFile": "Gambar status"
+      "imageFile": "Gambar status",
+      "manualRecipientPlaceholder": "Nomor telepon atau JID (mis. +628123456789)",
+      "manualRecipientsEmpty": "Tambahkan minimal satu nomor telepon atau JID.",
+      "invalidRecipient": "Masukkan nomor telepon yang valid dengan kode negara atau ID WhatsApp (@c.us, @s.whatsapp.net, atau @lid).",
+      "addRecipient": "Tambah",
+      "removeRecipient": "Hapus {{recipient}}"
     },
     "channels": {
       "notSupported": "Saluran tidak didukung pada engine Baileys.",
@@ -504,6 +509,12 @@
       "teardownPendingTitle": "Sesi Sedang Dimulai",
       "teardownPending": "Pembersihan kredensial untuk sesi ini masih berlangsung. Tunggu sebentar dan coba lagi.",
       "errorTitle": "Gagal Memulai"
+    },
+    "relink": {
+      "title": "Tautkan Ulang Sesi di Node Ini",
+      "message": "Kredensial tersimpan untuk sesi <strong>\"{{name}}\"</strong> berada di node lain.",
+      "warning": "Menautkan ulang akan memulai pemasangan baru di node ini dan memerlukan pemindaian kode QR baru atau memasukkan kode pemasangan.",
+      "confirm": "Tautkan Ulang Sesi"
     },
     "qr": {
       "title": "Pindai Kode QR",
@@ -1081,7 +1092,8 @@
       },
       "progress": "Terkirim {{sent}} dari {{total}} · {{failed}} gagal · {{pending}} menunggu",
       "cancel": "Batalkan Batch",
-      "cancelling": "Membatalkan..."
+      "cancelling": "Membatalkan...",
+      "progressUnavailable": "Pemantauan progres langsung memerlukan izin messages:read."
     },
     "uncertainLabel": "Hasil Tidak Pasti",
     "sendUncertain": "Hasil tidak pasti. Periksa chat sebelum mengirim ulang."

@@ -15,6 +15,7 @@ let webhooksStatus = 403;
 let webhookList: unknown[] = [];
 let sessionList: unknown[] = [];
 let stopStatus = 200;
+let stopGate: Promise<void> | null = null;
 let sessionsStatus = 200;
 let holdWebhooks = false;
 // Whether GET /sessions/stats/overview answers; refused by default, as for a key the route does not admit.
@@ -45,11 +46,11 @@ function installFetchStub(): void {
       );
     }
     if (path === `/api/sessions/${READY_SESSION.id}/stop`) {
-      return Promise.resolve(
+      const answer = () =>
         stopStatus === 200
           ? jsonResponse({ ...READY_SESSION, status: 'disconnected' })
-          : jsonResponse({ message: 'Engine not loaded' }, stopStatus),
-      );
+          : jsonResponse({ message: 'Engine not loaded' }, stopStatus);
+      return stopGate ? stopGate.then(answer) : Promise.resolve(answer());
     }
     if (path === '/api/sessions/stats/overview' && statsReadable) {
       const memoryUsage = { heapUsed: 0, heapTotal: 0, rss: 0 };
@@ -102,6 +103,7 @@ afterEach(() => {
   webhookList = [];
   sessionList = [];
   stopStatus = 200;
+  stopGate = null;
   sessionsStatus = 200;
   holdWebhooks = false;
   statsReadable = false;
@@ -393,4 +395,36 @@ test('the status pill styles every session status and nothing else', () => {
   const css = readFileSync(new URL('./Dashboard.css', import.meta.url), 'utf8');
   const styled = [...new Set([...css.matchAll(/\.dashboard \.status-pill\.([a-z_]+)/g)].map(m => m[1]))].sort();
   assert.deepEqual(styled, statuses);
+});
+
+test('Disconnect disables with a spinner while stopping and ignores duplicate rapid clicks', async () => {
+  webhooksStatus = 200;
+  sessionList = [READY_SESSION];
+  stopStatus = 500;
+  let releaseStop!: () => void;
+  stopGate = new Promise<void>(resolve => {
+    releaseStop = resolve;
+  });
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  renderDashboard();
+
+  const disconnect = (await rtl.screen.findByRole('button', { name: 'Disconnect' })) as HTMLButtonElement;
+  assert.equal(disconnect.disabled, false);
+
+  rtl.act(() => {
+    rtl.fireEvent.click(disconnect);
+    rtl.fireEvent.click(disconnect);
+  });
+
+  await rtl.waitFor(() => assert.equal(disconnect.disabled, true));
+  assert.ok(disconnect.querySelector('.animate-spin'), 'Disconnect button must show a spinner while pending');
+  const stopRequests = requested.filter(path => path === `/api/sessions/${READY_SESSION.id}/stop`);
+  assert.equal(stopRequests.length, 1, 'rapid double-click on Disconnect must send only one stop request');
+
+  await rtl.act(async () => {
+    releaseStop();
+    await stopGate;
+  });
+  await rtl.waitFor(() => assert.equal(disconnect.disabled, false));
+  assert.equal(disconnect.querySelector('.animate-spin'), null);
 });

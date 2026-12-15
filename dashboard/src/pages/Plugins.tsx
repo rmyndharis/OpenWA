@@ -692,7 +692,8 @@ export default function Plugins() {
   useDocumentTitle(t('plugins.title'));
   const toast = useToast();
   const deniedPermissions = useDeniedPermissions();
-  const canManageIntegrations = !deniedPermissions.includes('integrations:manage');
+  // Integration instance routes require an unblocked key (no denied capabilities).
+  const canManageIntegrations = deniedPermissions.length === 0;
   const queryClient = useQueryClient();
   const {
     data: plugins = [],
@@ -724,7 +725,7 @@ export default function Plugins() {
   const [savingConfig, setSavingConfig] = useState(false);
   const savingConfigRef = useRef(false);
   const [childBusyCount, setChildBusyCount] = useState(0);
-  const onChildBusyDelta = useCallback((delta: 1 | -1) => {
+  const onChildBusyDelta = useCallback((delta: number) => {
     setChildBusyCount(c => Math.max(0, c + delta));
   }, []);
   // Values for a schema-driven (non-engine) plugin's config form, keyed by configSchema property.
@@ -1478,7 +1479,7 @@ export default function Plugins() {
               }
             >
               {showTabs && activeConfigTab === 'instances' && showInstancesTab ? (
-                <PluginInstances pluginId={configPlugin.id} />
+                <PluginInstances pluginId={configPlugin.id} onBusyDelta={onChildBusyDelta} />
               ) : showTabs && activeConfigTab === 'sessions' && configPlugin.sessionScoped !== false ? (
                 <SessionsTab plugin={configPlugin} onBusyDelta={onChildBusyDelta} />
               ) : /* A plugin that ships its own editor owns the whole config: rendering the generic

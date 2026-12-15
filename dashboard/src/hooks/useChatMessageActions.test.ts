@@ -94,21 +94,29 @@ test('handleClickButton attaches Idempotency-Key, retains it across retriable er
   assert.ok(sentKeys[0], 'expected Idempotency-Key header on clickButton');
   assert.ok(document.querySelector('.toast-error[role="alert"]'), 'expected error toast on HTTP 500');
 
-  // Retry reuses the same key and clears it on success.
+  // Retry reuses the same key, clears it on success, and marks the prompt settled.
   nextStatus = 200;
   await rtl.act(async () => {
     await result.current.handleClickButton(MSG, { id: 'yes', text: 'Yes' });
   });
   assert.equal(sentKeys.length, 2);
   assert.equal(sentKeys[1], sentKeys[0], 'retry after 500 must reuse Idempotency-Key');
+  assert.deepEqual(result.current.getButtonPromptState('wamid.btn-1'), { done: true, selectedId: 'yes' });
 
-  // A later click after success mints a fresh key.
+  // A repeat click on the already-settled prompt is blocked synchronously.
   await rtl.act(async () => {
     await result.current.handleClickButton(MSG, { id: 'yes', text: 'Yes' });
   });
+  assert.equal(sentKeys.length, 2, 'settled prompt must block subsequent clicks');
+
+  // Clicking a distinct prompt mints a fresh Idempotency-Key.
+  const msg2: ChatMessageView = { ...MSG, id: 'db-2', waMessageId: 'wamid.btn-2' };
+  await rtl.act(async () => {
+    await result.current.handleClickButton(msg2, { id: 'yes', text: 'Yes' });
+  });
   assert.equal(sentKeys.length, 3);
   assert.ok(sentKeys[2]);
-  assert.notEqual(sentKeys[2], sentKeys[0], 'click after success must mint a fresh Idempotency-Key');
+  assert.notEqual(sentKeys[2], sentKeys[0], 'distinct prompt click must mint a fresh Idempotency-Key');
 });
 
 test('handleClickButton warns on uncertain outcomes and drops non-retriable Idempotency-Key errors', async () => {
@@ -272,4 +280,87 @@ test('handleClickButton clears retained retry keys on session change, avoids col
     await assert.rejects(result.current.handleClickButton(m0, { id: 'btn', text: 'Btn' }));
   });
   assert.notEqual(sentKeys[retryIndex], evictedKey, 'oldest retry key must be evicted past the 200-entry bound');
+});
+
+test('useChatMessageActions preserves prompt locks across room close, chat switch, and session switch, and enforces the 500-entry bound', async () => {
+  let callCount = 0;
+  let resolvePending: ((ok: boolean) => void) | null = null;
+  let hold = false;
+
+  globalThis.fetch = (() => {
+    callCount += 1;
+    const okRes = () =>
+      new Response(JSON.stringify({ messageId: `clicked-${callCount}`, timestamp: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    const errRes = () =>
+      new Response(JSON.stringify({ message: 'temporary failure' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    if (hold) {
+      hold = false;
+      return new Promise<Response>(resolve => {
+        resolvePending = ok => resolve(ok ? okRes() : errRes());
+      });
+    }
+    return Promise.resolve(okRes());
+  }) as typeof fetch;
+
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, createElement(ToastProvider, null, children));
+
+  const { result, rerender } = rtl.renderHook(
+    ({ sessionId, chatId }: { sessionId: string; chatId: string | undefined }) =>
+      useChatMessageActions({
+        selectedSessionId: sessionId,
+        activeChatId: chatId,
+        selectedSessionPhone: '15550000000',
+      }),
+    { initialProps: { sessionId: 'sess-1', chatId: 'alice@c.us' as string | undefined }, wrapper },
+  );
+
+  // Start an in-flight click on (sess-1, alice@c.us).
+  hold = true;
+  let inflight!: Promise<void>;
+  rtl.act(() => {
+    inflight = result.current.handleClickButton(MSG, { id: 'yes', text: 'Yes' });
+    // Synchronous duplicate click is ignored.
+    void result.current.handleClickButton(MSG, { id: 'no', text: 'No' });
+  });
+  assert.equal(callCount, 1);
+  assert.deepEqual(result.current.buttonPromptState['wamid.btn-1'], { loadingId: 'yes' });
+
+  // Simulate room close (activeChat = null) -> reopen: lock survives.
+  rerender({ sessionId: 'sess-1', chatId: undefined });
+  assert.deepEqual(result.current.buttonPromptState, {});
+  rerender({ sessionId: 'sess-1', chatId: 'alice@c.us' });
+  assert.deepEqual(result.current.buttonPromptState['wamid.btn-1'], { loadingId: 'yes' });
+
+  // Simulate session switch (sess-1 -> sess-2 -> sess-1): sess-2 stays isolated, sess-1 stays locked.
+  rerender({ sessionId: 'sess-2', chatId: 'alice@c.us' });
+  assert.equal(result.current.buttonPromptState['wamid.btn-1'], undefined);
+  rerender({ sessionId: 'sess-1', chatId: 'alice@c.us' });
+  assert.deepEqual(result.current.buttonPromptState['wamid.btn-1'], { loadingId: 'yes' });
+
+  // Settle while closed (simulating tab switch away), then reopen -> shows settled state.
+  rerender({ sessionId: 'sess-1', chatId: undefined });
+  await rtl.act(async () => {
+    resolvePending?.(true);
+    await inflight;
+  });
+  rerender({ sessionId: 'sess-1', chatId: 'alice@c.us' });
+  assert.deepEqual(result.current.buttonPromptState['wamid.btn-1'], { done: true, selectedId: 'yes' });
+
+  // Bounded 500-entry settled map evicts oldest entry past 500 prompts.
+  await rtl.act(async () => {
+    for (let i = 0; i < 501; i++) {
+      const m: ChatMessageView = { ...MSG, id: `cap-${i}`, waMessageId: `wamid.bound-${i}` };
+      await result.current.handleClickButton(m, { id: 'ok', text: 'OK' });
+    }
+  });
+  assert.equal(result.current.getButtonPromptState('wamid.btn-1'), undefined);
+  assert.equal(result.current.getButtonPromptState('wamid.bound-0'), undefined);
+  assert.deepEqual(result.current.getButtonPromptState('wamid.bound-500'), { done: true, selectedId: 'ok' });
 });

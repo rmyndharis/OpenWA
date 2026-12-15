@@ -103,6 +103,7 @@ function resetFetchCalls(): void {
   distinctFailureMessages = false;
   startFailure = null;
   startGate = null;
+  stopGate = null;
   startResult = null;
   createFailure = null;
   proxyPatchFails = false;
@@ -146,7 +147,7 @@ let sessionListEmpty = false;
 let distinctFailureMessages = false;
 // When set, POST .../start answers with this error, first applying `leaves` to the session's row: the
 // state the gateway was left in, which is what the page reads back after the failure.
-let startFailure: { status: number; message: string; leaves?: Partial<Session> } | null = null;
+let startFailure: { status: number; message: string; code?: string; leaves?: Partial<Session> } | null = null;
 // When set, a successful POST .../start answers with the session's row merged with `answer`, and applies
 // `leaves` (by default `answer` itself) to the row the page reads back, instead of answering a stopped row.
 let startResult: { answer: Partial<Session>; leaves?: Partial<Session> } | null = null;
@@ -163,6 +164,8 @@ let logoutFailure: { status: number; body: Record<string, unknown> } | null = nu
 let confirmGate: Promise<void> | null = null;
 // When set, POST .../start answers, whichever way it answers, only once this settles.
 let startGate: Promise<void> | null = null;
+// When set, POST .../stop answers only once this settles.
+let stopGate: Promise<void> | null = null;
 // When set, GET .../qr for that one session answers only once `until` settles.
 let qrGate: { sessionId: string; until: Promise<void> } | null = null;
 // When set, GET .../qr answers 403 with this message, as the guard refuses a key it will not hand the code.
@@ -334,15 +337,19 @@ function installFetchStub(): void {
       return Promise.resolve(answer());
     }
 
-    const lifecycleMatch = path.match(/^\/api\/sessions\/([^/]+)\/(start|stop|logout|force-kill)$/);
+    const lifecycleMatch = path.match(/^\/api\/sessions\/([^/]+)\/(start|stop|logout|force-kill)(\?relink=true)?$/);
     if (method === 'POST' && lifecycleMatch) {
       const found = SESSIONS.find(s => s.id === lifecycleMatch[1]);
       const base = found ?? SESSION_STALE_ENGINE;
       const isStart = lifecycleMatch[2] === 'start';
+      const isRelink = lifecycleMatch[3] === '?relink=true';
       const answer = (): Response => {
-        if (isStart && startFailure) {
+        if (isStart && startFailure && !isRelink) {
           if (found) Object.assign(found, startFailure.leaves);
-          return jsonResponse({ message: startFailure.message }, startFailure.status);
+          return jsonResponse(
+            { message: startFailure.message, ...(startFailure.code ? { code: startFailure.code } : {}) },
+            startFailure.status,
+          );
         }
         if (lifecycleMatch[2] === 'stop' && stopFailure) {
           return jsonResponse({ message: stopFailure.message }, stopFailure.status);
@@ -361,6 +368,7 @@ function installFetchStub(): void {
         return jsonResponse({ ...base, status: 'disconnected', engineLoaded: false });
       };
       if (isStart && startGate) return startGate.then(answer);
+      if (lifecycleMatch[2] === 'stop' && stopGate) return stopGate.then(answer);
       if (lifecycleMatch[2] === 'force-kill' && confirmGate) return confirmGate.then(answer);
       return Promise.resolve(answer());
     }
@@ -3018,4 +3026,95 @@ test('an admin key blocked from sessions:proxy is offered neither card proxy edi
     false,
     'no proxy API request may be issued when sessions:proxy is denied',
   );
+});
+
+test('409 SESSION_CREDENTIALS_ON_OTHER_NODE opens relink confirmation, Cancel aborts cleanly, and Confirm sends ?relink=true once', async () => {
+  resetFetchCalls();
+  const originalStatus = SESSION_STALE_ENGINE.status;
+  const originalEngine = SESSION_STALE_ENGINE.engineLoaded;
+  const originalPhone = SESSION_STALE_ENGINE.phone;
+  SESSION_STALE_ENGINE.status = 'disconnected';
+  SESSION_STALE_ENGINE.engineLoaded = false;
+
+  try {
+    startFailure = {
+      status: 409,
+      code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+      message: 'Session credentials are on another node',
+    };
+    startResult = {
+      answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+    };
+
+    renderSessions();
+    const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    const confirmDialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(confirmDialog.textContent ?? '', /another node/i);
+    assert.match(confirmDialog.textContent ?? '', /QR code/i);
+
+    // Cancel clears the dialog without firing ?relink=true.
+    rtl.fireEvent.click(rtl.within(confirmDialog).getByRole('button', { name: 'Cancel' }));
+    await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog'), null));
+    assert.equal(
+      fetchCalls.some(c => c.path.includes('?relink=true')),
+      false,
+      'cancelling relink dialog must not call start?relink=true',
+    );
+
+    // Re-trigger and confirm with a rapid double-click while pending.
+    const gate = pendingResponse();
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+    const confirmDialog2 = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    startGate = gate.promise;
+    const confirmBtn = rtl.within(confirmDialog2).getByRole('button', { name: 'Relink Session' }) as HTMLButtonElement;
+
+    rtl.act(() => {
+      rtl.fireEvent.click(confirmBtn);
+      rtl.fireEvent.click(confirmBtn);
+    });
+
+    await rtl.waitFor(() => assert.equal(confirmBtn.disabled, true));
+    const relinkCalls = fetchCalls.filter(
+      c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/start?relink=true`,
+    );
+    assert.equal(relinkCalls.length, 1, 'rapid double-click on Relink Session must fire only one ?relink=true request');
+
+    await finishResponse(gate);
+    // Confirm dialog closes and QR modal opens for fresh pairing.
+    await rtl.screen.findByRole('dialog', { name: /Scan QR Code/ });
+  } finally {
+    SESSION_STALE_ENGINE.status = originalStatus;
+    SESSION_STALE_ENGINE.engineLoaded = originalEngine;
+    SESSION_STALE_ENGINE.phone = originalPhone;
+  }
+});
+
+test('Stop disables with a spinner while in flight and ignores duplicate rapid clicks', async () => {
+  resetFetchCalls();
+  const gate = pendingResponse();
+  stopGate = gate.promise;
+  stopFailure = { status: 500, message: 'Stop timed out' };
+
+  renderSessions();
+  const card = (await rtl.screen.findByText('limited-bot')).closest('.session-card') as HTMLElement;
+  const stopBtn = rtl.within(card).getByRole('button', { name: 'Stop' }) as HTMLButtonElement;
+  assert.equal(stopBtn.disabled, false);
+
+  rtl.act(() => {
+    rtl.fireEvent.click(stopBtn);
+    rtl.fireEvent.click(stopBtn);
+  });
+
+  await rtl.waitFor(() => assert.equal(stopBtn.disabled, true));
+  assert.ok(stopBtn.querySelector('.animate-spin'), 'Stop button must render a spinner while in flight');
+  const stopCalls = fetchCalls.filter(
+    c => c.method === 'POST' && c.path === `/api/sessions/${SESSION_TIMELOCKED.id}/stop`,
+  );
+  assert.equal(stopCalls.length, 1, 'rapid double-click on Stop must fire only one request');
+
+  await finishResponse(gate);
+  await rtl.waitFor(() => assert.equal(stopBtn.disabled, false));
+  assert.equal(stopBtn.querySelector('.animate-spin'), null);
 });

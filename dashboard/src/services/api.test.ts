@@ -1035,7 +1035,11 @@ test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass t
   }) as typeof fetch;
 
   try {
+    const { contactApi } = await import('./api.ts');
     await sessionApi.start('s1');
+    await sessionApi.start('s1', { relink: true });
+    await sessionApi.stop('s1');
+    await contactApi.profilePictures('s1', ['100@c.us']);
     await sessionApi.requestPairingCode('s1', '628123456789');
     await sessionApi.setGroupPicture('s1', 'g1@g.us', 'AA==', 'image/png');
     await sessionApi.delete('s1');
@@ -1052,6 +1056,9 @@ test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass t
 
     assert.deepEqual(recorded, [
       { path: '/sessions/s1/start', timeoutMs: DATA_MIGRATION_TIMEOUT_MS },
+      { path: '/sessions/s1/start?relink=true', timeoutMs: DATA_MIGRATION_TIMEOUT_MS },
+      { path: '/sessions/s1/stop', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/contacts/profile-pictures?ids=100%40c.us', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1/pairing-code', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1/groups/g1%40g.us/picture', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },

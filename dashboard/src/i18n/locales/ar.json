@@ -206,7 +206,12 @@
       "post": "نشر",
       "posted": "تم نشر الحالة",
       "postFailed": "تعذر نشر الحالة",
-      "imageFile": "صورة الحالة"
+      "imageFile": "صورة الحالة",
+      "manualRecipientPlaceholder": "رقم الهاتف أو المعرّف (مثل ‎+628123456789)",
+      "manualRecipientsEmpty": "أضف رقم هاتف واحدًا أو معرّفًا على الأقل.",
+      "invalidRecipient": "أدخل رقم هاتف صالحًا مع رمز الدولة أو معرّف واتساب (‎@c.us أو ‎@s.whatsapp.net أو ‎@lid).",
+      "addRecipient": "إضافة",
+      "removeRecipient": "إزالة {{recipient}}"
     },
     "channels": {
       "notSupported": "القنوات غير مدعومة على محرك Baileys.",
@@ -636,6 +641,12 @@
       "teardownPendingTitle": "بدء الجلسة",
       "teardownPending": "لا يزال تفكيك بيانات الاعتماد لهذه الجلسة قيد التسوية. انتظر لحظة وحاول مرة أخرى.",
       "errorTitle": "فشل البدء"
+    },
+    "relink": {
+      "title": "إعادة ربط الجلسة على هذه العقدة",
+      "message": "بيانات الاعتماد المحفوظة للجلسة <strong>\"{{name}}\"</strong> موجودة على عقدة أخرى.",
+      "warning": "تبدأ إعادة الربط اقترانًا جديدًا على هذه العقدة وتتطلب مسح رمز QR جديد أو إدخال رمز اقتران.",
+      "confirm": "إعادة ربط الجلسة"
     },
     "restriction": {
       "reachout_timelock": "المحادثات الجديدة محظورة",
@@ -1106,7 +1117,8 @@
       },
       "progress": "تم إرسال {{sent}} من {{total}} · {{failed}} فشلت · {{pending}} قيد الانتظار",
       "cancel": "إلغاء الدفعة",
-      "cancelling": "جارٍ الإلغاء..."
+      "cancelling": "جارٍ الإلغاء...",
+      "progressUnavailable": "يتطلب تتبع التقدم المباشر صلاحية messages:read."
     },
     "uncertainLabel": "النتيجة غير مؤكدة",
     "sendUncertain": "النتيجة غير مؤكدة. تحقق من الدردشة قبل إعادة الإرسال."

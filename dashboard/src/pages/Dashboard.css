@@ -278,6 +278,9 @@
 }
 
 .dashboard .btn-sm {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
   padding: 0.375rem 0.75rem;
   font-size: 0.75rem;
   font-weight: 500;
@@ -287,6 +290,11 @@
   background: var(--bg-light);
   border: 1px solid var(--border);
   color: var(--text-secondary);
+}
+
+.dashboard .btn-sm:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .dashboard .btn-sm:hover {

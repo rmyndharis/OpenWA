@@ -165,3 +165,82 @@ test('does not request contacts when contacts:read is denied', async () => {
   assert.equal(contactReads, 0, 'NewChatPanel must not call contactApi.list when contacts:read is denied');
   assert.ok(rtl.screen.getByText('No contacts found'));
 });
+
+test('starts a 1:1 chat and adds a group participant without calling checkNumber when contacts:read is denied', async () => {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const openedChats: Array<{ id: string; kind?: string; sessionId: string }> = [];
+  const listedLookups: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    const method = init?.method ?? 'GET';
+    calls.push({ method, path, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    if (method === 'POST' && path.endsWith('/sessions/s1/groups')) {
+      return jsonResponse({ id: 'g-created@g.us', name: 'Ops Team' });
+    }
+    return jsonResponse({ message: `unexpected ${method} ${path}` }, 403);
+  }) as typeof fetch;
+
+  sessionStorage.setItem('openwa_user_role', 'operator');
+  sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['contacts:read']));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(
+          ToastProvider,
+          null,
+          createElement(NewChatPanel, {
+            sessionId: 's1',
+            findListedChat: async phoneId => {
+              listedLookups.push(phoneId);
+              return phoneId === '628123456789@c.us' ? '99887766@lid' : null;
+            },
+            onOpenChat: (chat, sessionId) => {
+              openedChats.push({ id: chat.id, kind: chat.kind, sessionId });
+            },
+            onClose: () => {},
+          }),
+        ),
+      ),
+    ),
+  );
+
+  // 1. Start 1:1 chat with typed number -> skips checkNumber, runs findListedChat, opens listed chat id.
+  rtl.fireEvent.change(search(), { target: { value: '+62 812-3456-789' } });
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: /Start chat with/ }));
+  await rtl.waitFor(() => assert.equal(openedChats.length, 1));
+  assert.deepEqual(listedLookups, ['628123456789@c.us']);
+  assert.deepEqual(openedChats[0], { id: '99887766@lid', kind: 'individual', sessionId: 's1' });
+
+  // 2. Fallback to @c.us directly when findListedChat returns null.
+  rtl.fireEvent.change(search(), { target: { value: '+49 170 1234567' } });
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: /Start chat with/ }));
+  await rtl.waitFor(() => assert.equal(openedChats.length, 2));
+  assert.deepEqual(openedChats[1], { id: '491701234567@c.us', kind: 'individual', sessionId: 's1' });
+
+  // 3. Switch to New group mode, add participant by number without checkNumber, create group.
+  rtl.fireEvent.change(search(), { target: { value: '' } });
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'New group' }));
+  rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Group name'), { target: { value: 'Ops Team' } });
+  rtl.fireEvent.change(rtl.screen.getByPlaceholderText('Search participants or enter a number'), {
+    target: { value: '+49 170 9998888' },
+  });
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: /Add/ }));
+  await rtl.screen.findByText('1 selected');
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Create group' }));
+
+  await rtl.waitFor(() => assert.ok(calls.some(c => c.method === 'POST' && c.path.endsWith('/sessions/s1/groups'))));
+  assert.equal(
+    calls.some(c => c.path.includes('/contacts/check/')),
+    false,
+    'NewChatPanel must not call contactApi.checkNumber when contacts:read is denied',
+  );
+  const createCall = calls.find(c => c.method === 'POST' && c.path.endsWith('/sessions/s1/groups'));
+  assert.deepEqual(createCall?.body, { name: 'Ops Team', participants: ['491709998888@c.us'] });
+});

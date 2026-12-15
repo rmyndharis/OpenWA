@@ -189,7 +189,12 @@
       "post": "Posten",
       "posted": "Status gepostet",
       "postFailed": "Status konnte nicht gepostet werden",
-      "imageFile": "Statusbild"
+      "imageFile": "Statusbild",
+      "manualRecipientPlaceholder": "Telefonnummer oder JID (z. B. +628123456789)",
+      "manualRecipientsEmpty": "Füge mindestens eine Telefonnummer oder JID hinzu.",
+      "invalidRecipient": "Gib eine gültige Telefonnummer mit Landesvorwahl oder eine WhatsApp-ID (@c.us, @s.whatsapp.net oder @lid) ein.",
+      "addRecipient": "Hinzufügen",
+      "removeRecipient": "{{recipient}} entfernen"
     },
     "channels": {
       "notSupported": "Kanäle werden von der Baileys-Engine nicht unterstützt.",
@@ -615,6 +620,12 @@
       "teardownPendingTitle": "Sitzung wird gestartet",
       "teardownPending": "Ein Anmeldedatenabbau für diese Sitzung läuft noch. Warte einen Moment und versuche es erneut.",
       "errorTitle": "Start fehlgeschlagen"
+    },
+    "relink": {
+      "title": "Sitzung auf diesem Knoten neu verknüpfen",
+      "message": "Gespeicherte Anmeldedaten für die Sitzung <strong>\"{{name}}\"</strong> befinden sich auf einem anderen Knoten.",
+      "warning": "Beim erneuten Verknüpfen wird auf diesem Knoten eine neue Kopplung gestartet; dazu muss ein neuer QR-Code gescannt oder ein Kopplungscode eingegeben werden.",
+      "confirm": "Sitzung neu verknüpfen"
     },
     "restriction": {
       "reachout_timelock": "Neue Chats blockiert",
@@ -1081,7 +1092,8 @@
       },
       "progress": "{{sent}} von {{total}} gesendet · {{failed}} fehlgeschlagen · {{pending}} ausstehend",
       "cancel": "Batch abbrechen",
-      "cancelling": "Wird abgebrochen..."
+      "cancelling": "Wird abgebrochen...",
+      "progressUnavailable": "Für die laufende Fortschrittsabfrage ist die Berechtigung messages:read erforderlich."
     },
     "uncertainLabel": "Ergebnis unklar",
     "sendUncertain": "Ergebnis unklar. Prüfe den Chat, bevor du erneut sendest."

@@ -510,3 +510,45 @@ test('GroupInfoDialog ignores a late FileReader picture load that resolves after
     URL.createObjectURL = origCreateObjectUrl;
   }
 });
+
+test('GroupInfoDialog skips contactApi.checkNumber on addMember when contacts:read is denied', async () => {
+  const requested: Array<{ url: string; method: string; body?: unknown }> = [];
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    requested.push({ url, method, body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined });
+    if (url.endsWith('/picture')) return Promise.resolve(json({ url: null }));
+    if (url.endsWith('/participants') && method === 'POST') {
+      return Promise.resolve(json({ results: [{ id: '628123456789@c.us', success: true }] }));
+    }
+    if (url.includes('/groups/')) {
+      return Promise.resolve(
+        json({
+          id: GROUP.id,
+          name: 'Team',
+          description: 'Orig',
+          locked: false,
+          participants: [{ id: '15550000000@c.us', number: '15550000000', isAdmin: true, isSuperAdmin: false }],
+        }),
+      );
+    }
+    return Promise.resolve(json({ message: `unexpected ${method} ${url}` }, 403));
+  }) as typeof fetch;
+
+  renderDialog(() => {}, ['contacts:read']);
+  rtl.fireEvent.click(await rtl.screen.findByRole('tab', { name: 'Participants' }));
+
+  const telInput = (await rtl.screen.findByPlaceholderText('Add a number with country code')) as HTMLInputElement;
+  rtl.fireEvent.change(telInput, { target: { value: '+62 812-3456-789' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Add' }));
+
+  await rtl.waitFor(() => assert.ok(requested.some(r => r.method === 'POST' && r.url.endsWith('/participants'))));
+  assert.equal(
+    requested.some(r => r.url.includes('/contacts/check/')),
+    false,
+    'addMember must not call contactApi.checkNumber when contacts:read is denied',
+  );
+  const addCall = requested.find(r => r.method === 'POST' && r.url.endsWith('/participants'));
+  assert.deepEqual(addCall?.body, { participants: ['628123456789@c.us'] });
+  await rtl.waitFor(() => assert.equal(telInput.value, ''));
+});

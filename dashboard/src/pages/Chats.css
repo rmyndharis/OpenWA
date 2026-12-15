@@ -3713,6 +3713,17 @@
   margin-block: 0.5rem;
 }
 
+.chats-page .status-compose-modal .compose-manual-recipient-row {
+  display: flex;
+  align-items: stretch;
+  gap: 0.5rem;
+}
+
+.chats-page .status-compose-modal .compose-manual-recipient-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 .chats-page .status-compose-modal .compose-recipients {
   border: 1px solid var(--border);
   border-radius: var(--radius, 8px);
@@ -3732,6 +3743,16 @@
   color: var(--text-primary);
   cursor: pointer;
   border-bottom: 1px solid var(--border);
+}
+
+.chats-page .status-compose-modal .compose-manual-recipient-item {
+  justify-content: space-between;
+  cursor: default;
+}
+
+.chats-page .status-compose-modal .compose-manual-recipient-remove {
+  padding: 0.25rem;
+  flex-shrink: 0;
 }
 
 .chats-page .status-compose-modal .compose-recipient-row:last-child {

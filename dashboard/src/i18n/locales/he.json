@@ -198,7 +198,12 @@
       "post": "פרסם",
       "posted": "הסטטוס פורסם",
       "postFailed": "לא ניתן היה לפרסם את הסטטוס",
-      "imageFile": "תמונת סטטוס"
+      "imageFile": "תמונת סטטוס",
+      "manualRecipientPlaceholder": "מספר טלפון או JID (למשל ‎+628123456789)",
+      "manualRecipientsEmpty": "הוסף לפחות מספר טלפון אחד או JID.",
+      "invalidRecipient": "הזן מספר טלפון תקין עם קידומת מדינה או מזהה WhatsApp (‎@c.us, ‎@s.whatsapp.net או ‎@lid).",
+      "addRecipient": "הוסף",
+      "removeRecipient": "הסר את {{recipient}}"
     },
     "channels": {
       "notSupported": "ערוצים אינם נתמכים במנוע Baileys.",
@@ -626,6 +631,12 @@
       "teardownPendingTitle": "הפעלת Session",
       "teardownPending": "פירוק אישורים ל-Session זה עדיין מתבצע. המתן רגע ונסה שוב.",
       "errorTitle": "ההפעלה נכשלה"
+    },
+    "relink": {
+      "title": "קישור מחדש של ה-Session בצומת זה",
+      "message": "האישורים השמורים עבור ה-Session <strong>\"{{name}}\"</strong> נמצאים בצומת אחר.",
+      "warning": "קישור מחדש מתחיל צימוד חדש בצומת זה ודורש סריקת קוד QR חדש או הזנת קוד צימוד.",
+      "confirm": "קשר מחדש"
     },
     "restriction": {
       "reachout_timelock": "צ׳אטים חדשים חסומים",
@@ -1094,7 +1105,8 @@
       },
       "progress": "נשלחו {{sent}} מתוך {{total}} · {{failed}} נכשלו · {{pending}} ממתינים",
       "cancel": "ביטול אצווה",
-      "cancelling": "מבטל..."
+      "cancelling": "מבטל...",
+      "progressUnavailable": "מעקב התקדמות חי דורש את ההרשאה messages:read."
     },
     "uncertainLabel": "תוצאה לא ודאית",
     "sendUncertain": "התוצאה אינה ודאית. בדוק את הצ׳אט לפני שליחה חוזרת."
