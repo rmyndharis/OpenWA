@@ -573,21 +573,41 @@ export class WwebjsGroups {
       const participants = groupChat.groupMetadata != null ? groupChat.participants : undefined;
       let isAdmin: boolean | undefined;
       if (Array.isArray(participants)) {
+        if (participants.length === 0) {
+          continue;
+        }
         const participantIds = participants.map(p => readWid(p.id)).filter((id): id is string => id !== undefined);
-        if (participantIds.length === 0) {
-          continue;
+        if (participantIds.length > 0) {
+          const selfIds = await this.resolveSelfIds(
+            client,
+            participantIds,
+            'getGroups',
+            findPersistedLids,
+            pageLookupState,
+          );
+          if (!participantIds.some(id => matchesSelfId(id, selfIds))) {
+            let hasLidParticipant = false;
+            let hasUserParticipant = false;
+            for (const id of participantIds) {
+              const kind = parseWaId(id).kind;
+              if (kind === 'lid') hasLidParticipant = true;
+              else if (kind === 'user') hasUserParticipant = true;
+            }
+            let hasSelfLid = false;
+            let hasSelfPhone = false;
+            for (const id of selfIds) {
+              const kind = parseWaId(id).kind;
+              if (kind === 'lid') hasSelfLid = true;
+              else if (kind === 'user') hasSelfPhone = true;
+            }
+            const canProveAbsence =
+              selfIds.size > 0 && (!hasLidParticipant || hasSelfLid) && (!hasUserParticipant || hasSelfPhone);
+            if (canProveAbsence) {
+              continue;
+            }
+          }
+          isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
         }
-        const selfIds = await this.resolveSelfIds(
-          client,
-          participantIds,
-          'getGroups',
-          findPersistedLids,
-          pageLookupState,
-        );
-        if (selfIds.size > 0 && !participantIds.some(id => matchesSelfId(id, selfIds))) {
-          continue;
-        }
-        isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
       }
       results.push({
         id: g.id._serialized,

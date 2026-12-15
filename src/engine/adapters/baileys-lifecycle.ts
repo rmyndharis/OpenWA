@@ -8,7 +8,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import { type Dispatcher } from 'undici';
 import type * as BaileysLib from '@whiskeysockets/baileys';
-import type { CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
+import type { BaileysEventMap, CacheStore, Chat, WAMessage, WASocket } from '@whiskeysockets/baileys';
 import type { ILogger } from '@whiskeysockets/baileys/lib/Utils/logger.js';
 import {
   type ConnectionCloseStage,
@@ -166,10 +166,14 @@ const SOCKET_EVENTS = [
 /** The events scripts/patch-baileys-sync-actions.js adds to the socket's emitter, which Baileys' types do not name. */
 const SYNC_ACTION_EVENTS = ['openwa.sync-action', 'openwa.sync-actions.done'] as const;
 
-/** The socket's emitter, as seen for the events Baileys' types do not name. */
+type UntypedListener = (...args: never[]) => void;
+
+/** The socket's emitter, including events Baileys' types do not name and optional teardown methods on mocks. */
 type UntypedEmitter = {
-  on(event: string, listener: (arg: never) => void): unknown;
-  removeAllListeners(event: string): unknown;
+  on(event: string, listener: UntypedListener): unknown;
+  off?(event: string, listener: UntypedListener): unknown;
+  removeListener?(event: string, listener: UntypedListener): unknown;
+  removeAllListeners?(event: string): unknown;
 };
 
 /**
@@ -453,6 +457,8 @@ export class BaileysLifecycle {
   private readonly authClosers = new Set<() => Promise<void>>();
   /** In-flight drain promises from auth states already fenced ahead of clearAuthState(). */
   private readonly authDrains = new Set<Promise<void>>();
+  /** Listeners this lifecycle registered on `sock.ev`, so teardown detaches only ours and keeps Baileys' internal ones. */
+  private readonly socketListeners = new WeakMap<WASocket, Array<[string, UntypedListener]>>();
   /**
    * The participant lists Baileys reuses for group sends instead of querying one per message. Kept up to
    * date by the group events registered below, dropped with every socket (see dropConnectionState).
@@ -497,6 +503,24 @@ export class BaileysLifecycle {
     void dispatcher?.close().catch(() => undefined);
   }
 
+  private trackedSocketEvents(sock: WASocket): {
+    on<T extends keyof BaileysEventMap>(event: T, listener: (arg: BaileysEventMap[T]) => void): void;
+    on<T = unknown>(event: string, listener: (arg: T) => void): void;
+  } {
+    let list = this.socketListeners.get(sock);
+    if (!list) {
+      list = [];
+      this.socketListeners.set(sock, list);
+    }
+    const tracked = list;
+    return {
+      on: (event: string, listener: UntypedListener): void => {
+        (sock.ev as unknown as UntypedEmitter).on(event, listener);
+        tracked.push([event, listener]);
+      },
+    };
+  }
+
   private detachSocketListeners(sock: WASocket | null | undefined, keep: readonly string[] = []): void {
     // The first-sync chat updates the buffer still holds reach the store before nothing listens: a stop or a handover
     // ends the socket unheard, so the close that releases them otherwise (scripts/patch-baileys-event-buffer.js) is not.
@@ -513,10 +537,45 @@ export class BaileysLifecycle {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    const ev = sock?.ev as UntypedEmitter | undefined;
+    const remove =
+      typeof ev?.off === 'function'
+        ? ev.off.bind(ev)
+        : typeof ev?.removeListener === 'function'
+          ? ev.removeListener.bind(ev)
+          : undefined;
+    if (sock && remove) {
+      const tracked = this.socketListeners.get(sock);
+      if (!tracked) return;
+      const remaining: Array<[string, UntypedListener]> = [];
+      for (const entry of tracked) {
+        const [event, listener] = entry;
+        if (keep.includes(event)) {
+          remaining.push(entry);
+          continue;
+        }
+        try {
+          remove(event, listener);
+        } catch {
+          // Safe no-op for already-closed or minimal stub sockets.
+        }
+      }
+      if (remaining.length > 0) this.socketListeners.set(sock, remaining);
+      else this.socketListeners.delete(sock);
+      return;
+    }
+    if (sock) {
+      const tracked = this.socketListeners.get(sock);
+      if (tracked) {
+        const remaining = tracked.filter(([event]) => keep.includes(event));
+        if (remaining.length > 0) this.socketListeners.set(sock, remaining);
+        else this.socketListeners.delete(sock);
+      }
+    }
     for (const event of [...SOCKET_EVENTS, ...SYNC_ACTION_EVENTS]) {
       if (keep.includes(event)) continue;
       try {
-        (sock?.ev as UntypedEmitter | undefined)?.removeAllListeners?.(event);
+        ev?.removeAllListeners?.(event);
       } catch {
         // Safe no-op for already-closed or minimal stub sockets.
       }
@@ -862,8 +921,9 @@ export class BaileysLifecycle {
 
         // Baileys raises the counter above 0 once, when a first link's initial sync ends (or times out).
         // Whole-creds emits carry the field too, so only that transition on a first link arms the pull.
+        const ev = this.trackedSocketEvents(sock);
         let awaitingFirstSync = !((state.creds.accountSyncCounter ?? 0) > 0);
-        sock.ev.on('creds.update', update => {
+        ev.on('creds.update', update => {
           void saveCreds().catch(err => {
             this.host.logger.warn('Baileys creds.update save failed', {
               sessionId: this.host.config.sessionId,
@@ -882,22 +942,22 @@ export class BaileysLifecycle {
             this.host.getOnPushNameChanged()?.(name);
           }
         });
-        sock.ev.on('connection.update', update => this.handleConnectionUpdate(update, sock));
-        sock.ev.on('messages.upsert', event => {
+        ev.on('connection.update', update => this.handleConnectionUpdate(update, sock));
+        ev.on('messages.upsert', event => {
           this.countHeldFlushMessages(event.messages);
           this.host.handleMessagesUpsert(event);
         });
-        sock.ev.on('messages.update', updates => this.host.handleMessagesUpdate(updates));
-        sock.ev.on('message-receipt.update', updates => this.host.handleMessageReceiptUpdate(updates));
-        sock.ev.on('contacts.upsert', contacts => {
+        ev.on('messages.update', updates => this.host.handleMessagesUpdate(updates));
+        ev.on('message-receipt.update', updates => this.host.handleMessageReceiptUpdate(updates));
+        ev.on('contacts.upsert', contacts => {
           this.host.logContactEvent('contacts.upsert', contacts);
           this.host.upsertContacts(contacts);
         });
-        sock.ev.on('contacts.update', updates => {
+        ev.on('contacts.update', updates => {
           this.host.logContactEvent('contacts.update', updates);
           this.host.upsertContacts(updates);
         });
-        sock.ev.on('chats.upsert', chats => {
+        ev.on('chats.upsert', chats => {
           this.host.logger.debug('Baileys chats event', {
             action: 'baileys_chats',
             event: 'upsert',
@@ -905,7 +965,7 @@ export class BaileysLifecycle {
           });
           this.upsertMergedChats(chats);
         });
-        sock.ev.on('chats.update', updates => {
+        ev.on('chats.update', updates => {
           this.host.logger.debug('Baileys chats event', {
             action: 'baileys_chats',
             event: 'update',
@@ -927,7 +987,7 @@ export class BaileysLifecycle {
           }
           this.applyChatUpdates(now, update => withoutNonContentMessage(update, this.loadedLib));
         });
-        sock.ev.on('chats.delete', ids => {
+        ev.on('chats.delete', ids => {
           this.host.logger.debug('Baileys chats event', {
             action: 'baileys_chats',
             event: 'delete',
@@ -938,29 +998,28 @@ export class BaileysLifecycle {
         // A deletion the app state reports carries the newest message it covered (scripts/patch-baileys-sync-actions.js).
         // Unbuffered, so it is in before the chats.delete of the same sync; one of the sync after a link has none, and
         // is applied when that resync ends. Another resync can end first while it still waits on a later collection.
-        const syncActions = sock.ev as unknown as UntypedEmitter;
-        syncActions.on('openwa.sync-action', (action: Parameters<BaileysSessionStore['noteSyncAction']>[0]) =>
+        ev.on('openwa.sync-action', (action: Parameters<BaileysSessionStore['noteSyncAction']>[0]) =>
           this.host.noteSyncAction?.(action),
         );
-        syncActions.on('openwa.sync-actions.done', (end?: { initial?: boolean }) => {
+        ev.on('openwa.sync-actions.done', (end?: { initial?: boolean }) => {
           if (end?.initial) this.host.settleSyncedDeletions?.();
         });
         // The same events keep the group metadata cache honest: a membership change, a (re)join, a settings
         // change or a whole-metadata snapshot drops that group, so the next send reads it again.
-        sock.ev.on('group-participants.update', event => {
+        ev.on('group-participants.update', event => {
           this.groupMetadata.invalidate(event.id);
           this.host.handleGroupParticipantsUpdate(event);
         });
-        sock.ev.on('groups.update', updates => {
+        ev.on('groups.update', updates => {
           this.groupMetadata.applyUpdates(updates);
           this.host.handleGroupsUpdate(updates);
         });
-        sock.ev.on('groups.upsert', groups => {
+        ev.on('groups.upsert', groups => {
           for (const group of groups) this.groupMetadata.invalidate(group.id);
           this.host.handleGroupsUpsert(groups);
         });
-        sock.ev.on('group.join-request', event => this.host.handleGroupJoinRequest(event));
-        sock.ev.on('messaging-history.set', history => {
+        ev.on('group.join-request', event => this.host.handleGroupJoinRequest(event));
+        ev.on('messaging-history.set', history => {
           // A chunk still arriving means the pull could be absorbed into the next one: wait again.
           if (this.addressbookTimer) {
             this.scheduleAddressbookRestore(sock);
@@ -997,9 +1056,9 @@ export class BaileysLifecycle {
         });
         // WhatsApp pushes this when a lid<->phone mapping is learned (renamed from the pre-v7
         // 'chats.phoneNumberShare' event, whose { lid, jid } payload this shape directly replaces).
-        sock.ev.on('lid-mapping.update', ({ lid, pn }) => this.host.addLidMappings([{ lid, pn }]));
-        sock.ev.on('call', calls => this.host.handleCallEvents(calls));
-        sock.ev.on('presence.update', update => this.host.handlePresenceUpdate(update));
+        ev.on('lid-mapping.update', ({ lid, pn }) => this.host.addLidMappings([{ lid, pn }]));
+        ev.on('call', calls => this.host.handleCallEvents(calls));
+        ev.on('presence.update', update => this.host.handlePresenceUpdate(update));
       } catch (err) {
         this.detachSocketListeners(sock);
         try {

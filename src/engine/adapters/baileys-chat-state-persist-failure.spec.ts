@@ -295,6 +295,67 @@ describe('A chat state write the database refused', () => {
 
     expect(kept).toEqual([]);
   });
+
+  it('clears a warmed absence mark on replayWrite so a subsequent get returns the replayed state', async () => {
+    const turns = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const store = new ChatStateStoreService(repo);
+    const kept: KeptChatStateWrite[] = [];
+    store.onRefusedWrite(write => kept.push(write));
+    jest.spyOn(repo, 'upsert').mockRejectedValueOnce(unavailable());
+
+    await store.remember(SID, PHONE, { pinned: true });
+    expect(kept).toHaveLength(1);
+
+    // A read while the row is missing warms the negative absence cache.
+    expect(store.get(SID, PHONE)).toBeUndefined();
+    await turns();
+    expect(store.get(SID, PHONE)).toBeUndefined();
+
+    await store.replayWrite(kept[0]);
+
+    // First get after replay triggers warmFromTable; once settled, the replayed state is returned.
+    store.get(SID, PHONE);
+    await turns();
+    expect(store.get(SID, PHONE)).toMatchObject({ pinned: true });
+  });
+
+  it('fences an overlapping read during replayWrite so a stale miss cannot re-mark the chat absent', async () => {
+    const turns = async (): Promise<void> => {
+      for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+    };
+    const store = new ChatStateStoreService(repo);
+    const kept: KeptChatStateWrite[] = [];
+    store.onRefusedWrite(write => kept.push(write));
+    jest.spyOn(repo, 'upsert').mockRejectedValueOnce(unavailable());
+
+    await store.remember(SID, PHONE, { archived: true });
+    expect(kept).toHaveLength(1);
+
+    // Hold warmFromTable's findOne in flight so it resolves with null only after replayWrite finishes.
+    let resolveStaleRead!: (value: ChatState | null) => void;
+    const findOneReached = new Promise<void>(reached => {
+      jest.spyOn(repo, 'findOne').mockImplementationOnce(() => {
+        reached();
+        return new Promise<ChatState | null>(resolve => {
+          resolveStaleRead = resolve;
+        });
+      });
+    });
+
+    expect(store.get(SID, PHONE)).toBeUndefined();
+    await findOneReached;
+
+    await store.replayWrite(kept[0]);
+    resolveStaleRead(null);
+    await turns();
+
+    // The stale null must not have re-populated absent; the next read warms the replayed row.
+    store.get(SID, PHONE);
+    await turns();
+    expect(store.get(SID, PHONE)).toMatchObject({ archived: true });
+  });
 });
 
 describe('Chat states an unlinked account left, hidden while its clear is kept', () => {

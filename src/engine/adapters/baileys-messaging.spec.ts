@@ -891,4 +891,100 @@ describe('BaileysMessaging.forwardMessage strips messageContextInfo', () => {
         ?.associatedChildMessage?.message?.pollCreationOptionImageMessage?.message;
     expect(origLeaf?.messageContextInfo).toBeDefined();
   });
+
+  it('strips senderKeyDistributionMessage and other protocol noise keys for conversation and non-conversation messages without mutating stored copies', async () => {
+    const sock = makeFakeSock();
+    const senderKeyDist = {
+      groupId: '120363000111@g.us',
+      axolotlSenderKeyDistributionMessage: Buffer.from([1, 2, 3, 4]),
+    };
+    const fastRatchetDist = {
+      groupId: '120363000111@g.us',
+      axolotlSenderKeyDistributionMessage: Buffer.from([5, 6, 7, 8]),
+    };
+    const conversationMsg = {
+      key: { id: 'GRP-CONV-1', remoteJid: '120363000111@g.us', fromMe: false, participant: '628333@s.whatsapp.net' },
+      messageTimestamp: 1_700_000_000,
+      message: {
+        senderKeyDistributionMessage: senderKeyDist,
+        fastRatchetKeySenderKeyDistributionMessage: fastRatchetDist,
+        messageHistoryNotice: { code: 1 },
+        messageHistoryBundle: { mimetype: 'application/octet-stream' },
+        messageContextInfo: { messageSecret: Buffer.alloc(32, 3) },
+        conversation: 'hello group',
+      },
+    } as unknown as WAMessage;
+    const extendedTextMsg = {
+      key: { id: 'GRP-EXT-1', remoteJid: '120363000111@g.us', fromMe: false, participant: '628333@s.whatsapp.net' },
+      messageTimestamp: 1_700_000_001,
+      message: {
+        senderKeyDistributionMessage: senderKeyDist,
+        extendedTextMessage: { text: 'hello with link' },
+      },
+    } as unknown as WAMessage;
+    const wrappedImageMsg = {
+      key: { id: 'GRP-IMG-1', remoteJid: '120363000111@g.us', fromMe: false, participant: '628333@s.whatsapp.net' },
+      messageTimestamp: 1_700_000_002,
+      message: {
+        senderKeyDistributionMessage: senderKeyDist,
+        ephemeralMessage: {
+          message: {
+            senderKeyDistributionMessage: senderKeyDist,
+            fastRatchetKeySenderKeyDistributionMessage: fastRatchetDist,
+            messageHistoryNotice: { code: 2 },
+            messageHistoryBundle: { mimetype: 'application/octet-stream' },
+            messageContextInfo: { messageSecret: Buffer.alloc(32, 4) },
+            imageMessage: { caption: 'group photo', mimetype: 'image/jpeg' },
+          },
+        },
+      },
+    } as unknown as WAMessage;
+
+    const storedById = new Map<string, WAMessage>([
+      ['GRP-CONV-1', conversationMsg],
+      ['GRP-EXT-1', extendedTextMsg],
+      ['GRP-IMG-1', wrappedImageMsg],
+    ]);
+    const host: BaileysMessagingHost = {
+      ...makeHost(() => sock),
+      getStoredMessage: id => Promise.resolve(storedById.get(id) ?? null),
+    };
+    const messaging = new BaileysMessaging(host);
+
+    await messaging.forwardMessage('120363000111@g.us', '628222@c.us', 'GRP-CONV-1');
+    await messaging.forwardMessage('120363000111@g.us', '628222@c.us', 'GRP-EXT-1');
+    await messaging.forwardMessage('120363000111@g.us', '628222@c.us', 'GRP-IMG-1');
+
+    const [, convPayload] = sock.sendMessage.mock.calls[0] as [string, { forward: WAMessage }];
+    expect(convPayload.forward).not.toBe(conversationMsg);
+    expect(convPayload.forward.message).toEqual({ conversation: 'hello group' });
+    expect(Object.keys(convPayload.forward.message ?? {})).toEqual(['conversation']);
+
+    const [, extPayload] = sock.sendMessage.mock.calls[1] as [string, { forward: WAMessage }];
+    expect(extPayload.forward).not.toBe(extendedTextMsg);
+    expect(extPayload.forward.message).toEqual({ extendedTextMessage: { text: 'hello with link' } });
+    expect(Object.keys(extPayload.forward.message ?? {})).toEqual(['extendedTextMessage']);
+
+    const [, imgPayload] = sock.sendMessage.mock.calls[2] as [string, { forward: WAMessage }];
+    expect(imgPayload.forward).not.toBe(wrappedImageMsg);
+    expect(imgPayload.forward.message).toEqual({
+      ephemeralMessage: {
+        message: {
+          imageMessage: { caption: 'group photo', mimetype: 'image/jpeg' },
+        },
+      },
+    });
+    expect(Object.keys(imgPayload.forward.message ?? {})).toEqual(['ephemeralMessage']);
+    expect(Object.keys(imgPayload.forward.message?.ephemeralMessage?.message ?? {})).toEqual(['imageMessage']);
+
+    // Stored originals keep all protocol keys untouched.
+    expect(conversationMsg.message?.senderKeyDistributionMessage).toBe(senderKeyDist);
+    expect(conversationMsg.message?.fastRatchetKeySenderKeyDistributionMessage).toBe(fastRatchetDist);
+    expect(conversationMsg.message?.messageHistoryNotice).toBeDefined();
+    expect(conversationMsg.message?.messageHistoryBundle).toBeDefined();
+    expect(conversationMsg.message?.messageContextInfo).toBeDefined();
+    expect(extendedTextMsg.message?.senderKeyDistributionMessage).toBe(senderKeyDist);
+    expect(wrappedImageMsg.message?.senderKeyDistributionMessage).toBe(senderKeyDist);
+    expect(wrappedImageMsg.message?.ephemeralMessage?.message?.senderKeyDistributionMessage).toBe(senderKeyDist);
+  });
 });

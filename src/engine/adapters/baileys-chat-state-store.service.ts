@@ -691,9 +691,14 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
         .execute();
     }
     await this.repo.update({ sessionId, chatId, updatedAt: LessThan(updatedAt) }, { ...columns, updatedAt });
-    // What the cache holds of the chat may be what the write replaced: the next read takes the table.
-    this.states.delete(this.key(sessionId, chatId));
+    // What the cache holds of the chat may be what the write replaced: drop any cached value or absence mark
+    // and fence overlapping reads so the next read warms the replayed row from the table.
+    const k = this.key(sessionId, chatId);
+    this.bumpWriteSeq(sessionId);
+    this.states.delete(k);
+    this.absent.delete(k);
     this.completeSessions.delete(sessionId);
+    this.touch(k);
   }
 
   /**
