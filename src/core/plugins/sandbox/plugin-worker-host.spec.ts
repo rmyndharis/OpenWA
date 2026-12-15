@@ -5864,7 +5864,84 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       await expect(host.runLifecycle('onEnable', 5000)).rejects.toThrow(/no longer running/);
       host.sendConfigChange({ a: 1 });
 
+      const onQueued = jest.fn();
+      await expect(
+        host.dispatchHook({
+          event: 'message:persisted',
+          data: { chatId: '1@c.us', body: 'late' },
+          sessionId: 's1',
+          source: 'test',
+          timeoutMs: 5000,
+          onQueued,
+        }),
+      ).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+      expect(onQueued).not.toHaveBeenCalled();
+
       expect(ch.sent.length).toBe(beforeSent);
+    });
+
+    it('drains parked paced roomWaiters immediately on terminate() and worker exit with zero leaked timers', async () => {
+      for (const teardown of ['terminate', 'exit'] as const) {
+        jest.useFakeTimers();
+        try {
+          const ch = new FakeChannel();
+          const host = new PluginWorkerHost(ch);
+          // First dispatch occupies the lane turn; next SANDBOX_MAX_QUEUED_HOOKS fill the waitForRoom tally.
+          const first = host.dispatchHook({
+            event: 'message:deleted',
+            data: { chatId: '1@c.us', id: '0' },
+            sessionId: 's1',
+            source: 'test',
+            timeoutMs: 60_000,
+            waitForRoom: true,
+            burstId: 1,
+          });
+          await Promise.resolve();
+          const queued: Array<Promise<{ continue: boolean; error?: string }>> = [];
+          for (let i = 0; i < SANDBOX_MAX_QUEUED_HOOKS; i++) {
+            queued.push(
+              host.dispatchHook({
+                event: 'message:deleted',
+                data: { chatId: '1@c.us', id: `q-${i}` },
+                sessionId: 's1',
+                source: 'test',
+                timeoutMs: 60_000,
+                waitForRoom: true,
+                burstId: 1,
+              }),
+            );
+          }
+          const waiterQueued = jest.fn();
+          const waiter = host.dispatchHook({
+            event: 'message:deleted',
+            data: { chatId: '1@c.us', id: 'waiter' },
+            sessionId: 's1',
+            source: 'test',
+            timeoutMs: 60_000,
+            waitForRoom: true,
+            burstId: 1,
+            onQueued: waiterQueued,
+          });
+          expect(waiterQueued).not.toHaveBeenCalled();
+
+          if (teardown === 'terminate') {
+            await host.terminate();
+            // Emit exit after terminate so the first in-flight hook settles too.
+            ch.crash(0);
+          } else {
+            ch.crash(1);
+          }
+
+          await expect(waiter).resolves.toEqual({ continue: true, error: 'plugin worker is no longer running' });
+          expect(waiterQueued).toHaveBeenCalledTimes(1);
+          expect(jest.getTimerCount()).toBe(0);
+
+          await first;
+          await Promise.all(queued);
+        } finally {
+          jest.useRealTimers();
+        }
+      }
     });
   });
 });

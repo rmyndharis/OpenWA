@@ -102,6 +102,52 @@ describe('PluginWorkerHost.dispatchWebhook', () => {
 
     await expect(promise).resolves.toMatchObject({ ok: false, status: 500, error: 'boom' });
   });
+
+  it('rejects malformed or oversized webhook-result fields cleanly as 502 instead of trusting worker shapes', async () => {
+    const channel = fakeChannel();
+    const host = new PluginWorkerHost(channel as never);
+
+    let dag: unknown = { a: 'x' };
+    for (let i = 0; i < 30; i++) dag = { a: dag, b: dag };
+
+    const badPayloads: Array<Record<string, unknown>> = [
+      { status: Symbol('bad') },
+      { status: 99 },
+      { status: 200, headers: ['not-an-object'] },
+      { status: 200, headers: { 'x-bad': 123 } },
+      { status: 200, headers: dag },
+      { status: 200, body: { not: 'a-string' } },
+      { status: 200, body: 'x'.repeat(5 * 1024 * 1024) },
+    ];
+
+    for (const payload of badPayloads) {
+      const promise = host.dispatchWebhook(webhookOptions());
+      const sent = channel.posted[channel.posted.length - 1] as { id: number };
+      channel.emitMessage({ kind: 'webhook-result', id: sent.id, ...payload });
+      const res = await promise;
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(502);
+      expect(typeof res.error).toBe('string');
+    }
+
+    // Valid headers and body pass through cleanly.
+    const validPromise = host.dispatchWebhook(webhookOptions());
+    const validSent = channel.posted[channel.posted.length - 1] as { id: number };
+    channel.emitMessage({
+      kind: 'webhook-result',
+      id: validSent.id,
+      status: 201,
+      headers: { 'x-trace': 'abc' },
+      body: 'created',
+    });
+    await expect(validPromise).resolves.toEqual({
+      ok: true,
+      status: 201,
+      headers: { 'x-trace': 'abc' },
+      body: 'created',
+      error: undefined,
+    });
+  });
 });
 
 describe('WebhookRegistry config scoping', () => {

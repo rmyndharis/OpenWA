@@ -852,12 +852,17 @@ function pacedTally(event: string, waitForRoom?: boolean): string {
   return waitForRoom ? `${event}, waiting for room` : event;
 }
 
+interface PacedRoomWaiter {
+  letIn: () => boolean;
+  abort: (error: string) => void;
+}
+
 /** The dispatches of one tally waiting for their turn, and those still waiting for room to join them. */
 interface PacedWaiting {
   count: number;
   bytes: number;
   // Oldest first; each lets its dispatch in and answers true when it fits (see PluginWorkerHost.dispatchHook).
-  roomWaiters: Array<() => boolean>;
+  roomWaiters: PacedRoomWaiter[];
 }
 
 /** Why one more dispatch of `bytes` serialized bytes finds no room among the waiting ones of its tally, if so. */
@@ -1157,6 +1162,9 @@ export class PluginWorkerHost {
    * while the lane waits until the handler is done (see startTurn).
    */
   dispatchHook(options: HookDispatchOptions): Promise<{ continue: boolean; data?: unknown; error?: string }> {
+    if (this.dead || this.terminated) {
+      return Promise.resolve({ continue: true, error: 'plugin worker is no longer running' });
+    }
     const waiting = this.pacedWaiting.get(pacedTally(options.event, options.waitForRoom));
     if (!waiting) return this.dispatchHookNow(options);
     // The waiting closures keep `queued` and the serialized copy, never the emitter's object or a config built for it.
@@ -1199,7 +1207,7 @@ export class PluginWorkerHost {
         waiting.count--;
         waiting.bytes -= bytes;
         // The room this makes goes to those waiting for it, oldest first, each one that fits.
-        waiting.roomWaiters = waiting.roomWaiters.filter(letIn => !letIn());
+        waiting.roomWaiters = waiting.roomWaiters.filter(waiter => !waiter.letIn());
         // A Buffer in a payload comes back as a view over the whole serialized copy (no emitter sends one today).
         const copy = deserialize(payload!) as Pick<HookDispatchOptions, 'data' | 'config'>;
         payload = undefined; // posted from here on: the copy is not kept either
@@ -1222,27 +1230,49 @@ export class PluginWorkerHost {
     }
     return new Promise(resolve => {
       const since = Date.now();
+      let settled = false;
       let timer: ReturnType<typeof setTimeout>;
+      const abort = (error: string): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        onQueued?.();
+        resolve({ continue: true, error });
+      };
       // Once its budget passed, it waits on until a whole budget passes with the plugin not moving.
       const expire = (): void => {
+        if (settled) return;
+        if (this.dead || this.terminated) {
+          waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== entry);
+          abort('plugin worker is no longer running');
+          return;
+        }
         const left = this.pacedMovedAt(clear) + queued.timeoutMs - Date.now();
         if (left > 0) {
           timer = setTimeout(expire, left);
           return;
         }
-        waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== letIn);
+        settled = true;
+        waiting.roomWaiters = waiting.roomWaiters.filter(other => other !== entry);
         const reason = pacedFull(waiting, bytes);
         resolve({ continue: true, error: `hook dispatch refused: ${reason} after waiting ${Date.now() - since}ms` });
       };
       timer = setTimeout(expire, queued.timeoutMs);
       // Let in where the room is made, before another waiter can take it.
       const letIn = (): boolean => {
+        if (settled) return true;
+        if (this.dead || this.terminated) {
+          abort('plugin worker is no longer running');
+          return true;
+        }
         if (pacedFull(waiting, bytes) !== undefined) return false;
+        settled = true;
         clearTimeout(timer);
         resolve(enqueue());
         return true;
       };
-      waiting.roomWaiters.push(letIn);
+      const entry: PacedRoomWaiter = { letIn, abort };
+      waiting.roomWaiters.push(entry);
     });
   }
 
@@ -1703,10 +1733,18 @@ export class PluginWorkerHost {
     }
   }
 
+  private drainPacedRoomWaiters(error: string): void {
+    for (const waiting of this.pacedWaiting.values()) {
+      const waiters = waiting.roomWaiters.splice(0, waiting.roomWaiters.length);
+      for (const waiter of waiters) waiter.abort(error);
+    }
+  }
+
   /** Tear the worker down. */
   terminate(): Promise<void> {
     this.terminated = true;
     this.queuedStorageCaps.length = 0;
+    this.drainPacedRoomWaiters('plugin worker is no longer running');
     for (const end of [...this.pacedTurns]) end();
     this.stopIdleLivenessMonitor();
     this.abortActiveCaps(new Error('plugin worker terminated'));
@@ -1815,10 +1853,87 @@ export class PluginWorkerHost {
         if (!waiter) return;
         this.webhookPending.delete(message.id);
         clearTimeout(waiter.timer);
+        if (
+          typeof message.status !== 'number' ||
+          !Number.isInteger(message.status) ||
+          message.status < 100 ||
+          message.status > 599
+        ) {
+          waiter.resolve({
+            ok: false,
+            status: 502,
+            error: 'malformed webhook-result: status must be an HTTP status integer',
+          });
+          break;
+        }
+        let safeHeaders: Record<string, string> | undefined;
+        if (message.headers !== undefined) {
+          if (typeof message.headers !== 'object' || message.headers === null || Array.isArray(message.headers)) {
+            waiter.resolve({
+              ok: false,
+              status: 502,
+              error: 'malformed webhook-result: headers must be a string record',
+            });
+            break;
+          }
+          const headersError = checkExpandedPayloadBounds(message.headers, {
+            maxNodes: MAX_IPC_RESULT_NODES,
+            maxDepth: MAX_IPC_RESULT_DEPTH,
+            maxBytes: MAX_IPC_RESULT_BYTES,
+          });
+          if (headersError) {
+            waiter.resolve({
+              ok: false,
+              status: 502,
+              error: `webhook-result headers rejected: ${headersError}`,
+            });
+            break;
+          }
+          safeHeaders = {};
+          let headersValid = true;
+          for (const [k, v] of Object.entries(message.headers)) {
+            if (typeof v !== 'string') {
+              headersValid = false;
+              break;
+            }
+            Object.defineProperty(safeHeaders, k, {
+              value: v,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+          if (!headersValid) {
+            waiter.resolve({
+              ok: false,
+              status: 502,
+              error: 'malformed webhook-result: header values must be strings',
+            });
+            break;
+          }
+        }
+        if (message.body !== undefined) {
+          if (typeof message.body !== 'string') {
+            waiter.resolve({
+              ok: false,
+              status: 502,
+              error: 'malformed webhook-result: body must be a string',
+            });
+            break;
+          }
+          if (Buffer.byteLength(message.body, 'utf8') > MAX_IPC_RESULT_BYTES) {
+            waiter.resolve({
+              ok: false,
+              status: 502,
+              error: `webhook-result body rejected: payload exceeds ${MAX_IPC_RESULT_BYTES} bytes`,
+            });
+            break;
+          }
+        }
         waiter.resolve({
           ok: message.error == null,
           status: message.status,
-          headers: message.headers,
+          headers: safeHeaders,
           body: message.body,
           error: message.error == null ? undefined : workerText(message.error),
         });
@@ -2287,6 +2402,8 @@ export class PluginWorkerHost {
   private handleExit(code: number): void {
     this.dead = true;
     this.queuedStorageCaps.length = 0;
+    this.drainPacedRoomWaiters('plugin worker is no longer running');
+    for (const end of [...this.pacedTurns]) end();
     this.stopIdleLivenessMonitor();
     this.abortActiveCaps(new Error(`plugin worker exited (code ${code})`));
     this.inFlightDispatches.clear();
