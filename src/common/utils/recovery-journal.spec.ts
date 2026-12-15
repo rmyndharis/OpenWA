@@ -473,4 +473,31 @@ describe('RecoveryJournal', () => {
     expect(journal.take('change')).toEqual([['a', { n: 1 }]]);
     journal.close();
   });
+
+  it('marks journal stale when emptying the last deleted record fails so a later put empties before appending', () => {
+    const journal = new RecoveryJournal(path);
+    expect(journal.put('change', 'a', { n: 1 })).toBe(true);
+
+    // Deleting the last record attempts to empty the file; simulate a transient open error.
+    openSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+    });
+    journal.del('change', 'a');
+
+    // While emptying still fails, put() refuses to append onto the stale file containing deleted record 'a'.
+    openSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+    });
+    expect(journal.put('change', 'b', { n: 2 })).toBe(false);
+
+    // Once the filesystem recovers, put() empties the stale file first before writing 'b'.
+    expect(journal.put('change', 'b', { n: 2 })).toBe(true);
+    expect(lines()).toEqual([{ l: 'change', k: 'b', v: { n: 2 } }]);
+    journal.close();
+
+    // Restarting must only restore 'b' and never resurrect deleted record 'a'.
+    const restored = new RecoveryJournal(path);
+    expect(restored.take('change')).toEqual([['b', { n: 2 }]]);
+    restored.close();
+  });
 });

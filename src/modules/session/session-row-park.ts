@@ -279,22 +279,28 @@ export class SessionRows {
   keep(sessionId: string, write: SessionRowWrite, error: unknown): boolean {
     const queue = this.deps.queue;
     if (!queue || !isDatabaseUnavailable(error)) return false;
-    // A write fenced on this node is kept under the claim it was written in, and not at all once that claim is gone.
+    // A write fenced on this node is kept under the claim it was written in, and not at all once that claim is gone,
+    // unless it also allows unowned rows, in which case it is narrowed to unowned rows only.
     const node = this.deps.ownership?.nodeId;
-    const claim =
+    let effectiveWrite = write;
+    let claim =
       node !== undefined && write.owners?.includes(node) ? this.deps.ownership!.captureClaim(sessionId) : undefined;
-    if (claim && !claim()) return false;
-    const key = keyOf(sessionId, write.field);
+    if (claim && !claim()) {
+      if (!write.owners?.includes(null)) return false;
+      effectiveWrite = { ...write, owners: [null] };
+      claim = undefined;
+    }
+    const key = keyOf(sessionId, effectiveWrite.field);
     const kept = queue.get('session', key) as KeptRowWrite | undefined;
     // One kept under a claim that ended since is moot: the writes of the claim after it are newer.
     const prior = kept && (!kept.claim || kept.claim()) ? kept : undefined;
     this.deps.logger.warn('Keeping a session row write the database refused, to write it once it answers', {
       sessionId,
-      field: write.field,
+      field: effectiveWrite.field,
       error: error instanceof Error ? error.message : String(error),
       action: 'session_row_write_kept',
     });
-    const composed = prior ? compose(prior.write, write) : write;
+    const composed = prior ? compose(prior.write, effectiveWrite) : effectiveWrite;
     queue.park(key, new KeptRowWrite(key, sessionId, composed, Date.now(), this, claim));
     this.note(sessionId, key);
     return true;

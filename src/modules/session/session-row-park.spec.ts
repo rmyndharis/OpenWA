@@ -1401,5 +1401,49 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       node.lifecycle.rows.pushNameWritten(id);
       expect(node.lifecycle.rows.kept(id, 'phone')?.write.with).toBeUndefined();
     });
+
+    it('downgrades allowUnowned ([node, null]) keepSet writes to [null] when unowned, landing only on an unowned row', async () => {
+      const node = boot({ nodeId: 'node-a' });
+      await sessions.update(id, { status: SessionStatus.READY, nodeId: null, leaseExpiresAt: null });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+      expect(node.ownership!.owns(id)).toBe(false);
+
+      // A strict owner-only write ([node-a]) is still dropped when this node does not own the session.
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: ['node-a'],
+        }),
+      ).toBe(false);
+      expect(node.lifecycle.rows.kept(id, 'status')).toBeUndefined();
+
+      // An allowUnowned write ([node-a, null]) is preserved as [null] with no claim fence.
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: ['node-a', null],
+        }),
+      ).toBe(true);
+      const kept = node.lifecycle.rows.kept(id, 'status');
+      expect(kept?.write.owners).toEqual([null]);
+      expect(kept?.claim).toBeUndefined();
+
+      // When the DB recovers while the row is unowned, the write lands cleanly.
+      await node.queue.flush();
+      expect((await rowOf()).status).toBe(SessionStatus.DISCONNECTED);
+
+      // If another node claims the row before the DB recovers, the downgraded [null] write does not overwrite it.
+      await sessions.update(id, {
+        status: SessionStatus.READY,
+        nodeId: 'node-b',
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      });
+      node.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: null }, node.lifecycle.rows.mark(id));
+      expect(
+        node.lifecycle.rows.keepSet(id, 'status', SessionStatus.DISCONNECTED, unavailable(), {
+          owners: ['node-a', null],
+        }),
+      ).toBe(true);
+      await node.queue.flush();
+      expect(await rowOf()).toMatchObject({ status: SessionStatus.READY, nodeId: 'node-b' });
+    });
   });
 });

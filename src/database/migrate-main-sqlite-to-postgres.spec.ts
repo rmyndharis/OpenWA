@@ -531,6 +531,168 @@ describe('migrateMainSqliteToPostgres', () => {
     expect(pg.pluginRegistry.has('after-audit-plugin')).toBe(true);
     expect(pg.pluginKv.has('after-audit-plugin\u0000cursor')).toBe(true);
   });
+
+  it('coerces malformed int32 columns, skips invalid identity/hash rows, and isolates per-entry plugin failures', async () => {
+    const db = openSqliteWrite(sqlitePath);
+    try {
+      db.exec(`
+        CREATE TABLE "api_keys" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "name" varchar(100) NOT NULL,
+          "keyHash" varchar(64) NOT NULL,
+          "keyPrefix" varchar(12) NOT NULL,
+          "role" varchar(20) NOT NULL DEFAULT ('operator'),
+          "allowedIps" text,
+          "allowedSessions" text,
+          "allowedChats" text,
+          "deniedPermissions" text,
+          "isActive" boolean NOT NULL DEFAULT (1),
+          "expiresAt" datetime,
+          "lastUsedAt" datetime,
+          "usageCount" integer,
+          "createdAt" datetime,
+          "updatedAt" datetime
+        );
+        CREATE TABLE "audit_logs" (
+          "id" varchar PRIMARY KEY NOT NULL,
+          "action" varchar(50) NOT NULL,
+          "severity" varchar(10) NOT NULL DEFAULT ('info'),
+          "apiKeyId" varchar(36),
+          "apiKeyName" varchar(100),
+          "sessionId" varchar(36),
+          "sessionName" varchar(100),
+          "ipAddress" varchar(45),
+          "userAgent" varchar(500),
+          "method" varchar(10),
+          "path" varchar(500),
+          "statusCode" integer,
+          "metadata" text,
+          "errorMessage" text,
+          "createdAt" datetime
+        );
+        CREATE TABLE "plugin_registry" (
+          "pluginId" varchar(120) PRIMARY KEY NOT NULL,
+          "entryJson" text,
+          "updatedAt" datetime
+        );
+        CREATE TABLE "plugin_kv" (
+          "pluginId" varchar(120) NOT NULL,
+          "storageKey" varchar(255) NOT NULL,
+          "valueJson" text,
+          "byteSize" integer,
+          "updatedAt" datetime,
+          PRIMARY KEY ("pluginId", "storageKey")
+        );
+      `);
+      // Invalid keyHashes (over-length, empty, NUL) plus valid rows with malformed usageCount values.
+      db.exec(`
+        INSERT INTO "api_keys" ("id", "name", "keyHash", "keyPrefix", "role", "isActive", "usageCount", "createdAt", "updatedAt") VALUES
+          ('key-overlong-hash', 'Bad Hash', '${'h'.repeat(65)}', 'owa_k1_bad01', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-empty-hash', 'Empty Hash', '', 'owa_k1_bad02', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-nul-hash', 'Nul Hash', 'abc' || char(0) || 'def', 'owa_k1_bad03', 'operator', 1, 1, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-bad-usage-str', 'Str Usage', '${'1'.repeat(64)}', 'owa_k1_ok001', 'operator', 1, 'not-a-number', '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-bad-usage-overflow', 'Big Usage', '${'2'.repeat(64)}', 'owa_k1_ok002', 'operator', 1, 9000000000, '2026-01-01 00:00:00', '2026-01-01 00:00:00'),
+          ('key-bad-usage-float', 'Float Usage', '${'3'.repeat(64)}', 'owa_k1_ok003', 'operator', 1, 3.5, '2026-01-01 00:00:00', '2026-01-01 00:00:00');
+
+        INSERT INTO "audit_logs" ("id", "action", "severity", "statusCode", "createdAt") VALUES
+          ('audit-bad-status-str', 'login', 'info', 'oops', '2026-01-01 00:00:00'),
+          ('audit-bad-status-overflow', 'login', 'info', 2147483648, '2026-01-01 00:00:00'),
+          ('audit-bad-status-blank', 'login', 'info', '   ', '2026-01-01 00:00:00'),
+          ('audit-ok-status', 'login', 'info', '204', '2026-01-01 00:00:00');
+
+        INSERT INTO "plugin_registry" ("pluginId", "entryJson", "updatedAt") VALUES
+          ('${'p'.repeat(121)}', '{"id":"too-long"}', '2026-01-01 00:00:00'),
+          ('null-entry-plugin', NULL, '2026-01-01 00:00:00'),
+          ('sql-valid-plugin', '{"id":"sql-valid-plugin","note":"a' || char(0) || 'b"}', '2026-01-01 00:00:00');
+
+        INSERT INTO "plugin_kv" ("pluginId", "storageKey", "valueJson", "byteSize", "updatedAt") VALUES
+          ('sql-valid-plugin', '${'k'.repeat(256)}', '{"v":1}', 7, '2026-01-01 00:00:00'),
+          ('sql-valid-plugin', 'bad-val', NULL, 7, '2026-01-01 00:00:00'),
+          ('sql-valid-plugin', 'good-key', '{"x":"ok' || char(0) || '"}', 'not-an-int', '2026-01-01 00:00:00');
+      `);
+    } finally {
+      db.close();
+    }
+
+    // Seed plugins/registry.json with NUL in entry.id, an entry whose insert will throw, and a valid trailing entry.
+    const pluginsDir = path.join(dataDir, 'plugins');
+    fs.mkdirSync(pluginsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginsDir, 'registry.json'),
+      JSON.stringify([
+        { id: 'bad\u0000plugin', enabled: true },
+        { id: 'failing-reg-plugin', enabled: true },
+        { id: 'surviving-reg-plugin', enabled: true },
+      ]),
+    );
+
+    // Seed an over-length pluginId directory (>120 chars) and a valid plugin directory containing both a failing and valid KV file.
+    const overlongPluginDir = path.join(pluginsDir, 'd'.repeat(121));
+    fs.mkdirSync(overlongPluginDir, { recursive: true });
+    fs.writeFileSync(path.join(overlongPluginDir, encodeKeyFileName('ignored-key')), JSON.stringify({ v: 1 }));
+
+    const validPluginDir = path.join(pluginsDir, 'surviving-kv-plugin');
+    fs.mkdirSync(validPluginDir, { recursive: true });
+    fs.writeFileSync(path.join(validPluginDir, encodeKeyFileName('a-failing-kv')), JSON.stringify({ v: 1 }));
+    fs.writeFileSync(path.join(validPluginDir, encodeKeyFileName('z-surviving-kv')), JSON.stringify({ v: 2 }));
+
+    const pg = createFakePostgresTarget();
+    const baseQuery = pg.target.query;
+    const resilientTarget: PostgresQueryTarget = {
+      query: (sql: string, params: unknown[] = []) => {
+        if (sql.includes('INSERT INTO "plugin_registry"') && params[0] === 'failing-reg-plugin') {
+          return Promise.reject(new Error('simulated per-entry registry failure'));
+        }
+        if (sql.includes('INSERT INTO "plugin_kv"') && params[1] === 'a-failing-kv') {
+          return Promise.reject(new Error('simulated per-entry kv failure'));
+        }
+        return baseQuery(sql, params);
+      },
+    };
+
+    const warns: string[] = [];
+    const counts = await migrateMainSqliteToPostgres({
+      sqlitePath,
+      dataDir,
+      target: resilientTarget,
+      log: () => undefined,
+      warn: msg => warns.push(msg),
+    });
+
+    expect(counts).toEqual({
+      apiKeys: { read: 6, inserted: 3, skipped: 3 },
+      auditLogs: { read: 4, inserted: 4, skipped: 0 },
+      pluginRegistry: { read: 6, inserted: 2, skipped: 4 },
+      pluginKv: { read: 5, inserted: 2, skipped: 3 },
+    });
+
+    // Malformed usageCount coerced to 0; invalid keyHash rows skipped cleanly.
+    expect(pg.apiKeys.has('key-overlong-hash')).toBe(false);
+    expect(pg.apiKeys.has('key-empty-hash')).toBe(false);
+    expect(pg.apiKeys.has('key-nul-hash')).toBe(false);
+    expect(pg.apiKeys.get('key-bad-usage-str')?.usageCount).toBe(0);
+    expect(pg.apiKeys.get('key-bad-usage-overflow')?.usageCount).toBe(0);
+    expect(pg.apiKeys.get('key-bad-usage-float')?.usageCount).toBe(0);
+
+    // Malformed statusCode coerced to null; numeric string coerced to int32.
+    expect(pg.auditLogs.get('audit-bad-status-str')?.statusCode).toBeNull();
+    expect(pg.auditLogs.get('audit-bad-status-overflow')?.statusCode).toBeNull();
+    expect(pg.auditLogs.get('audit-bad-status-blank')?.statusCode).toBeNull();
+    expect(pg.auditLogs.get('audit-ok-status')?.statusCode).toBe(204);
+
+    // SQLite plugin_registry & plugin_kv sanitized and bad byteSize fell back to computed byte length.
+    expect(pg.pluginRegistry.get('sql-valid-plugin')?.entryJson).toBe('{"id":"sql-valid-plugin","note":"ab"}');
+    expect(pg.pluginKv.get('sql-valid-plugin\u0000good-key')).toMatchObject({
+      valueJson: '{"x":"ok"}',
+      byteSize: Buffer.byteLength('{"x":"ok"}', 'utf8'),
+    });
+
+    // Registry and KV loops continued past NUL id, over-length directory, and per-entry DB errors.
+    expect(pg.pluginRegistry.has('surviving-reg-plugin')).toBe(true);
+    expect(pg.pluginKv.has('surviving-kv-plugin\u0000z-surviving-kv')).toBe(true);
+    expect(pg.pluginKv.has(`${'d'.repeat(121)}\u0000ignored-key`)).toBe(false);
+    expect(warns.length).toBeGreaterThanOrEqual(8);
+  });
 });
 
 describe('AuthService PostgreSQL boot warning when local main.sqlite has existing keys', () => {

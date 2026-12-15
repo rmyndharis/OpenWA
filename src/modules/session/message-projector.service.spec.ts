@@ -2721,7 +2721,11 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
   const CHAT_ID = '15550001111@c.us';
 
   let owned: boolean;
-  let ownership: { owns: jest.Mock<boolean, [string]> };
+  let ownership: {
+    owns: jest.Mock<boolean, [string]>;
+    hasLostLease?: jest.Mock<boolean, [string]>;
+    isHeldByOtherNode?: jest.Mock<Promise<boolean>, [string]>;
+  };
   let lidMappingStore: {
     findPhoneForLid: jest.Mock;
     findLidsForPhone: jest.Mock;
@@ -3230,5 +3234,69 @@ describe('MessageProjector (ownership loss fences on async ack and revoke paths)
     expect(await p).toBe(true);
     expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
     expect(webhookService.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('caches the ingested row in applyKeptStory so retry after a post-ingest ownership DB error skips re-ingest and still dispatches', async () => {
+    owned = false;
+    ownership.hasLostLease = jest.fn().mockReturnValue(false);
+    ownership.isHeldByOtherNode = jest
+      .fn<Promise<boolean>, [string]>()
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(Object.assign(new Error('connection terminated'), { code: 'ECONNREFUSED' }))
+      .mockResolvedValueOnce(false);
+
+    const createdRow = {
+      waStatusId: 'ST-kept-retry',
+      contactJid: CHAT_ID,
+      type: 'text',
+      caption: 'retry story',
+      mediaPath: null,
+      mediaOmitted: false,
+      postedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+    statusStore.ingest.mockResolvedValueOnce({ created: true, row: createdRow });
+
+    const statusProjector = (
+      projector as unknown as {
+        statusProjector: {
+          applyKeptStory: (kept: {
+            sessionId: string;
+            messageId: string;
+            targetId?: string;
+            kind: 'story';
+            raw: string;
+            ingestedRow?: unknown;
+          }) => Promise<boolean>;
+        };
+      }
+    ).statusProjector;
+
+    const kept = {
+      sessionId: SESSION_ID,
+      messageId: 'ST-kept-retry',
+      targetId: 'ST-kept-retry',
+      kind: 'story' as const,
+      raw: JSON.stringify({ waStatusId: 'ST-kept-retry', contactJid: CHAT_ID, type: 'text' }),
+    };
+
+    // First attempt ingests the row, caches it, then hits a transient DB error on the post-ingest ownership check.
+    await expect(statusProjector.applyKeptStory(kept)).rejects.toThrow('connection terminated');
+    expect(statusStore.ingest).toHaveBeenCalledTimes(1);
+    expect(eventsGateway.emitStatusReceived).not.toHaveBeenCalled();
+    expect(webhookService.dispatch).not.toHaveBeenCalled();
+
+    // Retry skips statusStore.ingest (avoiding created: false) and dispatches status.received once ownership succeeds.
+    await expect(statusProjector.applyKeptStory(kept)).resolves.toBe(true);
+    expect(statusStore.ingest).toHaveBeenCalledTimes(1);
+    expect(eventsGateway.emitStatusReceived).toHaveBeenCalledWith(
+      SESSION_ID,
+      expect.objectContaining({ statusId: 'ST-kept-retry' }),
+    );
+    expect(webhookService.dispatch).toHaveBeenCalledWith(
+      SESSION_ID,
+      'status.received',
+      expect.objectContaining({ statusId: 'ST-kept-retry' }),
+    );
   });
 });

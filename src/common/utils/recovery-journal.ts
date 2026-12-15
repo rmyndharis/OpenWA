@@ -135,7 +135,7 @@ export class RecoveryJournal {
     this.live.delete(id);
     this.digests.delete(id);
     this.liveBytes -= size;
-    if (this.live.size === 0) this.empty();
+    if (this.live.size === 0) this.stale = !this.empty();
     else this.write(`${JSON.stringify({ l: lane, k: key })}\n`);
   }
 
