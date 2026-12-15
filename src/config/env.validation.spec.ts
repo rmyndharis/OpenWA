@@ -789,6 +789,7 @@ describe('validateEnv', () => {
     ['PLUGIN_DOWNLOAD_MAX_BYTES', '5mb'],
     ['PLUGIN_STORAGE_MAX_BYTES', '50mb'],
     ['PLUGIN_CAP_TIMEOUT_MS', '30s'],
+    ['PLUGIN_REGISTRY_RESYNC_INTERVAL_MS', '15s'],
     ['TEMPLATE_RENDER_MAX_CHARS', '64k'],
     ['STORAGE_IMPORT_MAX_BYTES', '200mb'],
     ['STORAGE_IMPORT_MAX_ENTRIES', '1e5'],
@@ -847,6 +848,7 @@ describe('validateEnv', () => {
     'RATE_LIMIT_MEDIUM_TTL',
     'RATE_LIMIT_LONG_TTL',
     'INGRESS_INSTANCE_TTL',
+    'PLUGIN_REGISTRY_RESYNC_INTERVAL_MS',
   ])('rejects a %s above the Node timer ceiling', key => {
     expect(() => validateEnv({ [key]: '2147483648' })).toThrow(new RegExp(`${key} must not exceed 2147483647 ms`));
     expect(() => validateEnv({ [key]: '2147483647' })).not.toThrow();

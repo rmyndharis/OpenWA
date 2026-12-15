@@ -428,6 +428,11 @@ export default () => ({
       const n = parseInt(process.env.PLUGIN_STORAGE_MAX_BYTES ?? '', 10);
       return Number.isFinite(n) && n > 0 ? n : 50 * 1024 * 1024;
     })(),
+    // Periodic resync interval (ms) for PostgreSQL plugin_registry fallback when Redis pub/sub notices drop.
+    registryResyncIntervalMs: (() => {
+      const n = parseInt(process.env.PLUGIN_REGISTRY_RESYNC_INTERVAL_MS ?? '', 10);
+      return Number.isFinite(n) && n > 0 ? n : 15000;
+    })(),
   },
 
   // Integration Fabric ingress configuration

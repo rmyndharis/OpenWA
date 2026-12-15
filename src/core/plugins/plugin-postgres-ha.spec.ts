@@ -3593,4 +3593,186 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
     storageA.onModuleDestroy();
     storageB.onModuleDestroy();
   });
+
+  it('propagates builtInBase on PostgreSQL so null-revert strips secrets and explicit apiKey null deletes secrets', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const manifest = {
+      id: 'builtin-host-secret',
+      name: 'Built-in Host Secret',
+      version: '1.0.0',
+      type: PluginType.EXTENSION,
+      main: 'index.js',
+      permissions: [],
+      sessionScoped: true,
+      net: { allowConfigHosts: ['baseUrl'] },
+      configSchema: {
+        type: 'object' as const,
+        properties: {
+          baseUrl: { type: 'string' as const, title: 'Base URL' },
+          apiKey: { type: 'string' as const, title: 'API Key', secret: true },
+        },
+      },
+    };
+
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    const loader = new PluginLoaderService(cfg, new HookManager(), storage, {} as unknown as ModuleRef);
+    await storage.onModuleInit();
+    loader.registerBuiltInPlugin(manifest, {}, { baseUrl: 'https://env.example' });
+    await storage.flushRegistryWrites();
+
+    const service = new PluginsService(loader, cfg);
+
+    // Part 1: save custom host + secret, then revert baseUrl to built-in default via null while echoing '***'.
+    await service.updateConfig('builtin-host-secret', {
+      baseUrl: 'https://custom.example',
+      apiKey: 'CUSTOM-SECRET',
+    });
+    expect(loader.getPlugin('builtin-host-secret')?.config).toEqual({
+      baseUrl: 'https://custom.example',
+      apiKey: 'CUSTOM-SECRET',
+    });
+
+    await service.updateConfig('builtin-host-secret', {
+      baseUrl: null,
+      apiKey: '***',
+    });
+    const afterRevert = JSON.parse(pg.registryRows.get('builtin-host-secret')!.entryJson) as PluginRegistryEntry;
+    expect(afterRevert.config).toEqual({});
+    expect(loader.getPlugin('builtin-host-secret')?.config).toEqual({ baseUrl: 'https://env.example' });
+
+    // Part 2: save secret inheriting built-in baseUrl, then explicitly clear it with apiKey: null while echoing baseUrl.
+    await service.updateConfig('builtin-host-secret', { apiKey: 'ENV-HOST-SECRET' });
+    expect(loader.getPlugin('builtin-host-secret')?.config).toEqual({
+      baseUrl: 'https://env.example',
+      apiKey: 'ENV-HOST-SECRET',
+    });
+
+    await service.updateConfig('builtin-host-secret', {
+      baseUrl: 'https://env.example',
+      apiKey: null,
+    });
+    const afterExplicitClear = JSON.parse(pg.registryRows.get('builtin-host-secret')!.entryJson) as PluginRegistryEntry;
+    expect(afterExplicitClear.config.apiKey).toBeUndefined();
+    expect(loader.getPlugin('builtin-host-secret')?.config.apiKey).toBeUndefined();
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
+
+  it('does not resurrect stripped per-session secrets when a stale replica saves session config after a cross-replica base host redirect', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const manifest = {
+      id: 'ha-sess-redirect',
+      name: 'HA Session Redirect',
+      version: '1.0.0',
+      type: PluginType.EXTENSION,
+      main: 'index.js',
+      permissions: [],
+      sessionScoped: true,
+      net: { allowConfigHosts: ['baseUrl'] },
+      configSchema: {
+        type: 'object' as const,
+        properties: {
+          baseUrl: { type: 'string' as const, title: 'Base URL' },
+          apiKey: { type: 'string' as const, title: 'API Key', secret: true },
+          model: { type: 'string' as const, title: 'Model' },
+        },
+      },
+    };
+
+    const storageA = new PluginStorageService(cfg, pg.dataSource);
+    const storageB = new PluginStorageService(cfg, pg.dataSource);
+    const loaderA = new PluginLoaderService(cfg, new HookManager(), storageA, {} as unknown as ModuleRef);
+    const loaderB = new PluginLoaderService(cfg, new HookManager(), storageB, {} as unknown as ModuleRef);
+
+    await storageA.onModuleInit();
+    loaderA.registerBuiltInPlugin(manifest, {});
+    await storageA.flushRegistryWrites();
+
+    const serviceA = new PluginsService(loaderA, cfg);
+    const serviceB = new PluginsService(loaderB, cfg);
+
+    await serviceA.updateConfig('ha-sess-redirect', { baseUrl: 'https://host-a.example' });
+    await serviceA.updateSessionConfig('ha-sess-redirect', 'sess-1', { apiKey: 'SESS-SECRET', model: 'v1' });
+
+    // Replica B boots and sees host-a + sess-1 secret.
+    await storageB.onModuleInit();
+    loaderB.registerBuiltInPlugin(manifest, {});
+    await storageB.flushRegistryWrites();
+    expect(loaderB.getPlugin('ha-sess-redirect')?.sessionConfig).toEqual({
+      'sess-1': { apiKey: 'SESS-SECRET', model: 'v1' },
+    });
+
+    // Replica A redirects base host to host-b (stripping inherited sess-1 secret in PostgreSQL).
+    await serviceA.updateConfig('ha-sess-redirect', { baseUrl: 'https://host-b.example' });
+    const afterRedirect = JSON.parse(pg.registryRows.get('ha-sess-redirect')!.entryJson) as PluginRegistryEntry;
+    expect(afterRedirect.sessionConfig).toEqual({ 'sess-1': { model: 'v1' } });
+
+    // Stale Replica B (without reloading) saves sess-1 with masked apiKey: '***' and updated model: 'v2'.
+    await serviceB.updateSessionConfig('ha-sess-redirect', 'sess-1', { apiKey: '***', model: 'v2' });
+
+    const persisted = JSON.parse(pg.registryRows.get('ha-sess-redirect')!.entryJson) as PluginRegistryEntry;
+    expect(persisted.config).toEqual({ baseUrl: 'https://host-b.example' });
+    expect(persisted.sessionConfig).toEqual({ 'sess-1': { model: 'v2' } });
+    expect(loaderB.getPlugin('ha-sess-redirect')?.config).toEqual({ baseUrl: 'https://host-b.example' });
+    expect(loaderB.getPlugin('ha-sess-redirect')?.sessionConfig).toEqual({ 'sess-1': { model: 'v2' } });
+
+    await loaderA.onModuleDestroy();
+    await loaderB.onModuleDestroy();
+    storageA.onModuleDestroy();
+    storageB.onModuleDestroy();
+  });
+
+  it('imports a legacy registry.json entry with malformed updatedAt and continues importing subsequent entries', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const baseQuery = pg.dataSource.query.bind(pg.dataSource);
+    pg.dataSource.query = jest.fn((sql: string, params?: unknown[]) => {
+      if (sql.includes('INSERT INTO "plugin_registry"') && params) {
+        const updatedAt = params[2];
+        if (!(updatedAt instanceof Date) || Number.isNaN(updatedAt.getTime())) {
+          return Promise.reject(new Error('invalid input syntax for type timestamp'));
+        }
+      }
+      return baseQuery(sql, params);
+    }) as DataSource['query'];
+
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const registryPath = path.join(dataDir, 'plugins', 'registry.json');
+    fs.mkdirSync(path.dirname(registryPath), { recursive: true });
+    fs.writeFileSync(
+      registryPath,
+      JSON.stringify([
+        { ...makeEntry('malformed-date'), updatedAt: 'not-a-valid-date' },
+        { ...makeEntry('after-malformed'), updatedAt: '2026-01-02T00:00:00.000Z' },
+      ]),
+    );
+
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    await storage.onModuleInit();
+
+    expect(pg.registryRows.has('malformed-date')).toBe(true);
+    expect(pg.registryRows.has('after-malformed')).toBe(true);
+    const first = storage.getPluginEntry('malformed-date');
+    const second = storage.getPluginEntry('after-malformed');
+    expect(first).toBeDefined();
+    expect(first?.updatedAt instanceof Date && !Number.isNaN(first.updatedAt.getTime())).toBe(true);
+    expect(second).toBeDefined();
+    expect(second?.updatedAt).toEqual(new Date('2026-01-02T00:00:00.000Z'));
+
+    storage.onModuleDestroy();
+  });
 });

@@ -21,7 +21,7 @@
 > (with a reconnect sweep and the 1-minute `sweepApiKeyAuthorization` sweep as fallback). Plugin
 > registry mutations (`plugin_registry`) serialize cross-replica updates with PostgreSQL
 > `SELECT ... FOR UPDATE` row locks, broadcast over `openwa:plugin-registry:changed`, and run a
-> periodic 15-second resync fallback (`plugins.registryResyncIntervalMs`, default `15000` ms) so
+> periodic 15-second resync fallback (`PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` / `plugins.registryResyncIntervalMs`, default `15000` ms) so
 > replicas converge even if a Redis notification was dropped; per-plugin `ctx.storage` KV lives in
 > `plugin_kv` with transactional quota enforcement. At boot, `PluginLoaderService` and
 > `EngineFactory` await `PluginStorageService` hydration before scanning packages or registering
@@ -340,7 +340,7 @@
 >   hydration awaits `PluginStorageService` before scanning packages or registering built-in engines
 >   so a first-boot `registry.json` import lands intact; mutations serialize cross-replica updates
 >   with `SELECT ... FOR UPDATE`, broadcast over Redis pub/sub (`openwa:plugin-registry:changed`), and
->   converge via a periodic 15-second resync fallback (`plugins.registryResyncIntervalMs`). Remote
+>   converge via a periodic 15-second resync fallback (`PLUGIN_REGISTRY_RESYNC_INTERVAL_MS` / `plugins.registryResyncIntervalMs`, default `15000` ms). Remote
 >   uninstall reconciliation unloads the deleted plugin's live runtime on peer pods, while on-disk
 >   package files under `PLUGINS_DIR` remain pod-local (only the pod handling the uninstall removes
 >   its local directory). Bake custom plugins into your image or mount an identical read-only plugin
@@ -623,6 +623,11 @@ spec:
       # The teardown can take up to 77 s on a clustered replica (src/common/services/shutdown-budget.ts), so
       # Kubernetes' default grace of 30 s would SIGKILL a slow stop half way. Match the shipped chart.
       terminationGracePeriodSeconds: 90
+      # The app never calls the Kubernetes API; do not mount a token it cannot use.
+      automountServiceAccountToken: false
+      # The app reads no Docker-link variables, and a Service named redis or database in the namespace
+      # would otherwise set REDIS_PORT or DATABASE_PORT to tcp://<ip>:<port> and fail boot validation.
+      enableServiceLinks: false
       # OS-level containment is defence in depth for the plugin sandbox (see docs/30-plugin-sandboxing.md):
       # it limits the privileges the API process holds, not what a plugin inside that process can reach.
       # Without it the API process, and every plugin loaded into it, keeps whatever the container runtime
