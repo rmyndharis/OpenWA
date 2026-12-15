@@ -821,3 +821,49 @@ describe('InfraStatusController.getStatus split-DB MAIN_DATABASE_TYPE=postgres b
     expect(status.database.builtIn).toBe(false);
   });
 });
+
+describe('InfraStatusController.getStatus Redis host and port env normalization', () => {
+  const prevHost = process.env.REDIS_HOST;
+  const prevPort = process.env.REDIS_PORT;
+
+  afterEach(() => {
+    if (prevHost === undefined) delete process.env.REDIS_HOST;
+    else process.env.REDIS_HOST = prevHost;
+    if (prevPort === undefined) delete process.env.REDIS_PORT;
+    else process.env.REDIS_PORT = prevPort;
+  });
+
+  const build = (map: Record<string, unknown> = {}) => {
+    const config = {
+      get: (key: string, def?: unknown) => (key in map ? map[key] : key === 'engine.type' ? 'baileys' : def),
+    };
+    const ds = { isInitialized: true, query: jest.fn().mockResolvedValue([{ '1': 1 }]) };
+    return new InfraStatusController(
+      config as never,
+      ds as never,
+      ds as never,
+      {} as never,
+      { isDockerAvailable: () => false } as never,
+      { isAvailable: () => Promise.resolve(false) } as never,
+      { refreshS3Availability: () => Promise.resolve(false) } as never,
+    );
+  };
+
+  it('trims padded REDIS_HOST and REDIS_PORT values', async () => {
+    process.env.REDIS_HOST = '  redis.internal  ';
+    process.env.REDIS_PORT = '  6380  ';
+    const status = await build().getStatus();
+    expect(status.redis.host).toBe('redis.internal');
+    expect(status.redis.port).toBe(6380);
+  });
+
+  it('falls back to config defaults for whitespace-only REDIS_HOST and malformed or out-of-range REDIS_PORT', async () => {
+    process.env.REDIS_HOST = '   \t ';
+    for (const badPort of ['   ', '0', '-1', '6379ms', '1e4', '0x18eb', '65536', '9007199254740992']) {
+      process.env.REDIS_PORT = badPort;
+      const status = await build({ 'redis.host': 'cache.cfg', 'redis.port': 6381 }).getStatus();
+      expect(status.redis.host).toBe('cache.cfg');
+      expect(status.redis.port).toBe(6381);
+    }
+  });
+});

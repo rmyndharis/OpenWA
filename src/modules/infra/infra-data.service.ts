@@ -15,6 +15,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { createLogger } from '../../common/services/logger.service';
 import { ShutdownService } from '../../common/services/shutdown.service';
 import { isMissingTableError } from '../../common/utils/db-errors';
+import { resolveNonNegativeIntEnv } from '../../common/utils/env-int';
 import { closeSessionWrites } from '../../common/utils/session-write-scope';
 import {
   awaitNoOpenTransaction,
@@ -229,9 +230,11 @@ export function toSqliteDatetime(value: unknown): unknown {
  */
 const DEFAULT_EXPORT_INLINE_MEDIA_BUDGET_BYTES = 8 * 1024 * 1024;
 
-function exportInlineMediaBudgetBytes(): number {
-  const parsed = Number.parseInt(process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES ?? '', 10);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+export function exportInlineMediaBudgetBytes(): number {
+  return resolveNonNegativeIntEnv(
+    process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES,
+    DEFAULT_EXPORT_INLINE_MEDIA_BUDGET_BYTES,
+  );
 }
 
 /**

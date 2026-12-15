@@ -111,7 +111,7 @@ describe('resolveInflightBodyBudgetBytes', () => {
   });
 
   it('ignores an invalid explicit value (env.validation rejects it at boot anyway)', () => {
-    for (const bad of ['0', '-10', 'abc', '10.5']) {
+    for (const bad of ['0', '-10', 'abc', '10.5', '1e6', '0x100', '50mb', '9007199254740992']) {
       expect(resolveInflightBodyBudgetBytes(bad, undefined)).toBe(100 * MB);
     }
   });

@@ -19,6 +19,7 @@ import { Message } from './entities/message.entity';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { SendPacingService } from './send-pacing.service';
 import { createLogger } from '../../common/services/logger.service';
+import { resolveNonNegativeIntEnv } from '../../common/utils/env-int';
 import { resolveJidCandidates as expandJidCandidates } from '../../engine/identity/jid-candidates';
 import {
   SERIALIZED_MESSAGE_ID,
@@ -101,8 +102,10 @@ export interface GetMessagesOptions extends MessageWindow {
 export const DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES = 8 * 1024 * 1024;
 
 export function resolveMessageListInlineMediaBudgetBytes(): number {
-  const parsed = Number.parseInt(process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES ?? '', 10);
-  return Number.isInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES;
+  return resolveNonNegativeIntEnv(
+    process.env.MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES,
+    DEFAULT_MESSAGE_LIST_INLINE_MEDIA_BUDGET_BYTES,
+  );
 }
 
 /** `metadata.media.data` holds `base64 || url`, so a pointer must never be mistaken for a payload. */

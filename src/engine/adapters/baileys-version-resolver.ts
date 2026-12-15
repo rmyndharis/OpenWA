@@ -93,11 +93,11 @@ export class BaileysVersionResolver {
 
     const match = raw.match(/^(\d+)[.,](\d+)[.,](\d+)$/);
     if (match) {
-      const major = parseInt(match[1], 10);
-      const minor = parseInt(match[2], 10);
-      const patch = parseInt(match[3], 10);
+      const major = Number(match[1]);
+      const minor = Number(match[2]);
+      const patch = Number(match[3]);
 
-      if (major === 2 && minor >= 2000 && patch >= 0) {
+      if (major === 2 && Number.isSafeInteger(minor) && minor >= 2000 && Number.isSafeInteger(patch) && patch >= 0) {
         const version: WAVersion = [major, minor, patch];
         this.options.logger.log(`Using BAILEYS_WA_VERSION override: ${version.join('.')}`, {
           sessionId: this.options.sessionId,

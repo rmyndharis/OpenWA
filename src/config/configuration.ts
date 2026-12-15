@@ -102,7 +102,7 @@ export function withPinnedBrowserLocale(args: readonly string[]): string[] {
 }
 
 export default () => ({
-  port: resolvePositiveIntEnv(process.env.PORT, 2785),
+  port: resolvePositiveIntEnv(process.env.PORT, 2785, 65535),
 
   // Root of the persistent state tree (see DEFAULT_DATA_DIR). Read by PluginStorageService for the
   // plugin registry and per-plugin storage; the other data paths keep their own env-specific keys.
@@ -155,7 +155,7 @@ export default () => ({
   // Redis configuration
   redis: {
     host: process.env.REDIS_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379),
+    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379, 65535),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,
     connectTimeoutMs: resolveNonNegativeIntEnv(process.env.REDIS_CONNECT_TIMEOUT_MS, 5000),
@@ -187,15 +187,19 @@ export default () => ({
       'openwa',
     schema: process.env.MAIN_DATABASE_SCHEMA?.trim() || process.env.POSTGRES_SCHEMA?.trim() || 'public',
     host: process.env.MAIN_DATABASE_HOST?.trim() || process.env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(process.env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432)),
+    port: resolvePositiveIntEnv(
+      process.env.MAIN_DATABASE_PORT,
+      resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432, 65535),
+      65535,
+    ),
     username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.MAIN_DATABASE_PASSWORD?.trim()
       ? process.env.MAIN_DATABASE_PASSWORD
       : process.env.DATABASE_PASSWORD,
     poolSize: resolveNonNegativeIntEnv(process.env.DATABASE_POOL_SIZE, 10),
-    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000),
-    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000),
-    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000),
+    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000, MAX_TIMER_MS),
+    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000, MAX_TIMER_MS),
+    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000, MAX_TIMER_MS),
     ssl: process.env.DATABASE_SSL === 'true',
     sslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
     // Schema management for the auth/audit DB. By default the main-owned migrations run at boot
@@ -226,7 +230,7 @@ export default () => ({
     schema: process.env.POSTGRES_SCHEMA?.trim() || 'public',
     // PostgreSQL/MySQL connection (used when type is postgres/mysql)
     host: process.env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432),
+    port: resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432, 65535),
     username: process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.DATABASE_PASSWORD,
     synchronize: process.env.DATABASE_SYNCHRONIZE === 'true',
@@ -235,9 +239,9 @@ export default () => ({
     poolSize: resolveNonNegativeIntEnv(process.env.DATABASE_POOL_SIZE, 10),
     // Pool/query timeouts (PostgreSQL). statement_timeout is server-side per query; idle/connection
     // are pool-side. Set any to 0 to disable. Applied to the runtime connection only (see app.module).
-    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000),
-    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000),
-    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000),
+    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000, MAX_TIMER_MS),
+    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000, MAX_TIMER_MS),
+    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000, MAX_TIMER_MS),
     // SSL configuration
     ssl: process.env.DATABASE_SSL === 'true',
     sslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
@@ -268,10 +272,7 @@ export default () => ({
       // figure here and silently outliving it. Out of range is not clamped either: see
       // wwebjs-lifecycle.ts for why a falsy value is not "no limit", and MAX_TIMER_MS above for
       // why a huge one is not either.
-      protocolTimeoutMs: (() => {
-        const n = parseInt(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS || '', 10);
-        return Number.isFinite(n) && n > 0 && n <= MAX_TIMER_MS ? n : undefined;
-      })(),
+      protocolTimeoutMs: resolvePositiveIntEnv(process.env.PUPPETEER_PROTOCOL_TIMEOUT_MS, 0, MAX_TIMER_MS) || undefined,
     },
     sessionDataPath: process.env.SESSION_DATA_PATH?.trim() || './data/sessions',
     // Baileys engine (used when ENGINE_TYPE=baileys). Multi-file auth state base dir; each session
@@ -289,8 +290,8 @@ export default () => ({
 
   // Webhook configuration
   webhook: {
-    timeout: resolvePositiveIntEnv(process.env.WEBHOOK_TIMEOUT, 10000),
-    retryDelay: resolveNonNegativeIntEnv(process.env.WEBHOOK_RETRY_DELAY, 5000),
+    timeout: resolvePositiveIntEnv(process.env.WEBHOOK_TIMEOUT, 10000, MAX_TIMER_MS),
+    retryDelay: resolveNonNegativeIntEnv(process.env.WEBHOOK_RETRY_DELAY, 5000, Math.floor(MAX_TIMER_MS / 8)),
     // Cap on how many matching webhooks are delivered CONCURRENTLY for one event. Without it, an event
     // matching N webhooks opens N outbound sockets at once (no per-event bound). Default 16.
     dispatchConcurrency: resolvePositiveIntEnv(process.env.WEBHOOK_DISPATCH_CONCURRENCY, 16),
@@ -300,10 +301,7 @@ export default () => ({
     // How many deliveries to failing receivers one session may run at once, per node, in direct and
     // queued mode alike; healthy receivers are not limited. Unset or garbage leaves it undefined, and
     // each path then uses a quarter of its own pool (at least 1).
-    degradedSessionConcurrency: (() => {
-      const n = parseInt(process.env.WEBHOOK_DEGRADED_SESSION_CONCURRENCY ?? '', 10);
-      return Number.isInteger(n) && n > 0 ? n : undefined;
-    })(),
+    degradedSessionConcurrency: resolvePositiveIntEnv(process.env.WEBHOOK_DEGRADED_SESSION_CONCURRENCY, 0) || undefined,
     // Upper bound on the serialized webhook body after webhook:before hooks ran; oversize payloads
     // are recorded as undelivered instead of being sent/persisted. Default 1 MiB. Fail-safe like the
     // other byte caps: a non-numeric or non-positive value falls back to the default. 0 is NOT an
@@ -336,13 +334,13 @@ export default () => ({
   api: {
     rateLimit: {
       // Short burst protection: 10 requests per second
-      shortTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_SHORT_TTL, 1000),
+      shortTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_SHORT_TTL, 1000, MAX_TIMER_MS),
       shortLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_SHORT_LIMIT, 10),
       // Medium protection: 100 requests per minute
-      mediumTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_MEDIUM_TTL, 60000),
+      mediumTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_MEDIUM_TTL, 60000, MAX_TIMER_MS),
       mediumLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_MEDIUM_LIMIT, 100),
       // Long protection: 1000 requests per hour
-      longTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_LONG_TTL, 3600000),
+      longTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_LONG_TTL, 3600000, MAX_TIMER_MS),
       longLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_LONG_LIMIT, 1000),
     },
   },
@@ -408,28 +406,20 @@ export default () => ({
       process.env.PLUGIN_CATALOG_URL?.trim() ||
       'https://raw.githubusercontent.com/rmyndharis/OpenWA-plugins/main/plugins.json',
     // Cap on a plugin .zip downloaded by install-from-URL (matches the 5 MB upload limit). Fail-safe:
-    // a non-numeric or non-positive value (parseInt → NaN/0/-n) falls back to the default rather than
+    // a non-decimal, non-positive, or unsafe-integer value falls back to the default rather than
     // silently disabling the cap (a downstream `??` would not catch NaN).
-    downloadMaxBytes: (() => {
-      const n = parseInt(process.env.PLUGIN_DOWNLOAD_MAX_BYTES ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 5 * 1024 * 1024;
-    })(),
+    downloadMaxBytes: resolvePositiveIntEnv(process.env.PLUGIN_DOWNLOAD_MAX_BYTES, 5 * 1024 * 1024),
     // Host-side budget for ONE worker-initiated capability call (see PluginWorkerHost.withCapTimeout).
-    // Same fail-safe parsing as downloadMaxBytes.
-    capTimeoutMs: (() => {
-      const n = parseInt(process.env.PLUGIN_CAP_TIMEOUT_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 30000;
-    })(),
+    // Send verbs wait four times this budget, so cap at floor(MAX_TIMER_MS / 4) to prevent timer overflow.
+    capTimeoutMs: resolvePositiveIntEnv(process.env.PLUGIN_CAP_TIMEOUT_MS, 30000, Math.floor(MAX_TIMER_MS / 4)),
     // Per-plugin bound on ctx.storage writes. Same fail-safe parsing as downloadMaxBytes.
-    storageMaxBytes: (() => {
-      const n = parseInt(process.env.PLUGIN_STORAGE_MAX_BYTES ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 50 * 1024 * 1024;
-    })(),
+    storageMaxBytes: resolvePositiveIntEnv(process.env.PLUGIN_STORAGE_MAX_BYTES, 50 * 1024 * 1024),
     // Periodic resync interval (ms) for PostgreSQL plugin_registry fallback when Redis pub/sub notices drop.
-    registryResyncIntervalMs: (() => {
-      const n = parseInt(process.env.PLUGIN_REGISTRY_RESYNC_INTERVAL_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 15000;
-    })(),
+    registryResyncIntervalMs: resolvePositiveIntEnv(
+      process.env.PLUGIN_REGISTRY_RESYNC_INTERVAL_MS,
+      15000,
+      MAX_TIMER_MS,
+    ),
   },
 
   // Integration Fabric ingress configuration
@@ -447,22 +437,17 @@ export default () => ({
   status: {
     // Per-file cap on status media persisted to disk/S3 (default 10 MiB). A status whose media exceeds
     // this is stored omitted (mediaOmitted=true, omitReason='over_cap') rather than rejected outright.
-    mediaMaxBytes: (() => {
-      const n = parseInt(process.env.STATUS_MEDIA_MAX_BYTES ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 10 * 1024 * 1024;
-    })(),
+    mediaMaxBytes: resolvePositiveIntEnv(process.env.STATUS_MEDIA_MAX_BYTES, 10 * 1024 * 1024),
     // How often the reconciliation sweep re-lists status media files to find ones no row references
     // (default 1h). Orphans only arise from a crash between the media write and its row update.
-    orphanSweepIntervalMs: (() => {
-      const n = parseInt(process.env.STATUS_ORPHAN_SWEEP_INTERVAL_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60 * 60 * 1000;
-    })(),
+    orphanSweepIntervalMs: resolvePositiveIntEnv(
+      process.env.STATUS_ORPHAN_SWEEP_INTERVAL_MS,
+      60 * 60 * 1000,
+      MAX_TIMER_MS,
+    ),
     // How long an unreferenced status media file must be observed by the sweep before it is deleted
     // (default 1h), so a file mid-ingest is never reaped. A non-positive/garbage value falls back.
-    orphanGraceMs: (() => {
-      const n = parseInt(process.env.STATUS_ORPHAN_GRACE_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60 * 60 * 1000;
-    })(),
+    orphanGraceMs: resolvePositiveIntEnv(process.env.STATUS_ORPHAN_GRACE_MS, 60 * 60 * 1000),
   },
 
   // Chat-media archiving (opt-in): a copy of each message's media in the file store, addressable
@@ -475,29 +460,21 @@ export default () => ({
     // sweep. Off by default because it doubles storage again for the outbound half; a URL-based send
     // stores no bytes to archive on Baileys, and on whatsapp-web.js the echo row may hold them.
     archiveOutbound: process.env.CHAT_MEDIA_ARCHIVE_OUTBOUND === 'true',
-    // Per-file cap on archived chat media (default 25 MiB). Media above it is simply not archived —
+    // Per-file cap on archived chat media (default 25 MiB). Media above it is simply not archived:
     // the message row and its inline copy are unaffected.
-    maxBytes: (() => {
-      const n = parseInt(process.env.CHAT_MEDIA_ARCHIVE_MAX_BYTES ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 25 * 1024 * 1024;
-    })(),
+    maxBytes: resolvePositiveIntEnv(process.env.CHAT_MEDIA_ARCHIVE_MAX_BYTES, 25 * 1024 * 1024),
     // How long an archived file is kept, in days. 0 (the default) means forever. Unlike statuses,
     // chat messages have no WhatsApp-side expiry, so retention is purely an operator policy.
-    ttlDays: (() => {
-      const n = parseInt(process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS ?? '', 10);
-      return Number.isFinite(n) && n >= 0 ? n : 0;
-    })(),
+    ttlDays: resolveNonNegativeIntEnv(process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS, 0),
     // Cadence of the reconciliation sweep that reaps chat-media files no row references (default 1h).
-    orphanSweepIntervalMs: (() => {
-      const n = parseInt(process.env.CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60 * 60 * 1000;
-    })(),
+    orphanSweepIntervalMs: resolvePositiveIntEnv(
+      process.env.CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS,
+      60 * 60 * 1000,
+      MAX_TIMER_MS,
+    ),
     // How long an unreferenced chat-media file must be observed by the sweep before deletion
     // (default 1h), so a file mid-write is never reaped.
-    orphanGraceMs: (() => {
-      const n = parseInt(process.env.CHAT_MEDIA_ORPHAN_GRACE_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60 * 60 * 1000;
-    })(),
+    orphanGraceMs: resolvePositiveIntEnv(process.env.CHAT_MEDIA_ORPHAN_GRACE_MS, 60 * 60 * 1000),
     // What happens to a row's inline base64 once its media is archived. 'inline' (the default) keeps
     // it, as before. 'archive' replaces it with the omitted marker after the file is stored and
     // verified, so the bytes live once, in the file store; reads go through the media route.
@@ -519,34 +496,22 @@ export default () => ({
     // Ceiling for one forwarded request (default 60s): engine operations can legitimately take
     // tens of seconds (a send with typing simulation, a media fetch), but a peer must not hold a
     // caller forever when the owner hangs.
-    proxyTimeoutMs: (() => {
-      const n = parseInt(process.env.SESSION_PROXY_TIMEOUT_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60_000;
-    })(),
+    proxyTimeoutMs: resolvePositiveIntEnv(process.env.SESSION_PROXY_TIMEOUT_MS, 60_000, MAX_TIMER_MS),
     // Shared HMAC secret for authenticating inter-node forwarded hops (opt-in). When configured
     // identically across peers, the owning node verifies the hop signature and skips its own
     // throttle pass so forwarded requests are counted once instead of twice.
     proxySecret: process.env.SESSION_PROXY_SECRET?.trim() || '',
     // How long a claim is honoured without renewal (default 60s). This is the worst-case delay
     // before a peer may take over from a process that died without releasing.
-    leaseTtlMs: (() => {
-      const n = parseInt(process.env.SESSION_LEASE_TTL_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60_000;
-    })(),
-    // Renewal cadence (default 20s). Comfortably under the TTL so a single missed tick — a slow
-    // query, a brief database blip — never costs a live process its sessions.
-    leaseHeartbeatMs: (() => {
-      const n = parseInt(process.env.SESSION_LEASE_HEARTBEAT_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 20_000;
-    })(),
+    leaseTtlMs: resolvePositiveIntEnv(process.env.SESSION_LEASE_TTL_MS, 60_000),
+    // Renewal cadence (default 20s). Comfortably under the TTL so a single missed tick (a slow
+    // query, a brief database blip) never costs a live process its sessions.
+    leaseHeartbeatMs: resolvePositiveIntEnv(process.env.SESSION_LEASE_HEARTBEAT_MS, 20_000, MAX_TIMER_MS),
     // Takeover sweep cadence (default 30s): how often a node looks for sessions whose holder's
     // lease has lapsed (a crashed peer, or this node's own previous identity after a container
     // recreate) and starts them here. Adopting follows the AUTO_START_SESSIONS feature flag; the
     // sweep itself runs on every node and also marks a vanished node's leftover rows disconnected.
-    takeoverSweepMs: (() => {
-      const n = parseInt(process.env.SESSION_TAKEOVER_SWEEP_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 30_000;
-    })(),
+    takeoverSweepMs: resolvePositiveIntEnv(process.env.SESSION_TAKEOVER_SWEEP_MS, 30_000, MAX_TIMER_MS),
   },
 
   // Autoreply rules
@@ -554,15 +519,12 @@ export default () => ({
     // Max rules per session. Every inbound message is evaluated against every rule of its session,
     // so an unbounded count turns each message into unbounded work. Creating a NEW rule above the
     // cap is rejected with 400; existing ones are grandfathered. Default 32; 0 disables the cap.
-    maxPerSession: (() => {
-      const n = parseInt(process.env.AUTOMATION_MAX_PER_SESSION ?? '', 10);
-      return Number.isFinite(n) && n >= 0 ? n : 32;
-    })(),
+    maxPerSession: resolveNonNegativeIntEnv(process.env.AUTOMATION_MAX_PER_SESSION, 32),
   },
 
   // Server-side media conversion (opt-in): transcodes caller-supplied audio and video into the
   // shapes WhatsApp clients actually play, by running the ffmpeg binary. Nothing is converted
-  // implicitly — only the explicit conversion endpoints use this.
+  // implicitly: only the explicit conversion endpoints use this.
   mediaConversion: {
     // Off by default: it spawns an external process per request, so an operator opts in knowingly.
     // Even when true the endpoints stay unavailable unless the binary is actually present, so
@@ -572,36 +534,24 @@ export default () => ({
     ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
     // Wall-clock ceiling for one conversion (default 60s). A codec can spin on malformed input, and
     // this process is spawned on a request path, so the timeout kills it rather than tying up a slot.
-    timeoutMs: (() => {
-      const n = parseInt(process.env.MEDIA_CONVERSION_TIMEOUT_MS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 60_000;
-    })(),
+    timeoutMs: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_TIMEOUT_MS, 60_000, MAX_TIMER_MS),
     // Cap on the CONVERTED bytes (default 50 MiB, matching the inbound media cap). Transcoding can
     // inflate as well as shrink, so the output needs its own ceiling and not just the input's.
-    maxOutputBytes: (() => {
-      const n = parseInt(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 50 * 1024 * 1024;
-    })(),
+    maxOutputBytes: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, 50 * 1024 * 1024),
     // At most this many ffmpeg processes at once (default 2). Each conversion spawns an external
     // process and holds its input in heap; without a bound, requests inside the rate-limit window
     // can stack processes for as long as each one runs. A short queue absorbs bursts; beyond it
     // the endpoint answers 503 rather than piling on.
-    concurrency: (() => {
-      const n = parseInt(process.env.MEDIA_CONVERSION_CONCURRENCY ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 2;
-    })(),
+    concurrency: resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_CONCURRENCY, 2),
   },
 
   // Message-template rendering
   template: {
     // Cap on the FINAL rendered text of a send-template request (header+body+footer joined, after
-    // caller-supplied variable substitution; default 64 KiB — also WhatsApp's own text-message
+    // caller-supplied variable substitution; default 64 KiB, also WhatsApp's own text-message
     // ceiling). Without it a small template plus a huge variable inflates the payload to the
     // engine/DB unboundedly. Over-cap renders are rejected (400), never silently truncated.
-    renderMaxChars: (() => {
-      const n = parseInt(process.env.TEMPLATE_RENDER_MAX_CHARS ?? '', 10);
-      return Number.isFinite(n) && n > 0 ? n : 64 * 1024;
-    })(),
+    renderMaxChars: resolvePositiveIntEnv(process.env.TEMPLATE_RENDER_MAX_CHARS, 64 * 1024),
   },
 
   // Storage configuration

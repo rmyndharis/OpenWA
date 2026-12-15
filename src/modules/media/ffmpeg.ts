@@ -4,6 +4,8 @@ import { lstat, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 
 /** The temp directory one conversion works in: mkdtemp appends six random characters to this prefix. */
 const CONVERSION_DIR_PREFIX = 'openwa-convert-';
@@ -200,13 +202,6 @@ const DEFAULT_VIDEO_STICKER_CONCURRENCY = 2;
 const DEFAULT_VIDEO_STICKER_TIMEOUT_MS = 60_000;
 const DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES = 50 * 1024 * 1024;
 
-function resolvePositiveIntEnv(raw: string | undefined, fallback: number): number {
-  const trimmed = raw?.trim();
-  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
-  const parsed = Number(trimmed);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
-}
-
 let videoStickerLimiter: ConcurrencyLimiter | undefined;
 let videoStickerLimiterConcurrency: number | undefined;
 
@@ -243,7 +238,7 @@ export function convertVideoToWebpSticker(input: Buffer, options: VideoStickerCo
     ffmpegPath: options.ffmpegPath ?? (process.env.FFMPEG_PATH?.trim() || 'ffmpeg'),
     timeoutMs:
       options.timeoutMs ??
-      resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_TIMEOUT_MS, DEFAULT_VIDEO_STICKER_TIMEOUT_MS),
+      resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_TIMEOUT_MS, DEFAULT_VIDEO_STICKER_TIMEOUT_MS, MAX_TIMER_MS),
     maxOutputBytes:
       options.maxOutputBytes ??
       resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES, DEFAULT_VIDEO_STICKER_MAX_OUTPUT_BYTES),

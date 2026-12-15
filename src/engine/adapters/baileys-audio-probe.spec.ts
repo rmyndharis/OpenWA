@@ -189,6 +189,35 @@ describe('describeVideo', () => {
     const results = await Promise.all(admitted);
     expect(results.every(r => r.jpegThumbnail === jpeg.toString('base64'))).toBe(true);
   });
+
+  it('trims padded FFMPEG_PATH and falls back to ffmpeg when whitespace-only', async () => {
+    const prev = process.env.FFMPEG_PATH;
+    ffmpeg.mockResolvedValue(Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+    try {
+      process.env.FFMPEG_PATH = '   ';
+      await describeVideo(Buffer.from('video'));
+      expect(ffmpeg).toHaveBeenLastCalledWith(
+        expect.any(Buffer),
+        'bin',
+        'jpg',
+        expect.any(Array),
+        expect.objectContaining({ ffmpegPath: 'ffmpeg' }),
+      );
+
+      process.env.FFMPEG_PATH = '  /usr/local/bin/ffmpeg  ';
+      await describeAudio(wav(1), true);
+      expect(ffmpeg).toHaveBeenLastCalledWith(
+        expect.any(Buffer),
+        'bin',
+        'raw',
+        expect.any(Array),
+        expect.objectContaining({ ffmpegPath: '/usr/local/bin/ffmpeg' }),
+      );
+    } finally {
+      if (prev === undefined) delete process.env.FFMPEG_PATH;
+      else process.env.FFMPEG_PATH = prev;
+    }
+  });
 });
 
 /**

@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { IngressSignatureSpec } from '../../core/plugins/plugin.interfaces';
 import { constantTimeEqual } from '../../common/security/constantTimeEqual';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
 
 export interface VerifyInput {
   rawBody: string;
@@ -21,8 +22,7 @@ export interface VerifyInput {
  * to the default, mirroring the other INGRESS_* option resolvers.
  */
 export function resolveIngressTimestampToleranceSec(env: NodeJS.ProcessEnv = process.env): number {
-  const parsed = Number(env.INGRESS_TIMESTAMP_TOLERANCE_SEC);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 300;
+  return resolvePositiveIntEnv(env.INGRESS_TIMESTAMP_TOLERANCE_SEC, 300);
 }
 
 function header(headers: Record<string, string>, name?: string): string | undefined {

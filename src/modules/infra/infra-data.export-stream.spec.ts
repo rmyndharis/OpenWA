@@ -12,7 +12,7 @@ import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { InfraDataController } from './infra-data.controller';
-import { InfraDataService, type InfraExportDataResult } from './infra-data.service';
+import { InfraDataService, exportInlineMediaBudgetBytes, type InfraExportDataResult } from './infra-data.service';
 import { BaileysMessageStoreService } from '../../engine/adapters/baileys-message-store.service';
 import { ChatStateStoreService } from '../../engine/adapters/baileys-chat-state-store.service';
 import { EXPORT_TABLES } from './export-tables';
@@ -837,5 +837,24 @@ describe('InfraDataController.exportData and a reader that stops', () => {
     expect((await failure)[0]).toMatchObject({
       message: expect.stringMatching(/60 minutes.*scripts\/backup\.sh/) as never,
     });
+  });
+
+  it('parses EXPORT_INLINE_MEDIA_BUDGET_BYTES strictly while preserving explicit 0', () => {
+    const prev = process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+    try {
+      delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+      expect(exportInlineMediaBudgetBytes()).toBe(8 * 1024 * 1024);
+      process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = '0';
+      expect(exportInlineMediaBudgetBytes()).toBe(0);
+      process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = ' 4096 ';
+      expect(exportInlineMediaBudgetBytes()).toBe(4096);
+      for (const bad of ['8mb', '1e6', '0x100', '-1', '   ', '9007199254740992']) {
+        process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = bad;
+        expect(exportInlineMediaBudgetBytes()).toBe(8 * 1024 * 1024);
+      }
+    } finally {
+      if (prev === undefined) delete process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES;
+      else process.env.EXPORT_INLINE_MEDIA_BUDGET_BYTES = prev;
+    }
   });
 });

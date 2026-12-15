@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SDKs: guard recursive typed-nil errors, multi-wrapped errors, cyclic slice/map errors, and panicking error methods in Go URL redaction and retry helpers, and sanitize boxed `String` objects and `URLSearchParams` in JavaScript transport errors.
 - Helm: omit `null` entries in ConfigMap `env`, Secret `secretEnv`, and `NOTES.txt` `NODE_ENV` checks, and omit `resources` and container `securityContext` blocks in `StatefulSet` when set to `null`.
 - Dashboard: guard the session `autoRejectCalls` toggle with a synchronous in-flight ref lock to prevent duplicate `PATCH` races.
+- Config & infra: trim `REDIS_HOST`, `FFMPEG_PATH`, `NODE_ID`, `NODE_URL`, `S3_KEY_PREFIX`, and infra config reads consistently so whitespace-only overrides fall back to configured defaults.
+- Config & runtime env parsing: align remaining integer environment readers and boot validation on strict safe-integer parsing with TCP port and `MAX_TIMER_MS` bounds while preserving documented `0` and `<= 0` opt-out semantics, and skip invalid `statement_timeout` values in `postgresUtcExtra`.
 
 ### Dependencies
 

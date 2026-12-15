@@ -22,7 +22,7 @@ import { PluginLoaderService } from '../../core/plugins/plugin-loader.service';
 import { IngressJobData } from '../queue/processors/ingress.processor';
 import { createLogger } from '../../common/services/logger.service';
 import { isTransientDbError } from '../../common/utils/db-errors';
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_TIMER_MS, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../../config/configuration';
 
 export interface IngressReconcilerOptions {
   // Sweep cadence. 0 disables the reconciler. A blank value falls back to the default; boot validation
@@ -38,13 +38,11 @@ export interface IngressReconcilerOptions {
 }
 
 export function resolveIngressReconcilerOptions(env: NodeJS.ProcessEnv = process.env): IngressReconcilerOptions {
-  const batch = Number(env.INGRESS_RECONCILE_BATCH_SIZE);
-  const maxAttempts = Number(env.INGRESS_RECONCILE_MAX_ATTEMPTS);
   return {
-    intervalMs: resolveNonNegativeIntEnv(env.INGRESS_RECONCILE_INTERVAL_MS, 60_000),
+    intervalMs: resolveNonNegativeIntEnv(env.INGRESS_RECONCILE_INTERVAL_MS, 60_000, MAX_TIMER_MS),
     graceMs: resolveNonNegativeIntEnv(env.INGRESS_RECONCILE_GRACE_MS, 60_000),
-    batchSize: Number.isInteger(batch) && batch >= 1 ? batch : 50,
-    maxAttempts: Number.isInteger(maxAttempts) && maxAttempts >= 1 ? maxAttempts : 5,
+    batchSize: resolvePositiveIntEnv(env.INGRESS_RECONCILE_BATCH_SIZE, 50),
+    maxAttempts: resolvePositiveIntEnv(env.INGRESS_RECONCILE_MAX_ATTEMPTS, 5),
   };
 }
 

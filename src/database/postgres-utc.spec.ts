@@ -281,7 +281,7 @@ describe('postgres UTC pin', () => {
       });
     });
 
-    it.each([0, undefined, NaN])(
+    it.each([0, undefined, NaN, -100, 1.5, 2_147_483_648, 1e25])(
       'sets no statement_timeout for %s, as pg sent none in the startup packet',
       async value => {
         const query = jest.fn().mockResolvedValue({});

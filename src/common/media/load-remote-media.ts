@@ -3,6 +3,7 @@ import { EngineNotSentError, markNothingSent } from '../errors/engine-not-sent.e
 import { RedirectRefusedError, SsrfBlockedError, urlCarriesCredentials, withSafeFetch } from '../security/ssrf-guard';
 import { urlFetchProxy } from '../security/proxy-dispatcher';
 import { createLogger } from '../services/logger.service';
+import { MAX_TIMER_MS } from '../services/shutdown-budget';
 import { positiveIntFromEnv } from '../utils/env-int';
 
 const logger = createLogger('RemoteMedia');
@@ -65,7 +66,7 @@ export async function loadRemoteMediaBuffer(
     opts.maxBytes ?? Number.POSITIVE_INFINITY,
     positiveIntFromEnv('MEDIA_DOWNLOAD_MAX_BYTES', DEFAULT_MEDIA_MAX_BYTES),
   );
-  const timeoutMs = positiveIntFromEnv('MEDIA_DOWNLOAD_TIMEOUT_MS', DEFAULT_MEDIA_TIMEOUT_MS);
+  const timeoutMs = positiveIntFromEnv('MEDIA_DOWNLOAD_TIMEOUT_MS', DEFAULT_MEDIA_TIMEOUT_MS, MAX_TIMER_MS);
 
   if (urlCarriesCredentials(url)) {
     throw markNothingSent(new BadRequestException('Media URL must not contain credentials (userinfo)'));

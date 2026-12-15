@@ -201,6 +201,27 @@ describe('InfraStorageController.exportStorage keeps the export import-able and 
     await waitForGone(abs);
     expect(await exists(abs)).toBe(false);
   });
+
+  it.each(['1h', '1e3', '2147483648', '9007199254740992', '   '])(
+    'falls back to the 1h default TTL when STORAGE_EXPORT_TTL_MS=%j is malformed or overflows a timer',
+    async raw => {
+      cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'owa-cwd-'));
+      cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue(cwd);
+      process.env.STORAGE_EXPORT_TTL_MS = raw;
+      const setTimeoutSpy = jest.spyOn(globalThis, 'setTimeout');
+      try {
+        const createExportStream = jest.fn().mockResolvedValue(Readable.from([Buffer.from('archive-bytes')]));
+        const controller = buildController({ createExportStream });
+        const result = await controller.exportStorage();
+        const abs = path.join(cwd, result.download);
+        expect(await exists(abs)).toBe(true);
+        const ttlCall = setTimeoutSpy.mock.calls.find(call => call[1] === 60 * 60 * 1000);
+        expect(ttlCall).toBeDefined();
+      } finally {
+        setTimeoutSpy.mockRestore();
+      }
+    },
+  );
 });
 
 describe('InfraStorageController.sweepStaleExportArchives (boot orphan sweep)', () => {
@@ -272,6 +293,15 @@ describe('InfraStorageController.sweepStaleExportArchives (boot orphan sweep)', 
     const kept = await touch(oneHourOld);
     await buildController().sweepStaleExportArchives(dir);
     expect(await exists(kept)).toBe(true);
+
+    // Malformed unit-suffixed, non-decimal, or unsafe values fall back to the 24h default instead of
+    // truncating "24h" to 24 ms and sweeping a 1-hour-old archive.
+    for (const bad of ['24h', '1e2', '0x10', '9007199254740992', '   ']) {
+      process.env.STORAGE_EXPORT_SWEEP_MAX_AGE_MS = bad;
+      const keptDefault = await touch(oneHourOld);
+      await buildController().sweepStaleExportArchives(dir);
+      expect(await exists(keptDefault)).toBe(true);
+    }
   });
 
   it('resolves quietly when the exports directory does not exist yet', async () => {

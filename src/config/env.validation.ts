@@ -361,7 +361,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     const raw = str(key);
     if (raw === undefined) return;
     const n = DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(n) || n < 0) {
+    if (!Number.isSafeInteger(n) || n < 0) {
       errors.push(`${key} must be a non-negative integer (got "${raw}")`);
     }
   };
@@ -411,7 +411,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     const raw = str(key);
     if (raw === undefined) return;
     const n = SIGNED_DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(n)) {
+    if (!Number.isSafeInteger(n)) {
       errors.push(`${key} must be an integer (got "${raw}")`);
     }
   };
@@ -473,10 +473,10 @@ export function validateEnv(config: EnvConfig): EnvConfig {
           `${key} must be a valid WhatsApp Web version (e.g. "2.3000.1045340097"; got ${JSON.stringify(raw)})`,
         );
       } else {
-        const major = parseInt(match[1], 10);
-        const minor = parseInt(match[2], 10);
-        const patch = parseInt(match[3], 10);
-        if (major !== 2 || minor < 2000 || patch < 0) {
+        const major = Number(match[1]);
+        const minor = Number(match[2]);
+        const patch = Number(match[3]);
+        if (major !== 2 || !Number.isSafeInteger(minor) || minor < 2000 || !Number.isSafeInteger(patch) || patch < 0) {
           errors.push(
             `${key} must be a valid WhatsApp Web version (e.g. "2.3000.1045340097"; got ${JSON.stringify(raw)})`,
           );
@@ -492,7 +492,7 @@ export function validateEnv(config: EnvConfig): EnvConfig {
     const raw = str(key);
     if (raw === undefined) return;
     const n = DECIMAL_INTEGER.test(raw) ? Number(raw) : NaN;
-    if (!Number.isInteger(n) || n < 1) {
+    if (!Number.isSafeInteger(n) || n < 1) {
       errors.push(`${key} must be a positive integer (got "${raw}")`);
     }
   };

@@ -15,7 +15,7 @@ import {
   CreateBucketCommand,
 } from '@aws-sdk/client-s3';
 import { createLogger } from '../services/logger.service';
-import { STORAGE_FALLBACK_SHUTDOWN_WAIT_MS } from '../services/shutdown-budget';
+import { MAX_TIMER_MS, STORAGE_FALLBACK_SHUTDOWN_WAIT_MS } from '../services/shutdown-budget';
 import { positiveIntFromEnv } from '../utils/env-int';
 import { ensurePrivateDir } from '../utils/private-dir.util';
 import { isSafeObjectStorageKey } from '../utils/path-safety';
@@ -164,7 +164,11 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
   private s3Available = false;
   private s3InitPromise: Promise<void> | null = null;
   private s3ReprobeTimer: NodeJS.Timeout | null = null;
-  private readonly s3ReprobeIntervalMs = positiveIntFromEnv('S3_REPROBE_INTERVAL_MS', DEFAULT_S3_REPROBE_INTERVAL_MS);
+  private readonly s3ReprobeIntervalMs = positiveIntFromEnv(
+    'S3_REPROBE_INTERVAL_MS',
+    DEFAULT_S3_REPROBE_INTERVAL_MS,
+    MAX_TIMER_MS,
+  );
 
   constructor(private readonly configService: ConfigService) {
     this.storageType = this.configService.get<string>('storage.type') || 'local';
@@ -204,7 +208,7 @@ export class StorageService implements OnModuleInit, OnModuleDestroy {
         this.s3Client = new S3Client(clientConfig);
         this.s3StreamClient = new S3Client(clientConfig);
         this.s3Bucket = process.env.S3_BUCKET?.trim() || s3Config.bucket?.trim() || 'openwa';
-        const keyRoot = normalizeS3KeyPrefix(process.env.S3_KEY_PREFIX || s3Config.keyPrefix);
+        const keyRoot = normalizeS3KeyPrefix(process.env.S3_KEY_PREFIX?.trim() || s3Config.keyPrefix);
         if (!keyRoot) throw new Error('S3_KEY_PREFIX is not a safe relative key prefix');
         this.s3KeyRoot = keyRoot;
         this.s3InitPromise = this.initializeS3Bucket();

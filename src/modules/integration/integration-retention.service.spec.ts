@@ -318,15 +318,40 @@ describe('IntegrationRetentionService.onModuleInit (retention scheduling)', () =
 
   it('clamps INGRESS_DEDUP_RETENTION_DAYS <= 0 to the default instead of disabling dedup pruning', () => {
     delete process.env.INGRESS_RETENTION_DAYS;
-    process.env.INGRESS_DEDUP_RETENTION_DAYS = '0';
-    const repos = mockRepos();
-    const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+    for (const raw of ['0', '-3']) {
+      process.env.INGRESS_DEDUP_RETENTION_DAYS = raw;
+      const repos = mockRepos();
+      const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
 
-    const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
-    svc.onModuleInit();
-    // <=0 would mean an unbounded dedup table — the trap this knob exists to avoid.
-    expect(pruneSpy).toHaveBeenCalledWith(7, 90);
-    void svc.onModuleDestroy();
+      const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
+      svc.onModuleInit();
+      expect(pruneSpy).toHaveBeenCalledWith(7, 90);
+      void svc.onModuleDestroy();
+    }
+  });
+
+  it('keeps <= 0 disable semantics for INGRESS_RETENTION_DAYS and falls back on malformed values for both knobs', () => {
+    process.env.INGRESS_RETENTION_DAYS = '-1';
+    delete process.env.INGRESS_DEDUP_RETENTION_DAYS;
+    {
+      const repos = mockRepos();
+      const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+      const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
+      svc.onModuleInit();
+      expect(pruneSpy).toHaveBeenCalledWith(7, null);
+      void svc.onModuleDestroy();
+    }
+
+    for (const bad of ['30d', '1e2', '0x10', '90.5', '9007199254740992', '   ']) {
+      process.env.INGRESS_RETENTION_DAYS = bad;
+      process.env.INGRESS_DEDUP_RETENTION_DAYS = bad;
+      const repos = mockRepos();
+      const svc = new IntegrationRetentionService(repos.events, repos.failures, repos.reconciler);
+      const pruneSpy = jest.spyOn(svc, 'pruneOlderThan');
+      svc.onModuleInit();
+      expect(pruneSpy).toHaveBeenCalledWith(7, 90);
+      void svc.onModuleDestroy();
+    }
   });
 });
 

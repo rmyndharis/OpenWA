@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { verifyIngressSignature } from './ingress-signature';
+import { resolveIngressTimestampToleranceSec, verifyIngressSignature } from './ingress-signature';
 
 const secret = 'topsecret';
 const instanceId = 'inst-123';
@@ -423,5 +423,13 @@ describe('verifyIngressSignature', () => {
       instanceId,
     });
     expect(r.ok).toBe(false);
+  });
+
+  it('resolveIngressTimestampToleranceSec requires a positive safe decimal integer', () => {
+    expect(resolveIngressTimestampToleranceSec({})).toBe(300);
+    expect(resolveIngressTimestampToleranceSec({ INGRESS_TIMESTAMP_TOLERANCE_SEC: ' 120 ' })).toBe(120);
+    for (const bad of ['', '   ', '0', '-5', '5m', '1e2', '0x10', '9007199254740992']) {
+      expect(resolveIngressTimestampToleranceSec({ INGRESS_TIMESTAMP_TOLERANCE_SEC: bad })).toBe(300);
+    }
   });
 });

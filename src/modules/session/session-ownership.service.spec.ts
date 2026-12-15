@@ -1676,5 +1676,28 @@ describe('SessionOwnershipService', () => {
       expect(owner.hasLostLease('sess-overflow-0')).toBe(true);
       expect(owner.hasLostLease(`sess-overflow-${overflow - 1}`)).toBe(true);
     });
+
+    it('trims padded NODE_ID/NODE_URL and ignores whitespace-only env fallbacks', () => {
+      const prevId = process.env.NODE_ID;
+      const prevUrl = process.env.NODE_URL;
+      try {
+        process.env.NODE_ID = '   ';
+        process.env.NODE_URL = ' \t ';
+        const owner = new SessionOwnershipService({} as never, { get: () => '' } as never);
+        expect(owner.nodeId.trim().length).toBeGreaterThan(0);
+        expect(owner.nodeId).not.toBe('   ');
+        expect(owner.nodeUrl).toBe('');
+
+        process.env.NODE_ID = '  node-2  ';
+        process.env.NODE_URL = '  http://10.0.0.2:2785  ';
+        expect(owner.nodeId).toBe('node-2');
+        expect(owner.nodeUrl).toBe('http://10.0.0.2:2785');
+      } finally {
+        if (prevId === undefined) delete process.env.NODE_ID;
+        else process.env.NODE_ID = prevId;
+        if (prevUrl === undefined) delete process.env.NODE_URL;
+        else process.env.NODE_URL = prevUrl;
+      }
+    });
   });
 });

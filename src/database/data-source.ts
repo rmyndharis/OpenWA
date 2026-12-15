@@ -5,6 +5,7 @@ import { postgresUtcExtra } from './postgres-utc';
 import { createSqlitePrepareDatabase, parseStrictSqliteJournalMode } from './sqlite-pragmas';
 import { postgresSchemaError, sqliteDataMainPathCollision } from '../config/env.validation';
 import { resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../common/utils/env-int';
+import { MAX_TIMER_MS } from '../common/services/shutdown-budget';
 
 // Load env with the same precedence as the app (process.env > .env > data/.env.generated), so the
 // migration CLI targets the SAME database the dashboard configured — not the default SQLite DB.
@@ -88,12 +89,12 @@ const sqliteDataSourceOptions: DataSourceOptions = {
 export function buildPostgresDataSourceOptions(env: NodeJS.ProcessEnv = process.env): DataSourceOptions {
   const schema = env.POSTGRES_SCHEMA?.trim() || 'public';
   const useCustomSearchPath = schema !== 'public';
-  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000);
+  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000, MAX_TIMER_MS);
   return {
     type: 'postgres',
     schema,
     host: env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(env.DATABASE_PORT, 5432),
+    port: resolvePositiveIntEnv(env.DATABASE_PORT, 5432, 65535),
     username: env.DATABASE_USERNAME?.trim() || undefined,
     password: env.DATABASE_PASSWORD,
     database: env.DATABASE_NAME?.trim() || 'openwa',
@@ -115,7 +116,7 @@ export function buildPostgresDataSourceOptions(env: NodeJS.ProcessEnv = process.
       max: resolveNonNegativeIntEnv(env.DATABASE_POOL_SIZE, 10),
       // Pool resilience only. NO statement_timeout here: this connection runs migrations, and a
       // long CREATE INDEX / backfill must not be aborted mid-flight.
-      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000),
+      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000, MAX_TIMER_MS),
       connectionTimeoutMillis,
     },
   };

@@ -1,5 +1,7 @@
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
+import { resolvePositiveIntEnv } from '../../common/utils/env-int';
+import { MAX_TIMER_MS } from '../../common/services/shutdown-budget';
 import { computeFeatureFlags } from '../../config/feature-flags';
 import { parseBaileysNumber } from './baileys-number';
 
@@ -9,13 +11,12 @@ const DEFAULT_INBOUND_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
 /**
  * Resolved inbound media byte cap.
  *
- * The fallback below only covers unset and empty: boot validation rejects anything else, including
- * the unit-suffixed form its neighbours accept. `parseInt` would read `50mb` as 50 and this helper
- * would take it, since 50 is a positive integer, capping every download at 50 bytes.
+ * Requires a plain positive decimal integer (matching boot validation). Unset, blank,
+ * unit-suffixed (`50mb`), non-decimal (`1e6`), non-positive, or unsafe-integer values fall back
+ * to the 50 MiB default instead of silently capping downloads at leading digits.
  */
 export function inboundMediaMaxBytes(): number {
-  const parsed = Number.parseInt(process.env.MEDIA_DOWNLOAD_MAX_BYTES ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_INBOUND_MEDIA_MAX_BYTES;
+  return resolvePositiveIntEnv(process.env.MEDIA_DOWNLOAD_MAX_BYTES, DEFAULT_INBOUND_MEDIA_MAX_BYTES);
 }
 
 /** Default number of inbound media downloads processed at once. */
@@ -24,22 +25,20 @@ const DEFAULT_INBOUND_MEDIA_CONCURRENCY = 4;
 /**
  * Max inbound media downloads processed concurrently. Each download materialises a full decrypted
  * buffer in heap, so an unbounded fire-and-forget loop lets a sender flood the gateway with N parallel
- * multi-MB allocations; this bounds N. Override via INBOUND_MEDIA_CONCURRENCY; boot validation
- * rejects a malformed value, so the fallback below only covers unset and empty.
+ * multi-MB allocations; this bounds N. Override via INBOUND_MEDIA_CONCURRENCY; unset, blank,
+ * malformed, non-positive, or unsafe-integer values fall back to the default.
  */
 export function inboundMediaConcurrency(): number {
-  const parsed = Number.parseInt(process.env.INBOUND_MEDIA_CONCURRENCY ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_INBOUND_MEDIA_CONCURRENCY;
+  return resolvePositiveIntEnv(process.env.INBOUND_MEDIA_CONCURRENCY, DEFAULT_INBOUND_MEDIA_CONCURRENCY);
 }
 
 /**
  * Process-wide ceiling on inbound media downloads, across every session (INBOUND_MEDIA_GLOBAL_CONCURRENCY).
  * INBOUND_MEDIA_CONCURRENCY bounds one session, so without this the worst case grows with the session
- * count. 0 (the default, and unset or empty) turns it off.
+ * count. 0 (the default, and unset, blank, or malformed values) turns it off.
  */
 export function inboundMediaGlobalConcurrency(): number {
-  const parsed = Number.parseInt(process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  return resolvePositiveIntEnv(process.env.INBOUND_MEDIA_GLOBAL_CONCURRENCY, 0);
 }
 
 let globalGate: ConcurrencyLimiter | null | undefined;
@@ -71,13 +70,12 @@ export function __resetGlobalInboundMediaGate(): void {
 const DEFAULT_INBOUND_MEDIA_TIMEOUT_MS = 30_000;
 
 /**
- * Resolved per-download wall-clock timeout. Boot validation rejects a malformed override, so the
- * fallback only covers unset and empty: `parseInt` would read `30s` as 30 and this helper would take
- * it, timing out every download after 30 ms.
+ * Resolved per-download wall-clock timeout. Requires a plain positive decimal integer within
+ * Node's timer ceiling (`MAX_TIMER_MS`). Unset, blank, unit-suffixed (`30s`), non-decimal,
+ * non-positive, or overflowing values fall back to the 30s default.
  */
 export function inboundMediaTimeoutMs(): number {
-  const parsed = Number.parseInt(process.env.MEDIA_DOWNLOAD_TIMEOUT_MS ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_INBOUND_MEDIA_TIMEOUT_MS;
+  return resolvePositiveIntEnv(process.env.MEDIA_DOWNLOAD_TIMEOUT_MS, DEFAULT_INBOUND_MEDIA_TIMEOUT_MS, MAX_TIMER_MS);
 }
 
 /**
@@ -155,12 +153,11 @@ const DEFAULT_CHAT_HISTORY_MEDIA_BUDGET_BYTES = 25 * 1024 * 1024;
 /**
  * Aggregate budget (counted in base64 characters, the actual response/heap payload) for media inlined
  * by one getChatHistory pass. Once the running total crosses it, remaining media messages carry the
- * usual `omitted` marker instead of a download. Boot validation rejects a malformed override, so the
- * fallback covers unset and empty only.
+ * usual `omitted` marker instead of a download. Unset, blank, non-decimal, non-positive, or
+ * unsafe-integer values fall back to the default.
  */
 export function chatHistoryMediaBudgetBytes(): number {
-  const parsed = Number.parseInt(process.env.CHAT_HISTORY_MEDIA_BUDGET_BYTES ?? '', 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_CHAT_HISTORY_MEDIA_BUDGET_BYTES;
+  return resolvePositiveIntEnv(process.env.CHAT_HISTORY_MEDIA_BUDGET_BYTES, DEFAULT_CHAT_HISTORY_MEDIA_BUDGET_BYTES);
 }
 
 /**
