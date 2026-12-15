@@ -19,6 +19,7 @@ import {
 } from './baileys-message-mapper';
 import { BAILEYS_QUERY_BUDGET_MS, withQueryDeadline } from './baileys-query-deadline';
 import { isDroppedEphemeral } from './inbound-media-cap';
+import { parseBaileysNumber } from './baileys-number';
 import { type createLogger } from '../../common/services/logger.service';
 
 /**
@@ -65,7 +66,7 @@ export interface BaileysHistoryHost {
   getStoredWriteGeneration?(): number;
 }
 
-const TWO_PWR_32 = 0x100000000;
+export { parseBaileysNumber };
 
 /**
  * Timestamp shapes produced by Baileys protobuf messages and JSON/BufferJSON round-trips:
@@ -74,37 +75,6 @@ const TWO_PWR_32 = 0x100000000;
  */
 export type BaileysTimestamp =
   number | string | { toNumber(): number } | { low: number; high: number; unsigned?: boolean } | null | undefined;
-
-/**
- * Coerce a Baileys protobuf numeric value (`number`, decimal `string`, `Long` with `.toNumber()`,
- * or plain serialized `{ low, high, unsigned }` object) to a finite JS number, or `undefined` if
- * absent or unusable.
- */
-export function parseBaileysNumber(value: unknown): number | undefined {
-  if (value == null) return undefined;
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : undefined;
-  }
-  if (typeof value === 'string') {
-    if (value.trim() === '') return undefined;
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  if (typeof value === 'object') {
-    const record = value as { toNumber?: unknown; low?: unknown; high?: unknown; unsigned?: unknown };
-    if (typeof record.toNumber === 'function') {
-      const converted = (record as { toNumber(): number }).toNumber();
-      return Number.isFinite(converted) ? converted : undefined;
-    }
-    if (typeof record.low === 'number' && typeof record.high === 'number') {
-      if (!Number.isFinite(record.low) || !Number.isFinite(record.high)) return undefined;
-      const high = record.unsigned ? record.high >>> 0 : record.high | 0;
-      const converted = high * TWO_PWR_32 + (record.low >>> 0);
-      return Number.isFinite(converted) ? converted : undefined;
-    }
-  }
-  return undefined;
-}
 
 /**
  * Normalize a Baileys timestamp (`number`, decimal `string`, `Long`, or plain `{ low, high, unsigned }`

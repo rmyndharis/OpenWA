@@ -1,6 +1,7 @@
 import type { InboundTicket, IncomingMessage } from '../interfaces/whatsapp-engine.interface';
 import { ConcurrencyLimiter } from '../../common/utils/concurrency-limiter';
 import { computeFeatureFlags } from '../../config/feature-flags';
+import { parseBaileysNumber } from './baileys-number';
 
 /** Default inbound media cap: 50 MiB. Shares MEDIA_DOWNLOAD_MAX_BYTES with the outbound download cap. */
 const DEFAULT_INBOUND_MEDIA_MAX_BYTES = 50 * 1024 * 1024;
@@ -188,22 +189,8 @@ export function ingestMediaBudgetBytes(perItemMaxBytes: number): number {
  * "don't pre-gate" (the streaming abort is the backstop), never NaN.
  */
 export function coerceDeclaredSize(value: unknown): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  if (value && typeof value === 'object') {
-    const record = value as { toNumber?: unknown; low?: unknown; high?: unknown; unsigned?: unknown };
-    if (typeof record.toNumber === 'function') {
-      const n = (record as { toNumber: () => number }).toNumber();
-      return Number.isFinite(n) ? n : 0;
-    }
-    if (typeof record.low === 'number' && typeof record.high === 'number') {
-      if (!Number.isFinite(record.low) || !Number.isFinite(record.high)) return 0;
-      const high = record.unsigned ? record.high >>> 0 : record.high | 0;
-      const n = high * 0x100000000 + (record.low >>> 0);
-      return Number.isFinite(n) ? n : 0;
-    }
-  }
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
+  const parsed = parseBaileysNumber(value);
+  return parsed !== undefined && parsed >= 0 ? parsed : 0;
 }
 
 type InboundMedia = NonNullable<IncomingMessage['media']>;
