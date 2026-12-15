@@ -648,7 +648,142 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			t.Errorf("body read error leaked secret: %v", bodyErr)
 		}
 	})
+
+	t.Run("typed nil wrapped errors, rawURL preservation, opaque URLs, protocol-relative, multi-slash, sub-delims, and linear rawURL replacement", func(t *testing.T) {
+		// Typed-nil *url.Error wrapped in single-unwrap and multi-unwrap must not panic.
+		singleNil := customWrapErr{msg: "outer clean", err: (*url.Error)(nil)}
+		if got := sanitizeURLError(singleNil); got == nil || got.Error() != "outer clean" {
+			t.Errorf("single typed-nil unwrap = %v", got)
+		}
+		singleNilDirtyOuter := customWrapErr{
+			msg: "outer https://u:SECRET@host/p?k=1",
+			err: (*url.Error)(nil),
+		}
+		if got := sanitizeURLError(singleNilDirtyOuter); got == nil || strings.Contains(got.Error(), "SECRET") || got.Error() != "outer https://host/p" {
+			t.Errorf("single typed-nil dirty outer = %v", got)
+		}
+		multiNilOnly := customMultiErr{
+			msg:  "multi nil only",
+			errs: []error{(*url.Error)(nil)},
+		}
+		if got := sanitizeURLError(multiNilOnly); got == nil || got.Error() != "multi nil only" {
+			t.Errorf("multi typed-nil only = %v", got)
+		}
+		multiNil := customMultiErr{
+			msg:  "multi https://u:SECRET@host/p?k=1",
+			errs: []error{(*url.Error)(nil), &url.Error{Op: "Get", URL: "https://u2:SECRET2@h2/x?a=1", Err: sentinel}},
+		}
+		gotMultiNil := sanitizeURLError(multiNil)
+		if gotMultiNil == nil {
+			t.Fatal("expected non-nil sanitized multi error")
+		}
+		for _, leak := range []string{"SECRET", "SECRET2", "u2:", "a=1"} {
+			if strings.Contains(gotMultiNil.Error(), leak) {
+				t.Errorf("multi typed-nil leaked %q: %q", leak, gotMultiNil.Error())
+			}
+		}
+		if unwrapped := gotMultiNil.(interface{ Unwrap() []error }).Unwrap(); len(unwrapped) != 2 || !errors.Is(unwrapped[1], sentinel) {
+			t.Errorf("multi typed-nil lost sibling sentinel: %v", unwrapped)
+		}
+
+		// Scheme-less :// and non-alpha-scheme URLs inside messages.
+		for _, tc := range []struct {
+			in   string
+			want string
+		}{
+			{"err ://user:SECRET@host/a?token=1", "err ://host/a"},
+			{"err 123://user:SECRET@host/a?token=1", "err 123://host/a"},
+			{"err foo_://user:SECRET@host/a?token=1", "err foo_://host/a"},
+			{"err ://", "err ://"},
+			// Protocol-relative and multi-slash URLs.
+			{"//user:SECRET@api.example/v1?token=1#frag", "//api.example/v1"},
+			{`parse "//user:secretpass@api.example:badport/api/sessions?token=SECRET": invalid port`, `parse "//api.example:badport/api/sessions": invalid port`},
+			{"redirect //api.example/v1?token=SECRET#frag", "redirect //api.example/v1"},
+			{"https:///user:SECRET@api.example/v1?token=1#frag", "https:///api.example/v1"},
+			{"https://///user:SECRET@api.example:badport/v1?token=1", "https://///api.example:badport/v1"},
+			{"https://u1:p1@h1/a,//u2:p2@h2/b?s=1", "https://h1/a,//h2/b"},
+			// Plain comments and clean protocol-relative paths stay untouched.
+			{"// this is a comment ? keep @ keep", "// this is a comment ? keep @ keep"},
+			{"//plain/path/628123@c.us", "//plain/path/628123@c.us"},
+			// RFC 3986 sub-delims '(', ')', '\'' in userinfo passwords before '@'.
+			{"err https://user:p(a)s's@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"},
+			{"err https://user:p)ss@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"},
+			{"err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", "err (https://api.example.com/v1)"},
+			{"err (https://user:p(a)s@api.example.com)", "err (https://api.example.com)"},
+			{"err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"},
+			// Opening wrapper closing delimiters must not cross into trailing '@'.
+			{"err (https://api.example.com)@after", "err (https://api.example.com)@after"},
+			{"err 'https://api.example.com'@after", "err 'https://api.example.com'@after"},
+		} {
+			if got := redactMessageUrls(tc.in, ""); got != tc.want {
+				t.Errorf("redactMessageUrls(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		}
+
+		// redactRawURL on protocol-relative and multi-slash URLs.
+		for _, tc := range []struct {
+			raw  string
+			want string
+		}{
+			{"//user:SECRET@host:8080/p?k=1#f", "//host:8080/p"},
+			{"//user:p@ss@host:badport/p?k=1", "//host:badport/p"},
+			{"https:///user:SECRET@host/p?k=1#f", "https:///host/p"},
+			{"https://///user:SECRET@host:badport/p?k=1", "https://///host:badport/p"},
+		} {
+			if got := redactRawURL(tc.raw); got != tc.want {
+				t.Errorf("redactRawURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		}
+
+		// Outer delimiter-bearing rawURL is preserved when descending into *url.Error.
+		nestedOuter := &url.Error{
+			Op:  "Get",
+			URL: "https://proxy.internal/connect",
+			Err: errors.New("upstream failed for http://api.example.com/api/items(1)?token=SECRET"),
+		}
+		sanitizedNested := sanitizeURLErrorWithRawURL(nestedOuter, "http://api.example.com/api/items(1)")
+		if strings.Contains(sanitizedNested.Error(), "SECRET") {
+			t.Errorf("nested url.Error lost outer delimiter rawURL: %q", sanitizedNested.Error())
+		}
+		if !strings.Contains(sanitizedNested.Error(), "http://api.example.com/api/items(1)") {
+			t.Errorf("unexpected nested output: %q", sanitizedNested.Error())
+		}
+
+		// redactURL redacts opaque *url.URL credentials and query strings.
+		opaqueURL, err := url.Parse("https:foo://user:SECRET@host/path?token=SECRET2#frag")
+		if err != nil {
+			t.Fatalf("url.Parse opaque: %v", err)
+		}
+		gotOpaque := redactURL(opaqueURL)
+		if gotOpaque != "https:foo://host/path" {
+			t.Errorf("redactURL(opaque) = %q, want %q", gotOpaque, "https:foo://host/path")
+		}
+		manualOpaque := &url.URL{Scheme: "https", Opaque: "foo://user:SECRET@host/path?token=SECRET2#frag"}
+		if got := redactURL(manualOpaque); got != "https:foo://host/path" {
+			t.Errorf("redactURL(manualOpaque) = %q, want %q", got, "https:foo://host/path")
+		}
+
+		// Repeated scheme-less delimiter rawURL finishes in linear time and still strips trailing query.
+		repeated := strings.Repeat("/a(1)", 4000) + "?token=SECRET"
+		gotRep := redactMessageUrls(repeated, "/a(1)")
+		if strings.Contains(gotRep, "SECRET") || gotRep != strings.Repeat("/a(1)", 4000) {
+			t.Errorf("repeated rawURL redaction failed: len=%d suffix=%q", len(gotRep), gotRep[max(0, len(gotRep)-20):])
+		}
+		// Repeated unmatched '(' in authority finishes in linear time.
+		manyParens := "https://" + strings.Repeat("(", 10000)
+		if got := redactMessageUrls(manyParens, ""); got != manyParens {
+			t.Errorf("manyParens unexpectedly modified")
+		}
+	})
 }
+
+type customMultiErr struct {
+	msg  string
+	errs []error
+}
+
+func (e customMultiErr) Error() string   { return e.msg }
+func (e customMultiErr) Unwrap() []error { return e.errs }
 
 type customWrapErr struct {
 	msg string

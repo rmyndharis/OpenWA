@@ -1067,6 +1067,171 @@ class TestClientCore:
         assert str(caught_broken_cause.value) == "clean msg"
         assert caught_broken_cause.value.__cause__ is None
 
+    def test_redact_scheme_less_proto_rel_subdelims_c0_controls_and_non_request_errors(self) -> None:
+        # Scheme-less ://, non-alpha schemes, protocol-relative, multi-slash, RFC 3986 sub-delims, C0 controls.
+        for raw_msg, expected in (
+            ("err ://user:SECRET@host/a?token=1", "err ://host/a"),
+            ("err 123://user:SECRET@host/a?token=1", "err 123://host/a"),
+            ("err foo_://user:SECRET@host/a?token=1", "err foo_://host/a"),
+            ("err ://", "err ://"),
+            ("//user:SECRET@api.example/v1?token=1#frag", "//api.example/v1"),
+            (
+                'parse "//user:secretpass@api.example:badport/api/sessions?token=SECRET": invalid port',
+                'parse "//api.example:badport/api/sessions": invalid port',
+            ),
+            ("redirect //api.example/v1?token=SECRET#frag", "redirect //api.example/v1"),
+            ("https:///user:SECRET@api.example/v1?token=1#frag", "https:///api.example/v1"),
+            ("https://///user:SECRET@api.example:badport/v1?token=1", "https://///api.example:badport/v1"),
+            ("https://u1:p1@h1/a,//u2:p2@h2/b?s=1", "https://h1/a,//h2/b"),
+            ("// this is a comment ? keep @ keep", "// this is a comment ? keep @ keep"),
+            ("//plain/path/628123@c.us", "//plain/path/628123@c.us"),
+            ("err https://user:p(a)s's@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"),
+            ("err https://user:p)ss@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"),
+            ("err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", "err (https://api.example.com/v1)"),
+            ("err (https://user:p(a)s@api.example.com)", "err (https://api.example.com)"),
+            ("err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"),
+            ("err (https://api.example.com)@after", "err (https://api.example.com)@after"),
+            ("err 'https://api.example.com'@after", "err 'https://api.example.com'@after"),
+            ("err https://u:SECRET@host/a\x01tail", "err https://host/a\x01tail"),
+            ("err https://u:SECRET@host/a?k=1\x00tail", "err https://host/a\x00tail"),
+        ):
+            assert _redact_message_urls(raw_msg) == expected
+
+        for raw, expected in (
+            ("//user:SECRET@host:8080/p?k=1#f", "//host:8080/p"),
+            ("//user:p@ss@host:badport/p?k=1", "//host:badport/p"),
+            ("https:///user:SECRET@host/p?k=1#f", "https:///host/p"),
+            ("https://///user:SECRET@host:badport/p?k=1", "https://///host:badport/p"),
+        ):
+            assert _redact_url(raw) == expected
+
+        # C0 control terminates subpath lookahead in _replace_raw_url.
+        assert (
+            _redact_message_urls("err /a(1)/sub\x01other?keep=1", "/a(1)")
+            == "err /a(1)/sub\x01other?keep=1"
+        )
+
+        # Repeated delimiter-bearing scheme-less raw_url stays linear and strips trailing query.
+        repeated = "/a(1)" * 4000 + "?token=SECRET"
+        got_rep = _redact_message_urls(repeated, "/a(1)")
+        assert "SECRET" not in got_rep
+        assert got_rep == "/a(1)" * 4000
+
+        # Subclass whose rebuilt __str__ or __notes__ stays dirty falls back to httpx.TransportError.
+        class SelfLeakingStrError(httpx.ConnectError):
+            def __str__(self) -> str:
+                return f"{super().__str__()} via https://u:SECRET@proxy.local/p?k=1"
+
+        leaking_str_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(SelfLeakingStrError("boom", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_self_leak:
+            leaking_str_client.sessions.list()
+        assert type(caught_self_leak.value) is httpx.TransportError
+        assert "SECRET" not in str(caught_self_leak.value)
+
+        class SelfLeakingNotesError(httpx.ConnectError):
+            def __init__(self, message: str, *, request: httpx.Request | None = None) -> None:
+                super().__init__(message, request=request)
+                setattr(self, "__notes__", ["note https://u:SECRET@proxy.local/p?k=1"])
+
+        leaking_notes_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(SelfLeakingNotesError("boom", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_self_notes:
+            leaking_notes_client.sessions.list()
+        assert type(caught_self_notes.value) is httpx.TransportError
+        assert getattr(caught_self_notes.value, "__notes__", None) is None
+
+        # Throwing __notes__, _request, and exceptions properties are treated as dirty without crashing.
+        def _boom_notes(_self: BaseException) -> list[str]:
+            raise RuntimeError("notes getter exploded")
+
+        def _boom_exceptions(_self: BaseException) -> tuple[BaseException, ...]:
+            raise RuntimeError("exceptions getter exploded")
+
+        ThrowingAttrsError: type[httpx.ConnectError] = type(
+            "ThrowingAttrsError",
+            (httpx.ConnectError,),
+            {"__notes__": property(_boom_notes), "exceptions": property(_boom_exceptions)},
+        )
+
+        throwing_attrs_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingAttrsError("clean msg", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing_attrs:
+            throwing_attrs_client.sessions.list()
+        assert type(caught_throwing_attrs.value) is httpx.TransportError
+        assert str(caught_throwing_attrs.value) == "clean msg"
+
+        def _boom_internal_req(_self: BaseException) -> httpx.Request | None:
+            raise RuntimeError("_request getter exploded")
+
+        def _noop_set_req(_self: BaseException, _value: httpx.Request | None) -> None:
+            return None
+
+        ThrowingInternalRequestError: type[httpx.ConnectError] = type(
+            "ThrowingInternalRequestError",
+            (httpx.ConnectError,),
+            {"_request": property(_boom_internal_req, _noop_set_req)},
+        )
+
+        throwing_req_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(
+                lambda req: (_ for _ in ()).throw(ThrowingInternalRequestError("clean msg", request=req))
+            ),
+        )
+        with pytest.raises(httpx.TransportError) as caught_throwing_req:
+            throwing_req_client.sessions.list()
+        assert type(caught_throwing_req.value) is httpx.TransportError
+        assert str(caught_throwing_req.value) == "clean msg"
+
+        # Non-RequestError transport exceptions (StreamError, InvalidURL, OSError) are sanitized when dirty.
+        secret_url = "https://u:SECRET@proxy.local:8080/p?token=TOPSECRET#frag"
+        for exc_factory, expected_type in (
+            (lambda: httpx.StreamError(f"stream failed {secret_url}"), httpx.StreamError),
+            (lambda: httpx.InvalidURL(f"bad url {secret_url}"), httpx.InvalidURL),
+            (lambda: OSError(f"os fail {secret_url}"), OSError),
+        ):
+            generic_client = OpenWAClient(
+                base_url="https://api.example.com",
+                api_key="k",
+                transport=httpx.MockTransport(
+                    lambda _req, make=exc_factory: (_ for _ in ()).throw(make())
+                ),
+            )
+            with pytest.raises(expected_type) as caught_generic:
+                generic_client.sessions.list()
+            assert "SECRET" not in str(caught_generic.value)
+            assert "TOPSECRET" not in str(caught_generic.value)
+            assert "https://proxy.local:8080/p" in str(caught_generic.value)
+            assert caught_generic.value.__context__ is None
+
+        # Clean non-RequestError keeps its exact identity.
+        clean_os_err = OSError("network unreachable")
+        clean_generic_client = OpenWAClient(
+            base_url="https://api.example.com",
+            api_key="k",
+            transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(clean_os_err)),
+        )
+        with pytest.raises(OSError) as caught_clean_generic:
+            clean_generic_client.sessions.list()
+        assert caught_clean_generic.value is clean_os_err
+
 
 # ── Messages (the critical send-text fix) ──────────────────────────
 
