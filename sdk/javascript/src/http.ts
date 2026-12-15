@@ -72,12 +72,18 @@ export function encodeSegment(segment: string | number): string {
   }
 }
 
+function trimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 0x2f /* / */) end--;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /**
  * Build a URL with serialized query params, omitting `undefined`/`null` values. `query` is a plain object, a
  * `URLSearchParams` or a `Map`; the last two are iterated, since `Object.entries` lists none of their entries.
  */
 export function buildUrl(baseUrl: string, path: string, query?: object): string {
-  const base = baseUrl.replace(/\/+$/, '');
+  const base = trimTrailingSlashes(baseUrl);
   if (!query) return `${base}${path}`;
   const params = new URLSearchParams();
   const entries = query instanceof URLSearchParams || query instanceof Map ? query : Object.entries(query);
@@ -420,7 +426,7 @@ async function send<T>(
   // as `/`, treats %2e as a dot, and trims trailing C0 controls and spaces, which end the path only
   // when no query or fragment follows it. Empty segments, such as a trailing slash, are sent as
   // written; a blank id is refused above.
-  const tail = url.slice(config.baseUrl.replace(/\/+$/, '').length);
+  const tail = url.slice(trimTrailingSlashes(config.baseUrl).length);
   const rawPath = tail.split(/[?#]/, 1)[0];
   let pathOnly = rawPath.replace(/[\t\n\r]/g, '');
   if (rawPath.length === tail.length) {

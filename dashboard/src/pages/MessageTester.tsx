@@ -753,10 +753,7 @@ export function MessageTester() {
           retryGroupKeysRef.current =
             nextGroupKeys.size > 0 ? { fingerprint: contentFingerprint, keys: nextGroupKeys } : null;
           if (outcome && outcome.sent > 0 && outcome.sent < plan.chatIds.length) {
-            const remaining = new Set([
-              ...outcome.failures.map(failure => failure.target),
-              ...outcome.notAttempted,
-            ]);
+            const remaining = new Set([...outcome.failures.map(failure => failure.target), ...outcome.notAttempted]);
             setSelectedGroups(prev => prev.filter(id => remaining.has(id)));
           }
         }

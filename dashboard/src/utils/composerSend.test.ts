@@ -1,11 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  quotedIdOf,
-  buildMediaSendPayload,
-  buildOptimisticMetadata,
-  shouldRetainRetryKey,
-} from './composerSend.ts';
+import { quotedIdOf, buildMediaSendPayload, buildOptimisticMetadata, shouldRetainRetryKey } from './composerSend.ts';
 
 /**
  * Replying with an attachment used to drop the quote silently.
