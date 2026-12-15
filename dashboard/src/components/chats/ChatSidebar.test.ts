@@ -50,7 +50,11 @@ function sidebarElement(
   activeTab: ChatsTab,
   chats: Chat[],
   channels: { all: Channel[]; shown: Channel[] },
-  { filter = 'all', rowActions }: { filter?: ChatListFilter; rowActions?: ChatRowActions } = {},
+  {
+    filter = 'all',
+    rowActions,
+    deniedPermissions = [],
+  }: { filter?: ChatListFilter; rowActions?: ChatRowActions; deniedPermissions?: string[] } = {},
 ) {
   const role = {
     role: 'operator' as const,
@@ -59,6 +63,7 @@ function sidebarElement(
     isOperator: true,
     isViewer: false,
     canWrite: true,
+    deniedPermissions,
     engineType: 'whatsapp-web.js',
     setEngineType: () => undefined,
     scoped: false,
@@ -242,4 +247,17 @@ test('a row menu open when the list is swapped out is closed when the list comes
   view.rerender(sidebarElement('chats', chats, noChannels, { rowActions }));
   assert.equal(popovers(view.container).length, 0, 'the menu came back open with the list');
   assert.equal(trigger('Chat 111111111').getAttribute('aria-expanded'), 'false');
+});
+
+test('status compose button is hidden when status:send is denied', () => {
+  const allowed = renderSidebar('status', [], noChannels);
+  assert.ok(allowed.container.querySelector('.status-compose-trigger'), 'expected compose button when allowed');
+  rtl.cleanup();
+
+  const denied = renderSidebar('status', [], noChannels, { deniedPermissions: ['status:send'] });
+  assert.equal(
+    denied.container.querySelector('.status-compose-trigger'),
+    null,
+    'compose button must be hidden when status:send is denied',
+  );
 });

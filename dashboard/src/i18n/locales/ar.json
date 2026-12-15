@@ -312,6 +312,7 @@
       "name": "اسم المجموعة",
       "picture": "صورة المجموعة",
       "pictureHint": "انقر على هذا الحقل لاختيار صورة جديدة للمجموعة.",
+      "pictureUnsupported": "الصور بصيغة JPEG وPNG وWebP فقط هي المدعومة.",
       "readOnlyHint": "يمكن لمشرفي المجموعة فقط تعديلها.",
       "description": "الوصف",
       "descriptionPlaceholder": "وصف المجموعة (اختياري)",

@@ -231,6 +231,9 @@ test('GroupInfoDialog locks tabs, Refresh, and Cancel while saving group info', 
     closeCalls += 1;
   });
   const nameInput = (await rtl.screen.findByLabelText(/Group Name/i)) as HTMLInputElement;
+  const descriptionInput = rtl.screen.getByLabelText(/Description/i) as HTMLTextAreaElement;
+  const pictureBtn = document.querySelector('.group-info-picture') as HTMLButtonElement;
+  const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
   rtl.fireEvent.change(nameInput, { target: { value: 'Renamed Team' } });
 
   const saveBtn = rtl.screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
@@ -244,6 +247,10 @@ test('GroupInfoDialog locks tabs, Refresh, and Cancel while saving group info', 
   assert.equal(infoTab.disabled, true);
   assert.equal(participantsTab.disabled, true);
   assert.equal(refreshBtn.disabled, true);
+  assert.equal(nameInput.disabled, true);
+  assert.equal(descriptionInput.disabled, true);
+  assert.equal(pictureBtn.disabled, true);
+  assert.equal(fileInput.disabled, true);
 
   rtl.fireEvent.click(cancelBtn);
   rtl.fireEvent.click(participantsTab);
@@ -259,6 +266,10 @@ test('GroupInfoDialog locks tabs, Refresh, and Cancel while saving group info', 
   assert.equal(infoTab.disabled, false);
   assert.equal(refreshBtn.disabled, false);
   assert.equal(cancelBtn.disabled, false);
+  assert.equal(nameInput.disabled, false);
+  assert.equal(descriptionInput.disabled, false);
+  assert.equal(pictureBtn.disabled, false);
+  assert.equal(fileInput.disabled, false);
 });
 
 test('GroupInfoDialog locks add-member input and suppresses rapid double Enter submits', async () => {
@@ -378,6 +389,7 @@ test('GroupInfoDialog rejects SVG uploads and normalizes uppercase allowed image
     assert.equal(readerCalls, 0);
     assert.equal(createCalls, 0);
     assert.equal(saveBtn.disabled, true);
+    await rtl.screen.findByText('Only JPEG, PNG, and WebP images are supported.');
 
     const webpFile = new File(['RIFF'], 'photo.webp', { type: 'image/webp' });
     Object.defineProperty(webpFile, 'type', { value: 'IMAGE/WEBP' });

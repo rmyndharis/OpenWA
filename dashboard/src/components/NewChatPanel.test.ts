@@ -130,3 +130,38 @@ test('the Enter that commits an input method composition does not look the numbe
   await rtl.waitFor(() => assert.ok(lookups.length > 0));
   assert.deepEqual(lookups, ['491701234567']);
 });
+
+test('does not request contacts when contacts:read is denied', async () => {
+  let contactReads = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input);
+    if (path.includes('/contacts?')) {
+      contactReads += 1;
+      return jsonResponse(CONTACTS);
+    }
+    return jsonResponse([]);
+  }) as typeof fetch;
+
+  sessionStorage.setItem('openwa_user_role', 'operator');
+  sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['contacts:read']));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(
+        RoleProvider,
+        null,
+        createElement(
+          ToastProvider,
+          null,
+          createElement(NewChatPanel, { sessionId: 's1', onOpenChat: () => {}, onClose: () => {} }),
+        ),
+      ),
+    ),
+  );
+
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(contactReads, 0, 'NewChatPanel must not call contactApi.list when contacts:read is denied');
+  assert.ok(rtl.screen.getByText('No contacts found'));
+});

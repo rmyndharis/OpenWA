@@ -302,6 +302,7 @@
       "name": "שם הקבוצה",
       "picture": "תמונת הקבוצה",
       "pictureHint": "לחצו על שדה זה כדי לבחור תמונת קבוצה חדשה.",
+      "pictureUnsupported": "נתמכות רק תמונות בפורמט JPEG, PNG ו-WebP.",
       "readOnlyHint": "רק מנהלי הקבוצה יכולים לשנות אותה.",
       "description": "תיאור",
       "descriptionPlaceholder": "תיאור הקבוצה (אופציונלי)",

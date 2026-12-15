@@ -2563,3 +2563,65 @@ test('ChatThread suppresses hdCopyOf duplicate image bubbles', () => {
     'hdCopyOf duplicate bubble must be suppressed',
   );
 });
+
+test('ChatThread blocks synchronous double-clicks on prompt buttons before React commits and allows retry after failure', async () => {
+  const promptWithTwo: ChatMessageView = {
+    ...PROMPT,
+    metadata: {
+      buttons: [
+        { id: 'y', text: 'Yes' },
+        { id: 'n', text: 'No' },
+      ],
+    },
+  };
+  let callCount = 0;
+  let settleFirst!: (err?: Error) => void;
+  let shouldFail = true;
+
+  renderThread('operator', [promptWithTwo], CHAT, {
+    onClickButton: () => {
+      callCount += 1;
+      return new Promise<void>((resolve, reject) => {
+        settleFirst = err => (err ? reject(err) : resolve());
+      });
+    },
+  });
+
+  const yes = rtl.screen.getByRole('button', { name: 'Yes' });
+  const no = rtl.screen.getByRole('button', { name: 'No' });
+
+  // Dispatch two clicks synchronously before React re-renders: the ref guard must block the second call.
+  rtl.act(() => {
+    yes.click();
+    yes.click();
+    no.click();
+  });
+  assert.equal(callCount, 1, 'synchronous double-clicks must invoke onClickButton only once');
+
+  // Failing the first attempt clears the in-flight guard so the user can retry.
+  await rtl.act(async () => {
+    if (shouldFail) {
+      shouldFail = false;
+      settleFirst(new Error('temporary failure'));
+    }
+    await Promise.resolve();
+  });
+
+  rtl.act(() => {
+    yes.click();
+    yes.click();
+  });
+  assert.equal(callCount, 2, 'retry after failure should invoke onClickButton once and block duplicates');
+
+  await rtl.act(async () => {
+    settleFirst();
+    await Promise.resolve();
+  });
+
+  // Once settled as succeeded, further clicks remain blocked synchronously.
+  rtl.act(() => {
+    yes.click();
+    no.click();
+  });
+  assert.equal(callCount, 2, 'settled prompt must remain blocked against further clicks');
+});

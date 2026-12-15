@@ -1,8 +1,9 @@
-import { useCallback } from 'react';
+import { useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { messageApi } from '../services/api';
 import { applyOwnReaction, patchMatchingMessage, toggleOwnReaction, type ChatMessageView } from '../utils/chatMessages';
+import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import { useToastActions } from './useToast';
 import { messagesQueryKey, updateCachedMessages } from './useChatMessages';
 
@@ -18,8 +19,9 @@ export function useChatMessageActions({
   selectedSessionPhone,
 }: UseChatMessageActionsParams) {
   const { t } = useTranslation();
-  const { error: showErrorToast } = useToastActions();
+  const { error: showErrorToast, warning: showWarningToast } = useToastActions();
   const queryClient = useQueryClient();
+  const buttonRetryKeysRef = useRef(new Map<string, string>());
 
   const handleReactMessage = useCallback(
     async (msg: ChatMessageView, emoji: string) => {
@@ -99,19 +101,33 @@ export function useChatMessageActions({
       const sessionId = selectedSessionId;
       const chatId = activeChatId;
       const msgId = msg.waMessageId || msg.id;
+      const retryScope = `${sessionId}:${chatId}:${msgId}:${button.id}`;
+      const idempotencyKey = buttonRetryKeysRef.current.get(retryScope) ?? mintIdempotencyKey();
+      buttonRetryKeysRef.current.delete(retryScope);
       try {
-        await messageApi.clickButton(sessionId, {
-          chatId,
-          messageId: msgId,
-          buttonId: button.id,
-          text: button.text,
-        });
+        await messageApi.clickButton(
+          sessionId,
+          {
+            chatId,
+            messageId: msgId,
+            buttonId: button.id,
+            text: button.text,
+          },
+          idempotencyKey,
+        );
       } catch (err) {
-        showErrorToast(t('chats.errors.clickButton'), err instanceof Error ? err.message : undefined);
+        if (shouldRetainRetryKey(err)) {
+          buttonRetryKeysRef.current.set(retryScope, idempotencyKey);
+        }
+        if (isUncertainSendOutcome(err)) {
+          showWarningToast(t('chats.errors.sendUncertainTitle'), t('chats.errors.sendUncertain'));
+        } else {
+          showErrorToast(t('chats.errors.clickButton'), err instanceof Error ? err.message : undefined);
+        }
         throw err;
       }
     },
-    [selectedSessionId, activeChatId, showErrorToast, t],
+    [selectedSessionId, activeChatId, showErrorToast, showWarningToast, t],
   );
 
   return {

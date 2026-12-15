@@ -105,9 +105,12 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pickPicture = (file: File | undefined) => {
-    if (!file) return;
+    if (!file || savingRef.current) return;
     const mime = file.type.toLowerCase();
-    if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') return;
+    if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') {
+      showError(t('chats.group.pictureUnsupported'));
+      return;
+    }
     if (file.size > MEDIA_UPLOAD_MAX_BYTES) {
       showError(t('chats.errors.fileTooLarge'));
       return;
@@ -322,7 +325,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
               value={name}
               maxLength={GROUP_NAME_MAX_LENGTH}
               onChange={e => setDraft(current => ({ ...current, name: e.target.value }))}
-              disabled={!canEditInfo}
+              disabled={!canEditInfo || saving}
             />
           </label>
 
@@ -332,7 +335,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
               type="button"
               className="group-info-picture"
               onClick={() => fileInputRef.current?.click()}
-              disabled={!canEditInfo}
+              disabled={!canEditInfo || saving}
             >
               {newPicture ? (
                 <span className="chat-avatar avatar-lg">
@@ -354,6 +357,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
               type="file"
               accept="image/jpeg,image/png,image/webp"
               aria-label={t('chats.group.picture')}
+              disabled={!canEditInfo || saving}
               hidden
               onChange={e => {
                 pickPicture(e.target.files?.[0]);
@@ -369,7 +373,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
               maxLength={GROUP_DESCRIPTION_MAX_LENGTH}
               placeholder={t('chats.group.descriptionPlaceholder')}
               onChange={e => setDraft(current => ({ ...current, description: e.target.value }))}
-              disabled={!canEditInfo}
+              disabled={!canEditInfo || saving}
               rows={5}
             />
           </label>

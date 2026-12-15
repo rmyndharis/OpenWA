@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -289,6 +290,9 @@ function ChatThread({
   const [buttonClick, setButtonClick] = useState<
     Record<string, { loadingId?: string; done?: boolean; selectedId?: string }>
   >({});
+  const inFlightButtonPromptsRef = useRef(new Set<string>());
+  const settledButtonPromptsRef = useRef(new Set<string>());
+  const buttonScopeRef = useRef(`${sessionId}\u0000${activeChat.id}`);
 
   const downloadMedia = useCallback(
     async (message: ChatMessageView) => {
@@ -357,28 +361,33 @@ function ChatThread({
     async (message: ChatMessageView, button: { id: string; text: string }) => {
       const key = message.waMessageId || message.id;
       if (!key) return;
-      let blocked = false;
-      setButtonClick(prev => {
-        if (prev[key]?.loadingId || prev[key]?.done) {
-          blocked = true;
-          return prev;
-        }
-        return { ...prev, [key]: { loadingId: button.id } };
-      });
-      if (blocked) return;
+      const scope = `${sessionId}\u0000${activeChat.id}`;
+      const scopedKey = `${scope}\u0000${key}`;
+      if (inFlightButtonPromptsRef.current.has(scopedKey) || settledButtonPromptsRef.current.has(scopedKey)) {
+        return;
+      }
+      inFlightButtonPromptsRef.current.add(scopedKey);
+      setButtonClick(prev => ({ ...prev, [key]: { loadingId: button.id } }));
       try {
         await onClickButton(message, button);
-        setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+        if (buttonScopeRef.current === scope) {
+          settledButtonPromptsRef.current.add(scopedKey);
+          setButtonClick(prev => ({ ...prev, [key]: { done: true, selectedId: button.id } }));
+        }
       } catch {
         // Parent already toasts; clear the in-flight state so the user can retry.
-        setButtonClick(prev => {
-          const next = { ...prev };
-          delete next[key];
-          return next;
-        });
+        if (buttonScopeRef.current === scope) {
+          setButtonClick(prev => {
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      } finally {
+        inFlightButtonPromptsRef.current.delete(scopedKey);
       }
     },
-    [onClickButton],
+    [sessionId, activeChat.id, onClickButton],
   );
 
   // Scroll-to-bottom button visibility. The main scroll-position memory is owned by
@@ -478,9 +487,12 @@ function ChatThread({
 
   // Reset the prompt-answer map whenever the active chat changes: its ids belong to the chat being
   // left, and holding them would disable a button in the chat being entered if the two ever shared a message id.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    buttonScopeRef.current = `${sessionId}\u0000${activeChat?.id ?? ''}`;
+    inFlightButtonPromptsRef.current.clear();
+    settledButtonPromptsRef.current.clear();
     setButtonClick({});
-  }, [activeChat?.id]);
+  }, [sessionId, activeChat?.id]);
 
   // Helper formats. Times and dates follow the browser's locale, as on the other pages.
   const formatTime = (timestamp?: number) => {

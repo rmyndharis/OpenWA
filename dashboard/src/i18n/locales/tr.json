@@ -291,6 +291,7 @@
       "name": "Grup adı",
       "picture": "Grup resmi",
       "pictureHint": "Yeni bir grup resmi seçmek için bu alana tıklayın.",
+      "pictureUnsupported": "Yalnızca JPEG, PNG ve WebP görselleri desteklenir.",
       "readOnlyHint": "Bu grubu yalnızca grup yöneticileri değiştirebilir.",
       "description": "Açıklama",
       "descriptionPlaceholder": "Grup açıklaması (isteğe bağlı)",

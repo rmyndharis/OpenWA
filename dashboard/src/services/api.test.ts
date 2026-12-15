@@ -937,3 +937,79 @@ test('authApi.createSession and getSession attach default timeout signals', asyn
     clearTimeout(hold);
   }
 });
+
+test('infraApi.restart does not wrap a caller signal in a 30s timeout and uses DATA_MIGRATION_TIMEOUT_MS without one', async () => {
+  const { infraApi, DATA_MIGRATION_TIMEOUT_MS } = await import('./api.ts');
+  const timeoutCalls: number[] = [];
+  const origTimeout = AbortSignal.timeout;
+  const seenSignals: Array<AbortSignal | null | undefined> = [];
+
+  AbortSignal.timeout = ((ms: number) => {
+    timeoutCalls.push(ms);
+    return origTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    seenSignals.push(init?.signal);
+    return Promise.resolve(
+      new Response(JSON.stringify({ message: 'restarting', restarting: true, estimatedTime: 5 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const controller = new AbortController();
+    await infraApi.restart(['redis'], [], controller.signal);
+    assert.deepEqual(timeoutCalls, [], 'caller-controlled restart must not attach a shorter AbortSignal.timeout');
+    assert.equal(seenSignals[0], controller.signal);
+
+    await infraApi.restart(['redis'], []);
+    assert.deepEqual(timeoutCalls, [DATA_MIGRATION_TIMEOUT_MS]);
+  } finally {
+    AbortSignal.timeout = origTimeout;
+  }
+});
+
+test('long-running plugin and media endpoints use LONG_REQUEST_TIMEOUT_MS', async () => {
+  const { messageApi, LONG_REQUEST_TIMEOUT_MS, DEFAULT_REQUEST_TIMEOUT_MS } = await import('./api.ts');
+  assert.equal(LONG_REQUEST_TIMEOUT_MS, 120_000);
+  assert.ok(LONG_REQUEST_TIMEOUT_MS > DEFAULT_REQUEST_TIMEOUT_MS);
+
+  const recorded: Array<{ path: string; timeoutMs: number | undefined }> = [];
+  const origTimeout = AbortSignal.timeout;
+  let lastTimeoutMs: number | undefined;
+
+  AbortSignal.timeout = ((ms: number) => {
+    lastTimeoutMs = ms;
+    return origTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = String(input).replace(/^.*\/api/, '');
+    recorded.push({ path, timeoutMs: lastTimeoutMs });
+    lastTimeoutMs = undefined;
+    return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+  }) as typeof fetch;
+
+  try {
+    await pluginsApi.installFromUrl('https://example.com/plugin.zip');
+    await pluginsApi.updateFromUrl('p1', 'https://example.com/plugin-v2.zip');
+    await pluginsApi.catalog();
+    await messageApi.sendMedia('s1', '100@c.us', 'image', { url: 'https://example.com/a.jpg' });
+    await messageApi.sendSticker('s1', '100@c.us', { url: 'https://example.com/s.webp' });
+    await sessionApi.postImageStatus('s1', { url: 'https://example.com/st.jpg' });
+
+    assert.deepEqual(recorded, [
+      { path: '/plugins/install-url', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/p1/update', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/plugins/catalog', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/messages/send-image', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/messages/send-sticker', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/status/send-image', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+    ]);
+  } finally {
+    AbortSignal.timeout = origTimeout;
+  }
+});

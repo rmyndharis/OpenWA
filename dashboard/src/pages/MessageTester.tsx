@@ -33,7 +33,7 @@ import { groupLabel, isGatewayRefusal, planGroupSend } from '../utils/groupSelec
 import { normalizePhoneDigits } from '../utils/phone';
 import { sendSequentially } from '../utils/sendSequentially';
 import { keepsSameKey } from '../utils/authLifecycle';
-import { isUncertainSendOutcome, mintIdempotencyKey } from '../utils/composerSend';
+import { isUncertainSendOutcome, mintIdempotencyKey, shouldRetainRetryKey } from '../utils/composerSend';
 import './MessageTester.css';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../utils/mediaUpload';
 
@@ -235,13 +235,11 @@ export function MessageTester() {
   // Reset on every mount: StrictMode runs mount, unmount, mount.
   const unmountedRef = useRef(false);
   const sendGenerationRef = useRef(0);
-  const sendFingerprint = useMemo(
+  const contentFingerprint = useMemo(
     () =>
       JSON.stringify([
         session,
         recipientType,
-        recipient,
-        selectedGroups,
         messageType,
         content,
         mediaUrl,
@@ -264,8 +262,6 @@ export function MessageTester() {
     [
       session,
       recipientType,
-      recipient,
-      selectedGroups,
       messageType,
       content,
       mediaUrl,
@@ -284,12 +280,18 @@ export function MessageTester() {
       forwardMessageId,
     ],
   );
+  const sendFingerprint = useMemo(
+    () => JSON.stringify([contentFingerprint, recipient, selectedGroups]),
+    [contentFingerprint, recipient, selectedGroups],
+  );
   const retrySendKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const retryGroupKeysRef = useRef<{ fingerprint: string; keys: Map<string, string> } | null>(null);
   useEffect(() => {
     retrySendKeyRef.current = null;
-    retryGroupKeysRef.current = null;
   }, [sendFingerprint]);
+  useEffect(() => {
+    retryGroupKeysRef.current = null;
+  }, [contentFingerprint]);
   useEffect(() => {
     unmountedRef.current = false;
     return () => {
@@ -517,12 +519,18 @@ export function MessageTester() {
     const controller = new AbortController();
     groupSendAbort.current = controller;
     const labels = new Map(groups.map(group => [group.id, groupLabel(group)]));
+    let anyUncertain = false;
     try {
       const outcome = await sendSequentially(
         chatIds,
         async chatId => {
-          const result = await sendTo(chatId);
-          if (typeof result.messageId !== 'string') throw new Error(t('messageTester.sendFailed'));
+          try {
+            const result = await sendTo(chatId);
+            if (typeof result.messageId !== 'string') throw new Error(t('messageTester.sendFailed'));
+          } catch (err) {
+            if (isUncertainSendOutcome(err)) anyUncertain = true;
+            throw err;
+          }
         },
         {
           delayMs: GROUP_SEND_DELAY_MS,
@@ -533,10 +541,11 @@ export function MessageTester() {
           },
         },
       );
-      if (!isCurrent()) return;
+      if (!isCurrent()) return outcome;
       setResponse({
         success: outcome.sent === chatIds.length,
         timestamp: new Date().toISOString(),
+        uncertain: anyUncertain || undefined,
         groups: {
           sent: outcome.sent,
           total: chatIds.length,
@@ -550,6 +559,7 @@ export function MessageTester() {
           refusedWith: outcome.stoppedBy === 'refusal' ? outcome.failures.at(-1)?.status : undefined,
         },
       });
+      return outcome;
     } finally {
       if (groupSendAbort.current === controller) {
         groupSendAbort.current = null;
@@ -718,40 +728,69 @@ export function MessageTester() {
 
       const plan = recipientType === 'group' ? planGroupSend(selectedGroups, messageType) : null;
       if (plan?.mode === 'sequential') {
-        const prevGroupKeys =
-          retryGroupKeysRef.current?.fingerprint === sendFingerprint
-            ? retryGroupKeysRef.current.keys
+        const nextGroupKeys =
+          retryGroupKeysRef.current?.fingerprint === contentFingerprint
+            ? new Map(retryGroupKeysRef.current.keys)
             : new Map<string, string>();
-        const failedGroupKeys = new Map<string, string>();
         retryGroupKeysRef.current = null;
-        await sendToGroups(
+        const outcome = await sendToGroups(
           plan.chatIds,
           async target => {
-            const key = prevGroupKeys.get(target) ?? mintIdempotencyKey();
+            const key = nextGroupKeys.get(target) ?? mintIdempotencyKey();
+            nextGroupKeys.delete(target);
             try {
               return await sendTo(target, key);
             } catch (err) {
-              failedGroupKeys.set(target, key);
+              if (shouldRetainRetryKey(err)) {
+                nextGroupKeys.set(target, key);
+              }
               throw err;
             }
           },
           isCurrent,
         );
-        if (isCurrent() && failedGroupKeys.size > 0) {
-          retryGroupKeysRef.current = { fingerprint: sendFingerprint, keys: failedGroupKeys };
+        if (isCurrent()) {
+          retryGroupKeysRef.current =
+            nextGroupKeys.size > 0 ? { fingerprint: contentFingerprint, keys: nextGroupKeys } : null;
+          if (outcome && outcome.sent > 0 && outcome.sent < plan.chatIds.length) {
+            const remaining = new Set([
+              ...outcome.failures.map(failure => failure.target),
+              ...outcome.notAttempted,
+            ]);
+            setSelectedGroups(prev => prev.filter(id => remaining.has(id)));
+          }
         }
         return;
       }
 
-      const idempotencyKey =
-        retrySendKeyRef.current?.fingerprint === sendFingerprint ? retrySendKeyRef.current.key : mintIdempotencyKey();
-      retrySendKeyRef.current = null;
+      const isGroupSingle = recipientType === 'group';
+      const existingGroupKeys =
+        isGroupSingle && retryGroupKeysRef.current?.fingerprint === contentFingerprint
+          ? new Map(retryGroupKeysRef.current.keys)
+          : new Map<string, string>();
+      const idempotencyKey = isGroupSingle
+        ? (existingGroupKeys.get(chatId) ?? mintIdempotencyKey())
+        : retrySendKeyRef.current?.fingerprint === sendFingerprint
+          ? retrySendKeyRef.current.key
+          : mintIdempotencyKey();
+      if (isGroupSingle) {
+        existingGroupKeys.delete(chatId);
+        retryGroupKeysRef.current =
+          existingGroupKeys.size > 0 ? { fingerprint: contentFingerprint, keys: existingGroupKeys } : null;
+      } else {
+        retrySendKeyRef.current = null;
+      }
       let result: MessageResponse;
       try {
         result = await sendTo(chatId, idempotencyKey);
       } catch (err) {
-        if (isCurrent()) {
-          retrySendKeyRef.current = { fingerprint: sendFingerprint, key: idempotencyKey };
+        if (isCurrent() && shouldRetainRetryKey(err)) {
+          if (isGroupSingle) {
+            existingGroupKeys.set(chatId, idempotencyKey);
+            retryGroupKeysRef.current = { fingerprint: contentFingerprint, keys: existingGroupKeys };
+          } else {
+            retrySendKeyRef.current = { fingerprint: sendFingerprint, key: idempotencyKey };
+          }
         }
         throw err;
       }

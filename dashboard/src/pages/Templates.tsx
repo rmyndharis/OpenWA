@@ -144,7 +144,8 @@ export function Templates() {
     setForm(emptyForm);
     setEditingTemplate(null);
     setPreviewValues({});
-  }, [selectedSessionId, sessions]);
+    if (!deleteMutation.isPending) setDeleteTarget(null);
+  }, [selectedSessionId, sessions, deleteMutation.isPending]);
 
   useEffect(() => {
     // Built as own entries: an assignment to `__proto__` would set the prototype instead of a value.
@@ -210,13 +211,16 @@ export function Templates() {
   };
 
   const handleDelete = async () => {
-    if (!selectedSessionId || !deleteTarget) return;
+    if (!deleteTarget) return;
+    const targetSessionId = deleteTarget.sessionId || selectedSessionId;
+    if (!targetSessionId) return;
+    const target = deleteTarget;
     const draft = draftRef.current;
     try {
-      await deleteMutation.mutateAsync({ sessionId: selectedSessionId, id: deleteTarget.id });
+      await deleteMutation.mutateAsync({ sessionId: targetSessionId, id: target.id });
       toast.success(t('templates.toasts.deleted'));
-      if (draftRef.current === draft && editingTemplate?.id === deleteTarget.id) resetForm();
-      setDeleteTarget(current => (current === deleteTarget ? null : current));
+      if (draftRef.current === draft && editingTemplate?.id === target.id) resetForm();
+      setDeleteTarget(current => (current === target ? null : current));
     } catch (err) {
       toast.error(
         t('templates.toasts.deleteFailed', {
@@ -253,6 +257,7 @@ export function Templates() {
             onChange={event => {
               setSelectedSessionId(event.target.value);
               resetForm();
+              if (!deleteMutation.isPending) setDeleteTarget(null);
             }}
           >
             {sessions.length === 0 && (
@@ -368,7 +373,9 @@ export function Templates() {
                           className="icon-btn danger template-list-delete"
                           title={t('common.delete')}
                           aria-label={t('common.delete')}
-                          onClick={() => setDeleteTarget({ ...template })}
+                          onClick={() =>
+                            setDeleteTarget({ ...template, sessionId: template.sessionId || selectedSessionId })
+                          }
                           type="button"
                         >
                           <Trash2 size={14} />
@@ -402,7 +409,12 @@ export function Templates() {
                   <button
                     className="icon-btn danger"
                     title={t('common.delete')}
-                    onClick={() => setDeleteTarget({ ...editingTemplate })}
+                    onClick={() =>
+                      setDeleteTarget({
+                        ...editingTemplate,
+                        sessionId: editingTemplate.sessionId || selectedSessionId,
+                      })
+                    }
                     type="button"
                   >
                     <Trash2 size={16} />

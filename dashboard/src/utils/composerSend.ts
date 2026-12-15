@@ -112,3 +112,18 @@ export function isUncertainSendOutcome(err: unknown): boolean {
   if (code === 'IDEMPOTENCY_OUTCOME_UNKNOWN') return true;
   return err.name === 'TimeoutError';
 }
+
+const NON_RETRIABLE_IDEMPOTENCY_CODES = new Set([
+  'IDEMPOTENCY_OUTCOME_UNKNOWN',
+  'IDEMPOTENCY_KEY_REUSED',
+  'IDEMPOTENCY_KEY_INVALID',
+]);
+
+/**
+ * False when the gateway rejected the Idempotency-Key itself as non-reusable, so subsequent
+ * retries must mint a fresh key rather than resending the rejected one in a loop.
+ */
+export function shouldRetainRetryKey(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code !== 'string' || !NON_RETRIABLE_IDEMPOTENCY_CODES.has(code);
+}

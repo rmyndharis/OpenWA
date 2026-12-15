@@ -25,6 +25,7 @@ import {
   isUncertainSendOutcome,
   mintIdempotencyKey,
   quotedIdOf,
+  shouldRetainRetryKey,
 } from '../../utils/composerSend';
 import { messagesQueryKey, useChatMessagesActions, upsertCachedMessage } from '../../hooks/useChatMessages';
 import { useTemplatesQuery } from '../../hooks/queries';
@@ -657,17 +658,15 @@ function ChatComposer({
       updateMessage(selectedSessionId, activeChat.id, tempId, { status: 'failed' });
       // The field was emptied as Send was pressed (text next to audio was left in it).
       if (textToSend && !attachmentIsAudio) {
-        if (closedAtSend && activeThreadKeyRef.current === threadKey && currentInputRef.current === '') {
+        const sameEmptyThread = activeThreadKeyRef.current === threadKey && currentInputRef.current === '';
+        if (closedAtSend && sameEmptyThread) {
           setSlashClosedFor(messageInput);
         }
-        const retryKey = currentAttachment ? undefined : idempotencyKey;
-        if (
-          retryKey &&
-          !composerHandleRef &&
-          onSendFailed &&
-          activeThreadKeyRef.current === threadKey &&
-          currentInputRef.current === ''
-        ) {
+        if (currentReplyingTo && sameEmptyThread) {
+          setReplyingTo(prev => prev ?? currentReplyingTo);
+        }
+        const retryKey = currentAttachment || !shouldRetainRetryKey(err) ? undefined : idempotencyKey;
+        if (retryKey && !composerHandleRef && onSendFailed && sameEmptyThread) {
           activeRetryKeysRef.current.set(threadKey, {
             text: messageInput,
             quotedMessageId: currentQuotedId,

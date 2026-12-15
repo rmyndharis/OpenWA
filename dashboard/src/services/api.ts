@@ -938,6 +938,7 @@ async function handleErrorResponse<T>(response: Response, sentActorId: string | 
 }
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const LONG_REQUEST_TIMEOUT_MS = 120_000;
 export const DATA_MIGRATION_TIMEOUT_MS = 300_000;
 
 function buildRequestSignal(
@@ -1377,6 +1378,7 @@ export const sessionApi = {
     request(`/sessions/${enc(id)}/status/send-image`, {
       method: 'POST',
       body: JSON.stringify({ image, recipients, caption }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
 };
 
@@ -1586,6 +1588,7 @@ export const messageApi = {
       method: 'POST',
       headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   sendLocation: (sessionId: string, data: SendLocationPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-location`, {
@@ -1605,6 +1608,7 @@ export const messageApi = {
       method: 'POST',
       headers: idempotencyHeaders(idempotencyKey),
       body: JSON.stringify({ chatId, ...payload }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
     }),
   sendPoll: (sessionId: string, data: SendPollPayload, idempotencyKey?: string) =>
     request<MessageResponse>(`/sessions/${enc(sessionId)}/messages/send-poll`, {
@@ -1713,6 +1717,7 @@ export const infraApi = {
       method: 'POST',
       body: JSON.stringify({ profiles: profiles || [], profilesToRemove: profilesToRemove || [] }),
       signal,
+      timeoutMs: signal ? 0 : DATA_MIGRATION_TIMEOUT_MS,
     }),
   // Readiness, not the plain /infra/health ping. The restart poll must not be able to latch onto the
   // process it just asked to shut down: /infra/health answers 200 for the whole drain,
@@ -1893,10 +1898,18 @@ export const pluginsApi = {
     return request<Plugin>('/plugins/install', { method: 'POST', body: form });
   },
   installFromUrl: (url: string) =>
-    request<Plugin>('/plugins/install-url', { method: 'POST', body: JSON.stringify({ url }) }),
+    request<Plugin>('/plugins/install-url', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
   updateFromUrl: (id: string, url: string) =>
-    request<Plugin>(`/plugins/${enc(id)}/update`, { method: 'POST', body: JSON.stringify({ url }) }),
-  catalog: () => request<CatalogPlugin[]>('/plugins/catalog'),
+    request<Plugin>(`/plugins/${enc(id)}/update`, {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+      timeoutMs: LONG_REQUEST_TIMEOUT_MS,
+    }),
+  catalog: () => request<CatalogPlugin[]>('/plugins/catalog', { timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   /** Fetch a plugin's sandboxed config-UI entry HTML (the API key stays here, in the parent). */
   getConfigUi: (id: string) => requestText(`/plugins/${enc(id)}/config-ui`),
   uninstall: (id: string) =>

@@ -580,3 +580,193 @@ test('ChatComposer treats 409 IDEMPOTENCY_OUTCOME_UNKNOWN as an uncertain send o
     globalThis.fetch = fetchOriginal;
   }
 });
+
+for (const [status, code] of [
+  [409, 'IDEMPOTENCY_OUTCOME_UNKNOWN'],
+  [422, 'IDEMPOTENCY_KEY_REUSED'],
+  [400, 'IDEMPOTENCY_KEY_INVALID'],
+] as const) {
+  test(`ChatComposer mints a fresh Idempotency-Key after HTTP ${status} ${code}`, async () => {
+    const { fireEvent, waitFor } = rtl;
+    const fetchOriginal = globalThis.fetch;
+    const sentKeys: Array<string | null> = [];
+    let failFirst = true;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+      if (path.includes('/templates')) {
+        return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+      }
+      sentKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (failFirst) {
+        failFirst = false;
+        return Promise.resolve(
+          new Response(JSON.stringify({ statusCode: status, code, message: 'key rejected' }), {
+            status,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ messageId: 'sent-fresh', timestamp: 2 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }) as typeof fetch;
+
+    try {
+      const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+      const composerHandleRef = createRef<ChatComposerHandle | null>();
+      function NonRetriableHarness() {
+        const [attachment, setAttachment] = useState<StagedAttachment | null>(null);
+        const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+        const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(null);
+        return createElement(ChatComposer, {
+          selectedSessionId: 'sess-1',
+          activeChat: chat,
+          replyingTo,
+          setReplyingTo,
+          onMessageAppended: () => undefined,
+          onSent: () => undefined,
+          onSendFailed: (sessionId, chatId, text, idempotencyKey, quotedMessageId) => {
+            composerHandleRef.current?.restoreDraftIfEmpty(
+              `${sessionId}\u0000${chatId}`,
+              text,
+              idempotencyKey,
+              quotedMessageId,
+            );
+          },
+          initialDraft: '',
+          draftsRef,
+          composerHandleRef,
+          attachment,
+          setAttachment,
+          previewUrl,
+          setPreviewUrl,
+        });
+      }
+
+      const { container } = rtl.render(wrap(createElement(NonRetriableHarness)));
+      const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+      fireEvent.change(field(), { target: { value: 'hello world' } });
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await waitFor(() => assert.equal(sentKeys.length, 1));
+      await waitFor(() => assert.equal(field().value, 'hello world'));
+      assert.ok(sentKeys[0]);
+
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await waitFor(() => assert.equal(sentKeys.length, 2));
+      assert.ok(sentKeys[1]);
+      assert.notEqual(sentKeys[1], sentKeys[0], `retry after ${code} must mint a fresh Idempotency-Key`);
+    } finally {
+      globalThis.fetch = fetchOriginal;
+    }
+  });
+}
+
+test('ChatComposer restores replyingTo when a reply fails and retries via messageApi.reply with the same Idempotency-Key', async () => {
+  const { fireEvent, waitFor } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  const requests: Array<{ path: string; key: string | null; body: unknown }> = [];
+  let failFirst = true;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    requests.push({
+      path,
+      key: new Headers(init?.headers).get('Idempotency-Key'),
+      body: JSON.parse(String(init?.body ?? '{}')),
+    });
+    if (failFirst) {
+      failFirst = false;
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'temporary failure' }), {
+          status: 500,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    }
+    return Promise.resolve(
+      new Response(JSON.stringify({ messageId: 'reply-sent-1', timestamp: 3 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const quoted: ChatMessageView = {
+      id: 'm1',
+      waMessageId: 'wamid.orig-1',
+      chatId: chat.id,
+      from: chat.id,
+      to: 'me',
+      body: 'original question',
+      type: 'text',
+      direction: 'incoming',
+      status: 'read',
+      timestamp: 1_700_000_000,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const draftsRef: RefObject<Map<string, string>> = { current: new Map<string, string>() };
+    const composerHandleRef = createRef<ChatComposerHandle | null>();
+    function ReplyRetryHarness() {
+      const [attachment, setAttachment] = useState<StagedAttachment | null>(null);
+      const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+      const [replyingTo, setReplyingTo] = useState<ChatMessageView | null>(quoted);
+      return createElement(ChatComposer, {
+        selectedSessionId: 'sess-1',
+        activeChat: chat,
+        replyingTo,
+        setReplyingTo,
+        onMessageAppended: () => undefined,
+        onSent: () => undefined,
+        onSendFailed: (sessionId, chatId, text, idempotencyKey, quotedMessageId) => {
+          composerHandleRef.current?.restoreDraftIfEmpty(
+            `${sessionId}\u0000${chatId}`,
+            text,
+            idempotencyKey,
+            quotedMessageId,
+          );
+        },
+        initialDraft: '',
+        draftsRef,
+        composerHandleRef,
+        attachment,
+        setAttachment,
+        previewUrl,
+        setPreviewUrl,
+      });
+    }
+
+    const { container } = rtl.render(wrap(createElement(ReplyRetryHarness)));
+    const field = () => container.querySelector('.message-text-input') as HTMLTextAreaElement;
+
+    fireEvent.change(field(), { target: { value: 'answer to question' } });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+
+    await waitFor(() => assert.equal(requests.length, 1));
+    await waitFor(() => assert.equal(field().value, 'answer to question'));
+    await waitFor(() => assert.ok(container.querySelector('.replying-preview-banner')));
+    assert.equal(container.querySelector('.replying-to-body')?.textContent, 'original question');
+    assert.ok(requests[0].path.endsWith('/messages/reply'));
+    assert.ok(requests[0].key);
+
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    await waitFor(() => assert.equal(requests.length, 2));
+    assert.ok(requests[1].path.endsWith('/messages/reply'), 'retry must invoke messageApi.reply');
+    assert.equal(requests[1].key, requests[0].key, 'retry must preserve the reply Idempotency-Key');
+    assert.deepEqual(requests[1].body, {
+      chatId: chat.id,
+      quotedMessageId: 'wamid.orig-1',
+      text: 'answer to question',
+    });
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { contactApi, sessionApi } from '../../services/api';
-import { useRole } from '../../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../../hooks/useRole';
 import { useToast } from '../../hooks/useToast';
 import { Modal } from '../Modal';
 import { MEDIA_UPLOAD_MAX_BYTES } from '../../utils/mediaUpload';
@@ -26,6 +26,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const { success: showSuccessToast, error: showErrorToast } = useToast();
   // From the sign-in validate response: GET /infra/engines/current is admin-only, and operators post too.
   const { engineType } = useRole();
+  const canReadContacts = !useDeniedPermissions().includes('contacts:read');
 
   // Baileys targets a status post to an explicit allow-list (statusJidList); whatsapp-web.js has no
   // per-recipient concept and broadcasts to the account's status-privacy audience instead, so the
@@ -61,7 +62,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const composeContactsQuery = useQuery({
     queryKey: ['status-compose-contacts', sessionId],
     queryFn: () => contactApi.list(sessionId!),
-    enabled: isBaileysEngine && Boolean(sessionId),
+    enabled: isBaileysEngine && Boolean(sessionId) && canReadContacts,
     // contactApi.list already retried a throttled page; another attempt would walk every page again.
     retry: false,
   });

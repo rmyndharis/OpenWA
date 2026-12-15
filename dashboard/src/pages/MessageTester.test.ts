@@ -1511,3 +1511,160 @@ test('MessageTester reuses Idempotency-Key on failed retry, mints fresh keys aft
   assert.ok(sentKeys[5]);
   assert.notEqual(sentKeys[5], sentKeys[4], 'editing the message after failure must mint a fresh key');
 });
+
+for (const [status, code] of [
+  [409, 'IDEMPOTENCY_OUTCOME_UNKNOWN'],
+  [422, 'IDEMPOTENCY_KEY_REUSED'],
+  [400, 'IDEMPOTENCY_KEY_INVALID'],
+] as const) {
+  test(`MessageTester mints a fresh Idempotency-Key after HTTP ${status} ${code}`, async () => {
+    const sentKeys: Array<string | null> = [];
+    let failFirst = true;
+
+    globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/sessions')) {
+        return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+      }
+      if (url.endsWith('/messages/send-text')) {
+        sentKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+        if (failFirst) {
+          failFirst = false;
+          return Promise.resolve(jsonResponse({ statusCode: status, code, message: 'key rejected' }, status));
+        }
+        return Promise.resolve(jsonResponse({ messageId: 'msg-fresh', timestamp: 1 }));
+      }
+      return Promise.resolve(jsonResponse([]));
+    }) as typeof fetch;
+
+    renderTesterAsWriter();
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    rtl.fireEvent.change(byId('mt-13'), { target: { value: '15550000001@c.us' } });
+    rtl.fireEvent.change(byId('mt-2'), { target: { value: 'order #9' } });
+
+    rtl.fireEvent.click(sendButton());
+    await rtl.waitFor(() => assert.equal(sentKeys.length, 1));
+    await rtl.waitFor(() => assert.equal(sendButton().disabled, false));
+    assert.ok(sentKeys[0]);
+
+    rtl.fireEvent.click(sendButton());
+    await rtl.screen.findByText('msg-fresh');
+    assert.equal(sentKeys.length, 2);
+    assert.ok(sentKeys[1]);
+    assert.notEqual(sentKeys[1], sentKeys[0], `retry after ${code} must mint a fresh Idempotency-Key`);
+  });
+}
+
+test('multi-group partial failure with 503 warns of uncertain outcome and retries only the failed group with its saved key', async () => {
+  const sends: Array<{ chatId: string; key: string | null }> = [];
+  let failSecondGroup = true;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (url.endsWith('/sessions/s1/groups')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 'g1@g.us', name: 'Family' },
+          { id: 'g2@g.us', name: 'Work' },
+        ]),
+      );
+    }
+    if (url.endsWith('/messages/send-text')) {
+      const { chatId } = JSON.parse(String(init?.body)) as { chatId: string };
+      sends.push({ chatId, key: new Headers(init?.headers).get('Idempotency-Key') });
+      if (chatId === 'g2@g.us' && failSecondGroup) {
+        failSecondGroup = false;
+        return Promise.resolve(jsonResponse({ message: 'Service Unavailable' }, 503));
+      }
+      return Promise.resolve(jsonResponse({ messageId: `m-${sends.length}`, timestamp: 1 }, 201));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  await renderGroupsAsWriter();
+  await sendTextToAllGroups();
+
+  const alert = await rtl.screen.findByRole('alert', {}, { timeout: 8000 });
+  assert.match(alert.textContent ?? '', /outcome uncertain/i);
+  assert.ok(rtl.screen.getByText('Outcome Uncertain'));
+  assert.ok(rtl.screen.getByText('1/2 sent'));
+  assert.deepEqual(
+    sends.map(s => s.chatId),
+    ['g1@g.us', 'g2@g.us'],
+  );
+  assert.ok(sends[1].key, 'expected Idempotency-Key on failed group send');
+
+  // Succeeded group is deselected while failed group stays checked.
+  const familyCheckbox = rtl.screen.getByRole('checkbox', { name: 'Family' }) as HTMLInputElement;
+  const workCheckbox = rtl.screen.getByRole('checkbox', { name: 'Work' }) as HTMLInputElement;
+  assert.equal(familyCheckbox.checked, false);
+  assert.equal(workCheckbox.checked, true);
+
+  // Clicking Send retries ONLY g2 (now in single-group mode) with its exact saved Idempotency-Key.
+  rtl.fireEvent.click(sendMessageButton());
+  await rtl.screen.findByText('m-3');
+  assert.deepEqual(
+    sends.map(s => s.chatId),
+    ['g1@g.us', 'g2@g.us', 'g2@g.us'],
+    'retry must not duplicate-send to the already-succeeded group',
+  );
+  assert.equal(sends[2].key, sends[1].key, 'retry must reuse the failed group Idempotency-Key');
+});
+
+test('multi-group TimeoutError surfaces the uncertain-outcome warning and drops key on IDEMPOTENCY_OUTCOME_UNKNOWN', async () => {
+  const sends: Array<{ chatId: string; key: string | null }> = [];
+  let attempt = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/sessions')) {
+      return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready', phone: '15550000000' }]));
+    }
+    if (url.endsWith('/sessions/s1/groups')) {
+      return Promise.resolve(
+        jsonResponse([
+          { id: 'g1@g.us', name: 'Family' },
+          { id: 'g2@g.us', name: 'Work' },
+        ]),
+      );
+    }
+    if (url.endsWith('/messages/send-text')) {
+      const { chatId } = JSON.parse(String(init?.body)) as { chatId: string };
+      sends.push({ chatId, key: new Headers(init?.headers).get('Idempotency-Key') });
+      attempt += 1;
+      if (attempt === 1) {
+        return Promise.reject(new DOMException('The operation timed out', 'TimeoutError'));
+      }
+      if (attempt === 2) {
+        return Promise.resolve(
+          jsonResponse({ statusCode: 409, code: 'IDEMPOTENCY_OUTCOME_UNKNOWN', message: 'Outcome unknown' }, 409),
+        );
+      }
+      return Promise.resolve(jsonResponse({ messageId: `m-${attempt}`, timestamp: 1 }, 201));
+    }
+    return Promise.resolve(jsonResponse([]));
+  }) as typeof fetch;
+
+  await renderGroupsAsWriter();
+  await sendTextToAllGroups();
+
+  const alert = await rtl.screen.findByRole('alert', {}, { timeout: 8000 });
+  assert.match(alert.textContent ?? '', /outcome uncertain/i);
+  assert.ok(rtl.screen.getByText('Outcome Uncertain'));
+  assert.deepEqual(
+    sends.map(s => s.chatId),
+    ['g1@g.us', 'g2@g.us'],
+  );
+
+  // Retrying reuses g1's key (TimeoutError is retriable) and mints a fresh key for g2 (IDEMPOTENCY_OUTCOME_UNKNOWN is not).
+  rtl.fireEvent.click(sendMessageButton());
+  await rtl.screen.findByText('2/2 sent', {}, { timeout: 8000 });
+  assert.equal(sends.length, 4);
+  assert.equal(sends[2].chatId, 'g1@g.us');
+  assert.equal(sends[2].key, sends[0].key, 'g1 should reuse its TimeoutError key');
+  assert.equal(sends[3].chatId, 'g2@g.us');
+  assert.notEqual(sends[3].key, sends[1].key, 'g2 must mint a fresh key after IDEMPOTENCY_OUTCOME_UNKNOWN');
+});
