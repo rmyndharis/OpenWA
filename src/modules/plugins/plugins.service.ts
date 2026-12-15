@@ -410,13 +410,14 @@ export class PluginsService {
     // Anchored to the package's own directory: the plugin is loaded by this point, and a package
     // found in the legacy plugins directory does not live under the configured root.
     const base = path.resolve(this.pluginLoader.getPluginPackageDir(plugin.manifest.id));
+    const basePrefix = base.endsWith(path.sep) ? base : base + path.sep;
     let file: string;
     try {
       file = path.resolve(resolvePluginEntryPath(base, entry));
     } catch {
       throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
     }
-    if (!file.startsWith(base + path.sep)) {
+    if (file === base || !file.startsWith(basePrefix)) {
       throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
     }
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
@@ -427,7 +428,8 @@ export class PluginsService {
     // re-check containment before reading an arbitrary host file into the main process and serving it.
     const real = fs.realpathSync(file);
     const realBase = fs.realpathSync(base);
-    if (!real.startsWith(realBase + path.sep)) {
+    const realBasePrefix = realBase.endsWith(path.sep) ? realBase : realBase + path.sep;
+    if (real === realBase || !real.startsWith(realBasePrefix)) {
       throw new NotFoundException(`Config UI entry not found for plugin ${id}`);
     }
     return fs.readFileSync(real, 'utf-8');
@@ -456,8 +458,9 @@ export class PluginsService {
       throw new ConflictException(`Plugin "${manifest.id}" is already installed`);
     }
     const pluginsDir = path.resolve(this.pluginLoader.getPluginsDir());
+    const pluginsDirPrefix = pluginsDir.endsWith(path.sep) ? pluginsDir : pluginsDir + path.sep;
     const dir = path.resolve(pluginsDir, manifest.id);
-    if (!dir.startsWith(pluginsDir + path.sep)) {
+    if (dir === pluginsDir || !dir.startsWith(pluginsDirPrefix)) {
       throw new BadRequestException(`Invalid plugin id "${manifest.id}"`);
     }
     // A surviving directory does not prove a surviving package. Under the shipped layout it is also

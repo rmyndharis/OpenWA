@@ -948,8 +948,9 @@ export class PluginLifecycle {
       // (enablePlugin routes `builtIn === false` to the sandbox), and a built-in is registered
       // programmatically with no on-disk package, so the two resolve identically here.
       const pluginsRoot = path.resolve(this.pluginsDir);
+      const pluginsRootPrefix = pluginsRoot.endsWith(path.sep) ? pluginsRoot : pluginsRoot + path.sep;
       const mainPath = resolvePluginMainPath(pluginsRoot, plugin.manifest.id, plugin.manifest.main);
-      if (!mainPath.startsWith(pluginsRoot + path.sep)) {
+      if (mainPath === pluginsRoot || !mainPath.startsWith(pluginsRootPrefix)) {
         throw new Error(`Plugin ${plugin.manifest.id} main path escapes the plugins directory`);
       }
       // eslint-disable-next-line @typescript-eslint/no-require-imports

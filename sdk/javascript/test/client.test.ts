@@ -120,10 +120,15 @@ describe('OpenWAClient', () => {
     await expect(c.templates.delete('s1', '')).rejects.toThrow(TypeError);
     await expect(c.request({ method: 'DELETE', path: '/api/sessions/s1/labels/%2E%2e' })).rejects.toThrow(TypeError);
     // The URL parser also reads `\` as `/`, drops tab and newline, and trims trailing controls and spaces.
-    for (const tail of ['labels\\..', 'labels/\t..', 'labels/.\n.', 'labels/.. ']) {
+    for (const tail of ['labels\\..', 'labels/\t..', 'labels/.\n.', 'labels/.. ', 'labels/..\x00\x1f ']) {
       const path = `/api/sessions/s1/${tail}`;
       await expect(c.request({ method: 'DELETE', path })).rejects.toThrow(TypeError);
     }
+    const start = Date.now();
+    await expect(
+      c.request({ method: 'DELETE', path: `/api/sessions/s1/labels/..${' '.repeat(50_000)}` }),
+    ).rejects.toThrow(TypeError);
+    expect(Date.now() - start).toBeLessThan(1000);
     expect(t.calls).toHaveLength(0);
 
     // Dots inside an id, and a dot-only query value, are not path segments and still go out.

@@ -106,7 +106,8 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pickPicture = (file: File | undefined) => {
     if (!file) return;
-    if (file.type !== 'image/jpeg' && file.type !== 'image/png' && file.type !== 'image/webp') return;
+    const mime = file.type.toLowerCase();
+    if (mime !== 'image/jpeg' && mime !== 'image/png' && mime !== 'image/webp') return;
     if (file.size > MEDIA_UPLOAD_MAX_BYTES) {
       showError(t('chats.errors.fileTooLarge'));
       return;
@@ -116,7 +117,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
     reader.onload = event => {
       if (pictureReadSeq.current !== seq) return;
       const base64 = String(event.target?.result ?? '').split(',')[1] ?? '';
-      setNewPicture({ base64, mimetype: file.type, preview: URL.createObjectURL(file) });
+      setNewPicture({ base64, mimetype: mime, preview: URL.createObjectURL(file) });
     };
     reader.readAsDataURL(file);
   };

@@ -75,8 +75,9 @@ export class PluginUninstaller {
   /** <root>/<id> for an id with no loaded package, or null if the id escapes that root. */
   private resolveUninstallDir(root: string, pluginId: string): string | null {
     const base = path.resolve(root);
+    const basePrefix = base.endsWith(path.sep) ? base : base + path.sep;
     const dir = path.resolve(base, pluginId);
-    return dir !== base && dir.startsWith(base + path.sep) ? dir : null;
+    return dir !== base && dir.startsWith(basePrefix) ? dir : null;
   }
 
   /**

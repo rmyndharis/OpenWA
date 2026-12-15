@@ -24,6 +24,12 @@ describe('isPathWithin', () => {
     // "/srv/app/data-evil" must NOT be considered inside "/srv/app/data"
     expect(isPathWithin('/srv/app/data', '/srv/app/data-evil/x')).toBe(false);
   });
+
+  it('allows paths directly beneath the filesystem root without doubling the separator', () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    expect(isPathWithin(fsRoot, path.join(fsRoot, 'my-data'))).toBe(true);
+    expect(isPathWithin(fsRoot, fsRoot)).toBe(true);
+  });
 });
 
 describe('isSafeStorageKey', () => {

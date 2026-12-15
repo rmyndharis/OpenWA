@@ -321,3 +321,77 @@ test('GroupInfoDialog locks add-member input and suppresses rapid double Enter s
   assert.equal(infoTab.disabled, false);
   assert.equal(refreshBtn.disabled, false);
 });
+
+test('GroupInfoDialog rejects SVG uploads and normalizes uppercase allowed image MIME types', async () => {
+  let sentPicture: { base64?: string; mimetype?: string } | null = null;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/picture') && init?.method === 'PUT') {
+      sentPicture = JSON.parse(String(init.body ?? '{}')) as { base64?: string; mimetype?: string };
+      return Promise.resolve(json({ success: true }));
+    }
+    if (url.includes('/groups/')) {
+      return Promise.resolve(
+        json({
+          id: GROUP.id,
+          name: 'Team',
+          description: 'Orig',
+          locked: false,
+          participants: [{ id: '15550000000@c.us', number: '15550000000', isAdmin: true, isSuperAdmin: false }],
+        }),
+      );
+    }
+    return Promise.resolve(json([]));
+  }) as typeof fetch;
+
+  const origFileReader = globalThis.FileReader;
+  const origCreateObjectUrl = URL.createObjectURL;
+  const origRevokeObjectUrl = URL.revokeObjectURL;
+  let readerCalls = 0;
+  let createCalls = 0;
+  URL.createObjectURL = () => {
+    createCalls += 1;
+    return 'blob:webp-preview';
+  };
+  URL.revokeObjectURL = () => {};
+  globalThis.FileReader = class {
+    onload: ((event: ProgressEvent<FileReader>) => void) | null = null;
+    readAsDataURL() {
+      readerCalls += 1;
+      queueMicrotask(() => {
+        this.onload?.({
+          target: { result: 'data:image/webp;base64,UklGRg==' },
+        } as unknown as ProgressEvent<FileReader>);
+      });
+    }
+  } as unknown as typeof FileReader;
+
+  try {
+    renderDialog();
+    await rtl.screen.findByDisplayValue('Team');
+    const saveBtn = rtl.screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    assert.ok(fileInput);
+
+    const svgFile = new File(['<svg/>'], 'bad.svg', { type: 'image/svg+xml' });
+    rtl.fireEvent.change(fileInput, { target: { files: [svgFile] } });
+    assert.equal(readerCalls, 0);
+    assert.equal(createCalls, 0);
+    assert.equal(saveBtn.disabled, true);
+
+    const webpFile = new File(['RIFF'], 'photo.webp', { type: 'image/webp' });
+    Object.defineProperty(webpFile, 'type', { value: 'IMAGE/WEBP' });
+    rtl.fireEvent.change(fileInput, { target: { files: [webpFile] } });
+    await rtl.waitFor(() => assert.equal(saveBtn.disabled, false));
+    assert.equal(readerCalls, 1);
+    assert.equal(createCalls, 1);
+
+    rtl.fireEvent.click(saveBtn);
+    await rtl.waitFor(() => assert.notEqual(sentPicture, null));
+    assert.deepEqual(sentPicture, { base64: 'UklGRg==', mimetype: 'image/webp' });
+  } finally {
+    globalThis.FileReader = origFileReader;
+    URL.createObjectURL = origCreateObjectUrl;
+    URL.revokeObjectURL = origRevokeObjectUrl;
+  }
+});

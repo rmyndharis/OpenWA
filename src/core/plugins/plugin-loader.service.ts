@@ -816,8 +816,9 @@ export class PluginLoaderService implements OnModuleInit, OnApplicationBootstrap
     const loaded = this.plugins.get(pluginId)?.packageDir;
     if (loaded) return loaded;
     const root = path.resolve(this.pluginsDir);
+    const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
     const resolved = path.resolve(root, pluginId);
-    if (!resolved.startsWith(root + path.sep)) {
+    if (resolved === root || !resolved.startsWith(rootPrefix)) {
       throw new Error(`Invalid plugin package id: ${pluginId}`);
     }
     return resolved;

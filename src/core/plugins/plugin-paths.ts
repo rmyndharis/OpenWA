@@ -2,13 +2,15 @@ import * as fs from 'fs';
 import * as path from 'path';
 
 function isContainedPath(base: string, target: string): boolean {
-  return target === base || target.startsWith(base + path.sep);
+  const basePrefix = base.endsWith(path.sep) ? base : base + path.sep;
+  return target === base || target.startsWith(basePrefix);
 }
 
 export function lstatIfPresent(targetPath: string, baseDir: string): fs.Stats | null {
   const absBase = path.resolve(baseDir);
+  const basePrefix = absBase.endsWith(path.sep) ? absBase : absBase + path.sep;
   const absTarget = path.resolve(targetPath);
-  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
+  if (absTarget !== absBase && !absTarget.startsWith(basePrefix)) {
     return null;
   }
   try {
@@ -31,8 +33,9 @@ export function assertPathContainedNoSymlinkEscape(
   errorFactory: (detail: string) => Error,
 ): void {
   const absBase = path.resolve(baseDir);
+  const basePrefix = absBase.endsWith(path.sep) ? absBase : absBase + path.sep;
   const absTarget = path.resolve(targetPath);
-  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
+  if (absTarget !== absBase && !absTarget.startsWith(basePrefix)) {
     throw errorFactory('escapes the plugin directory');
   }
   const baseStat = lstatIfPresent(absBase, absBase);
@@ -73,8 +76,9 @@ export function assertWritePathNoSymlinks(
   errorFactory: (detail: string) => Error,
 ): void {
   const absBase = path.resolve(baseDir);
+  const basePrefix = absBase.endsWith(path.sep) ? absBase : absBase + path.sep;
   const absTarget = path.resolve(absBase, relPath);
-  if (absTarget !== absBase && !absTarget.startsWith(absBase + path.sep)) {
+  if (absTarget !== absBase && !absTarget.startsWith(basePrefix)) {
     throw errorFactory('escapes the plugin directory');
   }
   const baseStat = lstatIfPresent(absBase, absBase);
@@ -104,12 +108,14 @@ export function assertWritePathNoSymlinks(
  */
 export function resolvePluginMainPath(pluginsDir: string, pluginId: string, main: string): string {
   const root = path.resolve(pluginsDir);
+  const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
   const base = path.resolve(root, pluginId);
-  if (!base.startsWith(root + path.sep)) {
+  if (base === root || !base.startsWith(rootPrefix)) {
     throw new Error(`Plugin ${pluginId} directory escapes the plugins root`);
   }
+  const basePrefix = base.endsWith(path.sep) ? base : base + path.sep;
   const mainPath = path.resolve(base, main);
-  if (!mainPath.startsWith(base + path.sep)) {
+  if (mainPath === base || !mainPath.startsWith(basePrefix)) {
     throw new Error(`Plugin ${pluginId} main path escapes the plugin directory`);
   }
   assertPathContainedNoSymlinkEscape(base, mainPath, detail => new Error(`Plugin ${pluginId} main path ${detail}`));

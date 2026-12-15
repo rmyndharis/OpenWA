@@ -12,8 +12,9 @@ import * as path from 'path';
  */
 export function isPathWithin(root: string, target: string): boolean {
   const resolvedRoot = path.resolve(root);
+  const rootPrefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
   const resolvedTarget = path.resolve(resolvedRoot, target);
-  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(resolvedRoot + path.sep);
+  return resolvedTarget === resolvedRoot || resolvedTarget.startsWith(rootPrefix);
 }
 
 /**

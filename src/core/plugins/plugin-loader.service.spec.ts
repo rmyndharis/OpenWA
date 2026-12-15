@@ -1,5 +1,7 @@
+import * as os from 'os';
 import * as path from 'path';
-import { resolvePluginMainPath, buildSandboxWorkerEnv } from './plugin-loader.service';
+import { resolvePluginEntryPath, resolvePluginMainPath, buildSandboxWorkerEnv } from './plugin-loader.service';
+import { lstatIfPresent } from './plugin-paths';
 import { dispatchConversationMedia } from './plugin-capability-context';
 
 /** Regression lock: a plugin's manifest.main must not escape its plugin directory. */
@@ -23,6 +25,14 @@ describe('resolvePluginMainPath', () => {
 
   it('rejects climbing into a sibling plugin', () => {
     expect(() => resolvePluginMainPath(dir, 'my-plugin', '../other-plugin/evil.js')).toThrow(/escapes/);
+  });
+
+  it('handles plugin packages mounted directly under the filesystem root', () => {
+    const fsRoot = path.parse(process.cwd()).root;
+    const pkgDir = path.join(fsRoot, 'my-plugin');
+    expect(resolvePluginEntryPath(pkgDir, 'index.js')).toBe(path.join(pkgDir, 'index.js'));
+    expect(() => resolvePluginEntryPath(pkgDir, '../etc/passwd')).toThrow(/escapes/);
+    expect(lstatIfPresent(os.tmpdir(), fsRoot)).not.toBeNull();
   });
 });
 
@@ -115,7 +125,6 @@ describe('dispatchConversationMedia', () => {
 });
 
 import * as fs from 'fs';
-import * as os from 'os';
 import { PLUGIN_SHUTDOWN_WAIT_MS, PluginLoaderService } from './plugin-loader.service';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
