@@ -453,15 +453,15 @@ export class SessionProxyInterceptor implements NestInterceptor {
     if (method === 'DELETE') {
       return (
         segments.length >= 2 &&
-        segments[segments.length - 2] === 'sessions' &&
+        segments[segments.length - 2].toLowerCase() === 'sessions' &&
         decode(segments[segments.length - 1]) === sessionId
       );
     }
     const isStart =
       segments.length >= 3 &&
-      segments[segments.length - 3] === 'sessions' &&
+      segments[segments.length - 3].toLowerCase() === 'sessions' &&
       decode(segments[segments.length - 2]) === sessionId &&
-      segments[segments.length - 1] === 'start';
+      segments[segments.length - 1].toLowerCase() === 'start';
     if (!isStart) return false;
     const relink = parsed.searchParams.get('relink')?.trim().toLowerCase();
     return relink !== 'true' && relink !== '1';

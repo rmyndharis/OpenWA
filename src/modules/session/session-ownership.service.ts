@@ -107,6 +107,11 @@ export class SessionOwnershipService {
   /** Sessions this process believes it owns, so the heartbeat knows what to renew. */
   private readonly owned = new Set<string>();
   /**
+   * Sessions whose lease this process involuntarily lost (observed by `renew()`) and has not
+   * reclaimed since. Voluntary `release()` / `releaseAll()` calls do not set this mark.
+   */
+  private readonly leaseLost = new Set<string>();
+  /**
    * A fresh value from claimSeq on every new ownership, dropped when the claim ends, so renew() can tell a
    * claim it read from one replaced since. One sequence for all sessions: a per-session counter
    * restarting after a release could repeat the value a tick had read.
@@ -284,6 +289,7 @@ export class SessionOwnershipService {
       if (this.claimGen.get(sessionId) !== generation) return 'superseded';
       if (renewed.affected === 1) {
         this.owned.add(sessionId);
+        this.leaseLost.delete(sessionId);
         if (!this.claimGen.has(sessionId)) this.claimGen.set(sessionId, ++this.claimSeq);
         if (usePgClock) {
           // Re-baseline duplicate-node tracking until the next renew() RETURNING records the exact DB timestamp.
@@ -391,6 +397,7 @@ export class SessionOwnershipService {
     }
     if (claimed) {
       this.owned.add(sessionId);
+      this.leaseLost.delete(sessionId);
       if (writtenExpiry !== undefined) this.lastSeenLease.set(sessionId, writtenExpiry);
       onClaimed?.(this.captureClaim(sessionId));
       if (followUp) void this.followAdoption(sessionId);
@@ -652,6 +659,7 @@ export class SessionOwnershipService {
     if (ownsClaim && !ownsClaim()) return;
     this.owned.delete(sessionId);
     this.claimGen.delete(sessionId);
+    this.leaseLost.delete(sessionId);
   }
 
   /**
@@ -916,6 +924,7 @@ export class SessionOwnershipService {
     for (const id of lost) {
       this.owned.delete(id);
       this.claimGen.delete(id);
+      this.leaseLost.add(id);
     }
     this.logger.warn(`Lost the claim on ${lost.length} session(s); another node now holds them`, {
       nodeId: this.nodeId,
@@ -1215,6 +1224,15 @@ export class SessionOwnershipService {
   owns(sessionId: string): boolean {
     return this.owned.has(sessionId);
   }
+
+  /**
+   * Whether this process involuntarily lost its lease on `sessionId` and has not reclaimed it
+   * since. Distinct from a voluntary `release()` (stop/forceKill/shutdown), which leaves this
+   * false so local kept changes can still flush unless another node claims the session.
+   */
+  hasLostLease(sessionId: string): boolean {
+    return this.leaseLost.has(sessionId);
+  }
 }
 
 /**
@@ -1232,3 +1250,19 @@ export const nodeOwnsSession = (
   ownership: Pick<SessionOwnershipService, 'owns'> | undefined,
   sessionId: string,
 ): boolean => !ownership || ownership.owns(sessionId);
+
+/**
+ * Whether this node may flush a deferred recovery change for `sessionId`: true when no ownership
+ * service is wired or this node holds the session in memory; false after an involuntary lease loss
+ * (or on minimal ownership stubs without `isHeldByOtherNode`); otherwise checks the database to
+ * ensure no other node currently holds a live lease (propagating DB failures so recovery retries).
+ */
+export async function nodeOwnsOrUncontested(
+  ownership: Partial<Pick<SessionOwnershipService, 'owns' | 'hasLostLease' | 'isHeldByOtherNode'>> | undefined,
+  sessionId: string,
+): Promise<boolean> {
+  if (!ownership || ownership.owns?.(sessionId)) return true;
+  if (ownership.hasLostLease?.(sessionId)) return false;
+  if (typeof ownership.isHeldByOtherNode !== 'function') return false;
+  return !(await ownership.isHeldByOtherNode(sessionId));
+}

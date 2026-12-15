@@ -443,7 +443,8 @@ export class SessionEngineLifecycle {
       isLiveEngine: (id, engine) => this.isLiveEngine(id, engine),
       isOperatorTeardown: (id, engine) => this.operatorTeardowns.get(id) === engine,
       ownsSession: id => this.ownsSession(id),
-      keepsRetired: (id, engine) => this.keepingRetired.get(id)?.has(engine) === true,
+      keepsRetired: (id, engine) =>
+        !this.ownership?.hasLostLease?.(id) && this.keepingRetired.get(id)?.has(engine) === true,
       forgetRetired: id => {
         this.keepingRetired.delete(id);
       },

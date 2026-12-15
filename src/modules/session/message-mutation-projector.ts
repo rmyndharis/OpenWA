@@ -13,6 +13,7 @@ import type { LidRowVetoes } from '../../engine/identity/lid-mapping-store.servi
 import { parseWaId } from '../../engine/identity/wa-id';
 import { judgeStoredRow, outboxPayloadPredicate, revokeSourceFor } from './message-row-judgement';
 import type { ChangeSlots, EditSlot, OwnRow } from './message-change-park';
+import type { SessionOwnershipService } from './session-ownership.service';
 
 /** A judging read that worked and found no row under the id. */
 const isAbsent = (verdict: { exists: boolean; unread?: boolean }): boolean => !verdict.exists && !verdict.unread;
@@ -177,7 +178,26 @@ export class MessageMutationProjector {
     private readonly lidRowVetoes?: () => LidRowVetoes,
     // Whether the SENT write of an API send under the id is kept to run again: its row is not under the id yet.
     private readonly sendPending?: (sessionId: string, waMessageId: string) => boolean,
+    private readonly ownership?: SessionOwnershipService,
   ) {}
+
+  /**
+   * When a queued mutation executes solely under a retired-engine keep allowance (`!isLive()`),
+   * confirm no peer currently holds the session before writing to or parking against the shared DB.
+   */
+  private async checkRetiredPeerFence(
+    id: string,
+  ): Promise<{ allow: true } | { allow: false; drop: true } | { allow: false; drop: false; error: unknown }> {
+    if (!this.ownership) return { allow: true };
+    if (this.ownership.hasLostLease?.(id)) return { allow: false, drop: true };
+    if (typeof this.ownership.isHeldByOtherNode !== 'function') return { allow: true };
+    try {
+      const heldElsewhere = await this.ownership.isHeldByOtherNode(id);
+      return heldElsewhere ? { allow: false, drop: true } : { allow: true };
+    } catch (error) {
+      return { allow: false, drop: false, error };
+    }
+  }
 
   /**
    * Queue a reaction apply. Reactions read-modify-write the metadata column, so they must be
@@ -307,7 +327,19 @@ export class MessageMutationProjector {
       // message's id would silently match an arbitrary row and clobber/emit its reactions. `!msg` is
       // no protection against that — the row it finds is real, just the wrong one.
       if (!event.messageId) return;
-      const verdict = await this.storedRowVerdict(id, event.messageId, { kind: 'reaction', chatId: event.chatId });
+      const judge = { kind: 'reaction', chatId: event.chatId } as const;
+      const kept: ChangeSlots = { reactions: new Map([[event.senderId, { value: event.reaction ?? '', judge }]]) };
+      if (isLive && !isLive()) {
+        const fence = await this.checkRetiredPeerFence(id);
+        if (!fence.allow) {
+          if (!fence.drop && !needsRow && (!canPark || canPark())) {
+            await this.park(id, event.messageId, kept, fence.error);
+          }
+          return;
+        }
+        if (canPark && !canPark()) return;
+      }
+      const verdict = await this.storedRowVerdict(id, event.messageId, judge);
       if (canPark && !canPark()) return;
       if (needsRow && !verdict.exists) return;
       if (verdict.reason) {
@@ -319,6 +351,17 @@ export class MessageMutationProjector {
         return;
       }
 
+      if (isLive && !isLive()) {
+        const fence = await this.checkRetiredPeerFence(id);
+        if (!fence.allow) {
+          if (!fence.drop && (!canPark || canPark())) {
+            await this.park(id, event.messageId, kept, fence.error);
+          }
+          return;
+        }
+        if (canPark && !canPark()) return;
+      }
+
       // A revoked row reads as absent, like the edit paths: a reaction that lands after the delete must
       // not write a reactions map back onto the cleared metadata.
       // The stored copy is best-effort — a message is absent whenever it was never persisted (an
@@ -327,8 +370,6 @@ export class MessageMutationProjector {
       // the dashboard stream is the point of it, the same contract handleMessageRevoked states.
       // A write that fails, or a row that cannot be read, is the same case: the reaction is kept to be written once
       // the database answers, and goes out now without the full list.
-      const judge = { kind: 'reaction', chatId: event.chatId } as const;
-      const kept: ChangeSlots = { reactions: new Map([[event.senderId, { value: event.reaction ?? '', judge }]]) };
       let metadata: Record<string, unknown> | null = null;
       try {
         metadata = await this.writeReactions(
@@ -342,6 +383,11 @@ export class MessageMutationProjector {
         await this.settled(id, event.messageId, kept);
       } catch (err) {
         if (canPark && !canPark()) return;
+        if (isLive && !isLive()) {
+          const fence = await this.checkRetiredPeerFence(id);
+          if (!fence.allow && fence.drop) return;
+          if (canPark && !canPark()) return;
+        }
         await this.park(id, event.messageId, kept, err);
       }
       const reactions = metadata?.reactions as Record<string, string> | undefined;
@@ -372,6 +418,17 @@ export class MessageMutationProjector {
     const canPark = canKeep ?? isLive;
     if (canPark && !canPark()) return;
     const source = { kind: 'edit', chatId: message.chatId, fromMe: message.fromMe, author: message.author } as const;
+    const slot: EditSlot = { body: message.body, judge: source, mark: 'changed', announceText: true };
+    if (isLive && !isLive()) {
+      const fence = await this.checkRetiredPeerFence(id);
+      if (!fence.allow) {
+        if (!fence.drop && !needsRow && (!canPark || canPark())) {
+          await this.park(id, message.messageId, { edit: slot }, fence.error);
+        }
+        return;
+      }
+      if (canPark && !canPark()) return;
+    }
     const verdict = await this.storedRowVerdict(id, message.messageId, source);
     if (canPark && !canPark()) return;
     if (needsRow && !verdict.exists) return;
@@ -383,8 +440,17 @@ export class MessageMutationProjector {
       });
       return;
     }
+    if (isLive && !isLive()) {
+      const fence = await this.checkRetiredPeerFence(id);
+      if (!fence.allow) {
+        if (!fence.drop && (!canPark || canPark())) {
+          await this.park(id, message.messageId, { edit: slot }, fence.error);
+        }
+        return;
+      }
+      if (canPark && !canPark()) return;
+    }
     let revoked = false;
-    const slot: EditSlot = { body: message.body, judge: source, mark: 'changed', announceText: true };
     try {
       const { changed, target } = await this.writeEdit(id, message.messageId, slot, true, verdict);
       // Nor announced onto one: the payload carries the new text of a message that was deleted, for everyone or,
@@ -402,6 +468,11 @@ export class MessageMutationProjector {
       await this.settled(id, message.messageId, { edit: slot });
     } catch (err) {
       if (canPark && !canPark()) return;
+      if (isLive && !isLive()) {
+        const fence = await this.checkRetiredPeerFence(id);
+        if (!fence.allow && fence.drop) return;
+        if (canPark && !canPark()) return;
+      }
       await this.park(id, message.messageId, { edit: slot }, err);
     }
     if (revoked || (isLive && !isLive())) return;
