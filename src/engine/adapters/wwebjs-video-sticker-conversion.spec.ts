@@ -135,6 +135,20 @@ describe('bounded video sticker conversion on whatsapp-web.js', () => {
         'output above the size cap',
         new FfmpegConversionError('Converted media is 52428801 bytes, above the 52428800 byte limit'),
       ],
+      [
+        'an audio-only video container (ffmpeg 7+)',
+        new FfmpegConversionError(
+          'ffmpeg exited with code 234',
+          '[out#0/webp @ 0x1] Output file does not contain any stream\nError opening output file out.webp.\nError opening output files: Invalid argument',
+        ),
+      ],
+      [
+        'an audio-only video container (ffmpeg 6)',
+        new FfmpegConversionError(
+          'ffmpeg exited with code 1',
+          'Output file #0 does not contain any stream\nError opening output file out.webp.',
+        ),
+      ],
     ];
 
     const BOUNDED_HOST_CANNOT_RUN: Array<[string, Error]> = [
@@ -201,6 +215,10 @@ describe('bounded video sticker conversion on whatsapp-web.js', () => {
       ['an input ffmpeg cannot decode', 'ffmpeg exited with code 1: pipe:0: Invalid data found when processing input'],
       ['a truncated input', 'ffmpeg exited with code 183: pipe:0: moov atom not found'],
       ['a declared type with no ffmpeg format', 'Input format quicktime is not available'],
+      [
+        'an audio-only video container',
+        'ffmpeg exited with code 234: [out#0/webp @ 0x1] Output file does not contain any stream\nError opening output file out.webp.',
+      ],
     ];
     const HOST_CANNOT_RUN: Array<[string, string]> = [
       [

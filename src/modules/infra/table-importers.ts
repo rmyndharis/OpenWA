@@ -3,6 +3,7 @@ import { NulFreeTransformer } from '../../common/transformers/nul-free.transform
 import { isSafeSessionName } from '../../common/utils/path-safety';
 import { SECRET_SENTINEL } from '../plugins/redact-config';
 import { MAX_SESSION_ID_LENGTH } from '../session/session-id.pipe';
+import { sanitizeSessionPushName } from '../session/push-name.util';
 import { collectFilterErrors } from '../webhook/filters/filter-validation';
 import type {
   MigrationTables,
@@ -195,7 +196,7 @@ export const TABLE_IMPORTERS: AnyTableImporter[] = [
       session.name,
       session.status,
       session.phone,
-      nulFree(session.pushName),
+      sanitizeSessionPushName(session.pushName),
       nulFree(typeof session.config === 'string' ? session.config : JSON.stringify(session.config || {})),
       nulFree(session.proxyUrl),
       nulFree(session.proxyType),

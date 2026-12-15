@@ -63,16 +63,28 @@ describe('Credential-aware HA session placement', () => {
     const ownership = new SessionOwnershipService(sessions, config);
     const registry = new EngineRegistry();
     let lastCallbacks: EngineEventCallbacks | undefined;
+    let engineStatus = EngineStatus.INITIALIZING;
     const engine = {
       initialize: jest.fn((cb: EngineEventCallbacks) => {
-        lastCallbacks = cb;
+        engineStatus = EngineStatus.INITIALIZING;
+        lastCallbacks = {
+          ...cb,
+          onReady: (phone, pushName) => {
+            engineStatus = EngineStatus.READY;
+            cb.onReady?.(phone, pushName);
+          },
+          onDisconnected: reason => {
+            engineStatus = EngineStatus.DISCONNECTED;
+            cb.onDisconnected?.(reason);
+          },
+        };
         return Promise.resolve();
       }),
       disconnect: jest.fn().mockResolvedValue(undefined),
       destroy: jest.fn().mockResolvedValue(undefined),
       forceDestroy: jest.fn().mockResolvedValue(undefined),
       logout: jest.fn().mockResolvedValue(undefined),
-      getStatus: jest.fn(() => EngineStatus.READY),
+      getStatus: jest.fn(() => engineStatus),
       getPhoneNumber: jest.fn(() => '628111'),
     };
     const factory = {
@@ -431,6 +443,7 @@ describe('Credential-aware HA session placement', () => {
         }),
       );
       nodeB.engine.initialize.mockImplementationOnce(cb => {
+        nodeB.engine.getStatus.mockReturnValue(EngineStatus.READY);
         cb.onReady?.('628111', 'Alice');
         return Promise.resolve();
       });
@@ -443,6 +456,55 @@ describe('Credential-aware HA session placement', () => {
       expect(await nodeB.sessions.findOneByOrFail({ id: SID })).toMatchObject({
         pairedNodeId: 'pod-b',
         pairedNodeUrl: 'http://pod-b:2785',
+      });
+    });
+
+    it('preserves pairedNodeId on same-node relink=true when onReady fired while statusWrite is still in flight', async () => {
+      const nodeA = buildNode({
+        nodeId: 'pod-a',
+        nodeUrl: 'http://pod-a:2785',
+        hasCreds: () => true,
+      });
+      await nodeA.sessions.save(
+        nodeA.sessions.create({
+          id: SID,
+          name: 'paired-on-a',
+          status: SessionStatus.DISCONNECTED,
+          phone: '628111',
+          pairedNodeId: 'pod-a',
+          pairedNodeUrl: 'http://pod-a:2785',
+          config: {},
+        }),
+      );
+
+      let releaseStatusWrite!: () => void;
+      const statusHeld = new Promise<void>(resolve => (releaseStatusWrite = resolve));
+      const origUpdate = nodeA.sessions.update.bind(nodeA.sessions);
+      jest.spyOn(nodeA.sessions, 'update').mockImplementation((where, partial) => {
+        if ((partial as { status?: SessionStatus }).status === SessionStatus.READY) {
+          return statusHeld.then(() => origUpdate(where, partial));
+        }
+        return origUpdate(where, partial);
+      });
+
+      nodeA.engine.initialize.mockImplementationOnce(cb => {
+        nodeA.engine.getStatus.mockReturnValue(EngineStatus.READY);
+        cb.onReady?.('628111', 'Alice');
+        return Promise.resolve();
+      });
+
+      const returned = await nodeA.service.start(SID, { explicit: true, relink: true });
+      expect(returned).toMatchObject({
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
+      });
+
+      releaseStatusWrite();
+      await waitUntil(async () => (await nodeA.sessions.findOneByOrFail({ id: SID })).status === SessionStatus.READY);
+      expect(await nodeA.sessions.findOneByOrFail({ id: SID })).toMatchObject({
+        status: SessionStatus.READY,
+        pairedNodeId: 'pod-a',
+        pairedNodeUrl: 'http://pod-a:2785',
       });
     });
 

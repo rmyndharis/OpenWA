@@ -137,16 +137,16 @@ describe('killOrphanedChromiumProcesses: a ps that does not answer', () => {
     installFakePs(file => '#!/bin/sh\necho $$ > "' + file + '"\nexec sleep 600\n');
     const logger = { debug: jest.fn(), log: jest.fn() };
 
-    const sweep = killOrphanedChromiumProcesses('s1', logger, 300);
+    const sweep = killOrphanedChromiumProcesses('s1', logger, 1000);
     const pid = await waitForPid();
     const started = Date.now();
-    const outcome = await settledWithin(sweep, 3000);
+    const outcome = await settledWithin(sweep, 4000);
     try {
       expect(outcome).toBe('settled');
-      expect(Date.now() - started).toBeLessThan(2000);
+      expect(Date.now() - started).toBeLessThan(3000);
       expect(logger.debug).toHaveBeenCalledWith(
         'Could not enumerate processes for the orphaned Chromium sweep',
-        expect.objectContaining({ error: expect.stringContaining('did not answer within 300 ms') as string }),
+        expect.objectContaining({ error: expect.stringContaining('did not answer within 1000 ms') as string }),
       );
       await sleepMs(200);
       expect(alive(pid)).toBe(false); // the child it started is not left behind

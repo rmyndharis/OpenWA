@@ -1067,7 +1067,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
       const moves: SessionRowWrite['moves'] = [['deleting-stopped', 'stopped']];
       if (clear) moves.unshift(['deleting', null]);
       const rows = this.engineLifecycle.rows;
-      rows?.keep(id, { field: 'desiredState', moves, owners: rows.owners(true) }, error);
+      const owners = this.ownership && !this.ownership.owns(id) ? [null] : rows?.owners(true);
+      rows?.keep(id, { field: 'desiredState', moves, owners }, error);
       this.logger.warn(`Could not clear the stop a failed delete recorded for session ${id}`, {
         sessionId: id,
         action: 'session_delete_stop_clear_failed',
@@ -1586,7 +1587,8 @@ export class SessionService implements OnModuleDestroy, OnModuleInit, OnApplicat
     if (!explicit || !stoppedMeanwhile || this.engineLifecycle.isEngineActive(id)) return;
     await this.keepDown(id).catch((error: unknown) => {
       const rows = this.engineLifecycle.rows;
-      rows?.keep(id, { field: 'desiredState', moves: STOP_MOVES, owners: rows.owners(true) }, error);
+      const owners = this.ownership && !this.ownership.owns(id) ? [null] : rows?.owners(true);
+      rows?.keep(id, { field: 'desiredState', moves: STOP_MOVES, owners }, error);
       this.logger.error(
         'Failed to record a stop that landed during a start',
         error instanceof Error ? error.message : String(error),
