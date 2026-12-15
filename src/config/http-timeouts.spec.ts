@@ -4,6 +4,10 @@ describe('resolveRequestTimeoutMs', () => {
   it("defaults to Node's 300 s and honours REQUEST_TIMEOUT_MS", () => {
     expect(resolveRequestTimeoutMs(undefined)).toBe(300000);
     expect(resolveRequestTimeoutMs('')).toBe(300000);
+    expect(resolveRequestTimeoutMs('   \t ')).toBe(300000);
+    expect(resolveRequestTimeoutMs('0')).toBe(300000);
+    expect(resolveRequestTimeoutMs('abc')).toBe(300000);
+    expect(resolveRequestTimeoutMs(' 120000 ')).toBe(120000);
     expect(resolveRequestTimeoutMs('120000')).toBe(120000);
   });
 });

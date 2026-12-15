@@ -214,7 +214,7 @@ export function applyDatabaseSection(
       const servesRunning =
         process.env.DATABASE_TYPE === 'postgres' && namesBundledContainer('postgres', process.env.DATABASE_HOST);
       const kept: Partial<Record<string, string>> = servesStored ? existing : servesRunning ? process.env : {};
-      updates.DATABASE_USERNAME = kept.DATABASE_USERNAME || 'openwa';
+      updates.DATABASE_USERNAME = kept.DATABASE_USERNAME?.trim() || 'openwa';
       // Secrets are not echoed to the form. A blank password keeps one stored for PostgreSQL at the bundled host (stored, pinned,
       // or still serving the running process after a saved switch away); external credentials do not follow it.
       const storedPassword =
@@ -228,7 +228,7 @@ export function applyDatabaseSection(
       updates.DATABASE_PASSWORD = database.password || storedPassword || 'openwa';
       updates.DATABASE_NAME = kept.DATABASE_NAME?.trim() || 'openwa';
       // A newly initialized bundled database starts in public; an existing one keeps its schema.
-      updates.POSTGRES_SCHEMA = kept.POSTGRES_SCHEMA || 'public';
+      updates.POSTGRES_SCHEMA = kept.POSTGRES_SCHEMA?.trim() || 'public';
     } else if (!dbBuiltIn) {
       // Only an already selected external PostgreSQL owns the stored password. Startup flags do not
       // identify its server, and inactive SQLite details must not seed a newly selected service.

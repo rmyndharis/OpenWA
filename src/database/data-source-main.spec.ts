@@ -202,6 +202,13 @@ describe('main CLI DataSource', () => {
       expect(blankNumericAndUser.extra?.max).toBe(10);
       expect(blankNumericAndUser.extra?.idleTimeoutMillis).toBe(30000);
       expect(blankNumericAndUser.extra?.connectionTimeoutMillis).toBe(10000);
+
+      const invalidMainPortFallback = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_PORT: 'not-a-port',
+        DATABASE_PORT: '6432',
+      }) as unknown as { port?: number };
+      expect(invalidMainPortFallback.port).toBe(6432);
     } finally {
       for (const key of keys) {
         if (saved[key] !== undefined) process.env[key] = saved[key];

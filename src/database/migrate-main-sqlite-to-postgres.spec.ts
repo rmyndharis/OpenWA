@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { DataSource } from 'typeorm';
 import {
+  buildPostgresMainOptionsFromEnv,
   migrateMainSqliteToPostgres,
   parseSqliteUtcTimestamp,
   type PostgresQueryTarget,
@@ -924,5 +925,56 @@ describe('AuthService PostgreSQL boot warning when local main.sqlite has existin
     const freshPg = makePgAuthService(0);
     await freshPg.service.onModuleInit();
     expect(warnSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildPostgresMainOptionsFromEnv', () => {
+  it('handles whitespace-only MAIN_DATABASE_* and DATABASE_* values without NaN or blank credentials', () => {
+    const opts = buildPostgresMainOptionsFromEnv({
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_HOST: '   ',
+      MAIN_DATABASE_PORT: '   ',
+      MAIN_DATABASE_USERNAME: '   ',
+      MAIN_DATABASE_PASSWORD: '   ',
+      MAIN_DATABASE_NAME: '   ',
+      MAIN_DATABASE_SCHEMA: '   ',
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: '  pg-shared.internal  ',
+      DATABASE_PORT: '   ',
+      DATABASE_USERNAME: ' \t ',
+      DATABASE_PASSWORD: 'shared-password',
+      DATABASE_NAME: '  shared_db  ',
+      POSTGRES_SCHEMA: '   ',
+      DATABASE_POOL_SIZE: '   ',
+      DATABASE_IDLE_TIMEOUT_MS: '   ',
+      DATABASE_CONNECTION_TIMEOUT_MS: '   ',
+    }) as unknown as {
+      host?: string;
+      port?: number;
+      username?: string;
+      password?: string;
+      database?: string;
+      schema?: string;
+      extra?: Record<string, unknown>;
+    };
+
+    expect(opts.host).toBe('pg-shared.internal');
+    expect(opts.port).toBe(5432);
+    expect(opts.username).toBeUndefined();
+    expect(opts.password).toBe('shared-password');
+    expect(opts.database).toBe('shared_db');
+    expect(opts.schema).toBe('public');
+    expect(opts.extra?.max).toBe(10);
+    expect(opts.extra?.idleTimeoutMillis).toBe(30000);
+    expect(opts.extra?.connectionTimeoutMillis).toBe(10000);
+  });
+
+  it('falls back to DATABASE_PORT before 5432 when MAIN_DATABASE_PORT is non-numeric', () => {
+    const opts = buildPostgresMainOptionsFromEnv({
+      MAIN_DATABASE_TYPE: 'postgres',
+      MAIN_DATABASE_PORT: 'invalid',
+      DATABASE_PORT: '6432',
+    }) as unknown as { port?: number };
+    expect(opts.port).toBe(6432);
   });
 });

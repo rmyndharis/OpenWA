@@ -621,7 +621,7 @@ export async function migrateMainSqliteToPostgres(
   return counts;
 }
 
-function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOptions {
+export function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOptions {
   const schema = env.MAIN_DATABASE_SCHEMA?.trim() || env.POSTGRES_SCHEMA?.trim() || 'public';
   const schemaEnvName = env.MAIN_DATABASE_SCHEMA?.trim() ? 'MAIN_DATABASE_SCHEMA' : 'POSTGRES_SCHEMA';
   const schemaErr = postgresSchemaError(schema, schemaEnvName);
@@ -639,7 +639,7 @@ function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOpti
     type: 'postgres',
     schema,
     host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT, 5432),
+    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(env.DATABASE_PORT, 5432)),
     username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim() || undefined,
     password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
     database,

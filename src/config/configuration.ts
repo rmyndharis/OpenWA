@@ -187,7 +187,7 @@ export default () => ({
       'openwa',
     schema: process.env.MAIN_DATABASE_SCHEMA?.trim() || process.env.POSTGRES_SCHEMA?.trim() || 'public',
     host: process.env.MAIN_DATABASE_HOST?.trim() || process.env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(process.env.MAIN_DATABASE_PORT?.trim() || process.env.DATABASE_PORT, 5432),
+    port: resolvePositiveIntEnv(process.env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432)),
     username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.MAIN_DATABASE_PASSWORD?.trim()
       ? process.env.MAIN_DATABASE_PASSWORD

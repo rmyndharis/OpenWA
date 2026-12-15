@@ -1038,4 +1038,21 @@ describe('split-DB MAIN_DATABASE_TYPE=postgres preservation', () => {
     expect(savedValues(existing, ctx).POSTGRES_BUILTIN).toBe('false');
     expect(ctx.profiles).toEqual([]);
   });
+
+  it('falls back to defaults instead of preserving whitespace-only username or schema on bundled postgres', () => {
+    const existing = {
+      DATABASE_TYPE: 'postgres',
+      DATABASE_HOST: 'postgres',
+      DATABASE_USERNAME: '   ',
+      DATABASE_NAME: '   ',
+      POSTGRES_SCHEMA: '  \t ',
+    };
+    const ctx = context();
+
+    applyDatabaseSection({ type: 'postgres', builtIn: true }, existing, ctx);
+
+    expect(ctx.updates.DATABASE_USERNAME).toBe('openwa');
+    expect(ctx.updates.DATABASE_NAME).toBe('openwa');
+    expect(ctx.updates.POSTGRES_SCHEMA).toBe('public');
+  });
 });

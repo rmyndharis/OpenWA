@@ -30,7 +30,7 @@ export function resolveNonNegativeIntEnv(raw: string | undefined, fallback: numb
   const trimmed = raw?.trim();
   if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
   const n = Number(trimmed);
-  return Number.isFinite(n) ? n : fallback;
+  return Number.isSafeInteger(n) ? n : fallback;
 }
 
 /**
