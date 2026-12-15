@@ -63,14 +63,14 @@ export function ChatModals({
     setGroupDialogChat,
     renameChat,
     confirmAction,
-    setConfirmAction,
+    dismissConfirmAction,
     confirmBusy,
     runConfirmedAction,
     muteDialogChat,
-    setMuteDialogChat,
+    dismissMuteDialog,
     handleMute,
     contactDialogChat,
-    setContactDialogChat,
+    dismissContactDialog,
     handleSaveContact,
     isSavedContact,
     dialogRunning,
@@ -97,13 +97,14 @@ export function ChatModals({
       {confirmAction && (
         <Modal
           open
-          onClose={() => setConfirmAction(null)}
+          onClose={dismissConfirmAction}
+          hideCloseButton={confirmBusy}
           title={t(CONFIRM_TEXT[confirmAction.kind].title)}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setConfirmAction(null)} disabled={confirmBusy}>
+              <button className="btn-secondary" onClick={dismissConfirmAction} disabled={confirmBusy}>
                 {t('common.cancel')}
               </button>
               <button className="btn-danger" onClick={() => void runConfirmedAction()} disabled={confirmBusy}>
@@ -126,7 +127,7 @@ export function ChatModals({
           chat={muteDialogChat}
           busy={dialogRunning === muteDialogChat}
           onMute={duration => void handleMute(muteDialogChat, duration)}
-          onClose={() => setMuteDialogChat(null)}
+          onClose={dismissMuteDialog}
         />
       )}
 
@@ -136,7 +137,7 @@ export function ChatModals({
           saved={isSavedContact(contactDialogChat)}
           busy={dialogRunning === contactDialogChat}
           onSave={(first, last) => void handleSaveContact(contactDialogChat, first, last)}
-          onClose={() => setContactDialogChat(null)}
+          onClose={dismissContactDialog}
         />
       )}
 

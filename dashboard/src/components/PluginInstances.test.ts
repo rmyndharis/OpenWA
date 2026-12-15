@@ -391,3 +391,25 @@ test('rapid double-click on Create fires only one API call and balances onBusyDe
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(deltas, [1, -1]);
 });
+
+test('the one-time minted secret modal ignores Escape and backdrop clicks and closes only via its explicit Close button', async () => {
+  const { screen, fireEvent, within } = rtl;
+  renderInstances();
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Create instance' }));
+  fireEvent.change(screen.getByLabelText('Instance ID'), { target: { value: 'acct2' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+  const dialog = await screen.findByRole('dialog', { name: 'Instance created' });
+  within(dialog).getByText('plain-signing-secret-0123');
+  // Header close button is hidden; only the explicit footer Close button exists.
+  const closeButtons = within(dialog).getAllByRole('button', { name: 'Close' });
+  assert.equal(closeButtons.length, 1);
+
+  fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.mouseDown(document.querySelector('.modal-overlay') as HTMLElement);
+  assert.ok(screen.queryByRole('dialog', { name: 'Instance created' }), 'minted secret modal dismissed prematurely');
+
+  fireEvent.click(closeButtons[0]);
+  assert.equal(screen.queryByRole('dialog', { name: 'Instance created' }) === null, true);
+});

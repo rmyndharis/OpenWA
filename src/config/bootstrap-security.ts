@@ -243,7 +243,7 @@ export function assertNoDefaultSecretsInProduction(env: SecretCheckEnv): void {
   const nodeEnv = env.nodeEnv?.trim();
   if (nodeEnv === 'development' || nodeEnv === 'test' || !nodeEnv) return;
 
-  const isWeak = (value?: string): boolean => !value || FORBIDDEN_PROD_SECRETS.has(value.trim().toLowerCase());
+  const isWeak = (value?: string): boolean => !value?.trim() || FORBIDDEN_PROD_SECRETS.has(value.trim().toLowerCase());
   const problems: string[] = [];
 
   // Built-in datastores run on the internal-only Docker network (the managed container specs in

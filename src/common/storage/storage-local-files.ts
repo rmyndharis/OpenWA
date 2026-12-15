@@ -555,17 +555,30 @@ export async function putLocalFile(localPath: string, filePath: string, data: Bu
   await assertTargetNotSymlink(targetPath, filePath);
 
   const tmpPath = createTempSiblingPath(realParent);
+  let handle: fs.promises.FileHandle | undefined;
   let created = false;
   try {
-    await fs.promises.writeFile(tmpPath, data, { mode: 0o600, flag: TEMP_WRITE_FLAGS });
+    handle = await fs.promises.open(tmpPath, TEMP_WRITE_FLAGS, 0o600);
     created = true;
+    await handle.writeFile(data);
+    await handle.close();
+    handle = undefined;
+
     await assertParentAndTargetSafe(realRoot, realParent, targetPath, filePath);
     await fs.promises.rename(tmpPath, targetPath);
   } catch (error) {
+    if (handle) {
+      await handle.close().catch(() => undefined);
+      handle = undefined;
+    }
     if (created) {
       await fs.promises.unlink(tmpPath).catch(() => undefined);
     }
     throw error;
+  } finally {
+    if (handle) {
+      await handle.close().catch(() => undefined);
+    }
   }
 }
 

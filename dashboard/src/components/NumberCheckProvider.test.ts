@@ -110,3 +110,71 @@ test('a 404 fails that number only and the run goes on', async () => {
   assert.equal(lookups.length, 2);
   assert.equal(result.current.stopped, null);
 });
+
+test('live revocation of contacts:read stops an in-flight bulk number check before the next lookup', async () => {
+  const { RoleContext } = await import('../hooks/useRole.tsx');
+  const origFetch = globalThis.fetch;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => (releaseFirst = resolve));
+  let calls = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    lookups.push(url.slice(url.lastIndexOf('/') + 1));
+    calls += 1;
+    const response = new Response(JSON.stringify({ number: '', exists: true, whatsappId: null }), { status: 200 });
+    return calls === 1 ? firstGate.then(() => response) : Promise.resolve(response);
+  }) as typeof fetch;
+
+  const noop = () => {};
+  const toastValue = {
+    toasts: [],
+    addToast: noop,
+    removeToast: noop,
+    success: noop,
+    error: noop,
+    warning: noop,
+    info: noop,
+  };
+  const roleValue = (deniedPermissions: readonly string[]) => ({
+    role: 'operator' as const,
+    setRole: noop,
+    isAdmin: false,
+    isOperator: true,
+    isViewer: false,
+    canWrite: true,
+    engineType: 'baileys',
+    setEngineType: noop,
+    scoped: false,
+    setScoped: noop,
+    deniedPermissions,
+  });
+
+  let currentDenied: readonly string[] = [];
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(
+      RoleContext.Provider,
+      { value: roleValue(currentDenied) },
+      createElement(ToastContext.Provider, { value: toastValue }, createElement(NumberCheckProvider, null, children)),
+    );
+
+  try {
+    const { result, rerender } = rtl.renderHook(() => useNumberCheck(), { wrapper });
+    let runPromise!: Promise<void>;
+    rtl.act(() => {
+      runPromise = result.current.start(['628111111111', '628222222222', '628333333333'], 'dummy-session', 0);
+    });
+    await rtl.waitFor(() => assert.equal(lookups.length, 1));
+    assert.equal(result.current.running, true);
+
+    currentDenied = ['contacts:read'];
+    rerender();
+    await rtl.waitFor(() => assert.equal(result.current.running, false));
+
+    releaseFirst();
+    await rtl.act(() => runPromise);
+    assert.deepEqual(lookups, ['628111111111'], 'revoked contacts:read must abort remaining lookups');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

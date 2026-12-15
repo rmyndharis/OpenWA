@@ -50,6 +50,7 @@ const stored = (chatId: string, id: string, body: string, ts: number): ChatMessa
 // What the gateway has stored for each chat; a test appends to it to model a message arriving.
 const rows = new Map<string, ChatMessage[]>();
 let denied: string[] = [];
+let profilePictureUrl: string | null = null;
 const calls: string[] = [];
 
 const json = (data: unknown, status = 200) =>
@@ -81,7 +82,7 @@ function installFetchStub(): void {
     if (method === 'GET' && /\/contacts(\/|\?|$)/.test(path)) {
       if (denied.includes('contacts:read')) return blocked('contacts:read');
       if (path.includes('/contacts/profile-pictures')) return json({ pictures: {} });
-      if (/\/contacts\/[^/]+\/profile-picture$/.test(path)) return json({ url: null });
+      if (/\/contacts\/[^/]+\/profile-picture$/.test(path)) return json({ url: profilePictureUrl });
       if (/\/contacts\/[^/]+\/phone$/.test(path)) return json({ contactId: DAVE.id, phone: '15550004444' });
       if (path.endsWith('/contacts/blocked')) return json([]);
       if (path.includes('/contacts?')) return json([]);
@@ -98,6 +99,9 @@ function installFetchStub(): void {
       return denied.includes('channels:read')
         ? blocked('channels:read')
         : json([{ id: 'cm-1', body: 'Version 2 is out', timestamp: 1_700_000_300, hasMedia: false }]);
+    }
+    if (method === 'POST' && path === `/api/sessions/${SESSION.id}/status/text`) {
+      return denied.includes('status:send') ? blocked('status:send') : json({ success: true });
     }
     if (method === 'GET' && path === `/api/sessions/${SESSION.id}/status`) {
       return denied.includes('status:read')
@@ -158,6 +162,7 @@ afterEach(async () => {
   await queryClient?.cancelQueries();
   rtl.cleanup();
   sessionStorage.clear();
+  profilePictureUrl = null;
   resetSocketDouble();
   queryClient?.clear();
   queryClient = undefined;
@@ -417,4 +422,73 @@ test('revoking status:read while viewing a status clears the status pane and res
     [],
     'revoked status:read still triggered a status request',
   );
+});
+
+test('revoking search:read immediately unmounts open RoomSearch', async () => {
+  const { container, setDenied } = renderLiveAs([], 'whatsapp-web.js');
+  const room = await open(container, 'Alice');
+
+  rtl.fireEvent.click(rtl.within(room).getByRole('button', { name: 'Search in chat' }));
+  assert.ok(container.querySelector('.room-search'), 'RoomSearch did not mount');
+
+  setDenied(['search:read']);
+
+  await rtl.waitFor(() => {
+    assert.equal(
+      container.querySelector('.room-search') === null,
+      true,
+      'RoomSearch stayed mounted after search:read revocation',
+    );
+  });
+  assert.equal(rtl.within(room).queryByRole('button', { name: 'Search in chat' }) === null, true);
+});
+
+test('revoking contacts:read resets Unknown filter, blocks avatar error refetch, and revoking status:send closes status compose modal', async () => {
+  profilePictureUrl = 'https://cdn.example.test/alice.jpg';
+  const { container, setDenied } = renderLiveAs([], 'whatsapp-web.js');
+  const room = await open(container, 'Alice');
+
+  // Switch filter to Unknown while contacts:read is granted.
+  const unknownBtn = filterPill(container, 'Unknown');
+  assert.ok(unknownBtn, 'Unknown filter pill did not render');
+  rtl.fireEvent.click(unknownBtn);
+  assert.equal(unknownBtn.getAttribute('aria-pressed'), 'true');
+
+  // Wait for room avatar image to render from profilePictureUrl.
+  const avatarImg = await rtl.waitFor(() => {
+    const img = room.querySelector('.room-header img') as HTMLImageElement | null;
+    assert.ok(img, 'room avatar image did not render');
+    return img;
+  });
+
+  // Revoke contacts:read: Unknown filter resets to All, and avatar onError does NOT refetch profile-picture.
+  const callsBefore = calls.length;
+  setDenied(['contacts:read']);
+  await rtl.waitFor(() => {
+    assert.equal(filterPill(container, 'Unknown') === null, true);
+    assert.equal(filterPill(container, 'All')?.getAttribute('aria-pressed'), 'true');
+  });
+
+  rtl.fireEvent.error(avatarImg);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(
+    calls.slice(callsBefore).filter(c => c.includes('/contacts/')),
+    [],
+    'avatar error refetched contacts after contacts:read revocation',
+  );
+
+  // Open status compose modal on Status tab, then revoke status:send: compose modal closes immediately.
+  setDenied([]);
+  rtl.fireEvent.click(rtl.screen.getByRole('tab', { name: 'Status' }));
+  rtl.fireEvent.click(await rtl.screen.findByRole('button', { name: 'Post a status' }));
+  assert.ok(await rtl.screen.findByRole('dialog'), 'status compose modal did not open');
+
+  setDenied(['status:send']);
+  await rtl.waitFor(() => {
+    assert.equal(
+      rtl.screen.queryByRole('dialog') === null,
+      true,
+      'status compose modal stayed open after status:send revocation',
+    );
+  });
 });

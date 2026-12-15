@@ -80,6 +80,7 @@ export function useRestartFlow(): RestartFlow {
   const pollTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const mountedRef = useRef(false);
+  const startingRef = useRef(false);
   const readinessControllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -87,6 +88,7 @@ export function useRestartFlow(): RestartFlow {
     const pollTimeouts = pollTimeoutsRef.current;
     return () => {
       mountedRef.current = false;
+      startingRef.current = false;
       readinessControllerRef.current?.abort();
       for (const handle of pollTimeouts) clearTimeout(handle);
       pollTimeouts.clear();
@@ -129,7 +131,7 @@ export function useRestartFlow(): RestartFlow {
   // no way to close the progress view. Shared by the modal's onClose and the "Later" button; both
   // only ever fire while idle, since "Later" is rendered exclusively inside the idle branch.
   const close = () => {
-    if (restartStatus === 'idle') setShowRestartModal(false);
+    if (!startingRef.current && restartStatus === 'idle') setShowRestartModal(false);
   };
 
   const checkServerHealth = (estimatedTime: number | undefined, hasWarnings: boolean, controller: AbortController) => {
@@ -186,6 +188,8 @@ export function useRestartFlow(): RestartFlow {
   const profilesToRemove = profiles.running.filter(p => !profiles.pending.includes(p));
 
   const start = async () => {
+    if (startingRef.current) return;
+    startingRef.current = true;
     readinessControllerRef.current?.abort();
     const controller = new AbortController();
     readinessControllerRef.current = controller;
@@ -249,6 +253,7 @@ export function useRestartFlow(): RestartFlow {
         return;
       }
     } finally {
+      startingRef.current = false;
       clearTimeout(requestTimer);
       pollTimeoutsRef.current.delete(requestTimer);
       controller.signal.removeEventListener('abort', abortRequest);

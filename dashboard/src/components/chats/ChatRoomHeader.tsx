@@ -57,18 +57,19 @@ export function ChatRoomHeader({
   const roomMenuRef = useRef<HTMLDivElement | null>(null);
   const roomMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
 
+  const showingRoomSearch = canSearch && roomSearchOpen;
   // Closing the search unmounts the field that held focus, and the button that opened it is drawn again only then.
   // Focus goes back to that button once it is there, unless something else on the page holds it: the composer the
   // key was pressed in, the row of the chat opened instead, a dialog.
   const roomSearchWasOpen = useRef(false);
   useLayoutEffect(() => {
-    const closed = roomSearchWasOpen.current && !roomSearchOpen;
-    roomSearchWasOpen.current = roomSearchOpen;
+    const closed = roomSearchWasOpen.current && !showingRoomSearch;
+    roomSearchWasOpen.current = showingRoomSearch;
     if (!closed) return;
     const active = document.activeElement;
     if (active && active !== document.body && active.isConnected) return;
     roomSearchButtonRef.current?.focus();
-  }, [roomSearchOpen]);
+  }, [showingRoomSearch]);
 
   // Closes the room menu from inside it, leaving focus on its button instead of the entry that unmounts.
   const closeRoomMenu = () => {
@@ -102,8 +103,8 @@ export function ChatRoomHeader({
   }, [roomMenuOpen]);
 
   return (
-    <header className={`room-header${roomSearchOpen ? ' room-header-searching' : ''}`}>
-      {roomSearchOpen ? (
+    <header className={`room-header${showingRoomSearch ? ' room-header-searching' : ''}`}>
+      {showingRoomSearch ? (
         <RoomSearch
           sessionId={sessionId}
           chatId={activeChat.id}

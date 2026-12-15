@@ -269,4 +269,56 @@ class HttpTest {
             assertFalse(out.contains("LEAKME"), out);
         }
     }
+
+    @Test
+    void redactMessageUrlsHandlesSchemeLessProtoRelMultiSlashSubDelimsC0AndLinearRawUrl() {
+        String[][] messageCases = {
+            {"err ://user:SECRET@host/a?token=1", "err ://host/a"},
+            {"err 123://user:SECRET@host/a?token=1", "err 123://host/a"},
+            {"err foo_://user:SECRET@host/a?token=1", "err foo_://host/a"},
+            {"err ://", "err ://"},
+            {"//user:SECRET@api.example/v1?token=1#frag", "//api.example/v1"},
+            {"parse \"//user:secretpass@api.example:badport/api/sessions?token=SECRET\": invalid port",
+                "parse \"//api.example:badport/api/sessions\": invalid port"},
+            {"redirect //api.example/v1?token=SECRET#frag", "redirect //api.example/v1"},
+            {"https:///user:SECRET@api.example/v1?token=1#frag", "https:///api.example/v1"},
+            {"https://///user:SECRET@api.example:badport/v1?token=1", "https://///api.example:badport/v1"},
+            {"https://u1:p1@h1/a,//u2:p2@h2/b?s=1", "https://h1/a,//h2/b"},
+            {"// this is a comment ? keep @ keep", "// this is a comment ? keep @ keep"},
+            {"//plain/path/628123@c.us", "//plain/path/628123@c.us"},
+            {"err https://user:p(a)s's@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"},
+            {"err https://user:p)ss@api.example.com/v1?token=SECRET", "err https://api.example.com/v1"},
+            {"err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", "err (https://api.example.com/v1)"},
+            {"err (https://user:p(a)s@api.example.com)", "err (https://api.example.com)"},
+            {"err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"},
+            {"err (https://api.example.com)@after", "err (https://api.example.com)@after"},
+            {"err 'https://api.example.com'@after", "err 'https://api.example.com'@after"},
+            {"err https://u:SECRET@host/a\u0001tail", "err https://host/a\u0001tail"},
+            {"err https://u:SECRET@host/a?k=1\u0000tail", "err https://host/a\u0000tail"},
+        };
+        for (String[] row : messageCases) {
+            assertEquals(row[1], Http.redactMessageUrls(row[0], null), row[0]);
+        }
+
+        String[][] rawCases = {
+            {"//user:SECRET@host:8080/p?k=1#f", "//host:8080/p"},
+            {"//user:p@ss@host:badport/p?k=1", "//host:badport/p"},
+            {"https:///user:SECRET@host/p?k=1#f", "https:///host/p"},
+            {"https://///user:SECRET@host:badport/p?k=1", "https://///host:badport/p"},
+        };
+        for (String[] row : rawCases) {
+            assertEquals(row[1], Http.redactUrl(row[0]), row[0]);
+        }
+
+        // C0 control terminates subpath lookahead in replaceRawUrl.
+        assertEquals(
+            "err /a(1)/sub\u0001other?keep=1",
+            Http.redactMessageUrls("err /a(1)/sub\u0001other?keep=1", "/a(1)"));
+
+        // Repeated scheme-less delimiter rawUrl stays linear and strips trailing query.
+        String base = "/a(1)".repeat(4000);
+        String gotRep = Http.redactMessageUrls(base + "?token=SECRET", "/a(1)");
+        assertFalse(gotRep.contains("SECRET"));
+        assertEquals(base, gotRep);
+    }
 }

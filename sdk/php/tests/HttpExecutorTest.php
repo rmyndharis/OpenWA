@@ -1210,4 +1210,212 @@ class HttpExecutorTest extends TestCase
             }
         }
     }
+
+    public function testSchemeLessProtoRelMultiSlashSubDelimsPrivatePropsCallabilityAndGuzzleInvalidExceptions(): void
+    {
+        $redactMsg = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'redactMessageUrls');
+        $redactUrl = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'redactUrl');
+        $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');
+        $sanitizeReq = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeRequest');
+
+        $messageCases = [
+            ['err ://user:SECRET@host/a?token=1', 'err ://host/a'],
+            ['err 123://user:SECRET@host/a?token=1', 'err 123://host/a'],
+            ['err foo_://user:SECRET@host/a?token=1', 'err foo_://host/a'],
+            ['err ://', 'err ://'],
+            ['//user:SECRET@api.example/v1?token=1#frag', '//api.example/v1'],
+            [
+                'parse "//user:secretpass@api.example:badport/api/sessions?token=SECRET": invalid port',
+                'parse "//api.example:badport/api/sessions": invalid port',
+            ],
+            ['redirect //api.example/v1?token=SECRET#frag', 'redirect //api.example/v1'],
+            ['https:///user:SECRET@api.example/v1?token=1#frag', 'https:///api.example/v1'],
+            ['https://///user:SECRET@api.example:badport/v1?token=1', 'https://///api.example:badport/v1'],
+            ['https://u1:p1@h1/a,//u2:p2@h2/b?s=1', 'https://h1/a,//h2/b'],
+            ['// this is a comment ? keep @ keep', '// this is a comment ? keep @ keep'],
+            ['//plain/path/628123@c.us', '//plain/path/628123@c.us'],
+            ["err https://user:p(a)s's@api.example.com/v1?token=SECRET", 'err https://api.example.com/v1'],
+            ['err https://user:p)ss@api.example.com/v1?token=SECRET', 'err https://api.example.com/v1'],
+            ["err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", 'err (https://api.example.com/v1)'],
+            ['err (https://user:p(a)s@api.example.com)', 'err (https://api.example.com)'],
+            ["err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"],
+            ['err (https://api.example.com)@after', 'err (https://api.example.com)@after'],
+            ["err 'https://api.example.com'@after", "err 'https://api.example.com'@after"],
+        ];
+        foreach ($messageCases as [$input, $expected]) {
+            $this->assertSame($expected, $redactMsg->invoke(null, $input, ''), "Failed message case: {$input}");
+        }
+
+        $rawCases = [
+            ['//user:SECRET@host:8080/p?k=1#f', '//host:8080/p'],
+            ['//user:p@ss@host:badport/p?k=1', '//host:badport/p'],
+            ['https:///user:SECRET@host/p?k=1#f', 'https:///host/p'],
+            ['https://///user:SECRET@host:badport/p?k=1', 'https://///host:badport/p'],
+        ];
+        foreach ($rawCases as [$raw, $expected]) {
+            $this->assertSame($expected, $redactUrl->invoke(null, $raw), "Failed raw URL case: {$raw}");
+        }
+
+        // Repeated delimiter-bearing scheme-less rawUrl stays linear and strips trailing query.
+        $repeated = str_repeat('/a(1)', 4000);
+        $gotRep = (string) $redactMsg->invoke(null, $repeated . '?token=SECRET', '/a(1)');
+        $this->assertStringNotContainsString('SECRET', $gotRep);
+        $this->assertSame($repeated, $gotRep);
+
+        // sanitizeRequest and sanitizeHandlerContext redact custom UriInterface and // or :// values unconditionally.
+        $customUri = new class implements \Psr\Http\Message\UriInterface {
+            public function getScheme(): string { return ''; }
+            public function getAuthority(): string { return ''; }
+            public function getUserInfo(): string { return ''; }
+            public function getHost(): string { return ''; }
+            public function getPort(): ?int { return null; }
+            public function getPath(): string { return ''; }
+            public function getQuery(): string { return ''; }
+            public function getFragment(): string { return ''; }
+            public function withScheme(string $scheme): \Psr\Http\Message\UriInterface { return $this; }
+            public function withUserInfo(string $user, ?string $password = null): \Psr\Http\Message\UriInterface { return $this; }
+            public function withHost(string $host): \Psr\Http\Message\UriInterface { return $this; }
+            public function withPort(?int $port): \Psr\Http\Message\UriInterface { return $this; }
+            public function withPath(string $path): \Psr\Http\Message\UriInterface { return $this; }
+            public function withQuery(string $query): \Psr\Http\Message\UriInterface { return $this; }
+            public function withFragment(string $fragment): \Psr\Http\Message\UriInterface { return $this; }
+            public function __toString(): string { return '//user:SECRET@evil.example/p?token=TOPSECRET'; }
+        };
+        $reqWithCustomUri = (new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/ok'))->withUri($customUri);
+        [$sanitizedReq, $reqChanged] = $sanitizeReq->invoke(null, $reqWithCustomUri, '');
+        $this->assertTrue($reqChanged);
+        $this->assertSame('//evil.example/p', (string) $sanitizedReq->getUri());
+
+        // sanitizeHandlerContext inspects private/protected properties on regular objects, Stringables, and Closures.
+        $secretUrl = 'https://u:SECRET@proxy.local:8080/p?token=TOPSECRET#frag';
+        $nonPublicObj = new class($secretUrl) {
+            private string $priv;
+            protected string $prot;
+            public string $pub = 'ok';
+            public function __construct(string $s)
+            {
+                $this->priv = $s;
+                $this->prot = "via {$s}";
+            }
+        };
+        $maskedStringable = new class($secretUrl) implements \Stringable {
+            private string $hidden;
+            public function __construct(string $s)
+            {
+                $this->hidden = $s;
+            }
+            public function __toString(): string
+            {
+                return 'looks-clean';
+            }
+        };
+        $dirtyClosure = static function () use ($secretUrl): string {
+            return $secretUrl;
+        };
+        $cleanClosure = static function (): string {
+            return 'ok';
+        };
+        [$cleanCtx, $ctxChanged] = $sanitizeCtx->invoke(null, [
+            'nonPublic' => $nonPublicObj,
+            'masked' => $maskedStringable,
+            'dirtyClosure' => $dirtyClosure,
+            'cleanClosure' => $cleanClosure,
+            'protoRel' => '//user:SECRET@host/a?k=1',
+            'bareSep' => '://user:SECRET@host/a?k=1',
+            'customUri' => $customUri,
+        ], '');
+        $this->assertTrue($ctxChanged);
+        $this->assertInstanceOf(\stdClass::class, $cleanCtx['nonPublic']);
+        $this->assertSame('https://proxy.local:8080/p', $cleanCtx['nonPublic']->priv);
+        $this->assertSame('via https://proxy.local:8080/p', $cleanCtx['nonPublic']->prot);
+        $this->assertSame('ok', $cleanCtx['nonPublic']->pub);
+        $this->assertInstanceOf(\stdClass::class, $cleanCtx['masked']);
+        $this->assertSame('https://proxy.local:8080/p', $cleanCtx['masked']->hidden);
+        $this->assertSame('[redacted]', $cleanCtx['dirtyClosure']);
+        $this->assertSame($cleanClosure, $cleanCtx['cleanClosure']);
+        $this->assertSame('//host/a', $cleanCtx['protoRel']);
+        $this->assertSame('://host/a', $cleanCtx['bareSep']);
+        $this->assertSame('//evil.example/p', $cleanCtx['customUri']);
+
+        // Private/protected getRequest or getHandlerContext on previous exception must not cause fatal Error.
+        $privateMethodPrev = new class('clean prev') extends \RuntimeException {
+            private function getRequest(): string { return 'private'; }
+            protected function getHandlerContext(): array { return ['k' => 'v']; }
+        };
+        $connectWithPrivatePrev = new \GuzzleHttp\Exception\ConnectException(
+            'connect failed',
+            new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions'),
+            $privateMethodPrev
+        );
+        $mockPriv = new \GuzzleHttp\Handler\MockHandler([$connectWithPrivatePrev]);
+        $privClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockPriv)]),
+        ]);
+        try {
+            $privClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertSame($connectWithPrivatePrev, $e);
+        }
+
+        // Throwing public getHandlerContext on ConnectException is treated as dirty and sanitized without crashing.
+        $throwingCtxConnect = new class(
+            'clean connect',
+            new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions')
+        ) extends \GuzzleHttp\Exception\ConnectException {
+            /** @return array<mixed> */
+            public function getHandlerContext(): array
+            {
+                throw new \RuntimeException('handler context exploded');
+            }
+        };
+        $mockThrowCtx = new \GuzzleHttp\Handler\MockHandler([$throwingCtxConnect]);
+        $throwCtxClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockThrowCtx)]),
+        ]);
+        try {
+            $throwCtxClient->request('GET', '/api/sessions');
+            $this->fail('Expected ConnectException');
+        } catch (\GuzzleHttp\Exception\ConnectException $e) {
+            $this->assertNotSame($throwingCtxConnect, $e);
+            $this->assertSame('clean connect', $e->getMessage());
+        }
+
+        // MalformedUriException and GuzzleHttp\Exception\InvalidArgumentException are sanitized in send().
+        $malformedErr = new \GuzzleHttp\Psr7\Exception\MalformedUriException("Unable to parse URI: {$secretUrl}");
+        $mockMalformed = new \GuzzleHttp\Handler\MockHandler([$malformedErr]);
+        $malformedClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockMalformed)]),
+        ]);
+        try {
+            $malformedClient->request('GET', '/api/sessions');
+            $this->fail('Expected MalformedUriException');
+        } catch (\GuzzleHttp\Psr7\Exception\MalformedUriException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertStringNotContainsString('TOPSECRET', $e->getMessage());
+            $this->assertSame('Unable to parse URI: https://proxy.local:8080/p', $e->getMessage());
+        }
+
+        $invalidArgErr = new \GuzzleHttp\Exception\InvalidArgumentException("Invalid URI {$secretUrl}");
+        $mockInvalidArg = new \GuzzleHttp\Handler\MockHandler([$invalidArgErr]);
+        $invalidArgClient = new \OpenWA\Client([
+            'baseUrl' => 'https://api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockInvalidArg)]),
+        ]);
+        try {
+            $invalidArgClient->request('GET', '/api/sessions');
+            $this->fail('Expected GuzzleHttp InvalidArgumentException');
+        } catch (\GuzzleHttp\Exception\InvalidArgumentException $e) {
+            $this->assertStringNotContainsString('SECRET', $e->getMessage());
+            $this->assertStringNotContainsString('TOPSECRET', $e->getMessage());
+            $this->assertSame('Invalid URI https://proxy.local:8080/p', $e->getMessage());
+        }
+    }
 }

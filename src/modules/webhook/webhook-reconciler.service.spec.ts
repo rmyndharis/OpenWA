@@ -644,4 +644,86 @@ describe('WebhookReconcilerService', () => {
     expect(delivery.redeliver).toHaveBeenCalledTimes(1);
     expect(stats.replayed).toBe(1);
   });
+
+  it('scopes isLocallyPending and queued terminal failure checks by event for Note-to-Self deliveries sharing an idempotencyKey', async () => {
+    const failureRepo = {
+      findOne: jest.fn(({ where }: { where: { event?: string } }) =>
+        Promise.resolve(where.event === 'message.sent' ? { id: 'fail-sent' } : null),
+      ),
+    };
+    const webhooks = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 'wh-1',
+        sessionId: 'sess-1',
+        active: true,
+        events: ['*'],
+        url: 'https://example.com/hook',
+      }),
+    };
+    const sentRow = row({
+      id: 'ob-sent',
+      event: 'message.sent',
+      state: 'queued',
+      deliveryId: 'dlv-sent',
+      idempotencyKey: 'note-to-self-key',
+      attempts: 0,
+    } as never);
+    const recvRow = row({
+      id: 'ob-recv',
+      event: 'message.received',
+      state: 'queued',
+      deliveryId: 'dlv-recv',
+      idempotencyKey: 'note-to-self-key',
+      attempts: 0,
+    } as never);
+    const outbox = {
+      findStale: jest.fn().mockResolvedValue([sentRow, recvRow]),
+      close: jest.fn().mockResolvedValue(undefined),
+      countAttempt: jest.fn().mockResolvedValue(true),
+    };
+    const delivery = {
+      isQueueJobPending: jest.fn().mockResolvedValue(false),
+      hasQueueJobCompleted: jest.fn().mockResolvedValue(false),
+      isLocallyPending: jest.fn((key: string, event?: string) => key === 'note-to-self-key' && event === 'other.event'),
+      isMessageHeld: jest.fn().mockReturnValue(false),
+      redeliver: jest.fn().mockResolvedValue(undefined),
+      recordReplayExhaustion: jest.fn().mockResolvedValue(true),
+    };
+    const svc = new WebhookReconcilerService(
+      webhooks as never,
+      outbox as never,
+      delivery as never,
+      new ConfigService(),
+      failureRepo as never,
+    );
+
+    const stats = await svc.sweep(OPTS);
+
+    expect(delivery.isLocallyPending).toHaveBeenCalledWith('note-to-self-key', 'message.sent');
+    expect(delivery.isLocallyPending).toHaveBeenCalledWith('note-to-self-key', 'message.received');
+    expect(
+      (failureRepo.findOne.mock.calls as Array<[{ where: Record<string, unknown> }]>).map(([arg]) => arg.where),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          webhookId: 'wh-1',
+          idempotencyKey: 'note-to-self-key',
+          event: 'message.received',
+        }),
+      ]),
+    );
+    expect(outbox.close).toHaveBeenCalledTimes(1);
+    expect(outbox.close).toHaveBeenCalledWith('wh-1', 'note-to-self-key', 'failed', 'message.sent');
+    expect(delivery.redeliver).toHaveBeenCalledTimes(1);
+    expect(delivery.redeliver).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'wh-1' }),
+      'sess-1',
+      'message.received',
+      'note-to-self-key',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(stats.replayed).toBe(1);
+    expect(stats.skipped).toBe(1);
+  });
 });

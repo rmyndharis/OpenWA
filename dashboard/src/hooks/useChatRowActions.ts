@@ -82,11 +82,13 @@ export function useChatRowActions({
   // disables nor closes the next one, so these are compared by identity, never cleared unconditionally.
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
   const [confirmRunning, setConfirmRunning] = useState<ConfirmAction | null>(null);
+  const confirmRunningRef = useRef<ConfirmAction | null>(null);
   const confirmBusy = confirmAction !== null && confirmRunning === confirmAction;
   // The chats whose mute or contact dialog is open, and the chat whose mute or contact request is out.
   const [muteDialogChat, setMuteDialogChat] = useState<Chat | null>(null);
   const [contactDialogChat, setContactDialogChat] = useState<Chat | null>(null);
   const [dialogRunning, setDialogRunning] = useState<Chat | null>(null);
+  const dialogRunningRef = useRef<Chat | null>(null);
   // The session a menu has opened on, which is when its entries need that session's address book (see contactsQuery).
   // Keyed by session, and cleared while rendering the switch: an effect would land a render after the new session is
   // selected, when its address book has already been asked for.
@@ -260,6 +262,7 @@ export function useChatRowActions({
   };
 
   const handleMute = async (chat: Chat, duration: MuteDuration | null) => {
+    if (dialogRunningRef.current === chat) return;
     const sessionId = selectedSessionId;
     const until =
       duration === null
@@ -269,6 +272,7 @@ export function useChatRowActions({
           : Date.now() + (duration === '8h' ? 8 * 3_600_000 : 7 * 86_400_000);
     const askedAt = Date.now();
     const unchanged = unchangedSince(sessionId, chat.id);
+    dialogRunningRef.current = chat;
     setDialogRunning(chat);
     try {
       expectSuccess(await sessionApi.muteChat(sessionId, chat.id, until));
@@ -284,14 +288,17 @@ export function useChatRowActions({
     } catch (err) {
       failWith('chats.rowActions.muteFailed')(err);
     } finally {
+      if (dialogRunningRef.current === chat) dialogRunningRef.current = null;
       setDialogRunning(running => (running === chat ? null : running));
     }
   };
 
   const handleSaveContact = async (chat: Chat, firstName: string, lastName: string) => {
+    if (dialogRunningRef.current === chat) return;
     const sessionId = selectedSessionId;
     const contactId = addressbookIdOf(chat);
     if (!contactId) return;
+    dialogRunningRef.current = chat;
     setDialogRunning(chat);
     try {
       expectSuccess(await contactApi.upsert(sessionId, contactId, firstName, lastName || undefined));
@@ -302,6 +309,7 @@ export function useChatRowActions({
     } catch (err) {
       failWith('chats.rowActions.contactSaveFailed')(err);
     } finally {
+      if (dialogRunningRef.current === chat) dialogRunningRef.current = null;
       setDialogRunning(running => (running === chat ? null : running));
     }
   };
@@ -349,11 +357,12 @@ export function useChatRowActions({
   // dialog closes; on a failure, a declined one included, it stays open, so the action can be tried again.
   // A switch closes the dialog, and a request that answers after it changes nothing on the new session.
   const runConfirmedAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmRunningRef.current === confirmAction) return;
     const started = confirmAction;
     const { kind, chat } = started;
     const sessionId = selectedSessionId;
     const name = chatTitle(chat);
+    confirmRunningRef.current = started;
     setConfirmRunning(started);
     try {
       if (kind === 'leave') {
@@ -394,8 +403,31 @@ export function useChatRowActions({
               : 'chats.rowActions.deleteFailed';
       failWith(failed)(err);
     } finally {
+      if (confirmRunningRef.current === started) confirmRunningRef.current = null;
       setConfirmRunning(running => (running === started ? null : running));
     }
+  };
+
+  const dismissConfirmAction = () => {
+    if (confirmBusy || (confirmAction !== null && confirmRunningRef.current === confirmAction)) return;
+    setConfirmAction(null);
+  };
+
+  const dismissMuteDialog = () => {
+    if (muteDialogChat !== null && (dialogRunning === muteDialogChat || dialogRunningRef.current === muteDialogChat)) {
+      return;
+    }
+    setMuteDialogChat(null);
+  };
+
+  const dismissContactDialog = () => {
+    if (
+      contactDialogChat !== null &&
+      (dialogRunning === contactDialogChat || dialogRunningRef.current === contactDialogChat)
+    ) {
+      return;
+    }
+    setContactDialogChat(null);
   };
 
   return {
@@ -409,13 +441,16 @@ export function useChatRowActions({
     setGroupDialogChat,
     confirmAction,
     setConfirmAction,
+    dismissConfirmAction,
     confirmBusy,
     runConfirmedAction,
     muteDialogChat,
     setMuteDialogChat,
+    dismissMuteDialog,
     handleMute,
     contactDialogChat,
     setContactDialogChat,
+    dismissContactDialog,
     handleSaveContact,
     isSavedContact,
     dialogRunning,

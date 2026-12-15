@@ -1221,7 +1221,8 @@ export const sessionApi = {
     request<Session>(`/sessions/${enc(id)}/stop`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   logout: (id: string) =>
     request<Session>(`/sessions/${enc(id)}/logout`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
-  forceKill: (id: string) => request<Session>(`/sessions/${enc(id)}/force-kill`, { method: 'POST' }),
+  forceKill: (id: string) =>
+    request<Session>(`/sessions/${enc(id)}/force-kill`, { method: 'POST', timeoutMs: LONG_REQUEST_TIMEOUT_MS }),
   getQR: (id: string) => request<{ qrCode: string; status: string }>(`/sessions/${enc(id)}/qr`),
   requestPairingCode: (id: string, phoneNumber: string) =>
     request<{ pairingCode: string; status: string }>(`/sessions/${enc(id)}/pairing-code`, {

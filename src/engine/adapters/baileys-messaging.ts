@@ -277,7 +277,8 @@ async function toWebpSticker(data: Buffer, mimetype: string): Promise<Buffer> {
   if (isWebpBuffer(data)) {
     return data;
   }
-  if (!mimetype.startsWith('image/')) {
+  const mediaType = mimetype.split(';', 1)[0].trim().toLowerCase();
+  if (!mediaType.startsWith('image/')) {
     // Deliberately a 400 rather than EngineNotSupportedError: the capability IS supported, this
     // particular payload cannot become a sticker. A 501 would report the wrong thing and would also
     // make the row look unavailable to the parity gate's throw-scan. Like every refusal here it comes

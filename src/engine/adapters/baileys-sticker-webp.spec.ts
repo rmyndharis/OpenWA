@@ -260,6 +260,31 @@ describe('BaileysMessaging.sendStickerMessage — what reaches the socket must r
       convert.mockRestore();
     }
   });
+
+  it.each(['IMAGE/PNG', ' image/png; charset=binary ', 'Image/Png; name="pic.png"'])(
+    'normalizes case, whitespace, and parameters on image mimetype %s before conversion',
+    async mimetype => {
+      const { messaging, sock } = makeMessaging();
+
+      await messaging.sendStickerMessage('628111@s.whatsapp.net', { data: PNG, mimetype });
+
+      expect(sock.sendMessage).toHaveBeenCalledTimes(1);
+      expect(isWebp(contentOf(sock).sticker)).toBe(true);
+    },
+  );
+
+  it('refuses non-image parameterized mimetypes as a 400 before anything reaches WhatsApp', async () => {
+    const { messaging, sock } = makeMessaging();
+
+    const send = messaging.sendStickerMessage('628111@s.whatsapp.net', {
+      data: Buffer.from('%PDF-1.4'),
+      mimetype: 'APPLICATION/PDF; charset=utf-8',
+    });
+
+    await expect(send).rejects.toBeInstanceOf(BadRequestException);
+    expect(provesNothingSent(await send.catch((error: unknown) => error))).toBe(true);
+    expect(sock.sendMessage).not.toHaveBeenCalled();
+  });
 });
 
 describe('blockSvgDecoding', () => {

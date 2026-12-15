@@ -60,6 +60,8 @@ import {
 // boolean/numeric fields carry the @ToStrictBoolean / @ToStrictNumber transforms that keep a form-encoded
 // 'false' from being coerced to `true`.
 
+const nonBlank = (value?: string): string | undefined => (value?.trim() ? value : undefined);
+
 // Saved infrastructure config returned to the dashboard form for hydration. Secret
 // values are never echoed back — a `*Set` boolean indicates whether one is stored.
 interface SavedConfigResponse {
@@ -192,8 +194,8 @@ export class InfraConfigController {
         s3Region: effective('S3_REGION') || '',
         s3Endpoint: effective('S3_ENDPOINT') || '',
         s3CredentialsSet: Boolean(
-          (effective('S3_ACCESS_KEY_ID') || effective('S3_ACCESS_KEY')) &&
-          (effective('S3_SECRET_ACCESS_KEY') || effective('S3_SECRET_KEY')),
+          (nonBlank(effective('S3_ACCESS_KEY_ID')) || nonBlank(effective('S3_ACCESS_KEY'))) &&
+          (nonBlank(effective('S3_SECRET_ACCESS_KEY')) || nonBlank(effective('S3_SECRET_KEY'))),
         ),
       },
       engine: {
@@ -399,8 +401,8 @@ export class InfraConfigController {
         mainDatabasePassword: bootValue('MAIN_DATABASE_PASSWORD'),
         storageType: bootValue('STORAGE_TYPE'),
         // The same canonical-with-legacy fallback main.ts and storage.service apply.
-        s3AccessKey: bootValue('S3_ACCESS_KEY_ID') || bootValue('S3_ACCESS_KEY'),
-        s3SecretKey: bootValue('S3_SECRET_ACCESS_KEY') || bootValue('S3_SECRET_KEY'),
+        s3AccessKey: nonBlank(bootValue('S3_ACCESS_KEY_ID')) || nonBlank(bootValue('S3_ACCESS_KEY')),
+        s3SecretKey: nonBlank(bootValue('S3_SECRET_ACCESS_KEY')) || nonBlank(bootValue('S3_SECRET_KEY')),
         s3Endpoint: bootValue('S3_ENDPOINT'),
         minioBuiltIn: bootValue('MINIO_BUILTIN'),
         redisPassword: bootValue('REDIS_PASSWORD'),

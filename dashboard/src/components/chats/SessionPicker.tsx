@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Check, ChevronDown, ChevronRight, Plus, Search } from 'lucide-react';
 import type { Session } from '../../services/api';
 import { useProfilePicture } from '../../hooks/useProfilePicture';
+import { useDeniedPermissions } from '../../hooks/useRole';
 import { formatPhoneForDisplay } from '../../utils/formatPhone';
 import { flagOfRegion, regionOfPhone } from '../../utils/phoneCountry';
 import { phoneQueryDigits } from '../../utils/phone';
@@ -62,13 +63,20 @@ function PhoneLine({ phone }: { phone?: string | null }) {
 // The initials stand in while it loads, when the account hides it, or when the session is down.
 function SessionAvatar({ session, size }: { session: Session; size: 'md' | 'sm' }) {
   const { t } = useTranslation();
+  const canReadContacts = !useDeniedPermissions().includes('contacts:read');
   const ownJid = session.phone ? `${session.phone.replace(/\D/g, '')}@c.us` : undefined;
   const picture = useProfilePicture(session.status === 'ready' ? session.id : undefined, ownJid);
   const tone = statusTone(session.status);
   return (
     <span className={`session-avatar ${size}`}>
       {picture.data ? (
-        <img src={picture.data} alt="" onError={() => picture.refetch()} />
+        <img
+          src={picture.data}
+          alt=""
+          onError={() => {
+            if (canReadContacts) void picture.refetch();
+          }}
+        />
       ) : (
         <span aria-hidden="true">{initialsOf(session.name)}</span>
       )}

@@ -1442,7 +1442,7 @@ export class WwebjsLifecycle {
     }
   }
 
-  async logout(): Promise<void> {
+  async logout(options: { refusedLink?: boolean } = {}): Promise<void> {
     // Mark the credential removal as caller-owned before anything can emit 'disconnected'. The
     // lifecycle tracks this call's removal from the outside — SessionService passes the session name
     // to teardownEngineSafely, which registers the whole engine.logout() promise (a superset of the
@@ -1459,6 +1459,14 @@ export class WwebjsLifecycle {
     // session-level "is it started?" check cannot catch this: an engine stays registered while its
     // client is gone (a stuck-auth recovery nulls it, then waits out the reconnect backoff).
     if (!client) {
+      if (options.refusedLink) {
+        this.markProfileUnpairedOnUnlink();
+        await this.host.clearLocalAuth().catch((removal: unknown) =>
+          this.host.logger.warn('Failed to remove the credentials of a refused link', {
+            error: removal instanceof Error ? removal.message : String(removal),
+          }),
+        );
+      }
       throw new Error('No live WhatsApp Web client — the unlink was not sent');
     }
 
@@ -1470,6 +1478,9 @@ export class WwebjsLifecycle {
       this.markProfileUnpairedOnUnlink();
     } catch (error) {
       this.host.logger.warn('Logout failed:', { error: String(error) });
+      if (options.refusedLink) {
+        this.markProfileUnpairedOnUnlink();
+      }
       // Fall back to destroy so the session still dies locally — but rethrow so the caller
       // learns the unlink never reached WhatsApp: the device may still be listed under the
       // account holder's Linked Devices, and reporting success would write a false audit row.
@@ -1477,6 +1488,13 @@ export class WwebjsLifecycle {
         await client.destroy();
       } catch (destroyError) {
         this.host.logger.warn('Client destroy also failed during logout fallback', { error: String(destroyError) });
+      }
+      if (options.refusedLink) {
+        await this.host.clearLocalAuth().catch((removal: unknown) =>
+          this.host.logger.warn('Failed to remove the credentials of a refused link', {
+            error: removal instanceof Error ? removal.message : String(removal),
+          }),
+        );
       }
       throw error;
     } finally {

@@ -242,17 +242,11 @@ export class SessionRows {
   }
 
   /**
-   * A live write of `field` reached the row, which holds `value` now (pass `undefined` when only companion
-   * columns such as `pairedNodeId` changed): the write that was kept of the column when it was issued
-   * (`superseded`) is settled. One kept since is newer, and stays.
+   * A live write of `field` reached the row, which holds `value` now: the write that was kept of the column when it
+   * was issued (`superseded`) is settled. One kept since is newer, and stays.
    */
-  landed(
-    sessionId: string,
-    field: SessionRowField,
-    value: string | null | undefined,
-    superseded: KeptRowWrite | undefined,
-  ): void {
-    if (field !== 'desiredState' && value !== undefined) this.remember(sessionId, field, value);
+  landed(sessionId: string, field: SessionRowField, value: string | null, superseded: KeptRowWrite | undefined): void {
+    if (field !== 'desiredState') this.remember(sessionId, field, value);
     if (superseded && this.kept(sessionId, field) === superseded) this.deps.queue?.settle('session', superseded.key);
   }
 
@@ -365,6 +359,65 @@ export class SessionRows {
     this.deps.queue?.park(
       kept.key,
       new KeptRowWrite(kept.key, sessionId, { ...kept.write, with: nextWith }, kept.since, this, kept.claim),
+    );
+  }
+
+  /**
+   * Paired-node affinity was written (or superseded by a relink start) since `superseded` was kept:
+   * strip `pairedNodeId` and `pairedNodeUrl` from `superseded` when it is still the kept phone write,
+   * settling the record only if no phone transition or remaining `with` columns are left.
+   */
+  pairedNodeWritten(sessionId: string, superseded: KeptRowWrite | undefined): void {
+    if (!superseded || this.kept(sessionId, 'phone') !== superseded) return;
+    const withCols = superseded.write.with;
+    if (withCols?.pairedNodeId === undefined && withCols?.pairedNodeUrl === undefined) return;
+    const rest = { ...withCols };
+    delete rest.pairedNodeId;
+    delete rest.pairedNodeUrl;
+    const nextWith = Object.keys(rest).length > 0 ? rest : undefined;
+    if (!nextWith && superseded.write.moves.every(([from, to]) => from === to)) {
+      this.deps.queue?.settle('session', superseded.key, superseded);
+      return;
+    }
+    this.deps.queue?.park(
+      superseded.key,
+      new KeptRowWrite(
+        superseded.key,
+        sessionId,
+        { ...superseded.write, with: nextWith },
+        superseded.since,
+        this,
+        superseded.claim,
+      ),
+    );
+  }
+
+  /**
+   * Keep a paired-node affinity write for a session whose row is known to hold a non-null phone,
+   * skipping when an active kept phone write already moves that phone to `null` (such as a terminal
+   * unlink or logout).
+   */
+  keepPairedAffinity(
+    sessionId: string,
+    affinity: { pairedNodeId: string | null; pairedNodeUrl: string | null },
+    error: unknown,
+    rest: Pick<SessionRowWrite, 'owners'> = {},
+  ): boolean {
+    const held = this.known.get(sessionId)?.phone;
+    if (typeof held !== 'string') return false;
+    const kept = this.kept(sessionId, 'phone');
+    if (kept && this.resolveOwners(kept) !== null && after(kept.write.moves, held) === null) {
+      return false;
+    }
+    return this.keep(
+      sessionId,
+      {
+        field: 'phone',
+        moves: [[held, held]],
+        with: affinity,
+        ...rest,
+      },
+      error,
     );
   }
 

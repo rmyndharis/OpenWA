@@ -1044,6 +1044,7 @@ test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass t
     await sessionApi.setGroupPicture('s1', 'g1@g.us', 'AA==', 'image/png');
     await sessionApi.delete('s1');
     await sessionApi.logout('s1');
+    await sessionApi.forceKill('s1');
     await sessionApi.getChatHistory('s1', '100@c.us', 50, false);
     await sessionApi.getChatHistory('s1', '100@c.us', 50, true);
     await sessionApi.getMessageMediaBlob('s1', '100@c.us', 'WA1');
@@ -1063,6 +1064,7 @@ test('slow session, media blob, bulk send, and plugin lifecycle endpoints pass t
       { path: '/sessions/s1/groups/g1%40g.us/picture', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1/logout', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
+      { path: '/sessions/s1/force-kill', timeoutMs: LONG_REQUEST_TIMEOUT_MS },
       { path: '/sessions/s1/messages/100%40c.us/history?limit=50', timeoutMs: DEFAULT_REQUEST_TIMEOUT_MS },
       {
         path: '/sessions/s1/messages/100%40c.us/history?limit=50&includeMedia=true',

@@ -4,6 +4,7 @@ import {
   SANDBOX_MAX_QUEUED_HOOK_BYTES,
   SANDBOX_MAX_QUEUED_HOOKS,
   SANDBOX_PACED_HOOK_LANES,
+  computeSendArgsDigest,
   pacedHookLane,
 } from './plugin-worker-host';
 import {
@@ -5337,6 +5338,19 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
     });
 
     it('bounds non-enumerable Error.cause and boxed or primitive BigInt payloads during webhook send digesting', async () => {
+      const bigError = new Error('e', { cause: Buffer.alloc(2 * 1024 * 1024) });
+      const boxedBig = Object(1n << 8_000_000n) as unknown;
+      const singleBoxedOverLimit = Object(1n << 16_000_000n) as unknown;
+      const primitiveOverLimit = 1n << 16_000_000n;
+
+      // Direct digest budget enforcement against an explicit 1 MiB ceiling.
+      const directStart = performance.now();
+      for (const payload of [[bigError], [boxedBig, boxedBig], [singleBoxedOverLimit], [primitiveOverLimit]]) {
+        expect(() => computeSendArgsDigest(payload, 1024 * 1024)).toThrow(/digest limit.*expanded size/i);
+      }
+      expect(performance.now() - directStart).toBeLessThan(2000);
+
+      // End-to-end host enforcement against verb-aligned budgets (4 MiB for messages.sendText and BigInt ceiling).
       const ch = new FakeChannel();
       const dispatcher = jest.fn().mockResolvedValue({ messageId: 'ok' });
       const host = new PluginWorkerHost(ch, dispatcher);
@@ -5356,38 +5370,38 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       });
       const whMsg = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
 
-      const bigError = new Error('e', { cause: Buffer.alloc(2 * 1024 * 1024) });
-      const boxedBig = Object(1n << 8_000_000n) as unknown;
-      const singleBoxedOverLimit = Object(1n << 16_000_000n) as unknown;
-      const primitiveOverLimit = 1n << 16_000_000n;
+      const overTextError = new Error('e', { cause: Buffer.alloc(5 * 1024 * 1024) });
+      const boxed3MiB = Object(1n << 24_000_000n) as unknown;
+      const overBigIntBoxed = Object(1n << 36_000_000n) as unknown;
+      const overBigIntPrimitive = 1n << 36_000_000n;
 
       const start = performance.now();
       ch.reply({
         kind: 'cap',
         id: 30,
-        verb: 'conversation.send',
-        args: [bigError],
+        verb: 'messages.sendText',
+        args: [overTextError],
         dispatchId: whMsg.dispatchId,
       });
       ch.reply({
         kind: 'cap',
         id: 31,
-        verb: 'conversation.send',
-        args: [boxedBig, boxedBig],
+        verb: 'messages.sendText',
+        args: [boxed3MiB, boxed3MiB],
         dispatchId: whMsg.dispatchId,
       });
       ch.reply({
         kind: 'cap',
         id: 32,
         verb: 'conversation.send',
-        args: [singleBoxedOverLimit],
+        args: [overBigIntBoxed],
         dispatchId: whMsg.dispatchId,
       });
       ch.reply({
         kind: 'cap',
         id: 33,
         verb: 'conversation.send',
-        args: [primitiveOverLimit],
+        args: [overBigIntPrimitive],
         dispatchId: whMsg.dispatchId,
       });
       await flush();
@@ -5398,7 +5412,7 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
       for (const id of [30, 31, 32, 33]) {
         expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({
           ok: false,
-          error: expect.stringMatching(/digest limit.*expanded size/i) as string,
+          error: expect.stringMatching(/(?:capability arguments rejected|digest limit).*expanded size/i) as string,
         });
       }
 
@@ -5418,6 +5432,216 @@ describe('capability cancellation, unsettled zombie cap, idle liveness, and orig
 
       ch.reply({ kind: 'webhook-result', id: whMsg.id, status: 200 });
       await expect(pending).resolves.toMatchObject({ ok: true, status: 200 });
+    });
+
+    it('streams digests for >1 MiB webhook-dispatched conversation.send and messages.sendText/reply payloads and deduplicates retries', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest
+        .fn()
+        .mockResolvedValueOnce({ messageId: 'wamid-media-big' })
+        .mockResolvedValueOnce({ messageId: 'wamid-text-big' })
+        .mockResolvedValueOnce({ messageId: 'wamid-reply-big' });
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      const opts = {
+        instanceId: 'inst-1',
+        route: 'chatwoot',
+        method: 'POST',
+        headers: {},
+        query: {},
+        body: '{}',
+        rawBody: '{}',
+        verified: true,
+        deliveryId: 'del-large-send',
+        sessionId: 'sess-1',
+        timeoutMs: 5000,
+      };
+
+      const bigMediaBuf = Buffer.alloc(2.5 * 1024 * 1024, 0x42);
+      const bigMediaDataUri = `data:image/jpeg;base64,${'A'.repeat(2 * 1024 * 1024)}`;
+      const bigText = 'T'.repeat(1.5 * 1024 * 1024);
+
+      const attempt1 = host.dispatchWebhook(opts);
+      const w1 = ch.sent.find(m => m.kind === 'webhook') as Extract<HostToWorkerMessage, { kind: 'webhook' }>;
+      ch.reply({
+        kind: 'cap',
+        id: 40,
+        verb: 'conversation.send',
+        args: [
+          {
+            sessionId: 'sess-1',
+            chatId: '123@c.us',
+            type: 'image',
+            mediaUrl: bigMediaDataUri,
+            attachment: bigMediaBuf,
+          },
+        ],
+        dispatchId: w1.dispatchId,
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 41,
+        verb: 'messages.sendText',
+        args: ['sess-1', '123@c.us', bigText],
+        dispatchId: w1.dispatchId,
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 42,
+        verb: 'messages.reply',
+        args: ['sess-1', '123@c.us', 'orig-1', bigText],
+        dispatchId: w1.dispatchId,
+      });
+      await flush();
+
+      expect(dispatcher).toHaveBeenCalledTimes(3);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 40)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-media-big' },
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 41)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-text-big' },
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 42)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-reply-big' },
+      });
+      ch.reply({ kind: 'webhook-result', id: w1.id, status: 500, error: 'retry' });
+      await attempt1;
+
+      // Retry with reordered object keys and fresh copies of the >1 MiB buffers/strings must deduplicate.
+      const attempt2 = host.dispatchWebhook(opts);
+      const w2 = ch.sent.filter((m): m is Extract<HostToWorkerMessage, { kind: 'webhook' }> => m.kind === 'webhook')[1];
+      ch.reply({
+        kind: 'cap',
+        id: 43,
+        verb: 'conversation.send',
+        args: [
+          {
+            attachment: Buffer.alloc(2.5 * 1024 * 1024, 0x42),
+            mediaUrl: `data:image/jpeg;base64,${'A'.repeat(2 * 1024 * 1024)}`,
+            type: 'image',
+            chatId: '123@c.us',
+            sessionId: 'sess-1',
+          },
+        ],
+        dispatchId: w2.dispatchId,
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 44,
+        verb: 'messages.sendText',
+        args: ['sess-1', '123@c.us', 'T'.repeat(1.5 * 1024 * 1024)],
+        dispatchId: w2.dispatchId,
+      });
+      ch.reply({
+        kind: 'cap',
+        id: 45,
+        verb: 'messages.reply',
+        args: ['sess-1', '123@c.us', 'orig-1', 'T'.repeat(1.5 * 1024 * 1024)],
+        dispatchId: w2.dispatchId,
+      });
+      await flush();
+
+      expect(dispatcher).toHaveBeenCalledTimes(3);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 43)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-media-big' },
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 44)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-text-big' },
+      });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 45)).toMatchObject({
+        ok: true,
+        result: { messageId: 'wamid-reply-big' },
+      });
+      ch.reply({ kind: 'webhook-result', id: w2.id, status: 200 });
+      await expect(attempt2).resolves.toMatchObject({ ok: true, status: 200 });
+
+      // Digest distinguishes Buffer vs Uint8Array and respects pool slices identically.
+      const pool = Buffer.alloc(16, 0xaa);
+      pool.set([1, 2, 3], 2);
+      pool.set([1, 2, 3], 10);
+      expect(computeSendArgsDigest([pool.subarray(2, 5)])).toBe(computeSendArgsDigest([pool.subarray(10, 13)]));
+      expect(computeSendArgsDigest([Buffer.from([1, 2, 3])])).not.toBe(
+        computeSendArgsDigest([new Uint8Array([1, 2, 3])]),
+      );
+    });
+
+    it('bounds non-index own keys on Arrays and backing ArrayBuffers of small TypedArray/DataView slices', async () => {
+      const ch = new FakeChannel();
+      const dispatcher = jest.fn().mockResolvedValue({ ok: true });
+      const host = new PluginWorkerHost(ch, dispatcher);
+
+      // Array with a >4 MiB string attached as a non-index property (arr.length === 0).
+      const arrayWithLargeProp: unknown[] = [];
+      (arrayWithLargeProp as unknown as Record<string, unknown>).hidden = 'X'.repeat(5 * 1024 * 1024);
+
+      // Array with a 20-level binary DAG attached as a non-index property.
+      const arrayWithDagProp: unknown[] = [];
+      (arrayWithDagProp as unknown as Record<string, unknown>).bomb = buildBinaryDag(20);
+
+      // Array with a non-index numeric-looking key ("4294967295" is >= 2^32 - 1, not an array index).
+      const arrayWithLargeNumericProp: unknown[] = [];
+      (arrayWithLargeNumericProp as unknown as Record<string, unknown>)['4294967295'] = 'Y'.repeat(5 * 1024 * 1024);
+
+      // 1-byte Uint8Array and 1-byte DataView slicing a 64 MiB backing ArrayBuffer.
+      const hugeBacking = new ArrayBuffer(64 * 1024 * 1024);
+      const tinyUint8Slice = new Uint8Array(hugeBacking, 0, 1);
+      const tinyDataViewSlice = new DataView(hugeBacking, 0, 1);
+
+      // 1-byte view over a 64 MiB SharedArrayBuffer.
+      const hugeShared = new SharedArrayBuffer(64 * 1024 * 1024);
+      const tinySharedSlice = new Uint8Array(hugeShared, 0, 1);
+
+      const start = performance.now();
+      ch.reply({ kind: 'cap', id: 50, verb: 'messages.sendText', args: [arrayWithLargeProp] });
+      ch.reply({ kind: 'cap', id: 51, verb: 'messages.sendText', args: [arrayWithDagProp] });
+      ch.reply({ kind: 'cap', id: 52, verb: 'messages.sendText', args: [arrayWithLargeNumericProp] });
+      ch.reply({ kind: 'cap', id: 53, verb: 'messages.sendText', args: [tinyUint8Slice] });
+      ch.reply({ kind: 'cap', id: 54, verb: 'messages.sendText', args: [tinyDataViewSlice] });
+      ch.reply({ kind: 'cap', id: 55, verb: 'messages.sendText', args: [tinySharedSlice] });
+      await flush();
+      expect(performance.now() - start).toBeLessThan(2000);
+
+      expect(dispatcher).not.toHaveBeenCalled();
+      for (const id of [50, 51, 52, 53, 54, 55]) {
+        expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === id)).toMatchObject({
+          ok: false,
+          error: expect.stringMatching(/capability arguments rejected/i) as string,
+        });
+      }
+
+      // Also enforce on hook-result payloads.
+      const hookPending = host.dispatchHook({
+        event: 'message:sending',
+        data: { body: 'hi' },
+        sessionId: 'sess-1',
+        source: 'MessageService',
+        timeoutMs: 5000,
+        failClosed: true,
+      });
+      const hookMsg = ch.last() as Extract<HostToWorkerMessage, { kind: 'hook' }>;
+      ch.reply({ kind: 'hook-result', id: hookMsg.id, continue: true, data: { view: tinyDataViewSlice } });
+      const hookRes = await hookPending;
+      expect(hookRes.data).toBeUndefined();
+      expect(hookRes.error).toMatch(/hook-result payload rejected/i);
+
+      // Many small views sharing one 8 KiB backing slab are NOT double-counted and still pass.
+      const sharedSlab = Buffer.allocUnsafe(8192);
+      const manySmallViews = Array.from({ length: 1000 }, (_, i) => sharedSlab.subarray(i % 4096, (i % 4096) + 4));
+      ch.reply({ kind: 'cap', id: 56, verb: 'messages.sendText', args: [manySmallViews] });
+      // Cyclic extra key on an Array does not infinite-loop.
+      const cyclicArr: unknown[] = [1];
+      (cyclicArr as unknown as Record<string, unknown>).self = cyclicArr;
+      ch.reply({ kind: 'cap', id: 57, verb: 'messages.sendText', args: [cyclicArr] });
+      await flush();
+
+      expect(dispatcher).toHaveBeenCalledTimes(2);
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 56)).toMatchObject({ ok: true });
+      expect(ch.sent.find(m => m.kind === 'cap-result' && m.id === 57)).toMatchObject({ ok: true });
     });
 
     it.each([false, true])(

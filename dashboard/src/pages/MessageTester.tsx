@@ -201,10 +201,12 @@ export function MessageTester() {
   const [bulkMediaKind, setBulkMediaKind] = useState<BulkMediaKind>('document');
   const [bulkMediaKindChosen, setBulkMediaKindChosen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const sendingRef = useRef(false);
   const [response, setResponse] = useState<ApiResponse | null>(null);
   // Live bulk-batch progress, polled every ~2s while the batch runs (see startBatchPolling).
   const [batchStatus, setBatchStatus] = useState<BatchStatusResponse | null>(null);
   const [batchCancelling, setBatchCancelling] = useState(false);
+  const cancellingBatchRef = useRef(false);
   const [batchError, setBatchError] = useState<string | null>(null);
   const batchPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const batchPollInFlightRef = useRef(false);
@@ -379,7 +381,8 @@ export function MessageTester() {
   };
 
   const handleCancelBatch = async () => {
-    if (!batchStatus || !batchSessionRef.current) return;
+    if (cancellingBatchRef.current || !batchStatus || !batchSessionRef.current) return;
+    cancellingBatchRef.current = true;
     setBatchCancelling(true);
     setBatchError(null);
     try {
@@ -389,6 +392,7 @@ export function MessageTester() {
     } catch (err) {
       setBatchError(err instanceof Error ? err.message : t('messageTester.sendFailed'));
     } finally {
+      cancellingBatchRef.current = false;
       setBatchCancelling(false);
     }
   };
@@ -597,8 +601,10 @@ export function MessageTester() {
   };
 
   const handleSend = async () => {
+    if (sendingRef.current || cancellingBatchRef.current) return;
     const targetId = recipientType === 'group' ? (selectedGroups[0] ?? '') : recipient;
     if (!session || (messageType !== 'bulk' && !targetId && !recipientUnused)) return;
+    sendingRef.current = true;
     const generation = ++sendGenerationRef.current;
     const sameKey = keepsSameKey();
     const isCurrent = () => !unmountedRef.current && generation === sendGenerationRef.current && sameKey();
@@ -850,6 +856,7 @@ export function MessageTester() {
         uncertain: isUncertainSendOutcome(err) || undefined,
       });
     } finally {
+      sendingRef.current = false;
       if (!unmountedRef.current && generation === sendGenerationRef.current) setIsLoading(false);
     }
   };

@@ -1423,4 +1423,212 @@ describe('OpenWAClient', () => {
     expect(collErr.cause.response.statusText).toBe('Found https://proxy.internal:8080/p');
     expect(collErr.cause.response.headers.get('location')).toBe('https://proxy.internal:8080/p');
   });
+
+  it('redacts scheme-less, protocol-relative, multi-slash, WHATWG, sub-delims, and linear rawUrl cases', () => {
+    for (const [input, expected] of [
+      ['err ://user:SECRET@host/a?token=1', 'err ://host/a'],
+      ['err 123://user:SECRET@host/a?token=1', 'err 123://host/a'],
+      ['err foo_://user:SECRET@host/a?token=1', 'err foo_://host/a'],
+      ['err ://', 'err ://'],
+      ['//user:SECRET@api.example/v1?token=1#frag', '//api.example/v1'],
+      [
+        'parse "//user:secretpass@api.example:badport/api/sessions?token=SECRET": invalid port',
+        'parse "//api.example:badport/api/sessions": invalid port',
+      ],
+      ['redirect //api.example/v1?token=SECRET#frag', 'redirect //api.example/v1'],
+      ['https:///user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https://///user:SECRET@api.example:badport/v1?token=1', 'https://///api.example:badport/v1'],
+      ['https://u1:p1@h1/a,//u2:p2@h2/b?s=1', 'https://h1/a,//h2/b'],
+      ['https:/user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:\\user:SECRET@api.example/v1?token=1#frag', 'https://api.example/v1'],
+      ['https:\\\\user:SECRET@api.example:badport/v1?token=1', 'https:\\\\api.example:badport/v1'],
+      ['// this is a comment ? keep @ keep', '// this is a comment ? keep @ keep'],
+      ['//plain/path/628123@c.us', '//plain/path/628123@c.us'],
+      ['C:\\Users\\admin\\file', 'C:\\Users\\admin\\file'],
+      ["err https://user:p(a)s's@api.example.com/v1?token=SECRET", 'err https://api.example.com/v1'],
+      ['err https://user:p)ss@api.example.com/v1?token=SECRET', 'err https://api.example.com/v1'],
+      ["err (https://user:p(a)s's@api.example.com/v1?token=SECRET)", 'err (https://api.example.com/v1)'],
+      ['err (https://user:p(a)s@api.example.com)', 'err (https://api.example.com)'],
+      ["err 'https://user:p(1)@api.example.com'", "err 'https://api.example.com'"],
+      ['err (https://api.example.com)@after', 'err (https://api.example.com)@after'],
+      ["err 'https://api.example.com'@after", "err 'https://api.example.com'@after"],
+    ] as const) {
+      expect(redactMessageUrls(input), input).toBe(expected);
+    }
+
+    for (const [raw, expected] of [
+      ['//user:SECRET@host:8080/p?k=1#f', '//host:8080/p'],
+      ['//user:p@ss@host:badport/p?k=1', '//host:badport/p'],
+      ['https:///user:SECRET@host/p?k=1#f', 'https://host/p'],
+      ['https://///user:SECRET@host:badport/p?k=1', 'https://///host:badport/p'],
+      ['https:/user:SECRET@host/p?k=1#f', 'https://host/p'],
+      ['https:\\user:SECRET@host/p?k=1#f', 'https://host/p'],
+      ['https:/user:SECRET@host?k=1', 'https://host'],
+      ['https:/host/p?k=1', 'https://host/p'],
+      ['https:/host/p', 'https:/host/p'],
+      ['https:\\user:SECRET@host:badport/p?k=1', 'https:\\host:badport/p'],
+    ] as const) {
+      expect(redactUrl(raw), raw).toBe(expected);
+    }
+
+    // Repeated scheme-less delimiter rawUrl finishes in linear time and strips trailing query.
+    const repeated = '/a(1)'.repeat(4000) + '?token=SECRET';
+    const gotRep = redactMessageUrls(repeated, '/a(1)');
+    expect(gotRep).not.toContain('SECRET');
+    expect(gotRep).toBe('/a(1)'.repeat(4000));
+  });
+
+  it('sanitizes non-string name/stack, non-array or extra-keyed AggregateError.errors, web object symbols, and preserves DOMException', async () => {
+    const secretUrl = 'https://proxyuser:proxypass@proxy.internal:8080/p?token=topsecret#frag';
+
+    // Non-string name and non-string stack with custom toString() are coerced and redacted.
+    const nonStrNameStackFetch: FetchLike = async () => {
+      const e = new TypeError('clean msg');
+      (e as unknown as { name: unknown }).name = {
+        toString() {
+          return `Name ${secretUrl}`;
+        },
+      };
+      (e as unknown as { stack: unknown }).stack = {
+        toString() {
+          return `Stack ${secretUrl}`;
+        },
+      };
+      throw e;
+    };
+    const nonStrErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: nonStrNameStackFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError;
+    expect(nonStrErr).toBeInstanceOf(TypeError);
+    expect(nonStrErr.name).toBe('Name https://proxy.internal:8080/p');
+    expect(nonStrErr.stack).toBe('Stack https://proxy.internal:8080/p');
+
+    // AggregateError with non-array .errors resets .errors to [] without leaking.
+    const badAggFetch: FetchLike = async () => {
+      const agg = new AggregateError([], 'clean');
+      (agg as unknown as { errors: unknown }).errors = { leak: secretUrl };
+      throw agg;
+    };
+    const badAggErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: badAggFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as AggregateError;
+    expect(badAggErr).toBeInstanceOf(AggregateError);
+    expect(badAggErr.errors).toEqual([]);
+
+    // AggregateError with dirty non-index own keys on .errors array.
+    const arrExtraSym = Symbol('arrExtra');
+    const extraKeyAggFetch: FetchLike = async () => {
+      const agg = new AggregateError([new Error('ok')], 'clean');
+      const errs = agg.errors as unknown[] & Record<PropertyKey, unknown>;
+      errs.extra = secretUrl;
+      errs[arrExtraSym] = `sym ${secretUrl}`;
+      throw agg;
+    };
+    const extraKeyAggErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: extraKeyAggFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as AggregateError & { errors: unknown[] & Record<PropertyKey, unknown> };
+    expect(extraKeyAggErr).toBeInstanceOf(AggregateError);
+    expect(extraKeyAggErr.errors.extra).toBe('https://proxy.internal:8080/p');
+    expect(extraKeyAggErr.errors[arrExtraSym]).toBe('sym https://proxy.internal:8080/p');
+
+    // Headers / Request / Response with dirty custom own Symbol keys are sanitized without corrupting built-ins.
+    const customSym = Symbol('customSecret');
+    const symWebFetch: FetchLike = async () => {
+      const h = new Headers({ 'x-ok': '1' }) as Headers & Record<symbol, unknown>;
+      h[customSym] = secretUrl;
+      const req = new Request('https://api.example.com/ok') as Request & Record<symbol, unknown>;
+      req[customSym] = `req ${secretUrl}`;
+      const res = new Response(null, { status: 200 }) as Response & Record<symbol, unknown>;
+      res[customSym] = `res ${secretUrl}`;
+      throw new TypeError('clean', {
+        cause: {
+          headers: h,
+          request: req,
+          response: res,
+          input: '//u:SECRET@host/p?k=1',
+          url: '://u:SECRET@host/p?k=1',
+        },
+      });
+    };
+    const symWebErr = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: symWebFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as TypeError & {
+      cause: {
+        headers: Headers & Record<symbol, unknown>;
+        request: Request & Record<symbol, unknown>;
+        response: Response & Record<symbol, unknown>;
+        input: string;
+        url: string;
+      };
+    };
+    expect(symWebErr.cause.headers).toBeInstanceOf(Headers);
+    expect(symWebErr.cause.headers.get('x-ok')).toBe('1');
+    expect(symWebErr.cause.headers[customSym]).toBe('https://proxy.internal:8080/p');
+    expect(symWebErr.cause.request).toBeInstanceOf(Request);
+    expect(symWebErr.cause.request.url).toBe('https://api.example.com/ok');
+    expect(symWebErr.cause.request[customSym]).toBe('req https://proxy.internal:8080/p');
+    expect(symWebErr.cause.response).toBeInstanceOf(Response);
+    expect(symWebErr.cause.response.status).toBe(200);
+    expect(symWebErr.cause.response[customSym]).toBe('res https://proxy.internal:8080/p');
+    expect(symWebErr.cause.input).toBe('//host/p');
+    expect(symWebErr.cause.url).toBe('://host/p');
+
+    // Clean Headers / Request / Response preserve exact identity.
+    const cleanReq = new Request('https://api.example.com/ok');
+    const cleanRes = new Response(null, { status: 200 });
+    const cleanHeaders = new Headers({ 'x-ok': '1' });
+    const cleanWebErr = new TypeError('clean', {
+      cause: { headers: cleanHeaders, request: cleanReq, response: cleanRes },
+    });
+    const caughtCleanWeb = await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: async () => {
+        throw cleanWebErr;
+      },
+    }).sessions
+      .list()
+      .catch((e: unknown) => e);
+    expect(caughtCleanWeb).toBe(cleanWebErr);
+
+    // DOMException preserves instanceof DOMException, .name, .code, and .cause.
+    const domFetch: FetchLike = async () => {
+      const domErr = new DOMException(`failed via ${secretUrl}`, 'TimeoutError');
+      Object.defineProperty(domErr, 'cause', {
+        value: new Error(`inner ${secretUrl}`),
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+      throw domErr;
+    };
+    const caughtDom = (await new OpenWAClient({
+      baseUrl: 'https://api.example.com',
+      apiKey: 'k',
+      fetch: domFetch,
+    }).sessions
+      .list()
+      .catch((e: unknown) => e)) as DOMException & { cause?: Error };
+    expect(caughtDom).toBeInstanceOf(DOMException);
+    expect(caughtDom.name).toBe('TimeoutError');
+    expect(caughtDom.code).toBe(DOMException.TIMEOUT_ERR);
+    expect(caughtDom.message).toBe('failed via https://proxy.internal:8080/p');
+    expect(caughtDom.cause?.message).toBe('inner https://proxy.internal:8080/p');
+  });
 });

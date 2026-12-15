@@ -318,6 +318,14 @@ public final class OpenWAClient {
                 why = Http.redactMessageUrls(why, url);
             }
             throw new OpenWAError("Invalid request — " + method + " " + safePath + ": " + why);
+        } catch (OpenWAError e) {
+            throw e;
+        } catch (RuntimeException e) {
+            String message = "Transport error: " + method + " " + safePath + ": " + Http.redactMessageUrls(reason(e), url);
+            if (hasRedactedMessage(e, url)) {
+                throw new OpenWAError(message);
+            }
+            throw new OpenWAError(message, e);
         }
         if (res.status() < 200 || res.status() >= 300) {
             throw OpenWAApiError.fromResponse(res.status(), "", utf8(res.body()), method + " " + safePath, res.headers());

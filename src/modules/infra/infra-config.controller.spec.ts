@@ -2254,6 +2254,27 @@ describe('InfraConfigController.saveConfig built-in/external mode flips and the 
       expect(env).toContain('QUEUE_ENABLED=false');
     });
 
+    it('treats whitespace-only canonical S3 credentials as blank and falls back to legacy names', () => {
+      process.env.STORAGE_TYPE = 's3';
+      process.env.S3_ENDPOINT = 'https://s3.example.com';
+      process.env.S3_ACCESS_KEY_ID = '   ';
+      process.env.S3_SECRET_ACCESS_KEY = '\t  ';
+      process.env.S3_ACCESS_KEY = 'AKIAEXAMPLESTRONG1';
+      process.env.S3_SECRET_KEY = 'Sup3rSecretS3Key!';
+      const env = written({ queue: { enabled: false } });
+      expect(env).toContain('QUEUE_ENABLED=false');
+
+      // When the legacy fallback itself holds a default credential, save must reject it.
+      process.env.S3_ACCESS_KEY = 'minioadmin';
+      process.env.S3_SECRET_KEY = 'minioadmin';
+      expectRejected({ queue: { enabled: true } }, '', /S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/);
+
+      // When both canonical and legacy credentials are blank, save must reject them.
+      delete process.env.S3_ACCESS_KEY;
+      delete process.env.S3_SECRET_KEY;
+      expectRejected({ queue: { enabled: true } }, '', /S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/);
+    });
+
     // The cases above delete every guard key from process.env, which cannot happen in production:
     // load-env merges data/.env.generated INTO process.env at boot, so the file's own values are
     // sitting there while this save runs. Reading them back as if they were an orchestrator
@@ -2425,6 +2446,35 @@ describe('InfraConfigController.getConfig (#226)', () => {
         new InfraConfigController({} as never, {} as never, {} as never).getConfig().storage.s3CredentialsSet,
       ).toBe(true);
     } finally {
+      delete process.env.S3_ACCESS_KEY;
+      delete process.env.S3_SECRET_KEY;
+      recordPinnedEnvKeys({});
+    }
+  });
+
+  it('does not count whitespace-only S3 credentials as set, and falls back to legacy names when canonical is blank', () => {
+    recordPinnedEnvKeys({ S3_ACCESS_KEY_ID: '   ', S3_SECRET_ACCESS_KEY: '\t ' });
+    process.env.S3_ACCESS_KEY_ID = '   ';
+    process.env.S3_SECRET_ACCESS_KEY = '\t ';
+    try {
+      expect(
+        new InfraConfigController({} as never, {} as never, {} as never).getConfig().storage.s3CredentialsSet,
+      ).toBe(false);
+
+      recordPinnedEnvKeys({
+        S3_ACCESS_KEY_ID: '   ',
+        S3_SECRET_ACCESS_KEY: '\t ',
+        S3_ACCESS_KEY: 'legacy-ak',
+        S3_SECRET_KEY: 'legacy-sk',
+      });
+      process.env.S3_ACCESS_KEY = 'legacy-ak';
+      process.env.S3_SECRET_KEY = 'legacy-sk';
+      expect(
+        new InfraConfigController({} as never, {} as never, {} as never).getConfig().storage.s3CredentialsSet,
+      ).toBe(true);
+    } finally {
+      delete process.env.S3_ACCESS_KEY_ID;
+      delete process.env.S3_SECRET_ACCESS_KEY;
       delete process.env.S3_ACCESS_KEY;
       delete process.env.S3_SECRET_KEY;
       recordPinnedEnvKeys({});

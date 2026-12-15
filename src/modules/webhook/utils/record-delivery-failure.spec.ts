@@ -174,14 +174,76 @@ describe('webhook failure persistence', () => {
   it('clears only the matching identity and never deletes every row for an unkeyed loss', async () => {
     await recordWebhookDeliveryFailure(repo, logger, input);
     await recordWebhookDeliveryFailure(repo, logger, { ...input, idempotencyKey: 'other' });
-    await clearDeliveryFailureRows(repo, logger, 'w', undefined);
+    await clearDeliveryFailureRows(repo, logger, 'w', undefined, 'message.received');
     expect(await repo.count()).toBe(2);
-    await clearDeliveryFailureRows(repo, logger, 'w', 'key');
+    await clearDeliveryFailureRows(repo, logger, 'w', 'key', 'message.received');
     expect(await repo.count()).toBe(1);
   });
   it('logs a failed clear without changing the delivery outcome', async () => {
     jest.spyOn(repo, 'delete').mockRejectedValueOnce(new Error('disk unavailable'));
-    await expect(clearDeliveryFailureRows(repo, logger, 'w', 'key')).resolves.toBeUndefined();
+    await expect(clearDeliveryFailureRows(repo, logger, 'w', 'key', 'message.received')).resolves.toBeUndefined();
     expect(logger.error).toHaveBeenCalled();
+  });
+  it('isolates terminal failures, refreshes, unattempted updates, and clears across distinct events sharing an idempotencyKey', async () => {
+    const sentInput = { ...input, event: 'message.sent', lastError: 'HTTP 502: bad gateway', attempts: 2 };
+    const recvInput = { ...input, event: 'message.received', lastError: 'HTTP 503: down', attempts: 3 };
+
+    await expect(recordWebhookDeliveryFailure(repo, logger, sentInput)).resolves.toBe(true);
+    await expect(recordWebhookDeliveryFailure(repo, logger, recvInput)).resolves.toBe(true);
+    expect(await repo.count()).toBe(2);
+
+    // Refreshing message.received updates only its row and leaves message.sent untouched.
+    await expect(
+      recordWebhookDeliveryFailure(repo, logger, {
+        ...recvInput,
+        attempts: 1,
+        lastStatusCode: 504,
+        lastError: 'HTTP 504: timeout',
+        payload: { body: 'recv-copy' },
+        payloadRetentionHours: 24,
+      }),
+    ).resolves.toBe(false);
+
+    const sentRow = await repo.findOneOrFail({
+      where: { webhookId: 'w', idempotencyKey: 'key', event: 'message.sent' },
+      select: { id: true, attempts: true, lastError: true, payload: true },
+    });
+    const recvRow = await repo.findOneOrFail({
+      where: { webhookId: 'w', idempotencyKey: 'key', event: 'message.received' },
+      select: { id: true, attempts: true, lastError: true, payload: true },
+    });
+    expect(sentRow).toMatchObject({ attempts: 2, lastError: 'HTTP 502: bad gateway', payload: null });
+    expect(recvRow).toMatchObject({ attempts: 4, lastError: 'HTTP 504: timeout', payload: { body: 'recv-copy' } });
+
+    // Unattempted rows for distinct events update independently.
+    await recordWebhookDeliveryFailure(repo, logger, {
+      ...sentInput,
+      idempotencyKey: 'k-unsent',
+      attempts: 0,
+      lastError: 'shed sent',
+    });
+    await recordWebhookDeliveryFailure(repo, logger, {
+      ...recvInput,
+      idempotencyKey: 'k-unsent',
+      attempts: 0,
+      lastError: 'shed recv',
+    });
+    await recordWebhookDeliveryFailure(repo, logger, {
+      ...recvInput,
+      idempotencyKey: 'k-unsent',
+      attempts: 0,
+      lastError: 'too large recv',
+    });
+    expect(
+      (await repo.findOneByOrFail({ webhookId: 'w', idempotencyKey: 'k-unsent', event: 'message.sent' })).lastError,
+    ).toBe('shed sent');
+    expect(
+      (await repo.findOneByOrFail({ webhookId: 'w', idempotencyKey: 'k-unsent', event: 'message.received' })).lastError,
+    ).toBe('too large recv');
+
+    // Clearing message.received deletes only message.received rows and keeps message.sent rows intact.
+    await clearDeliveryFailureRows(repo, logger, 'w', 'key', 'message.received');
+    expect(await repo.count({ where: { idempotencyKey: 'key', event: 'message.received' } })).toBe(0);
+    expect(await repo.count({ where: { idempotencyKey: 'key', event: 'message.sent' } })).toBe(1);
   });
 });

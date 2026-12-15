@@ -78,13 +78,16 @@ describe('main.ts hands the production secret guard every value it checks', () =
     expect(passed).toContain('nodeEnv: process.env.NODE_ENV');
   });
 
-  // A field is passed when its line is the field's variable, alone or in a `||` chain of variables. A mention in a
-  // comment, or in a condition or a constant, does not count: the guard would receive something else.
+  // A field is passed when its line is the field's variable (optionally wrapped in nonBlank()), alone or in a `||`
+  // chain of variables. A mention in a comment, or in a condition or a constant, does not count: the guard would
+  // receive something else.
   const withoutComments = (source: string): string =>
     source.replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, '').replace(/[ \t]+$/gm, '');
+  const envRead = (namePattern: string): string =>
+    `(?:process\\.env\\.${namePattern}|nonBlank\\(process\\.env\\.${namePattern}\\))`;
   const isWired = (call: string, field: string): boolean =>
     new RegExp(
-      `^ {4}${field}: (?:process\\.env\\.\\w+ \\|\\| )*process\\.env\\.${variableOf(field)}(?: \\|\\| process\\.env\\.\\w+)*,$`,
+      `^ {4}${field}: (?:${envRead('\\w+')} \\|\\| )*${envRead(variableOf(field))}(?: \\|\\| ${envRead('\\w+')})*,$`,
       'm',
     ).test(withoutComments(call));
 
@@ -112,6 +115,10 @@ describe('main.ts hands the production secret guard every value it checks', () =
       [
         'from its own variable and then a legacy one',
         '    metricsToken: process.env.METRICS_TOKEN || process.env.OLD_TOKEN,',
+      ],
+      [
+        'from its own variable and a legacy one wrapped in nonBlank',
+        '    metricsToken: nonBlank(process.env.METRICS_TOKEN) || nonBlank(process.env.OLD_TOKEN),',
       ],
     ])('accepts a field passed %s', (_name, line) => {
       expect(isWired(call(line), 'metricsToken')).toBe(true);

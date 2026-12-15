@@ -500,13 +500,16 @@ export function ApiKeys() {
   // also flags a year past the max, which new Date() cannot parse.
   const newExpiresRef = useRef<HTMLInputElement>(null);
   const editExpiresRef = useRef<HTMLInputElement>(null);
+  const creatingRef = useRef(false);
+  const savingRef = useRef(false);
 
   const handleCreate = async () => {
-    if (!canCreate) return;
+    if (!canCreate || creatingRef.current) return;
     if (newExpiresRef.current && !newExpiresRef.current.validity.valid) {
       toast.error(t('apiKeys.createBtn'), invalidExpiry);
       return;
     }
+    creatingRef.current = true;
     const scoped = canScopeSessions(newKey.role);
     const allowedIps = parseScopeList(newKey.ips);
     const allowedChats = scoped ? normalizeChatScope(newKey.chats) : [];
@@ -525,6 +528,8 @@ export function ApiKeys() {
     } catch (err) {
       console.error('Failed to create:', err);
       toast.error(t('apiKeys.createBtn'), err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      creatingRef.current = false;
     }
   };
 
@@ -546,7 +551,7 @@ export function ApiKeys() {
   };
 
   const handleSave = async () => {
-    if (!editingKey || !editDraft || !canSave) return;
+    if (!editingKey || !editDraft || !canSave || savingRef.current) return;
     const visit = editVisit.current;
     // A stored expiry left as it is is not sent (see apiKeyPatch), so one past this browser's max (set
     // from another time zone or through the API) does not block an unrelated change.
@@ -557,6 +562,7 @@ export function ApiKeys() {
       toast.error(t('apiKeys.edit.title'), invalidExpiry);
       return;
     }
+    savingRef.current = true;
     try {
       // An unchanged Save is not sent at all (see apiKeyPatch).
       const data = apiKeyPatch(editingKey, editDraft);
@@ -569,6 +575,8 @@ export function ApiKeys() {
     } catch (err) {
       console.error('Failed to update key:', err);
       toast.error(t('apiKeys.edit.title'), err instanceof Error ? err.message : t('common.unknownError'));
+    } finally {
+      savingRef.current = false;
     }
   };
 
@@ -885,7 +893,10 @@ export function ApiKeys() {
           // The key exists once the request lands, and its secret is shown only here, so the modal
           // cannot be dismissed until the request settles. Once shown, an Escape or a click beside the
           // dialog must not lose it either: it closes only on its own Close button.
-          onClose={createMutation.isPending || createdKey ? () => {} : closeCreateModal}
+          onClose={() => {
+            if (creatingRef.current || createMutation.isPending || createdKey) return;
+            closeCreateModal();
+          }}
           hideCloseButton={createMutation.isPending || !!createdKey}
           title={createdKey ? t('apiKeys.createdTitle') : t('apiKeys.modalTitle')}
           closeLabel={t('common.close')}
@@ -896,7 +907,14 @@ export function ApiKeys() {
               </button>
             ) : (
               <>
-                <button className="btn-secondary" onClick={closeCreateModal} disabled={createMutation.isPending}>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    if (creatingRef.current || createMutation.isPending) return;
+                    closeCreateModal();
+                  }}
+                  disabled={createMutation.isPending}
+                >
                   {t('common.cancel')}
                 </button>
                 <button className="btn-primary" onClick={handleCreate} disabled={!canCreate}>

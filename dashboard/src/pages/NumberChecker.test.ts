@@ -1710,3 +1710,32 @@ test('NumberChecker: single lookup history keeps ten recent distinct numbers', a
     ].map(number => `+${number}`),
   );
 });
+
+test('NumberChecker: same-tick double-click on Check fires only one single check request', async () => {
+  let releaseCheck!: () => void;
+  const checkGate = new Promise<void>(resolve => (releaseCheck = resolve));
+  let checkCalls = 0;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input);
+    if (path.includes('/contacts/check/')) {
+      checkCalls += 1;
+      return checkGate.then(() => jsonResponse({ number: '6581234567', exists: true, whatsappId: '6581234567@c.us' }));
+    }
+    return defaultFetch(input, init);
+  }) as typeof fetch;
+
+  renderComponent();
+  await rtl.screen.findByRole('option', { name: /Primary Session/ });
+  rtl.fireEvent.change(rtl.screen.getByPlaceholderText(/9876543210/), { target: { value: '+65 8123 4567' } });
+  const checkBtn = rtl.screen.getByRole('button', { name: 'Check' });
+
+  rtl.act(() => {
+    rtl.fireEvent.click(checkBtn);
+    rtl.fireEvent.click(checkBtn);
+  });
+
+  await rtl.waitFor(() => assert.equal(checkCalls, 1));
+  releaseCheck();
+  await rtl.screen.findByText('Registered on WhatsApp');
+  assert.equal(checkCalls, 1, 'same-tick double-click fired duplicate checkNumber requests');
+});

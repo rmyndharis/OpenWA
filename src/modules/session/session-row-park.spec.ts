@@ -1731,6 +1731,293 @@ describe(`Session row writes the database refused, kept until it answers (${pg ?
       });
     });
 
+    it('preserves a parked terminal unlink phone clear when a LID-only onReady writes paired affinity', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-lid-ready-preserves-unlink.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await nodeB.service.start(id, { explicit: true });
+      nodeB.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, nodeB.lifecycle.rows.mark(id));
+
+      // Park a terminal unlink (phone -> null) with pairedNodeId: null.
+      expect(
+        nodeB.lifecycle.rows.keepSet(id, 'phone', null, unavailable(), {
+          owners: nodeB.lifecycle.rows.owners(),
+          with: { pairedNodeId: null, pairedNodeUrl: null },
+        }),
+      ).toBe(true);
+
+      const paired = landing(patch => patch.pairedNodeId === 'node-b');
+      nodeB.callbacks().onReady!('', 'Alice');
+      await paired;
+
+      // Only pairedNodeId/pairedNodeUrl are stripped; the parked phone -> null transition remains intact.
+      const kept = nodeB.lifecycle.rows.kept(id, 'phone');
+      expect(kept?.write.moves).toEqual([['628111', null]]);
+      expect(kept?.write.with).toBeUndefined();
+
+      await nodeB.queue.flush();
+      expect((await rowOf()).phone).toBeNull();
+    });
+
+    it('preserves a parked pushName update when a LID-only onReady writes paired affinity', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-lid-ready-preserves-pushname.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pushName: null,
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await nodeB.service.start(id, { explicit: true });
+      nodeB.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, nodeB.lifecycle.rows.mark(id));
+
+      expect(
+        nodeB.lifecycle.rows.keepSet(id, 'phone', '628111', unavailable(), {
+          owners: nodeB.lifecycle.rows.owners(),
+          with: { pushName: 'Alice', pairedNodeId: 'node-a', pairedNodeUrl: 'http://node-a:2785' },
+        }),
+      ).toBe(true);
+
+      const paired = landing(patch => patch.pairedNodeId === 'node-b');
+      nodeB.callbacks().onReady!('', '');
+      await paired;
+
+      const kept = nodeB.lifecycle.rows.kept(id, 'phone');
+      expect(kept?.write.with).toEqual({ pushName: 'Alice' });
+
+      await nodeB.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: '628111',
+        pushName: 'Alice',
+        pairedNodeId: 'node-b',
+        pairedNodeUrl: 'http://node-b:2785',
+      });
+    });
+
+    it('parks and replays paired affinity on LID-only onReady DB failure when phone is known non-null', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-lid-ready-parks-affinity.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await nodeB.service.start(id, { explicit: true });
+
+      refuse = patch => ('pairedNodeId' in patch ? unavailable() : undefined);
+      nodeB.callbacks().onReady!('', 'Alice');
+      await until(() => nodeB.lifecycle.rows.kept(id, 'phone')?.write.with?.pairedNodeId === 'node-b');
+      refuse = undefined;
+
+      const kept = nodeB.lifecycle.rows.kept(id, 'phone');
+      expect(kept?.write.moves).toEqual([['628111', '628111']]);
+      expect(kept?.write.with).toEqual({
+        pairedNodeId: 'node-b',
+        pairedNodeUrl: 'http://node-b:2785',
+      });
+
+      await nodeB.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: '628111',
+        pairedNodeId: 'node-b',
+        pairedNodeUrl: 'http://node-b:2785',
+      });
+    });
+
+    it('skips parking paired affinity on LID-only onReady DB failure when phone is null or a terminal unlink is parked', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-lid-ready-skip-park.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: null,
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+      await nodeB.service.start(id, { explicit: true });
+
+      expect(
+        nodeB.lifecycle.rows.keepPairedAffinity(
+          id,
+          { pairedNodeId: 'node-b', pairedNodeUrl: 'http://node-b:2785' },
+          unavailable(),
+          { owners: nodeB.lifecycle.rows.owners() },
+        ),
+      ).toBe(false);
+      expect(nodeB.lifecycle.rows.kept(id, 'phone')).toBeUndefined();
+
+      // Now simulate a known bound phone with an active parked terminal unlink (phone -> null).
+      await sessions.update(id, { phone: '628111', pairedNodeId: 'node-a', pairedNodeUrl: 'http://node-a:2785' });
+      nodeB.lifecycle.rows.saw(id, { status: SessionStatus.READY, phone: '628111' }, nodeB.lifecycle.rows.mark(id));
+      expect(
+        nodeB.lifecycle.rows.keepSet(id, 'phone', null, unavailable(), {
+          owners: nodeB.lifecycle.rows.owners(),
+          with: { pairedNodeId: null, pairedNodeUrl: null },
+        }),
+      ).toBe(true);
+
+      refuse = patch => ('pairedNodeId' in patch ? unavailable() : undefined);
+      nodeB.callbacks().onReady!('', 'Alice');
+      await until(() =>
+        (sessions.update as jest.Mock).mock.calls.some(
+          ([, p]) => (p as { pairedNodeId?: unknown }).pairedNodeId === 'node-b',
+        ),
+      );
+      refuse = undefined;
+
+      // The parked terminal unlink must remain untouched and land cleanly on flush.
+      const kept = nodeB.lifecycle.rows.kept(id, 'phone');
+      expect(kept?.write.moves).toEqual([['628111', null]]);
+      expect(kept?.write.with).toEqual({ pairedNodeId: null, pairedNodeUrl: null });
+
+      await nodeB.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: null,
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+    });
+
+    it('discards parked LID-only paired affinity after claim loss', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-lid-ready-claim-loss.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await nodeB.service.start(id, { explicit: true });
+
+      refuse = patch => ('pairedNodeId' in patch ? unavailable() : undefined);
+      nodeB.callbacks().onReady!('', 'Alice');
+      await until(() => nodeB.lifecycle.rows.kept(id, 'phone')?.write.with?.pairedNodeId === 'node-b');
+      refuse = undefined;
+
+      // Peer takes over the row and lease expires on node-b.
+      await sessions.update(id, { nodeId: 'node-c', leaseExpiresAt: new Date(Date.now() + 60_000) });
+      await nodeB.ownership!.renew();
+      expect(nodeB.ownership!.hasLostLease(id)).toBe(true);
+
+      await nodeB.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        nodeId: 'node-c',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+    });
+
+    it('strips stale pre-relink paired affinity before initializeEngine on same-node relink', async () => {
+      const nodeA = boot({
+        nodeId: 'node-a',
+        nodeUrl: 'http://node-a:2785',
+        journalFile: 'node-a-same-node-relink.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+      await expect(nodeA.ownership!.claim(id)).resolves.toBe(true);
+      nodeA.lifecycle.rows.saw(
+        id,
+        { status: SessionStatus.DISCONNECTED, phone: '628111' },
+        nodeA.lifecycle.rows.mark(id),
+      );
+
+      // Pre-relink parked READY write under the same node's live claim generation.
+      expect(
+        nodeA.lifecycle.rows.keepSet(id, 'phone', '628111', unavailable(), {
+          owners: nodeA.lifecycle.rows.owners(),
+          with: { pushName: 'Alice', pairedNodeId: 'node-a', pairedNodeUrl: 'http://node-a:2785' },
+        }),
+      ).toBe(true);
+
+      let keptDuringInit: ReturnType<typeof nodeA.lifecycle.rows.kept>;
+      nodeA.engine.initialize.mockImplementationOnce(() => {
+        keptDuringInit = nodeA.lifecycle.rows.kept(id, 'phone');
+        return Promise.resolve();
+      });
+
+      // Refuse pairedNodeId clear so clearPairedNodeAfterRelink takes its catch path.
+      refuse = patch => ('pairedNodeId' in patch ? unavailable() : undefined);
+      await expect(nodeA.service.start(id, { explicit: true, relink: true })).resolves.toMatchObject({ id });
+      refuse = undefined;
+
+      // Before initializeEngine, stale pairedNodeId/pairedNodeUrl were stripped while pushName stayed.
+      expect(keptDuringInit!.write.with).toEqual({ pushName: 'Alice' });
+      // Because stale pairedNodeId was stripped, alreadyPairedHere did not false-positive and the clear parked.
+      expect(nodeA.lifecycle.rows.kept(id, 'phone')?.write.with).toEqual({
+        pushName: 'Alice',
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+
+      await nodeA.queue.flush();
+      expect(await rowOf()).toMatchObject({
+        phone: '628111',
+        pushName: 'Alice',
+        pairedNodeId: null,
+        pairedNodeUrl: null,
+      });
+    });
+
+    it('does not wipe freshly persisted paired affinity when a relink engine disconnects right after READY', async () => {
+      const nodeB = boot({
+        nodeId: 'node-b',
+        nodeUrl: 'http://node-b:2785',
+        journalFile: 'node-b-relink-ready-then-disconnect.jsonl',
+      });
+      await sessions.update(id, {
+        status: SessionStatus.DISCONNECTED,
+        phone: '628111',
+        pairedNodeId: 'node-a',
+        pairedNodeUrl: 'http://node-a:2785',
+      });
+
+      nodeB.engine.initialize.mockImplementationOnce(cb => {
+        // Engine reaches READY and writes pairedNodeId = node-b, then transiently disconnects
+        // before initialize() resolves (clearing reconnectState.readyAt in scheduleReconnect).
+        nodeB.engine.getStatus.mockReturnValue(EngineStatus.READY);
+        cb.onReady?.('628111', 'Alice');
+        nodeB.engine.getStatus.mockReturnValue(EngineStatus.DISCONNECTED);
+        cb.onDisconnected?.('CONFLICT');
+        return Promise.resolve();
+      });
+
+      await expect(nodeB.service.start(id, { explicit: true, relink: true })).resolves.toMatchObject({ id });
+      await until(async () => (await rowOf()).pairedNodeId === 'node-b');
+      await nodeB.queue.flush();
+
+      expect(await rowOf()).toMatchObject({
+        phone: '628111',
+        pairedNodeId: 'node-b',
+        pairedNodeUrl: 'http://node-b:2785',
+      });
+    });
+
     it('rejects owners(true) keep() narrowing when hasLostLease is already true before keep() runs', async () => {
       const nodeA = boot({ nodeId: 'node-a', journalFile: 'node-a-lost-lease-keep.jsonl' });
       await expect(nodeA.ownership!.claim(id)).resolves.toBe(true);

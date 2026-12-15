@@ -28,6 +28,7 @@ const billingBot = {
 let keyList: Record<string, unknown>[] = [billingBot];
 let sessionList: Record<string, unknown>[] = [];
 let createBody: Record<string, unknown> | undefined;
+let createCalls = 0;
 // When set, POST /auth/api-keys answers only once this settles.
 let createGate: Promise<void> | undefined;
 let updateBodies: Record<string, unknown>[] = [];
@@ -48,6 +49,7 @@ function installFetchStub(): void {
     requested.push(path);
     if (path === '/api/sessions') return Promise.resolve(jsonResponse(sessionList));
     if (init?.method === 'POST' && path === '/api/auth/api-keys') {
+      createCalls += 1;
       createBody = JSON.parse(String(init.body));
       const created = jsonResponse({ ...billingBot, id: 'key-new', apiKey: 'owa_k1_new' }, 201);
       return createGate ? createGate.then(() => created) : Promise.resolve(created);
@@ -105,6 +107,7 @@ afterEach(() => {
   keyList = [billingBot];
   sessionList = [];
   createBody = undefined;
+  createCalls = 0;
   createGate = undefined;
   updateBodies = [];
   updateStatus = 200;
@@ -1535,3 +1538,51 @@ for (const action of ['revoke', 'delete'] as const) {
     }
   });
 }
+
+test('same-tick double-click on Create and Edit Save fires once and same-tick Escape/Cancel cannot lose the created key secret', async () => {
+  const { screen, fireEvent, within, waitFor, act } = rtl;
+  let releaseCreate!: () => void;
+  createGate = new Promise<void>(resolve => (releaseCreate = resolve));
+  renderApiKeys();
+  await screen.findByText('owa_k1ab****');
+
+  fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }));
+  const createDialog = await screen.findByRole('dialog');
+  fireEvent.change(within(createDialog).getByPlaceholderText('e.g., Production Key'), {
+    target: { value: 'single-create' },
+  });
+  const createBtn = within(createDialog).getByRole('button', { name: 'Create' });
+  const cancelBtn = within(createDialog).getByRole('button', { name: 'Cancel' });
+
+  act(() => {
+    fireEvent.click(createBtn);
+    fireEvent.click(createBtn);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(cancelBtn);
+  });
+
+  await waitFor(() => assert.equal(createCalls, 1));
+  assert.ok(screen.queryByRole('dialog'), 'same-tick Escape/Cancel closed the create modal before secret arrived');
+  releaseCreate();
+  await screen.findByText('owa_k1_new');
+  assert.equal(createCalls, 1, 'same-tick double-click on Create sent more than one POST');
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+
+  let releaseUpdate!: () => void;
+  updateGate = new Promise<void>(resolve => (releaseUpdate = resolve));
+  const row = screen.getByText('billing-bot').closest('tr') as HTMLElement;
+  fireEvent.click(within(row).getByTitle('Edit access'));
+  const editDialog = await screen.findByRole('dialog');
+  fireEvent.change(within(editDialog).getByLabelText('Role'), { target: { value: 'viewer' } });
+  const saveBtn = within(editDialog).getByRole('button', { name: 'Save' });
+
+  act(() => {
+    fireEvent.click(saveBtn);
+    fireEvent.click(saveBtn);
+  });
+  await waitFor(() => assert.equal(updateBodies.length, 1));
+  releaseUpdate();
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
+  assert.equal(updateBodies.length, 1, 'same-tick double-click on Edit Save sent more than one PUT');
+});

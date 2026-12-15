@@ -917,6 +917,33 @@ test('switching sessions while a delete is pending clears the stale confirmation
   // Once the pending delete fails, the stale confirmation for sess-1 must close automatically.
   release();
   await screen.findByText(/template delete refused/);
-  await waitFor(() => assert.equal(screen.queryByRole('dialog'), null));
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
   assert.deepEqual(deletePaths, ['/api/sessions/sess-1/templates/tpl-1']);
+});
+
+test('switching sessions on the same tick as confirming Delete keeps the modal locked until delete settles', async () => {
+  const { screen, fireEvent, within, waitFor, act } = rtl;
+  templates = [{ id: 'tpl-1', name: 'welcome', body: 'Hello' }];
+  extraSessions = [{ id: 'sess-2', name: 'support-bot' }];
+  let release!: () => void;
+  deleteGate = new Promise<void>(resolve => (release = resolve));
+  renderTemplates();
+
+  await screen.findByText('welcome');
+  const row = screen.getByText('welcome').closest('.template-list-row') as HTMLElement;
+  fireEvent.click(within(row).getByRole('button', { name: 'Delete' }));
+  const dialog = await screen.findByRole('dialog');
+  const confirmBtn = within(dialog).getByRole('button', { name: 'Delete' });
+  const sessionSelect = screen.getByLabelText('Session');
+
+  act(() => {
+    fireEvent.click(confirmBtn);
+    fireEvent.change(sessionSelect, { target: { value: 'sess-2' } });
+  });
+
+  await waitFor(() => assert.equal(deleted.length, 1));
+  assert.ok(screen.queryByRole('dialog'), 'same-tick session switch cleared deleteTarget while deletingRef was active');
+  release();
+  await screen.findByText('Template deleted successfully');
+  await waitFor(() => assert.equal(screen.queryByRole('dialog') === null, true));
 });

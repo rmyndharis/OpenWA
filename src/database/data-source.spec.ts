@@ -164,6 +164,21 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     expect(padded.database).toBe('prod_db');
     expect(blank.database).toBe('openwa');
   });
+
+  it('trims padded DATABASE_HOST and DATABASE_USERNAME with clean blank fallbacks on Postgres', () => {
+    const padded = buildPostgresDataSourceOptions({
+      DATABASE_HOST: '  pg.internal  ',
+      DATABASE_USERNAME: '  pg_user  ',
+    }) as { host?: string; username?: string };
+    const blank = buildPostgresDataSourceOptions({
+      DATABASE_HOST: '   ',
+      DATABASE_USERNAME: ' \t ',
+    }) as { host?: string; username?: string };
+    expect(padded.host).toBe('pg.internal');
+    expect(padded.username).toBe('pg_user');
+    expect(blank.host).toBe('localhost');
+    expect(blank.username).toBeUndefined();
+  });
 });
 
 describe('SQLite DATABASE_NAME trimming', () => {

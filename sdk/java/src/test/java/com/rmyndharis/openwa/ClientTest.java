@@ -301,4 +301,47 @@ class ClientTest {
             SuccessResult.class);
         assertEquals("{\"autoRejectCalls\":true}", tx.lastRequest().body());
     }
+
+    @Test
+    void customTransportRuntimeExceptionIsWrappedAndRedacted() {
+        OpenWAClient dirtyClient = new OpenWAClient(ClientConfig.builder()
+            .baseUrl("https://api.example.com")
+            .apiKey("owa_k1_x")
+            .transport(req -> {
+                throw new IllegalStateException("proxy failed https://u:SECRET@proxy.local:8080/p?token=TOPSECRET#f");
+            })
+            .build());
+        OpenWAError dirtyErr = assertThrows(OpenWAError.class,
+            () -> dirtyClient.requestVoid(HttpMethod.GET, "/api/sessions", null, null));
+        assertFalse(dirtyErr.getMessage().contains("SECRET"), dirtyErr.getMessage());
+        assertFalse(dirtyErr.getMessage().contains("TOPSECRET"), dirtyErr.getMessage());
+        assertTrue(dirtyErr.getMessage().contains("https://proxy.local:8080/p"), dirtyErr.getMessage());
+        assertNull(dirtyErr.getCause());
+
+        IllegalStateException cleanCause = new IllegalStateException("transport closed");
+        OpenWAClient cleanClient = new OpenWAClient(ClientConfig.builder()
+            .baseUrl("https://api.example.com")
+            .apiKey("owa_k1_x")
+            .transport(req -> {
+                throw cleanCause;
+            })
+            .build());
+        OpenWAError cleanErr = assertThrows(OpenWAError.class,
+            () -> cleanClient.requestVoid(HttpMethod.GET, "/api/sessions", null, null));
+        assertEquals(cleanCause, cleanErr.getCause());
+        assertTrue(cleanErr.getMessage().contains("transport closed"), cleanErr.getMessage());
+
+        // OpenWAError subclasses thrown by a custom transport propagate unchanged.
+        OpenWAError directError = new OpenWAError("direct openwa error");
+        OpenWAClient openwaErrClient = new OpenWAClient(ClientConfig.builder()
+            .baseUrl("https://api.example.com")
+            .apiKey("owa_k1_x")
+            .transport(req -> {
+                throw directError;
+            })
+            .build());
+        OpenWAError propagated = assertThrows(OpenWAError.class,
+            () -> openwaErrClient.requestVoid(HttpMethod.GET, "/api/sessions", null, null));
+        assertEquals(directError, propagated);
+    }
 }

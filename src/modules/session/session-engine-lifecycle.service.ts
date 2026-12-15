@@ -327,6 +327,10 @@ export class SessionEngineLifecycle {
   // session's (see SessionEngineWiringHost.keepsRetired). Dropped when the session is deleted, when its claim is lost to
   // a peer, and when an engine of it clears an unlink.
   private readonly keepingRetired = new Map<string, WeakSet<IWhatsAppEngine>>();
+  // Engines that have reached READY at least once. Monotonic per engine instance: a transient
+  // disconnect clears reconnectState.readyAt, so clearPairedNodeAfterRelink checks this set
+  // instead of readyAt to avoid wiping freshly persisted paired-node affinity.
+  private readonly everReadyEngines = new WeakSet<IWhatsAppEngine>();
 
   // The ONE-SHOT budget for an automatic stuck-auth credential reset, hoisted out of the adapter
   // instance and keyed by session id. recoverFromStuckAuth() (a generation that authenticated but
@@ -518,6 +522,7 @@ export class SessionEngineLifecycle {
       broadcaster: this.broadcaster,
       rows: this.rows,
       cancelReconnect: id => this.cancelReconnect(id),
+      hasEngineBeenReady: engine => this.everReadyEngines.has(engine),
       initializeEngine: (id, session) => this.initializeEngine(id, session),
       isSessionRetired: id => this.isSessionRetired(id),
       nodeId: this.ownership?.nodeId,
@@ -1167,6 +1172,7 @@ export class SessionEngineLifecycle {
       });
       return;
     }
+    this.everReadyEngines.add(engine);
 
     // Clear any stale failure reason on success. READY also ends the pending attempt: a reconnect
     // still armed (the watchdog reported this engine, then it recovered on its own) would tear the
@@ -1264,7 +1270,7 @@ export class SessionEngineLifecycle {
     const statusLive = this.rows.begin(id, 'status');
     const pairedAffinity = this.ownership
       ? { pairedNodeId: this.ownership.nodeId, pairedNodeUrl: this.ownership.nodeUrl || null }
-      : {};
+      : undefined;
     const writeStatus = (): Promise<UpdateResult> => {
       const statusKept = this.rows.kept(id, 'status');
       return this.sessionRepository.update(where, { status, connectedAt, lastActiveAt }).then(
@@ -1309,10 +1315,14 @@ export class SessionEngineLifecycle {
           return live.wait ? live.wait.then(issue) : issue();
         })
         .catch(persistFailed);
-    } else if (this.ownership) {
+    } else if (pairedAffinity) {
       // Serialized with logout, terminal unlink, and parked phone writes so a READY that could not report
-      // the phone number still fences on phone IS NOT NULL and settles any parked relink affinity clear.
-      const boundWhere: FindOptionsWhere<Session> = { id, nodeId: this.ownership.nodeId, phone: Not(IsNull()) };
+      // the phone number still fences on phone IS NOT NULL and strips any superseded paired-node affinity.
+      const boundWhere: FindOptionsWhere<Session> = {
+        id,
+        nodeId: pairedAffinity.pairedNodeId,
+        phone: Not(IsNull()),
+      };
       void this.phoneWrites
         .run(id, () => {
           const live = this.rows.begin(id, 'phone');
@@ -1322,9 +1332,10 @@ export class SessionEngineLifecycle {
               result => {
                 live.end();
                 const landed = (result as { affected?: number } | undefined)?.affected !== 0;
-                if (landed) this.rows.landed(id, 'phone', undefined, superseded);
+                if (landed) this.rows.pairedNodeWritten(id, superseded);
               },
               (error: unknown) => {
+                this.rows.keepPairedAffinity(id, pairedAffinity, error, { owners });
                 live.end();
                 throw error;
               },

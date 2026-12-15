@@ -90,19 +90,34 @@ func redactURL(u *url.URL) string {
 	cleaned.ForceQuery = false
 	cleaned.Fragment = ""
 	cleaned.RawFragment = ""
+	if cleaned.Opaque != "" {
+		return redactRawURL(cleaned.String())
+	}
 	return cleaned.String()
 }
 
-// stripAuthorityUserinfo strips userinfo after every "://" in a query/fragment-stripped URL in O(n) time.
+// stripAuthorityUserinfo strips userinfo from a leading protocol-relative "//"
+// and after every "://" in a query/fragment-stripped URL in O(n) time.
 func stripAuthorityUserinfo(cleaned string) string {
-	sep := indexSchemeSep(cleaned, 0)
-	if sep < 0 {
-		return cleaned
+	hasLeadingProtoRel := strings.HasPrefix(cleaned, "//")
+	sep := -1
+	if !hasLeadingProtoRel {
+		sep = indexSchemeSep(cleaned, 0)
+		if sep < 0 {
+			return cleaned
+		}
 	}
 	var b strings.Builder
 	emitted := 0
-	for sep >= 0 {
-		authStart := sep + 3
+	rawStart := 2
+	if !hasLeadingProtoRel {
+		rawStart = sep + 3
+	}
+	for {
+		authStart := rawStart
+		for authStart < len(cleaned) && cleaned[authStart] == '/' {
+			authStart++
+		}
 		p := authStart
 		lastAt := -1
 		for p < len(cleaned) {
@@ -121,7 +136,11 @@ func stripAuthorityUserinfo(cleaned string) string {
 			b.WriteString(cleaned[emitted:authStart])
 			emitted = lastAt + 1
 		}
-		sep = indexSchemeSep(cleaned, p)
+		nextSep := indexSchemeSep(cleaned, p)
+		if nextSep < 0 {
+			break
+		}
+		rawStart = nextSep + 3
 	}
 	if emitted == 0 {
 		return cleaned
@@ -168,8 +187,12 @@ func isSchemeByte(b byte) bool {
 	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '+' || b == '-' || b == '.'
 }
 
+func isHardURLDelimiter(b byte) bool {
+	return b <= ' ' || b == '"' || b == '<' || b == '>'
+}
+
 func isURLDelimiter(b byte) bool {
-	return b <= ' ' || b == '"' || b == '\'' || b == '(' || b == ')' || b == '<' || b == '>'
+	return isHardURLDelimiter(b) || b == '\'' || b == '(' || b == ')'
 }
 
 func isAdjacentURLBoundary(b byte) bool {
@@ -204,6 +227,8 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 	idx := rel
 	for idx >= 0 {
 		end := idx + len(rawURL)
+		nextIdx := -1
+		hasNextIdx := false
 		if rawHasQF {
 			for end < len(msg) && !isURLDelimiter(msg[end]) {
 				end++
@@ -220,9 +245,17 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 			pos = end
 		} else if rawHasDelim {
 			stopOnSingleQuote := idx > 0 && msg[idx-1] == '\''
+			scanLimit := len(msg)
+			if end < len(msg) {
+				if nextRel := strings.Index(msg[end:], rawURL); nextRel >= 0 {
+					nextIdx = end + nextRel
+					scanLimit = nextIdx
+				}
+				hasNextIdx = true
+			}
 			p := end
 			qf := -1
-			for p < len(msg) {
+			for p < scanLimit {
 				c := msg[p]
 				if c == '?' || c == '#' {
 					qf = p
@@ -256,6 +289,15 @@ func replaceRawURL(msg, rawURL, cleanRaw string) string {
 		if pos >= len(msg) {
 			break
 		}
+		if hasNextIdx {
+			if nextIdx < 0 {
+				break
+			}
+			if nextIdx >= pos {
+				idx = nextIdx
+				continue
+			}
+		}
 		nextRel := strings.Index(msg[pos:], rawURL)
 		if nextRel < 0 {
 			break
@@ -277,6 +319,90 @@ func indexSchemeSep(s string, from int) int {
 	return from + rel
 }
 
+func findNextURLSep(s string, from, floor int) (sep int, sepLen int, isProtoRel bool) {
+	if from >= len(s) {
+		return -1, 0, false
+	}
+	schemeSep := indexSchemeSep(s, from)
+	limit := len(s)
+	if schemeSep >= 0 {
+		limit = schemeSep
+	}
+	search := from
+	for search < limit {
+		rel := strings.Index(s[search:limit], "//")
+		if rel < 0 {
+			break
+		}
+		j := search + rel
+		validBoundary := j == 0 || (s[j-1] != ':' && s[j-1] != '/' &&
+			(j == floor || isURLDelimiter(s[j-1]) || isAdjacentURLBoundary(s[j-1])))
+		if validBoundary {
+			k := j + 2
+			for k < len(s) && s[k] == '/' {
+				k++
+			}
+			if k < len(s) && !isHardURLDelimiter(s[k]) {
+				return j, 2, true
+			}
+		}
+		search = j + 2
+	}
+	if schemeSep >= 0 {
+		return schemeSep, 3, false
+	}
+	return -1, 0, false
+}
+
+func findAuthorityLastAt(s string, from int, openWrapper byte, parenDepth int) int {
+	lastAt := -1
+	depth := parenDepth
+	for k := from; k < len(s); k++ {
+		if s[k] == ':' && k+2 < len(s) && s[k+1] == '/' && s[k+2] == '/' {
+			k += 2
+			continue
+		}
+		c := s[k]
+		if isHardURLDelimiter(c) || c == '/' || c == '?' || c == '#' {
+			break
+		}
+		if c == '\'' && openWrapper == '\'' {
+			break
+		}
+		if openWrapper == '(' {
+			if c == '(' {
+				depth++
+			} else if c == ')' {
+				if depth == 0 {
+					break
+				}
+				depth--
+			}
+		}
+		if c == '@' {
+			lastAt = k
+		}
+	}
+	return lastAt
+}
+
+func redactMessageURLsMulti(msg string, rawURLs []string) string {
+	if msg == "" {
+		return msg
+	}
+	out := msg
+	for _, rawURL := range rawURLs {
+		if rawURL == "" {
+			continue
+		}
+		cleanRaw := redactRawURL(rawURL)
+		if cleanRaw != rawURL || hasURLDelimiter(rawURL) {
+			out = replaceRawURL(out, rawURL, cleanRaw)
+		}
+	}
+	return redactMessageUrls(out, "")
+}
+
 // redactMessageUrls redacts embedded URLs (including non-HTTP proxy schemes) in O(n) time.
 func redactMessageUrls(msg, rawURL string) string {
 	if msg == "" {
@@ -289,103 +415,147 @@ func redactMessageUrls(msg, rawURL string) string {
 			out = replaceRawURL(out, rawURL, cleanRaw)
 		}
 	}
-	sep := indexSchemeSep(out, 0)
+	sep, sepLen, isProtoRel := findNextURLSep(out, 0, 0)
 	if sep < 0 {
 		return out
 	}
 	var b strings.Builder
 	emitted := 0
+	floor := 0
 	for sep >= 0 {
 		schemeStart := sep
-		for schemeStart > emitted && isSchemeByte(out[schemeStart-1]) {
-			schemeStart--
+		rawSchemeStart := sep
+		if !isProtoRel {
+			for rawSchemeStart > floor && isSchemeByte(out[rawSchemeStart-1]) {
+				rawSchemeStart--
+			}
+			schemeStart = rawSchemeStart
+			for schemeStart < sep && !isASCIIAlpha(out[schemeStart]) {
+				schemeStart++
+			}
 		}
-		for schemeStart < sep && !isASCIIAlpha(out[schemeStart]) {
-			schemeStart++
+		var openWrapper byte
+		if rawSchemeStart > 0 && (out[rawSchemeStart-1] == '(' || out[rawSchemeStart-1] == '\'') {
+			openWrapper = out[rawSchemeStart-1]
 		}
-		curNextSep := indexSchemeSep(out, sep+3)
-		if schemeStart < sep {
-			urlEnd := sep + 3
-			hasQueryOrFragment := false
-			hasSlash := false
-			hasAt := false
-			inBrackets := false
-			colonIdx := -1
-			firstNonDigitAfterColon := -1
-			for urlEnd < len(out) && !isURLDelimiter(out[urlEnd]) {
-				ch := out[urlEnd]
-				if ch == '?' || ch == '#' {
-					hasQueryOrFragment = true
+		authStart := sep + sepLen
+		for authStart < len(out) && out[authStart] == '/' {
+			authStart++
+		}
+		curNextSep, curNextSepLen, curNextIsProtoRel := findNextURLSep(out, authStart, authStart)
+		urlEnd := authStart
+		hasQueryOrFragment := false
+		hasSlash := false
+		hasAt := false
+		inBrackets := false
+		colonIdx := -1
+		firstNonDigitAfterColon := -1
+		parenDepth := 0
+		authorityLastAt := -2
+		for urlEnd < len(out) {
+			ch := out[urlEnd]
+			if isURLDelimiter(ch) {
+				if isHardURLDelimiter(ch) || hasSlash || hasQueryOrFragment {
+					break
 				}
-				if !hasQueryOrFragment && curNextSep >= 0 && urlEnd == curNextSep {
-					nextSchemeStart := curNextSep
-					for nextSchemeStart > sep+3 && isSchemeByte(out[nextSchemeStart-1]) {
+				if ch == '\'' && openWrapper == '\'' {
+					break
+				}
+				if ch == ')' && openWrapper == '(' && parenDepth == 0 {
+					break
+				}
+				if authorityLastAt == -2 {
+					authorityLastAt = findAuthorityLastAt(out, urlEnd, openWrapper, parenDepth)
+				}
+				if urlEnd >= authorityLastAt {
+					break
+				}
+				if ch == '(' {
+					parenDepth++
+				} else if ch == ')' && parenDepth > 0 {
+					parenDepth--
+				}
+				urlEnd++
+				continue
+			}
+			if ch == '?' || ch == '#' {
+				hasQueryOrFragment = true
+			}
+			if !hasQueryOrFragment && curNextSep >= 0 && urlEnd == curNextSep {
+				nextSchemeStart := curNextSep
+				if !curNextIsProtoRel {
+					for nextSchemeStart > authStart && isSchemeByte(out[nextSchemeStart-1]) {
 						nextSchemeStart--
 					}
 					for nextSchemeStart < curNextSep && !isASCIIAlpha(out[nextSchemeStart]) {
 						nextSchemeStart++
 					}
-					canSplit := false
-					splitEnd := nextSchemeStart
-					if nextSchemeStart < curNextSep {
-						if nextSchemeStart == sep+3 {
-							canSplit = true
-						} else {
-							boundaryIdx := nextSchemeStart - 1
-							boundaryByte := out[boundaryIdx]
-							if isAdjacentURLBoundary(boundaryByte) {
-								if hasSlash || boundaryByte == '/' || hasAt || colonIdx < 0 {
-									canSplit = true
-								} else if boundaryIdx > colonIdx+1 && (firstNonDigitAfterColon < 0 || firstNonDigitAfterColon >= boundaryIdx) {
-									canSplit = true
-								}
-								if canSplit && boundaryByte != '/' && boundaryIdx > sep+3 {
-									splitEnd = boundaryIdx
-								}
+				}
+				canSplit := false
+				splitEnd := nextSchemeStart
+				if curNextIsProtoRel || nextSchemeStart < curNextSep {
+					if nextSchemeStart == authStart {
+						canSplit = true
+					} else {
+						boundaryIdx := nextSchemeStart - 1
+						boundaryByte := out[boundaryIdx]
+						if isAdjacentURLBoundary(boundaryByte) {
+							if hasSlash || boundaryByte == '/' || hasAt || colonIdx < 0 {
+								canSplit = true
+							} else if boundaryIdx > colonIdx+1 && (firstNonDigitAfterColon < 0 || firstNonDigitAfterColon >= boundaryIdx) {
+								canSplit = true
+							}
+							if canSplit && boundaryByte != '/' && boundaryIdx > authStart {
+								splitEnd = boundaryIdx
 							}
 						}
 					}
-					if canSplit {
-						urlEnd = splitEnd
-						break
-					}
-					if !hasSlash && !hasAt && colonIdx >= 0 && firstNonDigitAfterColon < 0 {
-						firstNonDigitAfterColon = urlEnd
-					}
-					curNextSep = indexSchemeSep(out, curNextSep+3)
-					urlEnd += 3
-					continue
 				}
-				if !hasSlash {
-					if ch == '/' {
-						hasSlash = true
-					} else if ch == '@' {
-						hasAt = true
-					} else if ch == '[' && !hasAt && colonIdx < 0 {
-						inBrackets = true
-					} else if ch == ']' && inBrackets {
-						inBrackets = false
-					} else if ch == ':' && !hasAt && !inBrackets && colonIdx < 0 {
-						colonIdx = urlEnd
-					} else if colonIdx >= 0 && !hasAt && firstNonDigitAfterColon < 0 && (ch < '0' || ch > '9') {
-						firstNonDigitAfterColon = urlEnd
-					}
+				if canSplit {
+					urlEnd = splitEnd
+					break
 				}
-				urlEnd++
-			}
-			if urlEnd > sep+3 {
-				b.WriteString(out[emitted:schemeStart])
-				b.WriteString(redactRawURL(out[schemeStart:urlEnd]))
-				emitted = urlEnd
-				if curNextSep >= 0 && curNextSep >= urlEnd {
-					sep = curNextSep
-				} else {
-					sep = indexSchemeSep(out, urlEnd)
+				if !hasSlash && !hasAt && colonIdx >= 0 && firstNonDigitAfterColon < 0 {
+					firstNonDigitAfterColon = urlEnd
 				}
+				urlEnd += curNextSepLen
+				curNextSep, curNextSepLen, curNextIsProtoRel = findNextURLSep(out, curNextSep+curNextSepLen, authStart)
 				continue
 			}
+			if !hasSlash {
+				if ch == '/' {
+					hasSlash = true
+				} else if ch == '@' {
+					hasAt = true
+				} else if ch == '[' && !hasAt && colonIdx < 0 {
+					inBrackets = true
+				} else if ch == ']' && inBrackets {
+					inBrackets = false
+				} else if ch == ':' && !hasAt && !inBrackets && colonIdx < 0 {
+					colonIdx = urlEnd
+				} else if colonIdx >= 0 && !hasAt && firstNonDigitAfterColon < 0 && (ch < '0' || ch > '9') {
+					firstNonDigitAfterColon = urlEnd
+				}
+			}
+			urlEnd++
 		}
-		sep = curNextSep
+		if urlEnd > authStart {
+			rawSeg := out[schemeStart:urlEnd]
+			cleanSeg := redactRawURL(rawSeg)
+			if cleanSeg != rawSeg {
+				b.WriteString(out[emitted:schemeStart])
+				b.WriteString(cleanSeg)
+				emitted = urlEnd
+			}
+			floor = urlEnd
+			if curNextSep >= 0 && curNextSep >= urlEnd {
+				sep, sepLen, isProtoRel = curNextSep, curNextSepLen, curNextIsProtoRel
+			} else {
+				sep, sepLen, isProtoRel = findNextURLSep(out, urlEnd, floor)
+			}
+			continue
+		}
+		sep, sepLen, isProtoRel = curNextSep, curNextSepLen, curNextIsProtoRel
 	}
 	if emitted == 0 {
 		return out
@@ -571,15 +741,42 @@ func sanitizeURLErrorWithRawURL(err error, rawURL string) error {
 	return sanitized
 }
 
+func isNilError(err error) bool {
+	if err == nil {
+		return true
+	}
+	rv := reflect.ValueOf(err)
+	return !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil())
+}
+
+func appendRawURL(rawURLs []string, u string) []string {
+	if u == "" {
+		return rawURLs
+	}
+	for _, existing := range rawURLs {
+		if existing == u {
+			return rawURLs
+		}
+	}
+	next := make([]string, len(rawURLs)+1)
+	copy(next, rawURLs)
+	next[len(rawURLs)] = u
+	return next
+}
+
 func sanitizeURLErrorChanged(err error, rawURL string) (error, bool) {
 	visits := 0
-	sanitized, changed, _ := sanitizeURLErrorTree(err, rawURL, 0, &visits, make(map[errorVisitKey]struct{}))
+	var rawURLs []string
+	if rawURL != "" {
+		rawURLs = []string{rawURL}
+	}
+	sanitized, changed, _ := sanitizeURLErrorTree(err, rawURLs, 0, &visits, make(map[errorVisitKey]struct{}))
 	return sanitized, changed
 }
 
 func sanitizeURLErrorTree(
 	err error,
-	rawURL string,
+	rawURLs []string,
 	depth int,
 	visits *int,
 	inProgress map[errorVisitKey]struct{},
@@ -604,17 +801,14 @@ func sanitizeURLErrorTree(
 	}
 	*visits++
 	if depth >= maxSanitizeDepth || *visits > maxSanitizeVisits {
-		cleanMsg := redactMessageUrls(err.Error(), rawURL)
+		cleanMsg := redactMessageURLsMulti(err.Error(), rawURLs)
 		return wrapRedactedError(err, cleanMsg, nil), true, nil
 	}
 	if ue, ok := err.(*url.Error); ok {
-		innerRaw := rawURL
-		if ue.URL != "" {
-			innerRaw = ue.URL
-		}
-		cleanOp := redactMessageUrls(ue.Op, innerRaw)
+		innerRawURLs := appendRawURL(rawURLs, ue.URL)
+		cleanOp := redactMessageURLsMulti(ue.Op, innerRawURLs)
 		cleanURL := redactRawURL(ue.URL)
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err, innerRaw, depth+1, visits, inProgress)
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(ue.Err, innerRawURLs, depth+1, visits, inProgress)
 		if cleanURL != ue.URL {
 			quotedRaw := strconv.Quote(ue.URL)
 			quotedClean := strconv.Quote(cleanURL)
@@ -640,12 +834,14 @@ func sanitizeURLErrorTree(
 	if multi, ok := err.(interface{ Unwrap() []error }); ok {
 		origErrs := multi.Unwrap()
 		cleanByIdx := make([]error, len(origErrs))
+		changedByIdx := make([]bool, len(origErrs))
 		newErrs := make([]error, 0, len(origErrs))
 		changed := false
 		var reps []urlReplacement
 		for i, child := range origErrs {
-			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child, rawURL, depth+1, visits, inProgress)
+			cleanChild, childChanged, childReps := sanitizeURLErrorTree(child, rawURLs, depth+1, visits, inProgress)
 			cleanByIdx[i] = cleanChild
+			changedByIdx[i] = childChanged
 			if childChanged {
 				changed = true
 			}
@@ -659,7 +855,7 @@ func sanitizeURLErrorTree(
 		origMsg := err.Error()
 		msg := origMsg
 		for i, origChild := range origErrs {
-			if origChild != nil && cleanByIdx[i] != nil {
+			if changedByIdx[i] && !isNilError(origChild) && !isNilError(cleanByIdx[i]) {
 				if oldText := origChild.Error(); oldText != "" {
 					newText := cleanByIdx[i].Error()
 					if oldText != newText {
@@ -669,7 +865,7 @@ func sanitizeURLErrorTree(
 			}
 		}
 		msg = applyURLReplacements(msg, reps)
-		msg = redactMessageUrls(msg, rawURL)
+		msg = redactMessageURLsMulti(msg, rawURLs)
 		if !changed && msg == origMsg {
 			return err, false, reps
 		}
@@ -677,10 +873,10 @@ func sanitizeURLErrorTree(
 	}
 	if single, ok := err.(interface{ Unwrap() error }); ok {
 		origInner := single.Unwrap()
-		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURL, depth+1, visits, inProgress)
+		cleanInner, innerChanged, reps := sanitizeURLErrorTree(origInner, rawURLs, depth+1, visits, inProgress)
 		origMsg := err.Error()
 		msg := origMsg
-		if origInner != nil && cleanInner != nil {
+		if innerChanged && !isNilError(origInner) && !isNilError(cleanInner) {
 			if oldText := origInner.Error(); oldText != "" {
 				newText := cleanInner.Error()
 				if oldText != newText {
@@ -689,14 +885,14 @@ func sanitizeURLErrorTree(
 			}
 		}
 		msg = applyURLReplacements(msg, reps)
-		msg = redactMessageUrls(msg, rawURL)
+		msg = redactMessageURLsMulti(msg, rawURLs)
 		if !innerChanged && msg == origMsg {
 			return err, false, reps
 		}
 		return wrapRedactedError(err, msg, cleanInner), true, reps
 	}
 	origMsg := err.Error()
-	cleanMsg := redactMessageUrls(origMsg, rawURL)
+	cleanMsg := redactMessageURLsMulti(origMsg, rawURLs)
 	if cleanMsg == origMsg {
 		return err, false, nil
 	}

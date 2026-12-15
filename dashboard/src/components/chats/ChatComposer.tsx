@@ -168,6 +168,7 @@ function ChatComposer({
   const activeRetryKeysRef = retryKeysRef ?? localRetryKeysRef;
 
   const [sendingByThread, setSendingByThread] = useState<Record<string, number>>({});
+  const sendingThreadsRef = useRef(new Set<string>());
   const activeThreadKey = selectedSessionId && activeChat?.id ? `${selectedSessionId}\u0000${activeChat.id}` : '';
   const sending = Boolean(activeThreadKey && (sendingByThread[activeThreadKey] ?? 0) > 0);
 
@@ -529,7 +530,8 @@ function ChatComposer({
       }
     }
 
-    if (sending || textTooLong || templateUnfilled) return;
+    const threadKey = activeThreadKey;
+    if (sending || sendingThreadsRef.current.has(threadKey) || textTooLong || templateUnfilled) return;
 
     const textToSend = messageInput.trim();
     if (!textToSend && !attachment) return;
@@ -544,7 +546,6 @@ function ChatComposer({
     if (pressRef.current !== 'touch' && field?.form?.contains(document.activeElement)) field.focus();
 
     // Text that cannot travel with an audio file stays in the input to be sent as its own message.
-    const threadKey = activeThreadKey;
     const currentAttachment = attachment;
     const currentReplyingTo = replyingTo;
     const currentQuotedId = quotedIdOf(currentReplyingTo);
@@ -558,41 +559,42 @@ function ChatComposer({
         : mintIdempotencyKey();
     activeRetryKeysRef.current.delete(threadKey);
 
-    if (!attachmentIsAudio) setMessageInput('');
-    setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
-
     const tempId = `temp_${Date.now()}_${++tempSeqRef.current}`;
-    // Mirrors the body the gateway stores: image and video keep only the caption, and a document its caption
-    // or else its filename. Audio stores none; its filename stands in here because the thread hides a body
-    // equal to it.
-    const tempMessage: ChatMessageView = {
-      id: tempId,
-      chatId: activeChat.id,
-      from: 'me',
-      to: activeChat.id,
-      body: !currentAttachment
-        ? textToSend
-        : currentAttachment.mimetype.startsWith('image/') || currentAttachment.mimetype.startsWith('video/')
-          ? textToSend
-          : currentAttachment.mimetype.startsWith('audio/')
-            ? currentAttachment.filename
-            : textToSend || currentAttachment.filename,
-      type: currentAttachment ? messageTypeFromMime(currentAttachment.mimetype) : 'text',
-      direction: 'outgoing',
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-      metadata: buildOptimisticMetadata(currentAttachment, currentReplyingTo, typeLabel),
-    };
-
-    appendMessage(selectedSessionId, activeChat.id, tempMessage);
-    onMessageAppended('outgoing');
-
-    // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
-    // silently dropped by text sent in the meantime.
-    if (currentAttachment) handleRemoveAttachment();
-    setReplyingTo(null);
-
+    sendingThreadsRef.current.add(threadKey);
     try {
+      if (!attachmentIsAudio) setMessageInput('');
+      setSendingByThread(prev => ({ ...prev, [threadKey]: (prev[threadKey] ?? 0) + 1 }));
+
+      // Mirrors the body the gateway stores: image and video keep only the caption, and a document its caption
+      // or else its filename. Audio stores none; its filename stands in here because the thread hides a body
+      // equal to it.
+      const tempMessage: ChatMessageView = {
+        id: tempId,
+        chatId: activeChat.id,
+        from: 'me',
+        to: activeChat.id,
+        body: !currentAttachment
+          ? textToSend
+          : currentAttachment.mimetype.startsWith('image/') || currentAttachment.mimetype.startsWith('video/')
+            ? textToSend
+            : currentAttachment.mimetype.startsWith('audio/')
+              ? currentAttachment.filename
+              : textToSend || currentAttachment.filename,
+        type: currentAttachment ? messageTypeFromMime(currentAttachment.mimetype) : 'text',
+        direction: 'outgoing',
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+        metadata: buildOptimisticMetadata(currentAttachment, currentReplyingTo, typeLabel),
+      };
+
+      appendMessage(selectedSessionId, activeChat.id, tempMessage);
+      onMessageAppended('outgoing');
+
+      // Clear only a file that is being sent: a pick still being read stages once it lands, so it is not
+      // silently dropped by text sent in the meantime.
+      if (currentAttachment) handleRemoveAttachment();
+      setReplyingTo(null);
+
       let result;
 
       if (currentAttachment) {
@@ -682,6 +684,7 @@ function ChatComposer({
         onSendFailed?.(selectedSessionId, activeChat.id, messageInput, retryKey, currentQuotedId);
       }
     } finally {
+      sendingThreadsRef.current.delete(threadKey);
       setSendingByThread(prev => {
         const nextCount = (prev[threadKey] ?? 0) - 1;
         if (nextCount > 0) return { ...prev, [threadKey]: nextCount };

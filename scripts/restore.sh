@@ -186,6 +186,28 @@ refuse_directory_target() {
   fi
 }
 
+# refuse_dangling_symlink <path> <label>: a broken symlink in a target path does not resolve
+# through realpath, so replacing it by path would silently destroy the symlink and write a plain
+# file or directory in its place (or fail mid-apply on a dangling ancestor). Refuse before
+# snapshotting or writing anything so the operator can create or mount the target or remove the
+# broken link explicitly.
+refuse_dangling_symlink() {
+  local p="$1" parent
+  while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do
+    p="${p%/}"
+  done
+  while [ ! -e "$p" ]; do
+    if [ -L "$p" ]; then
+      log "ERROR: refusing to replace $2 target through a dangling symlink: $1 ($p)"
+      log "       nothing has been restored yet; create or mount the symlink target or remove the broken symlink, then re-run"
+      exit 1
+    fi
+    parent="$(dirname "$p")"
+    [ "$parent" != "$p" ] || break
+    p="$parent"
+  done
+}
+
 replace_tree() {
   source_dir="$1"
   target_dir="$2"
@@ -220,6 +242,7 @@ replace_tree() {
       ;;
   esac
   if [ "$PHASE" = check ]; then
+    refuse_dangling_symlink "$target_dir" "$label"
     # An existing directory is emptied before it is refilled, which needs every directory in it.
     openwa_writable "$target_dir" || refuse_unwritable "$target_dir" "$label"
     if [ -d "$target_dir" ]; then
@@ -290,6 +313,7 @@ restore_db() {
   if [ "$PHASE" = check ]; then
     refuse_root_target "$2" "$3"
     refuse_directory_target "$2" "$3"
+    refuse_dangling_symlink "$2" "$3"
     openwa_writable "$2" || refuse_unwritable "$2" "$3"
     openwa_writable "$(dirname "$target_db")" || refuse_unwritable "$(dirname "$target_db")" "$3"
     for db in "$2" "$resolved_db"; do
@@ -315,19 +339,38 @@ restore_db() {
     fi
     return
   fi
+  if [ -L "$2" ] && [ ! -e "$2" ]; then
+    log "ERROR: refusing to write through dangling symlink: $2" >&2
+    return 1
+  fi
   log "Restoring $3 -> $2"
   mkdir -p "$(dirname "$target_db")"
-  tmp_db="$target_db.restore-tmp"
+  local tmp_db="$target_db.restore-tmp.$$"
+  register_tmp_file "$tmp_db"
   rm -f -- "$tmp_db"
+  if ! (
+    umask 077
+    : >"$tmp_db"
+  ); then
+    rm -f -- "$tmp_db"
+    clear_tmp_file "$tmp_db"
+    return 1
+  fi
   if ! cp "$1" "$tmp_db"; then
     rm -f -- "$tmp_db"
+    clear_tmp_file "$tmp_db"
     return 1
   fi
   # Owner-only, matching what the app re-tightens on every boot (sqlite-file-permissions.ts);
   # cp preserves the staged mode, and a foreign-umask extraction may leave it broader.
   chmod 0600 "$tmp_db" 2>/dev/null || true
   rm -f -- "$2-wal" "$2-shm" "$2-journal" "$resolved_db-wal" "$resolved_db-shm" "$resolved_db-journal"
-  mv -f -- "$tmp_db" "$target_db"
+  if ! mv -f -- "$tmp_db" "$target_db"; then
+    rm -f -- "$tmp_db"
+    clear_tmp_file "$tmp_db"
+    return 1
+  fi
+  clear_tmp_file "$tmp_db"
 }
 
 # A restore target that already holds a working install's tables is LIVE: overwriting it destroys
@@ -361,8 +404,40 @@ if [ -z "$ARCHIVE" ] || [ ! -f "$ARCHIVE" ]; then
   exit 1
 fi
 
+ACTIVE_TMP_FILES=()
+register_tmp_file() {
+  ACTIVE_TMP_FILES+=("$1")
+}
+clear_tmp_file() {
+  local target="$1" f
+  local -a kept=()
+  if [ "${#ACTIVE_TMP_FILES[@]}" -gt 0 ]; then
+    for f in "${ACTIVE_TMP_FILES[@]}"; do
+      if [ "$f" != "$target" ]; then
+        kept+=("$f")
+      fi
+    done
+  fi
+  if [ "${#kept[@]}" -gt 0 ]; then
+    ACTIVE_TMP_FILES=("${kept[@]}")
+  else
+    ACTIVE_TMP_FILES=()
+  fi
+}
+cleanup_on_exit() {
+  if [ "${#ACTIVE_TMP_FILES[@]}" -gt 0 ]; then
+    rm -f -- "${ACTIVE_TMP_FILES[@]}"
+  fi
+  if [ -n "${STAGE:-}" ]; then
+    rm -rf -- "$STAGE"
+  fi
+}
+
 STAGE="$(mktemp -d)"
-trap 'rm -rf "$STAGE"' EXIT
+trap 'cleanup_on_exit' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 log "Extracting $ARCHIVE"
 # Refuse archive path names that could escape STAGE. This restore command accepts archives produced by
@@ -371,7 +446,7 @@ log "Extracting $ARCHIVE"
 # escape STAGE is refused here, and a path from its .env.generated that leads out of the data dir below.
 while IFS= read -r entry; do
   case "$entry" in
-    /* | ../* | */../* | */..)
+    .. | /* | ../* | */../* | */..)
       log "ERROR: unsafe path in backup archive: $entry"
       exit 1
       ;;
@@ -527,7 +602,7 @@ TARGET_CHOSEN=()
 # archive_target <key> <path> <file|dir> <default>...: note a target the restore replaces, refusing it when the
 # archive's .env.generated chose it and it leads out of the data dir.
 archive_target() {
-  local key="$1" path="$2" kind="$3" resolved chosen=0 p
+  local key="$1" path="$2" kind="$3" resolved chosen=0 p parent
   shift 3
   resolved="$(resolve_path "$path")"
   if from_archive "$key"; then
@@ -542,9 +617,14 @@ archive_target() {
       *) refuse_archive_path "$key" "$path" "is not inside the data directory" ;;
     esac
     p="$path"
+    while [ "$p" != / ] && [ "${p%/}" != "$p" ]; do
+      p="${p%/}"
+    done
     while [ ! -e "$p" ]; do
       [ ! -L "$p" ] || refuse_archive_path "$key" "$path" "goes through a link that does not resolve ($p)"
-      p="$(dirname "$p")"
+      parent="$(dirname "$p")"
+      [ "$parent" != "$p" ] || break
+      p="$parent"
     done
   fi
   TARGET_KEYS+=("$key")
@@ -768,22 +848,30 @@ install_private_file() {
   local src="$1" target="$2" dest tmp
   dest="$target"
   if [ -L "$target" ]; then
+    if [ ! -e "$target" ]; then
+      log "ERROR: refusing to write through dangling symlink: $target" >&2
+      return 1
+    fi
     dest="$(resolve_path "$target")"
   fi
   mkdir -p "$(dirname "$dest")"
   tmp="$dest.restore-tmp.$$"
+  register_tmp_file "$tmp"
   rm -f -- "$tmp"
-  (
+  if ! (
     umask 077
     : >"$tmp"
-  )
-  chmod 0600 "$tmp"
-  if ! cp "$src" "$tmp"; then
+  ); then
     rm -f -- "$tmp"
+    clear_tmp_file "$tmp"
     return 1
   fi
-  chmod 0600 "$tmp"
-  mv -f -- "$tmp" "$dest"
+  if ! chmod 0600 "$tmp" || ! cp "$src" "$tmp" || ! chmod 0600 "$tmp" || ! mv -f -- "$tmp" "$dest"; then
+    rm -f -- "$tmp"
+    clear_tmp_file "$tmp"
+    return 1
+  fi
+  clear_tmp_file "$tmp"
 }
 
 # The plaintext admin key goes where the app reads it. Checked and, outside the data dir, snapshotted
@@ -796,6 +884,7 @@ restore_admin_key() {
   if [ "$PHASE" = check ]; then
     refuse_root_target "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
     refuse_directory_target "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
+    refuse_dangling_symlink "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
     openwa_writable "$ADMIN_KEY_FILE" || refuse_unwritable "$ADMIN_KEY_FILE" "admin key (BOOTSTRAP_KEY_FILE)"
     openwa_writable "$(dirname "$target_key")" ||
       refuse_unwritable "$(dirname "$target_key")" "admin key (BOOTSTRAP_KEY_FILE)"
@@ -810,6 +899,7 @@ restore_admin_key() {
 }
 
 PHASE=check
+refuse_dangling_symlink "$DATA_DIR" "data directory (OPENWA_DATA_DIR)"
 restore_targets
 # Written into the data dir after the targets, so checked before taking any safety snapshot.
 if [ -f "$STAGE/.env.generated" ]; then
@@ -819,6 +909,7 @@ if [ -f "$STAGE/.env.generated" ]; then
   fi
   refuse_root_target "$DATA_DIR/.env.generated" "dashboard-generated configuration"
   refuse_directory_target "$DATA_DIR/.env.generated" "dashboard-generated configuration"
+  refuse_dangling_symlink "$DATA_DIR/.env.generated" "dashboard-generated configuration"
   openwa_writable "$DATA_DIR/.env.generated" ||
     refuse_unwritable "$DATA_DIR/.env.generated" "dashboard-generated configuration"
   openwa_writable "$(dirname "$env_gen_target")" ||
@@ -831,6 +922,7 @@ if [ -f "$STAGE/database.sql" ]; then
   fi
   refuse_root_target "$DATA_DIR/database.sql" "PostgreSQL dump"
   refuse_directory_target "$DATA_DIR/database.sql" "PostgreSQL dump"
+  refuse_dangling_symlink "$DATA_DIR/database.sql" "PostgreSQL dump"
   openwa_writable "$DATA_DIR/database.sql" || refuse_unwritable "$DATA_DIR/database.sql" "PostgreSQL dump"
   openwa_writable "$(dirname "$pg_dump_target")" ||
     refuse_unwritable "$(dirname "$pg_dump_target")" "PostgreSQL dump"
@@ -855,6 +947,12 @@ fi
 
 PHASE=snapshot
 restore_targets
+if [ -f "$STAGE/.env.generated" ]; then
+  snapshot_external "$DATA_DIR/.env.generated"
+fi
+if [ -f "$STAGE/database.sql" ]; then
+  snapshot_external "$DATA_DIR/database.sql"
+fi
 
 mkdir -p "$DATA_DIR"
 

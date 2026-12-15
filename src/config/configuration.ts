@@ -158,7 +158,7 @@ export default () => ({
 
   // Redis configuration
   redis: {
-    host: process.env.REDIS_HOST || 'localhost',
+    host: process.env.REDIS_HOST?.trim() || 'localhost',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,
@@ -192,7 +192,7 @@ export default () => ({
     schema: process.env.MAIN_DATABASE_SCHEMA?.trim() || process.env.POSTGRES_SCHEMA?.trim() || 'public',
     host: process.env.MAIN_DATABASE_HOST?.trim() || process.env.DATABASE_HOST?.trim() || 'localhost',
     port: parseInt(process.env.MAIN_DATABASE_PORT?.trim() || process.env.DATABASE_PORT?.trim() || '5432', 10),
-    username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim(),
+    username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.MAIN_DATABASE_PASSWORD?.trim()
       ? process.env.MAIN_DATABASE_PASSWORD
       : process.env.DATABASE_PASSWORD,
@@ -229,9 +229,9 @@ export default () => ({
     // migration time rather than silently falling back to public. SQLite ignores this.
     schema: process.env.POSTGRES_SCHEMA || 'public',
     // PostgreSQL/MySQL connection (used when type is postgres/mysql)
-    host: process.env.DATABASE_HOST || 'localhost',
+    host: process.env.DATABASE_HOST?.trim() || 'localhost',
     port: parseInt(process.env.DATABASE_PORT || '5432', 10),
-    username: process.env.DATABASE_USERNAME,
+    username: process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.DATABASE_PASSWORD,
     synchronize: process.env.DATABASE_SYNCHRONIZE === 'true',
     logging: process.env.DATABASE_LOGGING === 'true',

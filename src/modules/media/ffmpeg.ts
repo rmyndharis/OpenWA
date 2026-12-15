@@ -300,7 +300,7 @@ export async function runFfmpeg(
     }
     return await readFile(outputPath);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 }).catch(() => undefined);
   }
 }
 

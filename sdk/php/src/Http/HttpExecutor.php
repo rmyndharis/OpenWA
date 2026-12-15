@@ -398,7 +398,17 @@ class HttpExecutor
             throw new OpenWATimeoutException($this->timeout);
         } catch (ConnectException $e) {
             // Guzzle 7 exposes cURL errno 28 in the context; custom transports may only supply a message.
-            $errno = method_exists($e, 'getHandlerContext') ? ($e->getHandlerContext()['errno'] ?? null) : null;
+            $errno = null;
+            if (self::isPublicMethod($e, 'getHandlerContext')) {
+                try {
+                    $ctx = $e->getHandlerContext();
+                    if (is_array($ctx)) {
+                        $errno = $ctx['errno'] ?? null;
+                    }
+                } catch (\Throwable) {
+                    $errno = null;
+                }
+            }
             $isTimeout = $errno === 28 || str_contains($e->getMessage(), 'timed out');
             if ($isTimeout || $this->failedAfterTimeout($e, $started)) {
                 throw new OpenWATimeoutException($this->timeout);
@@ -414,6 +424,18 @@ class HttpExecutor
                 throw new OpenWATimeoutException($this->timeout);
             }
             throw $this->sanitizeTransferException($e, $url);
+        } catch (\GuzzleHttp\Psr7\Exception\MalformedUriException $e) {
+            $cleanMessage = self::redactMessageUrls($e->getMessage(), $url);
+            if ($cleanMessage === $e->getMessage() && !self::hasDirtyPreviousChain($e, $url)) {
+                throw $e;
+            }
+            throw new \GuzzleHttp\Psr7\Exception\MalformedUriException($cleanMessage, (int) $e->getCode(), null);
+        } catch (\GuzzleHttp\Exception\InvalidArgumentException $e) {
+            $cleanMessage = self::redactMessageUrls($e->getMessage(), $url);
+            if ($cleanMessage === $e->getMessage() && !self::hasDirtyPreviousChain($e, $url)) {
+                throw $e;
+            }
+            throw new \GuzzleHttp\Exception\InvalidArgumentException($cleanMessage, (int) $e->getCode(), null);
         }
 
         $status = $response->getStatusCode();
@@ -441,19 +463,25 @@ class HttpExecutor
     private const MAX_HANDLER_CONTEXT_DEPTH = 16;
 
     /**
-     * Strip userinfo after every "://" in a query/fragment-stripped URL in O(n) time.
+     * Strip userinfo from a leading protocol-relative "//" and after every "://"
+     * in a query/fragment-stripped URL in O(n) time.
      */
     private static function stripAuthorityUserinfo(string $cleaned): string
     {
-        $sep = strpos($cleaned, '://');
-        if ($sep === false) {
+        $hasLeadingProtoRel = str_starts_with($cleaned, '//');
+        $sep = $hasLeadingProtoRel ? false : strpos($cleaned, '://');
+        if (!$hasLeadingProtoRel && $sep === false) {
             return $cleaned;
         }
         $out = '';
         $emitted = 0;
         $len = strlen($cleaned);
-        while ($sep !== false) {
-            $authStart = $sep + 3;
+        $rawStart = $hasLeadingProtoRel ? 2 : $sep + 3;
+        while (true) {
+            $authStart = $rawStart;
+            while ($authStart < $len && $cleaned[$authStart] === '/') {
+                $authStart++;
+            }
             $p = $authStart;
             $lastAt = -1;
             while ($p < $len) {
@@ -473,7 +501,11 @@ class HttpExecutor
                 $out .= substr($cleaned, $emitted, $authStart - $emitted);
                 $emitted = $lastAt + 1;
             }
-            $sep = $p < $len ? strpos($cleaned, '://', $p) : false;
+            $nextSep = $p < $len ? strpos($cleaned, '://', $p) : false;
+            if ($nextSep === false) {
+                break;
+            }
+            $rawStart = $nextSep + 3;
         }
         return $emitted === 0 ? $cleaned : $out . substr($cleaned, $emitted);
     }
@@ -542,13 +574,18 @@ class HttpExecutor
         return self::isAsciiAlphaByte($o) || ($o >= 48 && $o <= 57) || $ch === '+' || $ch === '-' || $ch === '.';
     }
 
-    private static function isUrlDelimiter(string $ch): bool
+    private static function isHardUrlDelimiter(string $ch): bool
     {
         return ord($ch) <= 0x20
-            || $ch === '\''
             || $ch === '"'
             || $ch === '<'
-            || $ch === '>'
+            || $ch === '>';
+    }
+
+    private static function isUrlDelimiter(string $ch): bool
+    {
+        return self::isHardUrlDelimiter($ch)
+            || $ch === '\''
             || $ch === '('
             || $ch === ')';
     }
@@ -577,6 +614,9 @@ class HttpExecutor
 
     private static function startsWithUrlScheme(string $value): bool
     {
+        if (str_starts_with($value, '://') || str_starts_with($value, '//')) {
+            return true;
+        }
         $sep = strpos($value, '://');
         if ($sep === false || $sep <= 0 || !self::isAsciiAlphaByte(ord($value[0]))) {
             return false;
@@ -614,6 +654,8 @@ class HttpExecutor
         $pos = 0;
         while ($idx !== false) {
             $end = $idx + $rawLen;
+            $nextIdx = false;
+            $hasNextIdx = false;
             if ($rawHasQF) {
                 while ($end < $len && !self::isUrlDelimiter($message[$end])) {
                     $end++;
@@ -628,9 +670,17 @@ class HttpExecutor
                 $pos = $end;
             } elseif ($rawHasDelim) {
                 $stopOnSingleQuote = $idx > 0 && $message[$idx - 1] === '\'';
+                $scanLimit = $len;
+                if ($end < $len) {
+                    $nextIdx = strpos($message, $rawUrl, $end);
+                    if ($nextIdx !== false) {
+                        $scanLimit = $nextIdx;
+                    }
+                    $hasNextIdx = true;
+                }
                 $p = $end;
                 $qf = -1;
-                while ($p < $len) {
+                while ($p < $scanLimit) {
                     $c = $message[$p];
                     if ($c === '?' || $c === '#') {
                         $qf = $p;
@@ -659,9 +709,93 @@ class HttpExecutor
                 $out .= substr($message, $pos, $idx - $pos) . $cleanRaw;
                 $pos = $end;
             }
-            $idx = $pos < $len ? strpos($message, $rawUrl, $pos) : false;
+            if ($pos >= $len) {
+                break;
+            }
+            if ($hasNextIdx) {
+                if ($nextIdx === false) {
+                    break;
+                }
+                if ($nextIdx >= $pos) {
+                    $idx = $nextIdx;
+                    continue;
+                }
+            }
+            $idx = strpos($message, $rawUrl, $pos);
         }
         return $out . substr($message, $pos);
+    }
+
+    /**
+     * @return array{0: int, 1: int, 2: bool}|null
+     */
+    private static function findNextUrlSep(string $s, int $from, int $floor): ?array
+    {
+        $len = strlen($s);
+        if ($from >= $len) {
+            return null;
+        }
+        $schemeSep = strpos($s, '://', $from);
+        $limit = $schemeSep !== false ? $schemeSep : $len;
+        $search = $from;
+        while ($search < $limit) {
+            $j = strpos($s, '//', $search);
+            if ($j === false || $j >= $limit) {
+                break;
+            }
+            $validBoundary = $j === 0
+                || ($s[$j - 1] !== ':'
+                    && $s[$j - 1] !== '/'
+                    && ($j === $floor || self::isUrlDelimiter($s[$j - 1]) || self::isAdjacentUrlBoundary($s[$j - 1])));
+            if ($validBoundary) {
+                $k = $j + 2;
+                while ($k < $len && $s[$k] === '/') {
+                    $k++;
+                }
+                if ($k < $len && !self::isHardUrlDelimiter($s[$k])) {
+                    return [$j, 2, true];
+                }
+            }
+            $search = $j + 2;
+        }
+        if ($schemeSep !== false) {
+            return [$schemeSep, 3, false];
+        }
+        return null;
+    }
+
+    private static function findAuthorityLastAt(string $s, int $from, string $openWrapper, int $parenDepth): int
+    {
+        $lastAt = -1;
+        $depth = $parenDepth;
+        $len = strlen($s);
+        for ($k = $from; $k < $len; $k++) {
+            if ($s[$k] === ':' && $k + 2 < $len && $s[$k + 1] === '/' && $s[$k + 2] === '/') {
+                $k += 2;
+                continue;
+            }
+            $c = $s[$k];
+            if (self::isHardUrlDelimiter($c) || $c === '/' || $c === '?' || $c === '#') {
+                break;
+            }
+            if ($c === '\'' && $openWrapper === '\'') {
+                break;
+            }
+            if ($openWrapper === '(') {
+                if ($c === '(') {
+                    $depth++;
+                } elseif ($c === ')') {
+                    if ($depth === 0) {
+                        break;
+                    }
+                    $depth--;
+                }
+            }
+            if ($c === '@') {
+                $lastAt = $k;
+            }
+        }
+        return $lastAt;
     }
 
     private static function redactMessageUrls(string $message, string $rawUrl): string
@@ -672,112 +806,200 @@ class HttpExecutor
                 $message = self::replaceRawUrl($message, $rawUrl, $cleanRaw);
             }
         }
-        $sep = strpos($message, '://');
-        if ($sep === false) {
+        $match = self::findNextUrlSep($message, 0, 0);
+        if ($match === null) {
             return $message;
         }
         $emitted = 0;
+        $floor = 0;
         $out = '';
         $len = strlen($message);
-        while ($sep !== false) {
+        while ($match !== null) {
+            [$sep, $sepLen, $isProtoRel] = $match;
+            $rawSchemeStart = $sep;
             $schemeStart = $sep;
-            while ($schemeStart > $emitted && self::isSchemeChar($message[$schemeStart - 1])) {
-                $schemeStart--;
+            if (!$isProtoRel) {
+                while ($rawSchemeStart > $floor && self::isSchemeChar($message[$rawSchemeStart - 1])) {
+                    $rawSchemeStart--;
+                }
+                $schemeStart = $rawSchemeStart;
+                while ($schemeStart < $sep && !self::isAsciiAlphaByte(ord($message[$schemeStart]))) {
+                    $schemeStart++;
+                }
             }
-            while ($schemeStart < $sep && !self::isAsciiAlphaByte(ord($message[$schemeStart]))) {
-                $schemeStart++;
+            $openWrapper = ($rawSchemeStart > 0 && ($message[$rawSchemeStart - 1] === '(' || $message[$rawSchemeStart - 1] === '\''))
+                ? $message[$rawSchemeStart - 1]
+                : '';
+            $authStart = $sep + $sepLen;
+            while ($authStart < $len && $message[$authStart] === '/') {
+                $authStart++;
             }
-            $curNextSep = ($sep + 3 < $len) ? strpos($message, '://', $sep + 3) : false;
-            if ($schemeStart < $sep) {
-                $urlEnd = $sep + 3;
-                $hasQueryOrFragment = false;
-                $hasSlash = false;
-                $hasAt = false;
-                $inBrackets = false;
-                $colonIdx = -1;
-                $firstNonDigitAfterColon = -1;
-                while ($urlEnd < $len && !self::isUrlDelimiter($message[$urlEnd])) {
-                    $ch = $message[$urlEnd];
-                    if ($ch === '?' || $ch === '#') {
-                        $hasQueryOrFragment = true;
+            $curNext = self::findNextUrlSep($message, $authStart, $authStart);
+            $urlEnd = $authStart;
+            $hasQueryOrFragment = false;
+            $hasSlash = false;
+            $hasAt = false;
+            $inBrackets = false;
+            $colonIdx = -1;
+            $firstNonDigitAfterColon = -1;
+            $parenDepth = 0;
+            $authorityLastAt = -2;
+            while ($urlEnd < $len) {
+                $ch = $message[$urlEnd];
+                if (self::isUrlDelimiter($ch)) {
+                    if (self::isHardUrlDelimiter($ch) || $hasSlash || $hasQueryOrFragment) {
+                        break;
                     }
-                    if (!$hasQueryOrFragment && $curNextSep !== false && $urlEnd === $curNextSep) {
-                        $nextSchemeStart = $curNextSep;
-                        while ($nextSchemeStart > $sep + 3 && self::isSchemeChar($message[$nextSchemeStart - 1])) {
+                    if ($ch === '\'' && $openWrapper === '\'') {
+                        break;
+                    }
+                    if ($ch === ')' && $openWrapper === '(' && $parenDepth === 0) {
+                        break;
+                    }
+                    if ($authorityLastAt === -2) {
+                        $authorityLastAt = self::findAuthorityLastAt($message, $urlEnd, $openWrapper, $parenDepth);
+                    }
+                    if ($urlEnd >= $authorityLastAt) {
+                        break;
+                    }
+                    if ($ch === '(') {
+                        $parenDepth++;
+                    } elseif ($ch === ')' && $parenDepth > 0) {
+                        $parenDepth--;
+                    }
+                    $urlEnd++;
+                    continue;
+                }
+                if ($ch === '?' || $ch === '#') {
+                    $hasQueryOrFragment = true;
+                }
+                if (!$hasQueryOrFragment && $curNext !== null && $urlEnd === $curNext[0]) {
+                    [$curNextSep, $curNextSepLen, $curNextIsProtoRel] = $curNext;
+                    $nextSchemeStart = $curNextSep;
+                    if (!$curNextIsProtoRel) {
+                        while ($nextSchemeStart > $authStart && self::isSchemeChar($message[$nextSchemeStart - 1])) {
                             $nextSchemeStart--;
                         }
                         while ($nextSchemeStart < $curNextSep && !self::isAsciiAlphaByte(ord($message[$nextSchemeStart]))) {
                             $nextSchemeStart++;
                         }
-                        $canSplit = false;
-                        $splitEnd = $nextSchemeStart;
-                        if ($nextSchemeStart < $curNextSep) {
-                            if ($nextSchemeStart === $sep + 3) {
-                                $canSplit = true;
-                            } else {
-                                $boundaryIdx = $nextSchemeStart - 1;
-                                $boundaryCh = $message[$boundaryIdx];
-                                if (self::isAdjacentUrlBoundary($boundaryCh)) {
-                                    if ($hasSlash || $boundaryCh === '/' || $hasAt || $colonIdx === -1) {
-                                        $canSplit = true;
-                                    } elseif (
-                                        $boundaryIdx > $colonIdx + 1
-                                        && ($firstNonDigitAfterColon === -1 || $firstNonDigitAfterColon >= $boundaryIdx)
-                                    ) {
-                                        $canSplit = true;
-                                    }
-                                    if ($canSplit && $boundaryCh !== '/' && $boundaryIdx > $sep + 3) {
-                                        $splitEnd = $boundaryIdx;
-                                    }
+                    }
+                    $canSplit = false;
+                    $splitEnd = $nextSchemeStart;
+                    if ($curNextIsProtoRel || $nextSchemeStart < $curNextSep) {
+                        if ($nextSchemeStart === $authStart) {
+                            $canSplit = true;
+                        } else {
+                            $boundaryIdx = $nextSchemeStart - 1;
+                            $boundaryCh = $message[$boundaryIdx];
+                            if (self::isAdjacentUrlBoundary($boundaryCh)) {
+                                if ($hasSlash || $boundaryCh === '/' || $hasAt || $colonIdx === -1) {
+                                    $canSplit = true;
+                                } elseif (
+                                    $boundaryIdx > $colonIdx + 1
+                                    && ($firstNonDigitAfterColon === -1 || $firstNonDigitAfterColon >= $boundaryIdx)
+                                ) {
+                                    $canSplit = true;
+                                }
+                                if ($canSplit && $boundaryCh !== '/' && $boundaryIdx > $authStart) {
+                                    $splitEnd = $boundaryIdx;
                                 }
                             }
                         }
-                        if ($canSplit) {
-                            $urlEnd = $splitEnd;
-                            break;
-                        }
-                        if (!$hasSlash && !$hasAt && $colonIdx !== -1 && $firstNonDigitAfterColon === -1) {
-                            $firstNonDigitAfterColon = $urlEnd;
-                        }
-                        $curNextSep = ($curNextSep + 3 < $len) ? strpos($message, '://', $curNextSep + 3) : false;
-                        $urlEnd += 3;
-                        continue;
                     }
-                    if (!$hasSlash) {
-                        if ($ch === '/') {
-                            $hasSlash = true;
-                        } elseif ($ch === '@') {
-                            $hasAt = true;
-                        } elseif ($ch === '[' && !$hasAt && $colonIdx === -1) {
-                            $inBrackets = true;
-                        } elseif ($ch === ']' && $inBrackets) {
-                            $inBrackets = false;
-                        } elseif ($ch === ':' && !$hasAt && !$inBrackets && $colonIdx === -1) {
-                            $colonIdx = $urlEnd;
-                        } elseif (
-                            $colonIdx !== -1
-                            && !$hasAt
-                            && $firstNonDigitAfterColon === -1
-                            && ($ch < '0' || $ch > '9')
-                        ) {
-                            $firstNonDigitAfterColon = $urlEnd;
-                        }
+                    if ($canSplit) {
+                        $urlEnd = $splitEnd;
+                        break;
                     }
-                    $urlEnd++;
-                }
-                if ($urlEnd > $sep + 3) {
-                    $out .= substr($message, $emitted, $schemeStart - $emitted)
-                        . self::redactUrl(substr($message, $schemeStart, $urlEnd - $schemeStart));
-                    $emitted = $urlEnd;
-                    $sep = ($curNextSep !== false && $curNextSep >= $urlEnd)
-                        ? $curNextSep
-                        : ($urlEnd < $len ? strpos($message, '://', $urlEnd) : false);
+                    if (!$hasSlash && !$hasAt && $colonIdx !== -1 && $firstNonDigitAfterColon === -1) {
+                        $firstNonDigitAfterColon = $urlEnd;
+                    }
+                    $urlEnd += $curNextSepLen;
+                    $curNext = self::findNextUrlSep($message, $curNextSep + $curNextSepLen, $authStart);
                     continue;
                 }
+                if (!$hasSlash) {
+                    if ($ch === '/') {
+                        $hasSlash = true;
+                    } elseif ($ch === '@') {
+                        $hasAt = true;
+                    } elseif ($ch === '[' && !$hasAt && $colonIdx === -1) {
+                        $inBrackets = true;
+                    } elseif ($ch === ']' && $inBrackets) {
+                        $inBrackets = false;
+                    } elseif ($ch === ':' && !$hasAt && !$inBrackets && $colonIdx === -1) {
+                        $colonIdx = $urlEnd;
+                    } elseif (
+                        $colonIdx !== -1
+                        && !$hasAt
+                        && $firstNonDigitAfterColon === -1
+                        && ($ch < '0' || $ch > '9')
+                    ) {
+                        $firstNonDigitAfterColon = $urlEnd;
+                    }
+                }
+                $urlEnd++;
             }
-            $sep = $curNextSep;
+            if ($urlEnd > $authStart) {
+                $rawSeg = substr($message, $schemeStart, $urlEnd - $schemeStart);
+                $cleanSeg = self::redactUrl($rawSeg);
+                if ($cleanSeg !== $rawSeg) {
+                    $out .= substr($message, $emitted, $schemeStart - $emitted) . $cleanSeg;
+                    $emitted = $urlEnd;
+                }
+                $floor = $urlEnd;
+                $match = ($curNext !== null && $curNext[0] >= $urlEnd)
+                    ? $curNext
+                    : self::findNextUrlSep($message, $urlEnd, $floor);
+                continue;
+            }
+            $match = $curNext;
         }
         return $emitted === 0 ? $message : $out . substr($message, $emitted);
+    }
+
+    private static function isPublicMethod(object $obj, string $method): bool
+    {
+        return method_exists($obj, $method) && is_callable([$obj, $method]);
+    }
+
+    /**
+     * Extract all properties (public, protected, private, including parent private properties)
+     * of an object with NUL-mangled visibility prefixes stripped so they can be inspected and
+     * rebuilt safely onto a stdClass.
+     *
+     * @return array<int|string, mixed>
+     */
+    private static function extractObjectProperties(object $obj): array
+    {
+        $raw = (array) $obj;
+        $out = [];
+        foreach ($raw as $rawKey => $val) {
+            if (is_string($rawKey) && str_contains($rawKey, "\0")) {
+                $pos = strrpos($rawKey, "\0");
+                $name = $pos !== false ? substr($rawKey, $pos + 1) : $rawKey;
+                if ($name === '' || array_key_exists($name, $out)) {
+                    $prefix = trim(str_replace("\0", '::', substr($rawKey, 0, $pos !== false ? $pos : 0)), ':');
+                    $name = ($prefix !== '' ? $prefix . '::' : '') . $name;
+                    while ($name === '' || array_key_exists($name, $out)) {
+                        $name .= '_';
+                    }
+                }
+                $out[$name] = $val;
+            } else {
+                $out[$rawKey] = $val;
+            }
+        }
+        return $out;
+    }
+
+    private static function makeFallbackRequest(string $rawUrl): Request
+    {
+        try {
+            return new Request('GET', self::redactUrl($rawUrl));
+        } catch (\Throwable) {
+            return new Request('GET', '');
+        }
     }
 
     /**
@@ -785,15 +1007,19 @@ class HttpExecutor
      */
     private static function sanitizeRequest(\Psr\Http\Message\RequestInterface $request, string $rawUrl): array
     {
-        $uri = $request->getUri();
-        $uriPartsDirty = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
-        $baseUri = $uriPartsDirty ? $uri->withUserInfo('')->withQuery('')->withFragment('') : $uri;
         try {
+            $uri = $request->getUri();
+            $uriPartsDirty = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
+            $baseUri = $uriPartsDirty ? $uri->withUserInfo('')->withQuery('')->withFragment('') : $uri;
             $baseStr = (string) $baseUri;
         } catch (\Throwable) {
-            return [$request->withUri(new \GuzzleHttp\Psr7\Uri('')), true];
+            try {
+                return [$request->withUri(new \GuzzleHttp\Psr7\Uri('')), true];
+            } catch (\Throwable) {
+                return [new Request('GET', ''), true];
+            }
         }
-        $redactedStr = self::redactMessageUrls($baseStr, $rawUrl);
+        $redactedStr = self::redactMessageUrls(self::redactUrl($baseStr), $rawUrl);
         if ($redactedStr !== $baseStr) {
             try {
                 $newUri = new \GuzzleHttp\Psr7\Uri($redactedStr);
@@ -825,7 +1051,7 @@ class HttpExecutor
         $clean = [];
         foreach ($ctx as $key => $value) {
             if (is_string($value)) {
-                $redacted = ($key === 'url' || $key === 'redirect_url')
+                $redacted = ($key === 'url' || $key === 'redirect_url' || str_starts_with($value, '://') || str_starts_with($value, '//'))
                     ? self::redactMessageUrls(self::redactUrl($value), $rawUrl)
                     : self::redactMessageUrls($value, $rawUrl);
                 if ($redacted !== $value) {
@@ -855,16 +1081,16 @@ class HttpExecutor
                     $clean[$key] = $subClean;
                 }
             } elseif ($value instanceof \Psr\Http\Message\UriInterface) {
-                $uriDirty = $value->getUserInfo() !== '' || $value->getQuery() !== '' || $value->getFragment() !== '';
-                $cleanUri = $uriDirty ? $value->withUserInfo('')->withQuery('')->withFragment('') : $value;
                 try {
+                    $uriDirty = $value->getUserInfo() !== '' || $value->getQuery() !== '' || $value->getFragment() !== '';
+                    $cleanUri = $uriDirty ? $value->withUserInfo('')->withQuery('')->withFragment('') : $value;
                     $uriStr = (string) $cleanUri;
                 } catch (\Throwable) {
                     $changed = true;
                     $clean[$key] = '[redacted]';
                     continue;
                 }
-                $redactedStr = self::redactMessageUrls($uriStr, $rawUrl);
+                $redactedStr = self::redactMessageUrls(self::redactUrl($uriStr), $rawUrl);
                 if ($redactedStr !== $uriStr) {
                     $changed = true;
                     $clean[$key] = $redactedStr;
@@ -880,6 +1106,39 @@ class HttpExecutor
                     $changed = true;
                 }
                 $clean[$key] = $cleanReq;
+            } elseif ($value instanceof \Closure) {
+                $objId = spl_object_id($value);
+                if ($depth >= self::MAX_HANDLER_CONTEXT_DEPTH || isset($inProgressObjects[$objId])) {
+                    $changed = true;
+                    $clean[$key] = '[redacted]';
+                } else {
+                    try {
+                        $captured = (new \ReflectionFunction($value))->getStaticVariables();
+                    } catch (\Throwable) {
+                        $changed = true;
+                        $clean[$key] = '[redacted]';
+                        continue;
+                    }
+                    if ($captured === []) {
+                        $clean[$key] = $value;
+                    } else {
+                        $nextObjects = $inProgressObjects;
+                        $nextObjects[$objId] = true;
+                        [, $capChanged] = self::sanitizeHandlerContext(
+                            $captured,
+                            $rawUrl,
+                            $depth + 1,
+                            $inProgressRefs,
+                            $nextObjects
+                        );
+                        if ($capChanged) {
+                            $changed = true;
+                            $clean[$key] = '[redacted]';
+                        } else {
+                            $clean[$key] = $value;
+                        }
+                    }
+                }
             } elseif ($value instanceof \Stringable) {
                 try {
                     $str = (string) $value;
@@ -895,7 +1154,36 @@ class HttpExecutor
                     $changed = true;
                     $clean[$key] = $redacted;
                 } else {
-                    $clean[$key] = $value;
+                    $objId = spl_object_id($value);
+                    if ($depth >= self::MAX_HANDLER_CONTEXT_DEPTH || isset($inProgressObjects[$objId])) {
+                        $changed = true;
+                        $clean[$key] = '[redacted]';
+                    } else {
+                        $vars = self::extractObjectProperties($value);
+                        if ($vars === []) {
+                            $clean[$key] = $value;
+                        } else {
+                            $nextObjects = $inProgressObjects;
+                            $nextObjects[$objId] = true;
+                            [$cleanVars, $varsChanged] = self::sanitizeHandlerContext(
+                                $vars,
+                                $rawUrl,
+                                $depth + 1,
+                                $inProgressRefs,
+                                $nextObjects
+                            );
+                            if ($varsChanged) {
+                                $changed = true;
+                                $cleanObj = new \stdClass();
+                                foreach ($cleanVars as $prop => $propVal) {
+                                    $cleanObj->{(string) $prop} = $propVal;
+                                }
+                                $clean[$key] = $cleanObj;
+                            } else {
+                                $clean[$key] = $value;
+                            }
+                        }
+                    }
                 }
             } elseif (is_object($value)) {
                 $objId = spl_object_id($value);
@@ -903,7 +1191,7 @@ class HttpExecutor
                     $changed = true;
                     $clean[$key] = '[redacted]';
                 } else {
-                    $vars = get_object_vars($value);
+                    $vars = self::extractObjectProperties($value);
                     if ($vars === []) {
                         $clean[$key] = $value;
                     } else {
@@ -949,8 +1237,12 @@ class HttpExecutor
             if (self::redactMessageUrls($msg, $rawUrl) !== $msg) {
                 return true;
             }
-            if (method_exists($curr, 'getRequest')) {
-                $req = $curr->getRequest();
+            if (self::isPublicMethod($curr, 'getRequest')) {
+                try {
+                    $req = $curr->getRequest();
+                } catch (\Throwable) {
+                    return true;
+                }
                 if ($req instanceof \Psr\Http\Message\RequestInterface) {
                     [, $reqDirty] = self::sanitizeRequest($req, $rawUrl);
                     if ($reqDirty) {
@@ -958,8 +1250,12 @@ class HttpExecutor
                     }
                 }
             }
-            if (method_exists($curr, 'getHandlerContext')) {
-                $ctx = $curr->getHandlerContext();
+            if (self::isPublicMethod($curr, 'getHandlerContext')) {
+                try {
+                    $ctx = $curr->getHandlerContext();
+                } catch (\Throwable) {
+                    return true;
+                }
                 if (is_array($ctx)) {
                     [, $ctxDirty] = self::sanitizeHandlerContext($ctx, $rawUrl);
                     if ($ctxDirty) {
@@ -1008,12 +1304,28 @@ class HttpExecutor
 
     private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
     {
-        $request = $e->getRequest();
-        [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        try {
+            $request = $e->getRequest();
+            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        } catch (\Throwable) {
+            $cleanRequest = self::makeFallbackRequest($rawUrl);
+            $uriNeedsRedaction = true;
+        }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
-        $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
-        $ctx = is_array($rawCtx) ? $rawCtx : [];
+        $ctxFailed = false;
+        $ctx = [];
+        if (self::isPublicMethod($e, 'getHandlerContext')) {
+            try {
+                $rawCtx = $e->getHandlerContext();
+                $ctx = is_array($rawCtx) ? $rawCtx : [];
+            } catch (\Throwable) {
+                $ctxFailed = true;
+            }
+        }
         [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        if ($ctxFailed) {
+            $ctxChanged = true;
+        }
         $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
@@ -1023,18 +1335,47 @@ class HttpExecutor
 
     private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
     {
-        $request = $e->getRequest();
-        [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        try {
+            $request = $e->getRequest();
+            [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        } catch (\Throwable) {
+            $cleanRequest = self::makeFallbackRequest($rawUrl);
+            $uriNeedsRedaction = true;
+        }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
-        $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
-        $ctx = is_array($rawCtx) ? $rawCtx : [];
+        $ctxFailed = false;
+        $ctx = [];
+        if (self::isPublicMethod($e, 'getHandlerContext')) {
+            try {
+                $rawCtx = $e->getHandlerContext();
+                $ctx = is_array($rawCtx) ? $rawCtx : [];
+            } catch (\Throwable) {
+                $ctxFailed = true;
+            }
+        }
         [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        if ($ctxFailed) {
+            $ctxChanged = true;
+        }
+        $response = null;
+        $responseFailed = false;
+        if (self::isPublicMethod($e, 'getResponse')) {
+            try {
+                $rawResponse = $e->getResponse();
+                if ($rawResponse instanceof ResponseInterface) {
+                    $response = $rawResponse;
+                } elseif ($rawResponse !== null) {
+                    $responseFailed = true;
+                }
+            } catch (\Throwable) {
+                $responseFailed = true;
+            }
+        }
         $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
-        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$responseFailed && !$prevDirty) {
             return $e;
         }
         $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
-        $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
         $cls = get_class($e);
         if ($cls !== RequestException::class && $response !== null) {
             $ctor = (new \ReflectionClass($cls))->getConstructor();
@@ -1113,16 +1454,37 @@ class HttpExecutor
 
     private function sanitizeTransferException(TransferException $e, string $rawUrl): TransferException
     {
-        $request = method_exists($e, 'getRequest') ? $e->getRequest() : null;
+        $request = null;
+        $reqFailed = false;
+        if (self::isPublicMethod($e, 'getRequest')) {
+            try {
+                $request = $e->getRequest();
+            } catch (\Throwable) {
+                $reqFailed = true;
+            }
+        }
         $cleanRequest = null;
-        $uriNeedsRedaction = false;
+        $uriNeedsRedaction = $reqFailed;
         if ($request instanceof \Psr\Http\Message\RequestInterface) {
             [$cleanRequest, $uriNeedsRedaction] = self::sanitizeRequest($request, $rawUrl);
+        } elseif ($reqFailed && method_exists(TransferException::class, 'getRequest')) {
+            $cleanRequest = self::makeFallbackRequest($rawUrl);
         }
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
-        $rawCtx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
-        $ctx = is_array($rawCtx) ? $rawCtx : [];
+        $ctxFailed = false;
+        $ctx = [];
+        if (self::isPublicMethod($e, 'getHandlerContext')) {
+            try {
+                $rawCtx = $e->getHandlerContext();
+                $ctx = is_array($rawCtx) ? $rawCtx : [];
+            } catch (\Throwable) {
+                $ctxFailed = true;
+            }
+        }
         [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        if ($ctxFailed) {
+            $ctxChanged = true;
+        }
         $prevDirty = self::hasDirtyPreviousChain($e, $rawUrl);
         if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged && !$prevDirty) {
             return $e;
@@ -1261,11 +1623,19 @@ class HttpExecutor
      */
     private function failedAfterTimeout(\Throwable $e, int|float $startedNs): bool
     {
+        $hasResponse = false;
+        if (self::isPublicMethod($e, 'hasResponse')) {
+            try {
+                $hasResponse = (bool) $e->hasResponse();
+            } catch (\Throwable) {
+                $hasResponse = false;
+            }
+        }
         return $this->timeout > 0
             && (hrtime(true) - $startedNs) / 1e9 >= $this->timeout
             && !str_starts_with($e->getMessage(), 'cURL error')
             && !$e instanceof ResponseException
-            && !(method_exists($e, 'hasResponse') && $e->hasResponse());
+            && !$hasResponse;
     }
 
     private function buildApiException(ResponseInterface $response, string $method, string $path): OpenWAApiException

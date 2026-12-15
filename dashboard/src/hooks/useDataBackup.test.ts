@@ -677,3 +677,22 @@ for (const stage of ['file-read', 'response'] as const) {
     });
   }
 }
+
+test('same-tick duplicate exportBackup calls issue only one GET /api/infra/export-data', async () => {
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-a');
+  let answer!: (response: Response) => void;
+  exportAnswer = new Promise<Response>(resolve => (answer = resolve));
+  const { result } = renderBackup();
+
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  rtl.act(() => {
+    first = result.current.exportBackup();
+    second = result.current.exportBackup();
+  });
+  assert.equal(exportUrls.length, 1);
+  answer(dump());
+  await rtl.act(() => Promise.all([first, second]));
+  assert.equal(exportUrls.length, 1);
+  assert.equal(result.current.migrating, false);
+});

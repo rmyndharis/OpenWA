@@ -125,3 +125,80 @@ test('a search with no match says so outside the listbox, which holds options on
   assert.equal(listbox.contains(rtl.screen.getByText('No session matches')), false);
   assert.equal(rtl.screen.getByRole('textbox').getAttribute('aria-controls'), listbox.id);
 });
+
+test('SessionAvatar image error does not refetch profile-picture when contacts:read is revoked', async () => {
+  const { RoleContext } = await import('../../hooks/useRole.tsx');
+  const origFetch = globalThis.fetch;
+  let picCalls = 0;
+  globalThis.fetch = (() => {
+    picCalls += 1;
+    return Promise.resolve(
+      new Response(JSON.stringify({ url: 'https://cdn.example.test/me.jpg' }), {
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+  }) as typeof fetch;
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+  clients.push(client);
+  const roleValue = (deniedPermissions: readonly string[]) => ({
+    role: 'operator' as const,
+    setRole: () => undefined,
+    isAdmin: false,
+    isOperator: true,
+    isViewer: false,
+    canWrite: true,
+    engineType: 'baileys',
+    setEngineType: () => undefined,
+    scoped: false,
+    setScoped: () => undefined,
+    deniedPermissions,
+  });
+  const readyWithPhone: Session = { ...session('c', 'Cleo'), phone: '15551234567' };
+
+  try {
+    const view = rtl.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          RoleContext.Provider,
+          { value: roleValue([]) },
+          createElement(SessionPicker, {
+            sessions: [readyWithPhone],
+            selectedSessionId: 'c',
+            onSelectSession: () => undefined,
+            canAddSession: false,
+          }),
+        ),
+      ),
+    );
+    const img = await rtl.waitFor(() => {
+      const el = view.container.querySelector('.session-avatar img') as HTMLImageElement | null;
+      assert.ok(el);
+      return el;
+    });
+    const beforeCalls = picCalls;
+    view.rerender(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          RoleContext.Provider,
+          { value: roleValue(['contacts:read']) },
+          createElement(SessionPicker, {
+            sessions: [readyWithPhone],
+            selectedSessionId: 'c',
+            onSelectSession: () => undefined,
+            canAddSession: false,
+          }),
+        ),
+      ),
+    );
+    rtl.fireEvent.error(img);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(picCalls, beforeCalls, 'avatar error triggered profilePicture refetch after contacts:read revocation');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});

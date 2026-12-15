@@ -62,6 +62,11 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
   const deniedPermissions = useDeniedPermissions();
   const canReadGroups = !deniedPermissions.includes('groups:read');
   const canReadContacts = !deniedPermissions.includes('contacts:read');
+  const mountedRef = useRef(true);
+  const canReadGroupsRef = useRef(canReadGroups);
+  useEffect(() => {
+    canReadGroupsRef.current = canReadGroups;
+  }, [canReadGroups]);
   const { success: showSuccess, error: showError } = useToast();
   const queryClient = useQueryClient();
 
@@ -95,12 +100,13 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
     setDraft({});
     setNewPicture(null);
   };
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       pictureReadSeq.current += 1;
-    },
-    [],
-  );
+    };
+  }, []);
   // The preview is an object URL: released when replaced and when the dialog closes.
   useEffect(() => {
     if (!newPicture) return;
@@ -157,8 +163,8 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
         await queryClient.invalidateQueries({ queryKey: ['profilePictures', session.id] });
       }
       showSuccess(t('chats.group.saved'));
-      await infoQuery.refetch();
-      dropDraft();
+      if (canReadGroupsRef.current && mountedRef.current) await infoQuery.refetch();
+      if (mountedRef.current) dropDraft();
     } catch (err) {
       showError(t('chats.group.saveFailed'), errorText(err));
     } finally {
@@ -185,7 +191,7 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
       if (refused.length > 0) {
         showError(t('chats.group.memberActionFailed'), refused.map(refusalText).join('; '));
       }
-      await infoQuery.refetch();
+      if (canReadGroupsRef.current && mountedRef.current) await infoQuery.refetch();
       return refused.length === 0;
     } catch (err) {
       showError(t('chats.group.memberActionFailed'), errorText(err));
@@ -357,7 +363,9 @@ function GroupInfoDialog({ session, group, onClose, onRenamed }: GroupInfoDialog
                   pictureUrl={picture.data}
                   kind="group"
                   size="lg"
-                  onImageError={() => picture.refetch()}
+                  onImageError={() => {
+                    if (canReadContacts) void picture.refetch();
+                  }}
                 />
               )}
               <span>{canEditInfo ? t('chats.group.pictureHint') : t('chats.group.readOnlyHint')}</span>

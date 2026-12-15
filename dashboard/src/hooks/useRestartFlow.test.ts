@@ -399,3 +399,18 @@ test('a TimeoutError on the restart request settles to unknown without polling r
   assert.equal(result.current.restartStatus, 'unknown');
   assert.equal(readySignals.length, 0, 'TimeoutError must not fall through to readiness polling');
 });
+
+test('same-tick duplicate start calls issue only one POST /api/infra/restart', async () => {
+  const pending = deferred();
+  restartAnswer = () => pending.promise;
+  const { result } = rtl.renderHook(() => useRestartFlow());
+
+  rtl.act(() => {
+    result.current.start();
+    result.current.start();
+  });
+  await rtl.waitFor(() => assert.equal(calls.filter(c => c === 'POST /api/infra/restart').length, 1));
+  pending.resolve(jsonResponse({ message: 'restarting', restarting: true, estimatedTime: 5 }));
+  await rtl.waitFor(() => assert.equal(result.current.restartStatus, 'waiting'));
+  assert.equal(calls.filter(c => c === 'POST /api/infra/restart').length, 1);
+});

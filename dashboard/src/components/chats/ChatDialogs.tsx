@@ -26,13 +26,14 @@ export function MuteChatDialog({
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
+      hideCloseButton={busy}
       title={t('chats.rowActions.muteTitle', { name: chatTitle(chat) })}
       className="confirm-modal"
       closeLabel={t('common.close')}
       footer={
         <>
-          <button className="btn-secondary" onClick={onClose} disabled={busy}>
+          <button className="btn-secondary" onClick={() => !busy && onClose()} disabled={busy}>
             {t('common.cancel')}
           </button>
           <button className="btn-primary" onClick={() => onMute(duration)} disabled={busy}>
@@ -100,14 +101,15 @@ export function SaveContactDialog({
   return (
     <Modal
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
+      hideCloseButton={busy}
       title={saved ? t('chats.rowActions.renameContact') : t('chats.rowActions.saveContact')}
       className="confirm-modal"
       closeLabel={t('common.close')}
       initialFocusRef={firstRef}
       footer={
         <>
-          <button className="btn-secondary" onClick={onClose} disabled={busy}>
+          <button className="btn-secondary" onClick={() => !busy && onClose()} disabled={busy}>
             {t('common.cancel')}
           </button>
           <button type="submit" form={formId} className="btn-primary" disabled={!canSave}>

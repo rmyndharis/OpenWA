@@ -176,15 +176,62 @@ export function stripQueryAndFragment(path: string): string {
   return idx === -1 ? path : path.slice(0, idx);
 }
 
-/** Strip userinfo after every `://` in a query/fragment-stripped URL in O(n) time. */
+function findWhatwgSpecialSchemeStart(value: string, colonIdx: number, floor: number): number {
+  for (const scheme of ['https', 'http', 'wss', 'ws', 'ftp']) {
+    const start = colonIdx - scheme.length;
+    if (start < floor) continue;
+    if (start > floor && isSchemeChar(value.charCodeAt(start - 1))) continue;
+    let match = true;
+    for (let i = 0; i < scheme.length; i++) {
+      const ch = value.charCodeAt(start + i);
+      const lower = ch >= 0x41 && ch <= 0x5a ? ch + 0x20 : ch;
+      if (lower !== scheme.charCodeAt(i)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return start;
+  }
+  return -1;
+}
+
+/** Strip userinfo from leading `//`, WHATWG `scheme:/` or `scheme:\`, and every `://` in O(n) time. */
 function stripAuthorityUserinfo(cleaned: string): string {
-  let sep = cleaned.indexOf('://');
-  if (sep === -1) return cleaned;
+  const len = cleaned.length;
+  let rawStart = -1;
+  if (cleaned.startsWith('//')) {
+    rawStart = 2;
+  } else {
+    const firstSep = cleaned.indexOf('://');
+    let specialStart = -1;
+    for (const scheme of ['https', 'http', 'wss', 'ws', 'ftp']) {
+      if (cleaned.length > scheme.length + 1 && cleaned.slice(0, scheme.length).toLowerCase() === scheme) {
+        const c1 = cleaned.charCodeAt(scheme.length);
+        const c2 = cleaned.charCodeAt(scheme.length + 1);
+        if (c1 === 0x3a /* : */ && (c2 === 0x2f /* / */ || c2 === 0x5c /* \ */)) {
+          specialStart = scheme.length + 1;
+          break;
+        }
+      }
+    }
+    if (specialStart !== -1 && (firstSep === -1 || specialStart - 1 < firstSep)) {
+      rawStart = specialStart;
+    } else if (firstSep !== -1) {
+      rawStart = firstSep + 3;
+    } else {
+      return cleaned;
+    }
+  }
   let out = '';
   let emitted = 0;
-  const len = cleaned.length;
-  while (sep !== -1) {
-    const authStart = sep + 3;
+  while (rawStart !== -1) {
+    let authStart = rawStart;
+    while (
+      authStart < len &&
+      (cleaned.charCodeAt(authStart) === 0x2f /* / */ || cleaned.charCodeAt(authStart) === 0x5c /* \ */)
+    ) {
+      authStart++;
+    }
     let p = authStart;
     let lastAt = -1;
     while (p < len) {
@@ -200,7 +247,7 @@ function stripAuthorityUserinfo(cleaned: string): string {
       const code = cleaned.charCodeAt(p);
       if (code === 0x40 /* @ */) {
         lastAt = p;
-      } else if (code === 0x2f /* / */) {
+      } else if (code === 0x2f /* / */ || code === 0x5c /* \ */) {
         break;
       }
       p++;
@@ -209,7 +256,8 @@ function stripAuthorityUserinfo(cleaned: string): string {
       out += cleaned.slice(emitted, authStart);
       emitted = lastAt + 1;
     }
-    sep = cleaned.indexOf('://', p);
+    const nextSep = cleaned.indexOf('://', p);
+    rawStart = nextSep === -1 ? -1 : nextSep + 3;
   }
   return emitted === 0 ? cleaned : out + cleaned.slice(emitted);
 }
@@ -225,9 +273,11 @@ export function redactUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
     const scheme = parsed.protocol.endsWith(':') ? parsed.protocol.slice(0, -1) : parsed.protocol;
+    const matchesSchemeSep = schemeIdx > 0 && scheme.length === schemeIdx;
+    const matchesWhatwgNoSep =
+      schemeIdx === -1 && cleaned.slice(0, scheme.length + 1).toLowerCase() === `${scheme.toLowerCase()}:`;
     if (
-      schemeIdx > 0 &&
-      scheme.length === schemeIdx &&
+      (matchesSchemeSep || matchesWhatwgNoSep) &&
       parsed.host !== '' &&
       !parsed.host.includes('://') &&
       !parsed.pathname.includes('://')
@@ -247,10 +297,17 @@ export function redactUrl(raw: string): string {
       parsed.search = '';
       parsed.hash = '';
       let serialized = parsed.toString();
+      let afterScheme = scheme.length + 1;
+      while (
+        afterScheme < cleaned.length &&
+        (cleaned.charCodeAt(afterScheme) === 0x2f /* / */ || cleaned.charCodeAt(afterScheme) === 0x5c /* \ */)
+      ) {
+        afterScheme++;
+      }
       if (
         serialized.endsWith('/') &&
-        cleaned.indexOf('/', schemeIdx + 3) === -1 &&
-        cleaned.indexOf('\\', schemeIdx + 3) === -1
+        cleaned.indexOf('/', afterScheme) === -1 &&
+        cleaned.indexOf('\\', afterScheme) === -1
       ) {
         serialized = serialized.slice(0, -1);
       }
@@ -276,16 +333,12 @@ function isSchemeChar(code: number): boolean {
   );
 }
 
+function isHardUrlDelimiter(code: number): boolean {
+  return code <= 0x20 || code === 0x22 /* " */ || code === 0x3c /* < */ || code === 0x3e /* > */;
+}
+
 function isUrlDelimiter(code: number): boolean {
-  return (
-    code <= 0x20 ||
-    code === 0x22 /* " */ ||
-    code === 0x27 /* ' */ ||
-    code === 0x28 /* ( */ ||
-    code === 0x29 /* ) */ ||
-    code === 0x3c /* < */ ||
-    code === 0x3e /* > */
-  );
+  return isHardUrlDelimiter(code) || code === 0x27 /* ' */ || code === 0x28 /* ( */ || code === 0x29 /* ) */;
 }
 
 function isAdjacentUrlBoundary(code: number): boolean {
@@ -330,6 +383,8 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
   let pos = 0;
   while (idx !== -1) {
     let end = idx + rawLen;
+    let nextIdx = -1;
+    let hasNextIdx = false;
     if (rawHasQF) {
       while (end < len && !isUrlDelimiter(message.charCodeAt(end))) {
         end++;
@@ -344,9 +399,17 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
       pos = end;
     } else if (rawHasDelim) {
       const stopOnSingleQuote = idx > 0 && message.charCodeAt(idx - 1) === 0x27; /* ' */
+      let scanLimit = len;
+      if (end < len) {
+        nextIdx = message.indexOf(rawUrl, end);
+        if (nextIdx !== -1) {
+          scanLimit = nextIdx;
+        }
+        hasNextIdx = true;
+      }
       let p = end;
       let qf = -1;
-      while (p < len) {
+      while (p < scanLimit) {
         const c = message.charCodeAt(p);
         if (c === 0x3f /* ? */ || c === 0x23 /* # */) {
           qf = p;
@@ -378,9 +441,121 @@ function replaceRawUrl(message: string, rawUrl: string, cleanRaw: string): strin
       out += message.slice(pos, idx) + cleanRaw;
       pos = end;
     }
+    if (pos >= len) break;
+    if (hasNextIdx) {
+      if (nextIdx === -1) break;
+      if (nextIdx >= pos) {
+        idx = nextIdx;
+        continue;
+      }
+    }
     idx = message.indexOf(rawUrl, pos);
   }
   return out + message.slice(pos);
+}
+
+interface UrlSepMatch {
+  sep: number;
+  sepLen: number;
+  isProtoRel: boolean;
+}
+
+function findNextUrlSep(s: string, from: number, floor: number): UrlSepMatch | null {
+  const len = s.length;
+  if (from >= len) return null;
+  const schemeSep = s.indexOf('://', from);
+  let best: UrlSepMatch | null = schemeSep !== -1 ? { sep: schemeSep, sepLen: 3, isProtoRel: false } : null;
+  let limit = best ? best.sep : len;
+
+  // Check standalone protocol-relative "//" before limit.
+  let search = from;
+  while (search < limit) {
+    const j = s.indexOf('//', search);
+    if (j === -1 || j >= limit) break;
+    const prev = j > 0 ? s.charCodeAt(j - 1) : -1;
+    const validBoundary =
+      j === 0 ||
+      (prev !== 0x3a /* : */ &&
+        prev !== 0x2f /* / */ &&
+        (j === floor || isUrlDelimiter(prev) || isAdjacentUrlBoundary(prev)));
+    if (validBoundary) {
+      let k = j + 2;
+      while (k < len && s.charCodeAt(k) === 0x2f /* / */) k++;
+      if (k < len && !isHardUrlDelimiter(s.charCodeAt(k))) {
+        best = { sep: j, sepLen: 2, isProtoRel: true };
+        limit = j;
+        break;
+      }
+    }
+    search = j + 2;
+  }
+
+  // Check WHATWG special schemes followed by ":/" or ":\" before limit.
+  search = from;
+  while (search < limit) {
+    const c = s.indexOf(':', search);
+    if (c === -1 || c >= limit) break;
+    if (c + 1 < len) {
+      const next = s.charCodeAt(c + 1);
+      if (
+        (next === 0x2f /* / */ || next === 0x5c /* \ */) &&
+        !(next === 0x2f && c + 2 < len && s.charCodeAt(c + 2) === 0x2f)
+      ) {
+        const specialStart = findWhatwgSpecialSchemeStart(s, c, floor);
+        if (specialStart !== -1) {
+          let k = c + 1;
+          while (k < len && (s.charCodeAt(k) === 0x2f /* / */ || s.charCodeAt(k) === 0x5c /* \ */)) k++;
+          if (k < len && !isHardUrlDelimiter(s.charCodeAt(k))) {
+            return { sep: c, sepLen: 2, isProtoRel: false };
+          }
+        }
+      }
+    }
+    search = c + 1;
+  }
+  return best;
+}
+
+function findAuthorityLastAt(s: string, from: number, openWrapper: number, parenDepth: number): number {
+  let lastAt = -1;
+  let depth = parenDepth;
+  const len = s.length;
+  for (let k = from; k < len; k++) {
+    if (
+      s.charCodeAt(k) === 0x3a /* : */ &&
+      k + 2 < len &&
+      s.charCodeAt(k + 1) === 0x2f /* / */ &&
+      s.charCodeAt(k + 2) === 0x2f /* / */
+    ) {
+      k += 2;
+      continue;
+    }
+    const c = s.charCodeAt(k);
+    if (
+      isHardUrlDelimiter(c) ||
+      c === 0x2f /* / */ ||
+      c === 0x5c /* \ */ ||
+      c === 0x3f /* ? */ ||
+      c === 0x23 /* # */
+    ) {
+      break;
+    }
+    if (c === 0x27 /* ' */ && openWrapper === 0x27) {
+      break;
+    }
+    if (openWrapper === 0x28 /* ( */) {
+      if (c === 0x28) {
+        depth++;
+      } else if (c === 0x29 /* ) */) {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    if (c === 0x40 /* @ */) {
+      lastAt = k;
+    }
+  }
+  return lastAt;
 }
 
 /** Redact any embedded URLs (including non-HTTP proxy schemes) in an error message in O(n) time. */
@@ -392,111 +567,151 @@ export function redactMessageUrls(message: string, rawUrl?: string): string {
       out = replaceRawUrl(out, rawUrl, cleanRaw);
     }
   }
-  let sep = out.indexOf('://');
-  if (sep === -1) return out;
+  let match: UrlSepMatch | null = findNextUrlSep(out, 0, 0);
+  if (!match) return out;
   let result = '';
   let emitted = 0;
+  let floor = 0;
   const len = out.length;
-  while (sep !== -1) {
+  while (match !== null) {
+    const current: UrlSepMatch = match;
+    const sep: number = current.sep;
+    const sepLen: number = current.sepLen;
+    const isProtoRel: boolean = current.isProtoRel;
+    let rawSchemeStart = sep;
     let schemeStart = sep;
-    while (schemeStart > emitted && isSchemeChar(out.charCodeAt(schemeStart - 1))) {
-      schemeStart--;
+    if (!isProtoRel) {
+      while (rawSchemeStart > floor && isSchemeChar(out.charCodeAt(rawSchemeStart - 1))) {
+        rawSchemeStart--;
+      }
+      schemeStart = rawSchemeStart;
+      while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
+        schemeStart++;
+      }
     }
-    while (schemeStart < sep && !isAsciiAlpha(out.charCodeAt(schemeStart))) {
-      schemeStart++;
+    const prevWrapper = rawSchemeStart > 0 ? out.charCodeAt(rawSchemeStart - 1) : 0;
+    const openWrapper = prevWrapper === 0x28 /* ( */ || prevWrapper === 0x27 /* ' */ ? prevWrapper : 0;
+    let authStart = sep + sepLen;
+    while (
+      authStart < len &&
+      (out.charCodeAt(authStart) === 0x2f /* / */ || out.charCodeAt(authStart) === 0x5c /* \ */)
+    ) {
+      authStart++;
     }
-    let curNextSep = out.indexOf('://', sep + 3);
-    if (schemeStart < sep) {
-      let urlEnd = sep + 3;
-      let hasQueryOrFragment = false;
-      let hasSlash = false;
-      let hasAt = false;
-      let inBrackets = false;
-      let colonIdx = -1;
-      let firstNonDigitAfterColon = -1;
-      while (urlEnd < len && !isUrlDelimiter(out.charCodeAt(urlEnd))) {
-        const code = out.charCodeAt(urlEnd);
-        if (code === 0x3f /* ? */ || code === 0x23 /* # */) {
-          hasQueryOrFragment = true;
+    let curNext: UrlSepMatch | null = findNextUrlSep(out, authStart, authStart);
+    let urlEnd = authStart;
+    let hasQueryOrFragment = false;
+    let hasSlash = false;
+    let hasAt = false;
+    let inBrackets = false;
+    let colonIdx = -1;
+    let firstNonDigitAfterColon = -1;
+    let parenDepth = 0;
+    let authorityLastAt = -2;
+    while (urlEnd < len) {
+      const code = out.charCodeAt(urlEnd);
+      if (isUrlDelimiter(code)) {
+        if (isHardUrlDelimiter(code) || hasSlash || hasQueryOrFragment) {
+          break;
         }
-        if (!hasQueryOrFragment && curNextSep !== -1 && urlEnd === curNextSep) {
-          let nextSchemeStart = curNextSep;
-          while (nextSchemeStart > sep + 3 && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
+        if (code === 0x27 /* ' */ && openWrapper === 0x27) {
+          break;
+        }
+        if (code === 0x29 /* ) */ && openWrapper === 0x28 && parenDepth === 0) {
+          break;
+        }
+        if (authorityLastAt === -2) {
+          authorityLastAt = findAuthorityLastAt(out, urlEnd, openWrapper, parenDepth);
+        }
+        if (urlEnd >= authorityLastAt) {
+          break;
+        }
+        if (code === 0x28 /* ( */) {
+          parenDepth++;
+        } else if (code === 0x29 /* ) */ && parenDepth > 0) {
+          parenDepth--;
+        }
+        urlEnd++;
+        continue;
+      }
+      if (code === 0x3f /* ? */ || code === 0x23 /* # */) {
+        hasQueryOrFragment = true;
+      }
+      if (!hasQueryOrFragment && curNext !== null && urlEnd === curNext.sep) {
+        let nextSchemeStart = curNext.sep;
+        if (!curNext.isProtoRel) {
+          while (nextSchemeStart > authStart && isSchemeChar(out.charCodeAt(nextSchemeStart - 1))) {
             nextSchemeStart--;
           }
-          while (nextSchemeStart < curNextSep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
+          while (nextSchemeStart < curNext.sep && !isAsciiAlpha(out.charCodeAt(nextSchemeStart))) {
             nextSchemeStart++;
           }
-          let canSplit = false;
-          let splitEnd = nextSchemeStart;
-          if (nextSchemeStart < curNextSep) {
-            if (nextSchemeStart === sep + 3) {
-              canSplit = true;
-            } else {
-              const boundaryIdx = nextSchemeStart - 1;
-              const boundaryCode = out.charCodeAt(boundaryIdx);
-              if (isAdjacentUrlBoundary(boundaryCode)) {
-                if (hasSlash || boundaryCode === 0x2f /* / */ || hasAt || colonIdx === -1) {
-                  canSplit = true;
-                } else if (
-                  boundaryIdx > colonIdx + 1 &&
-                  (firstNonDigitAfterColon === -1 || firstNonDigitAfterColon >= boundaryIdx)
-                ) {
-                  canSplit = true;
-                }
-                if (canSplit && boundaryCode !== 0x2f /* / */ && boundaryIdx > sep + 3) {
-                  splitEnd = boundaryIdx;
-                }
+        }
+        let canSplit = false;
+        let splitEnd = nextSchemeStart;
+        if (curNext.isProtoRel || nextSchemeStart < curNext.sep) {
+          if (nextSchemeStart === authStart) {
+            canSplit = true;
+          } else {
+            const boundaryIdx = nextSchemeStart - 1;
+            const boundaryCode = out.charCodeAt(boundaryIdx);
+            if (isAdjacentUrlBoundary(boundaryCode)) {
+              if (hasSlash || boundaryCode === 0x2f /* / */ || hasAt || colonIdx === -1) {
+                canSplit = true;
+              } else if (
+                boundaryIdx > colonIdx + 1 &&
+                (firstNonDigitAfterColon === -1 || firstNonDigitAfterColon >= boundaryIdx)
+              ) {
+                canSplit = true;
+              }
+              if (canSplit && boundaryCode !== 0x2f /* / */ && boundaryIdx > authStart) {
+                splitEnd = boundaryIdx;
               }
             }
           }
-          if (canSplit) {
-            urlEnd = splitEnd;
-            break;
-          }
-          if (!hasSlash && !hasAt && colonIdx !== -1 && firstNonDigitAfterColon === -1) {
-            firstNonDigitAfterColon = urlEnd;
-          }
-          curNextSep = out.indexOf('://', curNextSep + 3);
-          urlEnd += 3;
-          continue;
         }
-        if (!hasSlash) {
-          if (code === 0x2f /* / */) {
-            hasSlash = true;
-          } else if (code === 0x40 /* @ */) {
-            hasAt = true;
-          } else if (code === 0x5b /* [ */ && !hasAt && colonIdx === -1) {
-            inBrackets = true;
-          } else if (code === 0x5d /* ] */ && inBrackets) {
-            inBrackets = false;
-          } else if (code === 0x3a /* : */ && !hasAt && !inBrackets && colonIdx === -1) {
-            colonIdx = urlEnd;
-          } else if (colonIdx !== -1 && !hasAt && firstNonDigitAfterColon === -1 && (code < 0x30 || code > 0x39)) {
-            firstNonDigitAfterColon = urlEnd;
-          }
+        if (canSplit) {
+          urlEnd = splitEnd;
+          break;
         }
-        urlEnd++;
-      }
-      if (urlEnd > sep + 3) {
-        result += out.slice(emitted, schemeStart) + redactUrl(out.slice(schemeStart, urlEnd));
-        emitted = urlEnd;
-        sep = curNextSep !== -1 && curNextSep >= urlEnd ? curNextSep : out.indexOf('://', urlEnd);
+        if (!hasSlash && !hasAt && colonIdx !== -1 && firstNonDigitAfterColon === -1) {
+          firstNonDigitAfterColon = urlEnd;
+        }
+        urlEnd += curNext.sepLen;
+        curNext = findNextUrlSep(out, curNext.sep + curNext.sepLen, authStart);
         continue;
       }
+      if (!hasSlash) {
+        if (code === 0x2f /* / */ || code === 0x5c /* \ */) {
+          hasSlash = true;
+        } else if (code === 0x40 /* @ */) {
+          hasAt = true;
+        } else if (code === 0x5b /* [ */ && !hasAt && colonIdx === -1) {
+          inBrackets = true;
+        } else if (code === 0x5d /* ] */ && inBrackets) {
+          inBrackets = false;
+        } else if (code === 0x3a /* : */ && !hasAt && !inBrackets && colonIdx === -1) {
+          colonIdx = urlEnd;
+        } else if (colonIdx !== -1 && !hasAt && firstNonDigitAfterColon === -1 && (code < 0x30 || code > 0x39)) {
+          firstNonDigitAfterColon = urlEnd;
+        }
+      }
+      urlEnd++;
     }
-    sep = curNextSep;
+    if (urlEnd > authStart) {
+      const rawSeg = out.slice(schemeStart, urlEnd);
+      const cleanSeg = redactUrl(rawSeg);
+      if (cleanSeg !== rawSeg) {
+        result += out.slice(emitted, schemeStart) + cleanSeg;
+        emitted = urlEnd;
+      }
+      floor = urlEnd;
+      match = curNext !== null && curNext.sep >= urlEnd ? curNext : findNextUrlSep(out, urlEnd, floor);
+      continue;
+    }
+    match = curNext;
   }
   return emitted === 0 ? out : result + out.slice(emitted);
-}
-
-function startsWithUrlScheme(value: string): boolean {
-  const sep = value.indexOf('://');
-  if (sep <= 0 || !isAsciiAlpha(value.charCodeAt(0))) return false;
-  for (let i = 1; i < sep; i++) {
-    if (!isSchemeChar(value.charCodeAt(i))) return false;
-  }
-  return true;
 }
 
 interface SafeReadResult {
@@ -575,9 +790,7 @@ function isErrorLike(value: unknown): value is Error {
 
 function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; changed: boolean } {
   if (typeof value === 'string') {
-    const clean = startsWithUrlScheme(value)
-      ? redactMessageUrls(redactUrl(value), rawUrl)
-      : redactMessageUrls(value, rawUrl);
+    const clean = redactMessageUrls(redactUrl(value), rawUrl);
     return { value: clean, changed: clean !== value };
   }
   if (isUrlLike(value)) {
@@ -587,7 +800,7 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
     } catch {
       return { value: '[redacted]', changed: true };
     }
-    const clean = redactUrl(raw);
+    const clean = redactMessageUrls(redactUrl(raw), rawUrl);
     if (clean === raw) return { value, changed: false };
     try {
       return { value: new URL(clean), changed: true };
@@ -596,6 +809,56 @@ function redactUrlOrValue(value: unknown, rawUrl: string): { value: unknown; cha
     }
   }
   return { value, changed: false };
+}
+
+let cachedBuiltInHeadersSymbols: Set<symbol> | null = null;
+let cachedBuiltInRequestSymbols: Set<symbol> | null = null;
+let cachedBuiltInResponseSymbols: Set<symbol> | null = null;
+
+function getBuiltInWebSymbols(kind: 'headers' | 'request' | 'response'): Set<symbol> {
+  if (kind === 'headers') {
+    if (cachedBuiltInHeadersSymbols === null) {
+      cachedBuiltInHeadersSymbols = new Set<symbol>();
+      try {
+        if (typeof Headers !== 'undefined') {
+          for (const sym of Object.getOwnPropertySymbols(new Headers())) {
+            cachedBuiltInHeadersSymbols.add(sym);
+          }
+        }
+      } catch {
+        // Ignore runtimes without constructible Headers.
+      }
+    }
+    return cachedBuiltInHeadersSymbols;
+  }
+  if (kind === 'request') {
+    if (cachedBuiltInRequestSymbols === null) {
+      cachedBuiltInRequestSymbols = new Set<symbol>();
+      try {
+        if (typeof Request !== 'undefined') {
+          for (const sym of Object.getOwnPropertySymbols(new Request('https://example.invalid/'))) {
+            cachedBuiltInRequestSymbols.add(sym);
+          }
+        }
+      } catch {
+        // Ignore runtimes without constructible Request.
+      }
+    }
+    return cachedBuiltInRequestSymbols;
+  }
+  if (cachedBuiltInResponseSymbols === null) {
+    cachedBuiltInResponseSymbols = new Set<symbol>();
+    try {
+      if (typeof Response !== 'undefined') {
+        for (const sym of Object.getOwnPropertySymbols(new Response(null))) {
+          cachedBuiltInResponseSymbols.add(sym);
+        }
+      }
+    } catch {
+      // Ignore runtimes without constructible Response.
+    }
+  }
+  return cachedBuiltInResponseSymbols;
 }
 
 const MAX_SANITIZE_DEPTH = 16;
@@ -846,7 +1109,15 @@ function sanitizeUnknownCause(
         } catch {
           changed = true;
         }
-        const extra = sanitizeOwnExtraProps(cause, new Set<PropertyKey>(), false, rawUrl, inProgress, memo, depth);
+        const extra = sanitizeOwnExtraProps(
+          cause,
+          new Set<PropertyKey>(getBuiltInWebSymbols('headers')),
+          true,
+          rawUrl,
+          inProgress,
+          memo,
+          depth,
+        );
         if (extra.changed) changed = true;
         if (!changed) {
           const res: SanitizedResult = { value: cause, changed: false };
@@ -862,10 +1133,11 @@ function sanitizeUnknownCause(
           applyExtraProps(nextHeaders as unknown as Record<PropertyKey, unknown>, extra.values);
           next = nextHeaders;
         } catch {
-          const plain: Record<string, string> = {};
+          const plain: Record<PropertyKey, unknown> = {};
           for (const [k, v] of entries) {
             plain[k] = v;
           }
+          applyExtraProps(plain, extra.values);
           next = plain;
         }
         const res: SanitizedResult = { value: next, changed: true };
@@ -903,10 +1175,19 @@ function sanitizeUnknownCause(
           if (sub.changed) changed = true;
           cleanHeaders = sub.cyclic ? undefined : sub.value;
         }
+        const referrerRead = safeReadProp(cause, 'referrer');
+        let cleanReferrer: string | undefined = undefined;
+        if (!referrerRead.ok) {
+          changed = true;
+        } else if (typeof referrerRead.value === 'string' && referrerRead.value !== '' && referrerRead.value !== 'about:client') {
+          const refRes = redactUrlOrValue(referrerRead.value, rawUrl);
+          cleanReferrer = String(refRes.value);
+          if (refRes.changed) changed = true;
+        }
         const extra = sanitizeOwnExtraProps(
           cause,
-          new Set<PropertyKey>(['url', 'method', 'headers']),
-          false,
+          new Set<PropertyKey>(['url', 'method', 'headers', 'referrer', ...getBuiltInWebSymbols('request')]),
+          true,
           rawUrl,
           inProgress,
           memo,
@@ -924,12 +1205,16 @@ function sanitizeUnknownCause(
           if (typeof Headers !== 'undefined' && cleanHeaders instanceof Headers) {
             init.headers = cleanHeaders;
           }
+          if (cleanReferrer !== undefined) {
+            init.referrer = cleanReferrer;
+          }
           const nextReq = new Request(cleanUrl, init);
           applyExtraProps(nextReq as unknown as Record<PropertyKey, unknown>, extra.values);
           next = nextReq;
         } catch {
           const plain: Record<PropertyKey, unknown> = { url: cleanUrl, method };
           if (cleanHeaders !== undefined) plain.headers = cleanHeaders;
+          if (cleanReferrer !== undefined) plain.referrer = cleanReferrer;
           applyExtraProps(plain, extra.values);
           next = plain;
         }
@@ -980,8 +1265,8 @@ function sanitizeUnknownCause(
         }
         const extra = sanitizeOwnExtraProps(
           cause,
-          new Set<PropertyKey>(['url', 'status', 'statusText', 'headers']),
-          false,
+          new Set<PropertyKey>(['url', 'status', 'statusText', 'headers', ...getBuiltInWebSymbols('response')]),
+          true,
           rawUrl,
           inProgress,
           memo,
@@ -1100,7 +1385,39 @@ function cloneSanitizedError(
 ): Error {
   const opts = hasCause ? { cause: cleanCause } : undefined;
   if (isAggregate) {
-    return new AggregateError(cleanErrors ?? [], cleanMessage, opts);
+    const agg = new AggregateError(cleanErrors ?? [], cleanMessage, opts);
+    if (cleanErrors) {
+      const own = safeOwnKeys(cleanErrors);
+      if (own !== null) {
+        const extraArrayProps = new Map<PropertyKey, ExtraPropEntry>();
+        for (const key of own) {
+          if (key === 'length' || isArrayIndexKey(key, cleanErrors.length)) continue;
+          const read = safeReadProp(cleanErrors, key);
+          if (read.ok) {
+            extraArrayProps.set(key, { value: read.value, enumerable: safeIsEnumerable(cleanErrors, key) });
+          }
+        }
+        if (extraArrayProps.size > 0) {
+          applyExtraProps(agg.errors as unknown as Record<PropertyKey, unknown>, extraArrayProps);
+        }
+      }
+    }
+    return agg;
+  }
+  if (
+    typeof DOMException !== 'undefined' &&
+    (err instanceof DOMException || safeObjectTag(err) === '[object DOMException]')
+  ) {
+    const domErr = new DOMException(cleanMessage, errName);
+    if (hasCause) {
+      Object.defineProperty(domErr, 'cause', {
+        value: cleanCause,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return domErr;
   }
   const ctorRead = safeReadProp(err, 'constructor');
   const ctor = ctorRead.ok ? ctorRead.value : undefined;
@@ -1136,9 +1453,25 @@ function sanitizeErrorWithSeen(
   inProgress.add(err);
   try {
     const nameRead = safeReadProp(err, 'name');
-    const rawName = nameRead.ok && typeof nameRead.value === 'string' ? nameRead.value : 'Error';
-    const cleanName = redactMessageUrls(rawName, rawUrl);
-    let changed = !nameRead.ok || cleanName !== rawName;
+    let cleanName = 'Error';
+    let changed = false;
+    if (!nameRead.ok) {
+      changed = true;
+    } else if (typeof nameRead.value === 'string') {
+      cleanName = redactMessageUrls(nameRead.value, rawUrl);
+      if (cleanName !== nameRead.value) {
+        changed = true;
+      }
+    } else {
+      changed = true;
+      if (nameRead.value !== undefined) {
+        try {
+          cleanName = redactMessageUrls(String(nameRead.value), rawUrl);
+        } catch {
+          cleanName = 'Error';
+        }
+      }
+    }
 
     const msgRead = safeReadProp(err, 'message');
     let cleanMessage = '';
@@ -1178,9 +1511,11 @@ function sanitizeErrorWithSeen(
         changed = true;
       }
     } else if (stackRead.value !== undefined) {
-      const sub = sanitizeUnknownCause(stackRead.value, rawUrl, inProgress, memo, depth + 1);
-      if (sub.changed) {
-        changed = true;
+      changed = true;
+      try {
+        cleanStack = redactMessageUrls(String(stackRead.value), rawUrl);
+      } catch {
+        cleanStack = '';
       }
     }
 
@@ -1189,7 +1524,7 @@ function sanitizeErrorWithSeen(
       changed = true;
     }
     const rawErrors = errorsRead.ok && Array.isArray(errorsRead.value) ? errorsRead.value : undefined;
-    const isAggregate = err instanceof AggregateError || (rawName === 'AggregateError' && rawErrors !== undefined);
+    const isAggregate = err instanceof AggregateError || (cleanName === 'AggregateError' && rawErrors !== undefined);
     const hasErrors = isAggregate || rawErrors !== undefined;
 
     const extraValues = new Map<PropertyKey, ExtraPropEntry>();
@@ -1264,21 +1599,16 @@ function sanitizeErrorWithSeen(
 
     let cleanErrors: unknown[] | undefined = undefined;
     if (hasErrors) {
-      const items = rawErrors ?? [];
-      const nextErrors: unknown[] = [];
-      let errorsChanged = false;
-      for (let i = 0; i < items.length; i++) {
-        const itemRead = safeReadProp(items, i);
-        if (!itemRead.ok) {
-          errorsChanged = true;
-          continue;
+      if (rawErrors === undefined) {
+        if (errorsRead.ok && errorsRead.value !== undefined) {
+          changed = true;
         }
-        const sub = sanitizeUnknownCause(itemRead.value, rawUrl, inProgress, memo, depth + 1);
-        if (sub.changed) errorsChanged = true;
-        if (!sub.cyclic) nextErrors.push(sub.value);
+        cleanErrors = [];
+      } else {
+        const sub = sanitizeUnknownCause(rawErrors, rawUrl, inProgress, memo, depth + 1);
+        if (sub.changed) changed = true;
+        cleanErrors = Array.isArray(sub.value) ? sub.value : [];
       }
-      if (errorsChanged) changed = true;
-      cleanErrors = nextErrors;
       if (!isAggregate) {
         extraValues.set('errors', { value: cleanErrors, enumerable: safeIsEnumerable(err, 'errors') });
       }
@@ -1318,7 +1648,7 @@ async function send<T>(
   // The path is appended to the base URL, so one without a leading `/` could move the host
   // (`.example.net/x`, `@example.net/x`) and send the API key there.
   if (!options.path.startsWith('/')) {
-    const safePath = options.path.includes('://') ? redactUrl(options.path) : stripQueryAndFragment(options.path);
+    const safePath = redactUrl(options.path);
     throw new TypeError(`OpenWA: path must begin with "/": ${JSON.stringify(safePath)}`);
   }
   const safePath = stripQueryAndFragment(options.path);

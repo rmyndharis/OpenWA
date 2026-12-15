@@ -58,6 +58,10 @@
     "serviceMonitor": {
       "type": "object",
       "additionalProperties": true
+    },
+    "serviceAccount": {
+      "type": ["object", "null"],
+      "additionalProperties": true
     }
   }
 }

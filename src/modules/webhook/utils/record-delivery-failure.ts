@@ -50,17 +50,21 @@ export async function clearDeliveryFailureRows(
   logger: ErrorLogger,
   webhookId: string,
   idempotencyKey: string | undefined,
+  event: string,
   onlyUnattempted = false,
 ): Promise<void> {
   // Without a key there is no delivery identity to match, and deleting on webhookId alone would
   // erase the rows of every other lost event of that webhook.
   if (!idempotencyKey) return;
   try {
-    await repo.delete(onlyUnattempted ? { webhookId, idempotencyKey, attempts: 0 } : { webhookId, idempotencyKey });
+    await repo.delete(
+      onlyUnattempted ? { webhookId, idempotencyKey, event, attempts: 0 } : { webhookId, idempotencyKey, event },
+    );
   } catch (err) {
     logger.error('Failed to clear webhook delivery-failure rows', err instanceof Error ? err.message : String(err), {
       webhookId,
       idempotencyKey,
+      event,
       action: 'webhook_failure_clear_error',
     });
   }
@@ -82,7 +86,7 @@ export async function recordWebhookDeliveryFailure(
   const terminal = input.attempts > 0;
   const refreshTerminal = async (): Promise<boolean | null> => {
     const updated = await repo.update(
-      { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, attempts: MoreThan(0) },
+      { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, event: input.event, attempts: MoreThan(0) },
       {
         url: input.url,
         lastError: input.lastError,
@@ -98,6 +102,7 @@ export async function recordWebhookDeliveryFailure(
         {
           webhookId: input.webhookId,
           idempotencyKey: input.idempotencyKey,
+          event: input.event,
           attempts: MoreThan(0),
           payload: IsNull(),
           createdAt: MoreThan(new Date(Date.now() - input.payloadRetentionHours * 60 * 60 * 1000)),
@@ -105,7 +110,7 @@ export async function recordWebhookDeliveryFailure(
         { payload: input.payload } as QueryDeepPartialEntity<WebhookDeliveryFailure>,
       );
     }
-    await clearDeliveryFailureRows(repo, logger, input.webhookId, input.idempotencyKey, true);
+    await clearDeliveryFailureRows(repo, logger, input.webhookId, input.idempotencyKey, input.event, true);
     return false;
   };
   try {
@@ -118,8 +123,13 @@ export async function recordWebhookDeliveryFailure(
     if (input.idempotencyKey) {
       const existing = await repo.count({
         where: terminal
-          ? { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, attempts: MoreThan(0) }
-          : { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey },
+          ? {
+              webhookId: input.webhookId,
+              idempotencyKey: input.idempotencyKey,
+              event: input.event,
+              attempts: MoreThan(0),
+            }
+          : { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, event: input.event },
       });
       if (existing > 0) {
         if (!terminal) {
@@ -129,7 +139,7 @@ export async function recordWebhookDeliveryFailure(
           // takes it. A terminal row of the same delivery is left as it is.
           await repo
             .update(
-              { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, attempts: 0 },
+              { webhookId: input.webhookId, idempotencyKey: input.idempotencyKey, event: input.event, attempts: 0 },
               {
                 lastError: input.lastError,
                 url: input.url,
@@ -171,7 +181,7 @@ export async function recordWebhookDeliveryFailure(
     if (terminal) {
       // Only after the insert, so a crash in between leaves both rows, never none. A later terminal
       // record of the same delivery repeats this clear.
-      await clearDeliveryFailureRows(repo, logger, input.webhookId, input.idempotencyKey, true);
+      await clearDeliveryFailureRows(repo, logger, input.webhookId, input.idempotencyKey, input.event, true);
     }
     return true;
   } catch (err) {

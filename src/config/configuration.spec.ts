@@ -703,4 +703,37 @@ describe('configuration database name and SQLite path trimming', () => {
     expect(configuration().database.name).toBe('openwa');
     expect(configuration().dataDatabase.name).toBe('openwa');
   });
+
+  it('trims DATABASE_HOST, DATABASE_USERNAME, and REDIS_HOST with clean blank fallbacks', () => {
+    const extraKeys = ['DATABASE_HOST', 'DATABASE_USERNAME', 'MAIN_DATABASE_USERNAME', 'REDIS_HOST'] as const;
+    const savedExtra = Object.fromEntries(extraKeys.map(k => [k, process.env[k]]));
+    try {
+      process.env.DATABASE_HOST = '  pg.internal  ';
+      process.env.DATABASE_USERNAME = '  openwa_user  ';
+      process.env.REDIS_HOST = '  redis.internal  ';
+      delete process.env.MAIN_DATABASE_USERNAME;
+
+      const trimmed = configuration();
+      expect(trimmed.dataDatabase.host).toBe('pg.internal');
+      expect(trimmed.dataDatabase.username).toBe('openwa_user');
+      expect(trimmed.database.username).toBe('openwa_user');
+      expect(trimmed.redis.host).toBe('redis.internal');
+
+      process.env.DATABASE_HOST = '   ';
+      process.env.DATABASE_USERNAME = ' \t ';
+      process.env.MAIN_DATABASE_USERNAME = '   ';
+      process.env.REDIS_HOST = '  ';
+
+      const blank = configuration();
+      expect(blank.dataDatabase.host).toBe('localhost');
+      expect(blank.dataDatabase.username).toBeUndefined();
+      expect(blank.database.username).toBeUndefined();
+      expect(blank.redis.host).toBe('localhost');
+    } finally {
+      for (const k of extraKeys) {
+        if (savedExtra[k] === undefined) delete process.env[k];
+        else process.env[k] = savedExtra[k];
+      }
+    }
+  });
 });

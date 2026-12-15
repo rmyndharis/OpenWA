@@ -1878,3 +1878,72 @@ test('MessageTester resets messageType from forward to text if messages:read bec
   assert.equal(rtl.screen.queryByLabelText('Message ID'), null);
   assert.equal(rtl.screen.getByRole('button', { name: 'Text' }).getAttribute('aria-pressed'), 'true');
 });
+
+test('same-tick double-click on Send and Cancel Batch fires only one request each', async () => {
+  let releaseBulk!: () => void;
+  let releaseCancel!: () => void;
+  const bulkGate = new Promise<void>(resolve => (releaseBulk = resolve));
+  const cancelGate = new Promise<void>(resolve => (releaseCancel = resolve));
+  let bulkCalls = 0;
+  let cancelCalls = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const path = url.replace(/^https?:\/\/[^/]+/, '');
+    const method = init?.method ?? 'GET';
+    if (path === '/api/sessions') return Promise.resolve(jsonResponse([{ id: 's1', name: 'Main', status: 'ready' }]));
+    if (method === 'POST' && path === '/api/sessions/s1/messages/send-bulk') {
+      bulkCalls += 1;
+      return bulkGate.then(() => jsonResponse({ batchId: 'b-once', totalMessages: 2 }, 202));
+    }
+    if (method === 'POST' && path === '/api/sessions/s1/messages/batch/b-once/cancel') {
+      cancelCalls += 1;
+      return cancelGate.then(() =>
+        jsonResponse({
+          batchId: 'b-once',
+          status: 'cancelled',
+          progress: { total: 2, sent: 0, failed: 0, pending: 0, cancelled: 2 },
+          results: [],
+        }),
+      );
+    }
+    return Promise.resolve(jsonResponse({}));
+  }) as typeof fetch;
+
+  window.sessionStorage.setItem('openwa_user_role', 'operator');
+  window.sessionStorage.setItem('openwa_denied_permissions', JSON.stringify(['messages:read']));
+  window.sessionStorage.setItem('openwa_api_key_id', 'key-mt-double');
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
+  const { container } = rtl.render(
+    createElement(QueryClientProvider, { client }, createElement(RoleProvider, null, createElement(MessageTester))),
+  );
+  try {
+    await rtl.screen.findByRole('option', { name: /Main/ });
+    rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Bulk' }));
+    type(container, '#mt-11', '+628123456789\n+628987654321');
+    type(container, '#mt-12', 'Announcement');
+    const sendBtn = sendButton();
+
+    rtl.act(() => {
+      rtl.fireEvent.click(sendBtn);
+      rtl.fireEvent.click(sendBtn);
+    });
+    await rtl.waitFor(() => assert.equal(bulkCalls, 1));
+    releaseBulk();
+    await rtl.screen.findByText('b-once');
+    assert.equal(bulkCalls, 1, 'same-tick double-click on Send fired duplicate bulk requests');
+
+    const cancelBtn = rtl.screen.getByRole('button', { name: 'Cancel Batch' });
+    rtl.act(() => {
+      rtl.fireEvent.click(cancelBtn);
+      rtl.fireEvent.click(cancelBtn);
+    });
+    await rtl.waitFor(() => assert.equal(cancelCalls, 1));
+    releaseCancel();
+    await rtl.screen.findByText('Cancelled');
+    assert.equal(cancelCalls, 1, 'same-tick double-click on Cancel Batch fired duplicate cancel requests');
+  } finally {
+    client.clear();
+    window.sessionStorage.removeItem('openwa_api_key_id');
+  }
+});

@@ -262,6 +262,10 @@ export function Webhooks() {
   // Webhooks whose test delivery is in flight. One id per webhook, so testing another neither ends this
   // one's spinner nor lets a second click send a duplicate delivery.
   const [testingIds, setTestingIds] = useState<ReadonlySet<string>>(new Set());
+  const creatingRef = useRef(false);
+  const deletingRef = useRef(false);
+  const editingRef = useRef(false);
+  const testingIdsRef = useRef(new Set<string>());
   const toast = useToast();
 
   // Single source for the contact/group autocomplete in whichever modal is open.
@@ -315,7 +319,8 @@ export function Webhooks() {
 
   const handleCreate = async () => {
     // The gateway saves every create it receives, so a double click would register the webhook twice.
-    if (!canCreate) return;
+    if (creatingRef.current || !canCreate) return;
+    creatingRef.current = true;
     try {
       await createMutation.mutateAsync({
         sessionId: newWebhook.sessionId,
@@ -337,6 +342,8 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      creatingRef.current = false;
     }
   };
 
@@ -347,7 +354,8 @@ export function Webhooks() {
 
   const handleDelete = async () => {
     // A second click would send a second DELETE, which finds the row gone and reports a failure.
-    if (!deleteTarget || deleteMutation.isPending) return;
+    if (deletingRef.current || !deleteTarget || deleteMutation.isPending) return;
+    deletingRef.current = true;
     try {
       await deleteMutation.mutateAsync({ sessionId: deleteTarget.sessionId, id: deleteTarget.id });
       setShowDeleteModal(false);
@@ -359,10 +367,14 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      deletingRef.current = false;
     }
   };
 
   const handleTest = async (sessionId: string, id: string) => {
+    if (testingIdsRef.current.has(id)) return;
+    testingIdsRef.current.add(id);
     setTestingIds(current => new Set(current).add(id));
     try {
       const result = await webhookApi.test(sessionId, id);
@@ -382,6 +394,7 @@ export function Webhooks() {
         }),
       );
     } finally {
+      testingIdsRef.current.delete(id);
       setTestingIds(current => {
         const next = new Set(current);
         next.delete(id);
@@ -397,7 +410,8 @@ export function Webhooks() {
   };
 
   const handleEdit = async () => {
-    if (!editWebhook || !canSave) return;
+    if (editingRef.current || !editWebhook || !canSave) return;
+    editingRef.current = true;
     try {
       await updateMutation.mutateAsync({
         sessionId: editWebhook.sessionId,
@@ -424,6 +438,8 @@ export function Webhooks() {
           message: err instanceof Error ? err.message : t('common.unknownError'),
         }),
       );
+    } finally {
+      editingRef.current = false;
     }
   };
 
@@ -485,14 +501,15 @@ export function Webhooks() {
       {showCreateModal && (
         <Modal
           open
-          onClose={() => !createMutation.isPending && setShowCreateModal(false)}
+          onClose={() => !creatingRef.current && !createMutation.isPending && setShowCreateModal(false)}
+          hideCloseButton={createMutation.isPending}
           title={t('webhooks.createTitle')}
           closeLabel={t('common.close')}
           footer={
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowCreateModal(false)}
+                onClick={() => !creatingRef.current && !createMutation.isPending && setShowCreateModal(false)}
                 disabled={createMutation.isPending}
               >
                 {t('common.cancel')}
@@ -593,14 +610,15 @@ export function Webhooks() {
       {showEditModal && editWebhook && (
         <Modal
           open
-          onClose={() => !updateMutation.isPending && setShowEditModal(false)}
+          onClose={() => !editingRef.current && !updateMutation.isPending && setShowEditModal(false)}
+          hideCloseButton={updateMutation.isPending}
           title={t('webhooks.editTitle')}
           closeLabel={t('common.close')}
           footer={
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowEditModal(false)}
+                onClick={() => !editingRef.current && !updateMutation.isPending && setShowEditModal(false)}
                 disabled={updateMutation.isPending}
               >
                 {t('common.cancel')}
@@ -728,7 +746,8 @@ export function Webhooks() {
       {showDeleteModal && deleteTarget && (
         <Modal
           open
-          onClose={() => !deleteMutation.isPending && setShowDeleteModal(false)}
+          onClose={() => !deletingRef.current && !deleteMutation.isPending && setShowDeleteModal(false)}
+          hideCloseButton={deleteMutation.isPending}
           title={t('webhooks.deleteTitle')}
           className="modal-sm"
           closeLabel={t('common.close')}
@@ -736,7 +755,7 @@ export function Webhooks() {
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setShowDeleteModal(false)}
+                onClick={() => !deletingRef.current && !deleteMutation.isPending && setShowDeleteModal(false)}
                 disabled={deleteMutation.isPending}
               >
                 {t('common.cancel')}

@@ -292,7 +292,7 @@ export function PluginInstances({
                 </button>
                 <button
                   className="icon-btn"
-                  onClick={() => !anyMutationPending && setConfirm({ type: 'regenerate', inst })}
+                  onClick={() => !isAnyRefPending() && !anyMutationPending && setConfirm({ type: 'regenerate', inst })}
                   disabled={anyMutationPending}
                   title={t('plugins.instances.actions.regenerate')}
                 >
@@ -308,7 +308,7 @@ export function PluginInstances({
                 </button>
                 <button
                   className="icon-btn danger"
-                  onClick={() => !anyMutationPending && setConfirm({ type: 'delete', inst })}
+                  onClick={() => !isAnyRefPending() && !anyMutationPending && setConfirm({ type: 'delete', inst })}
                   disabled={anyMutationPending}
                   title={t('plugins.instances.actions.delete')}
                 >
@@ -324,13 +324,21 @@ export function PluginInstances({
       {showForm && (
         <Modal
           open
-          onClose={createM.isPending ? () => {} : () => setShowForm(false)}
+          onClose={() => {
+            if (!createPendingRef.current && !createM.isPending) setShowForm(false);
+          }}
           hideCloseButton={createM.isPending}
           title={t('plugins.instances.create')}
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setShowForm(false)} disabled={createM.isPending}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!createPendingRef.current && !createM.isPending) setShowForm(false);
+                }}
+                disabled={createM.isPending}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -393,7 +401,8 @@ export function PluginInstances({
       {minted && (
         <Modal
           open
-          onClose={() => setMinted(null)}
+          onClose={() => {}}
+          hideCloseButton
           title={
             mintedKind === 'regenerated'
               ? t('plugins.instances.regenerate.title')
@@ -457,13 +466,21 @@ export function PluginInstances({
       {editing && (
         <Modal
           open
-          onClose={editM.isPending ? () => {} : closeEdit}
+          onClose={() => {
+            if (!editPendingRef.current && !editM.isPending) closeEdit();
+          }}
           hideCloseButton={editM.isPending}
           title={t('plugins.instances.edit.title', { id: editing.instanceId })}
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={closeEdit} disabled={editM.isPending}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!editPendingRef.current && !editM.isPending) closeEdit();
+                }}
+                disabled={editM.isPending}
+              >
                 {t('common.cancel')}
               </button>
               <button className="btn-primary" onClick={() => void submitEdit()} disabled={anyMutationPending}>
@@ -498,14 +515,22 @@ export function PluginInstances({
       {confirm && (
         <Modal
           open
-          onClose={confirmPending ? () => {} : () => setConfirm(null)}
+          onClose={() => {
+            if (!confirmPendingRef.current && !confirmPending) setConfirm(null);
+          }}
           hideCloseButton={confirmPending}
           title={t(`plugins.instances.${confirm.type}.title`)}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setConfirm(null)} disabled={confirmPending}>
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (!confirmPendingRef.current && !confirmPending) setConfirm(null);
+                }}
+                disabled={confirmPending}
+              >
                 {t('common.cancel')}
               </button>
               <button

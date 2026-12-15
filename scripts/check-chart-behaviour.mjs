@@ -670,6 +670,98 @@ for (const [label, args] of [
   );
 }
 
+// ServiceMonitor must not crash when bearerTokenSecret is null and must default interval and
+// bearerTokenSecret.key when those fields are null instead of emitting null YAML scalars.
+{
+  const problems = [];
+  try {
+    const nullSecretOut = render(
+      '--set',
+      'serviceMonitor.enabled=true',
+      '--set',
+      'serviceMonitor.bearerTokenSecret=null',
+      '--set',
+      'serviceMonitor.interval=null',
+    );
+    const nullSecretDoc = byKind(nullSecretOut, 'ServiceMonitor')[0] ?? '';
+    const nullSecretInterval = /^\s*interval:\s*(\S+)/m.exec(nullSecretDoc)?.[1];
+    if (nullSecretInterval !== '30s') {
+      problems.push(`serviceMonitor.interval=null rendered ${nullSecretInterval ?? '(absent)'}, expected 30s`);
+    }
+    if (/bearerTokenSecret:/.test(nullSecretDoc)) {
+      problems.push('serviceMonitor.bearerTokenSecret=null still rendered bearerTokenSecret');
+    }
+  } catch (error) {
+    problems.push(`serviceMonitor with null bearerTokenSecret/interval failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  try {
+    const nullKeyOut = render(
+      '--set',
+      'serviceMonitor.enabled=true',
+      '--set',
+      'serviceMonitor.bearerTokenSecret.name=my-metrics-secret',
+      '--set',
+      'serviceMonitor.bearerTokenSecret.key=null',
+    );
+    const nullKeyDoc = byKind(nullKeyOut, 'ServiceMonitor')[0] ?? '';
+    const ref = mapAt(nullKeyDoc, ['bearerTokenSecret']) ?? {};
+    if (ref.name !== 'my-metrics-secret') {
+      problems.push(`bearerTokenSecret.name rendered ${ref.name ?? '(absent)'}, expected my-metrics-secret`);
+    }
+    if (ref.key !== 'token') {
+      problems.push(`bearerTokenSecret.key=null rendered ${ref.key ?? '(absent)'}, expected token`);
+    }
+  } catch (error) {
+    problems.push(`serviceMonitor with null bearerTokenSecret.key failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'servicemonitor-null-fields-fall-back-safely',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'ServiceMonitor handles null bearerTokenSecret, defaults null interval to 30s, and defaults null bearerTokenSecret.key to token',
+  );
+}
+
+// PodDisruptionBudget.minAvailable falls back to 1 when null/absent while preserving explicit 0,
+// and serviceAccount=null renders cleanly without a ServiceAccount using serviceAccountName: default.
+{
+  const problems = [];
+  const minAvailOf = (...args) => {
+    const pdb = byKind(render('--set', 'podDisruptionBudget.enabled=true', ...args), 'PodDisruptionBudget')[0] ?? '';
+    return /^\s*minAvailable:\s*(\S+)/m.exec(pdb)?.[1];
+  };
+  const pdbNull = minAvailOf('--set', 'podDisruptionBudget.minAvailable=null');
+  const pdbZero = minAvailOf('--set', 'podDisruptionBudget.minAvailable=0');
+  if (pdbNull !== '1') {
+    problems.push(`podDisruptionBudget.minAvailable=null rendered ${pdbNull ?? '(absent)'}, expected 1`);
+  }
+  if (pdbZero !== '0') {
+    problems.push(`podDisruptionBudget.minAvailable=0 rendered ${pdbZero ?? '(absent)'}, expected 0`);
+  }
+  try {
+    const saNullOut = render('--set', 'serviceAccount=null');
+    const saDocs = byKind(saNullOut, 'ServiceAccount');
+    const sts = byKind(saNullOut, 'StatefulSet')[0] ?? '';
+    const saName = /^\s*serviceAccountName:\s*(\S+)/m.exec(sts)?.[1];
+    if (saDocs.length !== 0) {
+      problems.push(`serviceAccount=null rendered ${saDocs.length} ServiceAccount object(s), expected 0`);
+    }
+    if (saName !== 'default') {
+      problems.push(`serviceAccount=null rendered serviceAccountName=${saName ?? '(absent)'}, expected default`);
+    }
+  } catch (error) {
+    problems.push(`serviceAccount=null failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+  }
+  check(
+    'pdb-minavailable-and-serviceaccount-null-safe',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'PDB minAvailable=null defaults to 1 while preserving 0, and serviceAccount=null renders with serviceAccountName default',
+  );
+}
+
 const failed = results.filter(r => !r.ok);
 if (failed.length) {
   console.error('\n✖ Chart behaviour check failed:');
