@@ -14,7 +14,18 @@ import { ChatStateStoreService } from './adapters/baileys-chat-state-store.servi
 import { StoredChatPreviewService } from './adapters/baileys-stored-chat-previews.service';
 import { isSafeSessionName } from '../common/utils/path-safety';
 import { ensurePrivateDir } from '../common/utils/private-dir.util';
-import { baileysAuthDir, readAuthDirEntries, wwjsAuthDir } from './auth-dir-paths';
+import {
+  baileysAuthDir,
+  OPENWA_WWEBJS_PAIRED_MARKER,
+  OPENWA_WWEBJS_UNPAIRED_MARKER,
+  readAuthDirEntries,
+  wwjsAuthDir,
+} from './auth-dir-paths';
+
+export { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER };
+
+/** Safe read cap when inspecting a local Baileys creds.json file for linked credentials. */
+const MAX_BAILEYS_CREDS_BYTES = 2 * 1024 * 1024;
 
 export interface EngineCreateOptions {
   /**
@@ -170,7 +181,14 @@ export class EngineFactory implements OnModuleInit {
       if (!credsPath.startsWith(dir + path.sep)) return false;
       try {
         const stat = fs.statSync(credsPath);
-        return stat.isFile() && stat.size > 0;
+        if (!stat.isFile() || stat.size === 0 || stat.size > MAX_BAILEYS_CREDS_BYTES) return false;
+        const parsed: unknown = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        const { me, account } = parsed as { me?: unknown; account?: unknown };
+        if (!me || typeof me !== 'object' || Array.isArray(me)) return false;
+        const meId = (me as { id?: unknown }).id;
+        if (typeof meId !== 'string' || meId.trim().length === 0) return false;
+        return account !== null && typeof account === 'object' && !Array.isArray(account);
       } catch {
         return false;
       }
@@ -180,6 +198,19 @@ export class EngineFactory implements OnModuleInit {
       const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
       const dir = path.resolve(root, `session-${sessionId}`);
       if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return false;
+      const pairedMarker = path.resolve(dir, OPENWA_WWEBJS_PAIRED_MARKER);
+      const unpairedMarker = path.resolve(dir, OPENWA_WWEBJS_UNPAIRED_MARKER);
+      if (!pairedMarker.startsWith(dir + path.sep) || !unpairedMarker.startsWith(dir + path.sep)) return false;
+      try {
+        if (fs.statSync(pairedMarker).isFile()) return true;
+      } catch {
+        // Marker absent or unreadable; check unpaired marker next.
+      }
+      try {
+        if (fs.statSync(unpairedMarker).isFile()) return false;
+      } catch {
+        // Marker absent or unreadable; fall back to legacy non-empty profile detection.
+      }
       try {
         return fs.readdirSync(dir).length > 0;
       } catch {

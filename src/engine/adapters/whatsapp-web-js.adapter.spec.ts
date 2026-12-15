@@ -72,6 +72,7 @@ import { GroupNotFoundError } from '../../common/errors/group-not-found.error';
 import { LabelNotFoundError } from '../../common/errors/label-not-found.error';
 import { SsrfBlockedError } from '../../common/security/ssrf-guard';
 import * as loadRemoteMediaModule from '../../common/media/load-remote-media';
+import * as ffmpegModule from '../../modules/media/ffmpeg';
 import { fetch as undiciFetch } from 'undici';
 import { lookup } from 'dns/promises';
 import { waitUntil } from '../../../test/helpers/wait-until';
@@ -5910,7 +5911,6 @@ describe('outbound document mode (#989)', () => {
         'Image/PNG',
         'image/png',
       ],
-      ['declared video type for a sticker survives a missing Content-Type', '', 'video/mp4', 'video/mp4'],
       [
         'declared image type for a sticker survives a parameterised octet-stream',
         'application/octet-stream; charset=binary',
@@ -5937,6 +5937,30 @@ describe('outbound document mode (#989)', () => {
         expect.objectContaining({ mimetype: expectedMimetype }),
         expect.objectContaining({ sendMediaAsSticker: true }),
       );
+    });
+
+    it('declared video type for a sticker survives a missing Content-Type and converts to webp before send', async () => {
+      (undiciFetch as jest.Mock).mockResolvedValue(remoteResponse({ 'content-type': '' }));
+      const convertSpy = jest
+        .spyOn(ffmpegModule, 'convertVideoToWebpSticker')
+        .mockResolvedValue(Buffer.from('RIFF\x00\x00\x00\x00WEBP'));
+      const sendMessage = jest.fn().mockResolvedValue(sentMessage);
+
+      try {
+        await ready({ sendMessage }).sendStickerMessage('628123456789@c.us', {
+          mimetype: 'video/mp4',
+          data: 'https://files.example.com/sticker-source',
+        });
+
+        expect(convertSpy).toHaveBeenCalledTimes(1);
+        expect(sendMessage).toHaveBeenCalledWith(
+          '628123456789@c.us',
+          expect.objectContaining({ mimetype: 'image/webp' }),
+          expect.objectContaining({ sendMediaAsSticker: true }),
+        );
+      } finally {
+        convertSpy.mockRestore();
+      }
     });
 
     // The fallback is narrow: a generic fetched MIME plus a non-convertible declared type (e.g. the

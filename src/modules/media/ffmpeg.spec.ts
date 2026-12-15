@@ -1,4 +1,4 @@
-import { buildFfmpegArgs, voiceEncodeArgs, videoEncodeArgs } from './ffmpeg';
+import { buildFfmpegArgs, voiceEncodeArgs, videoEncodeArgs, videoStickerEncodeArgs } from './ffmpeg';
 
 /**
  * These pin the two things about the argument lists that are load-bearing and easy to break while
@@ -68,6 +68,28 @@ describe('ffmpeg encoder arguments', () => {
     // its rate and declared a level it exceeded. `-fpsmax` lowers a faster rate and leaves a slower one.
     it('caps the frame rate at the 30 fps level 3.1 allows for a 720p frame', () => {
       expect(valueOf(args, '-fpsmax')).toBe('30');
+    });
+  });
+
+  describe('video sticker', () => {
+    const args = videoStickerEncodeArgs();
+
+    it('encodes looping animated WebP at 512x512 without audio or removed -vsync', () => {
+      expect(valueOf(args, '-c:v')).toBe('libwebp');
+      expect(valueOf(args, '-loop')).toBe('0');
+      expect(valueOf(args, '-ss')).toBe('00:00:00.0');
+      expect(valueOf(args, '-t')).toBe('00:00:05.0');
+      expect(valueOf(args, '-preset')).toBe('default');
+      expect(valueOf(args, '-s')).toBe('512:512');
+      expect(valueOf(args, '-f')).toBe('webp');
+      expect(args).toContain('-an');
+      expect(args).not.toContain('-vsync');
+    });
+
+    it('quotes the aspect-preserving scale and pad filter expressions', () => {
+      expect(valueOf(args, '-vf')).toBe(
+        "scale='iw*min(300/iw,300/ih)':'ih*min(300/iw,300/ih)',format=rgba,pad=300:300:'(300-iw)/2':'(300-ih)/2':'#00000000',setsar=1,fps=10",
+      );
     });
   });
 });

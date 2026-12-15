@@ -17,7 +17,7 @@ import { RecipientUnreachableError } from '../../common/errors/recipient-unreach
 import { LidNotMappedError } from '../../common/errors/lid-not-mapped.error';
 import { canBePhoneNumber, chatKind, parseWaId, phoneDigits, toNeutralJid, userPart } from '../identity/wa-id';
 import { storedKeyInChat, storedKeyInChatPersisted } from './baileys-message-mapper';
-import { refusedStatusCode } from './baileys-groups';
+import { mapServerRefusal, refusedStatusCode } from './baileys-groups';
 import type { OwnChatWriteField } from './baileys-session-store';
 
 /**
@@ -206,7 +206,9 @@ export class BaileysContacts {
   async blockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
     await this.mapUnresolvableId(contactId, () =>
-      this.confirmed(this.sock().updateBlockStatus(contactId, 'block'), 'the block'),
+      mapServerRefusal('Blocking the contact', () =>
+        this.confirmed(this.sock().updateBlockStatus(contactId, 'block'), 'the block'),
+      ),
     );
     this.invalidateBlocklist();
   }
@@ -214,7 +216,9 @@ export class BaileysContacts {
   async unblockContact(contactId: string): Promise<void> {
     this.host.ensureReady();
     await this.mapUnresolvableId(contactId, () =>
-      this.confirmed(this.sock().updateBlockStatus(contactId, 'unblock'), 'the unblock'),
+      mapServerRefusal('Unblocking the contact', () =>
+        this.confirmed(this.sock().updateBlockStatus(contactId, 'unblock'), 'the unblock'),
+      ),
     );
     this.invalidateBlocklist();
   }
@@ -245,20 +249,24 @@ export class BaileysContacts {
 
   async setProfileStatus(status: string): Promise<void> {
     this.host.ensureReady();
-    await this.confirmed(this.sock().updateProfileStatus(status), 'the profile status change');
+    await mapServerRefusal('Updating the profile status', () =>
+      this.confirmed(this.sock().updateProfileStatus(status), 'the profile status change'),
+    );
   }
 
   async setProfilePicture(media: MediaInput): Promise<void> {
     this.host.ensureReady();
     const selfJid = this.host.normalizedSelfJid();
     if (!selfJid) {
-      throw new Error('cannot set the profile picture: the own JID is not known yet');
+      throw new EngineNotReadyError('cannot set the profile picture: the own JID is not known yet');
     }
     // updateProfilePicture takes a WAMediaUpload; resolveMediaBuffer covers Buffer | base64 | URL,
     // the same conversion the media sends use.
     const { data } = await resolveMediaBuffer(media, this.host.sessionProxyUrl());
     await assertReadableImage(data);
-    await this.confirmed(this.sock().updateProfilePicture(selfJid, data), 'the profile picture change');
+    await mapServerRefusal('Updating the profile picture', () =>
+      this.confirmed(this.sock().updateProfilePicture(selfJid, data), 'the profile picture change'),
+    );
   }
 
   async deleteProfilePicture(): Promise<void> {
@@ -267,11 +275,13 @@ export class BaileysContacts {
     if (!selfJid) {
       // Same guard as setProfilePicture: an empty jid would send the removal at nothing while the
       // endpoint reported success.
-      throw new Error('cannot delete the profile picture: the own JID is not known yet');
+      throw new EngineNotReadyError('cannot delete the profile picture: the own JID is not known yet');
     }
     // The same socket call `deleteGroupPicture` already uses, addressed at the account instead of a
     // group. Baileys resolves void either way, so an acknowledged write is the only signal there is.
-    await this.confirmed(this.sock().removeProfilePicture(selfJid), 'the profile picture removal');
+    await mapServerRefusal('Deleting the profile picture', () =>
+      this.confirmed(this.sock().removeProfilePicture(selfJid), 'the profile picture removal'),
+    );
   }
 
   async getContacts(): Promise<Contact[]> {

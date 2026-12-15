@@ -23,7 +23,7 @@ import { type EvaluatablePage, reportMissingCallHook } from './wwebjs-call-hook-
 import { reportRunningWebBuild } from './wwebjs-running-build';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
 import { AUTH_FAILURE_REASON, STALE_PROFILE_ADVICE } from '../terminal-engine-failure';
-import { wwjsAuthDir } from '../auth-dir-paths';
+import { OPENWA_WWEBJS_PAIRED_MARKER, OPENWA_WWEBJS_UNPAIRED_MARKER, wwjsAuthDir } from '../auth-dir-paths';
 import { parseWaId } from '../identity/wa-id';
 import { readWid } from '../types/whatsapp-web-js.types';
 
@@ -756,6 +756,7 @@ export class WwebjsLifecycle {
     // browser exists, so it cannot pull the files out from under a running Chromium.
     await removeStaleSingletonFiles(this.host.config.sessionId, this.host.config.sessionDataPath, this.host.logger);
     if (this.tearingDown) return;
+    this.markProfileUnpairedIfFresh();
     this.launching = client;
     const injects = this.followInjects(client);
     try {
@@ -949,6 +950,7 @@ export class WwebjsLifecycle {
       ) {
         return;
       }
+      this.markProfilePaired();
       this.setStatus(EngineStatus.AUTHENTICATING);
       this.qrCode = null;
       this.host.scheduleReadyReconcile();
@@ -1023,6 +1025,7 @@ export class WwebjsLifecycle {
       // makes that reachable, so the guard has to be its own one-shot rather than that latch.
       if (reason === 'LOGOUT' && !this.logoutInitiated && !this.credentialTeardownStarted) {
         this.credentialTeardownStarted = true;
+        this.markProfileUnpairedOnUnlink();
         // Idempotent stand-in for the library's own rm, which we cannot get a handle on:
         // `fs.rm(force: true)` races it safely and gives the lifecycle something to await.
         this.host.getCallbacks().onCredentialTeardownStarted?.(this.host.clearLocalAuth());
@@ -1070,6 +1073,7 @@ export class WwebjsLifecycle {
       ) {
         return;
       }
+      this.markProfileUnpairedOnUnlink();
       this.host.clearReadyReconcile();
       this.setStatus(EngineStatus.FAILED);
       // Authentication failure is terminal: the stored credentials are invalid and
@@ -1312,6 +1316,7 @@ export class WwebjsLifecycle {
     )
       return;
     this.host.clearReadyReconcile();
+    this.markProfilePaired();
     try {
       const info = this.client?.info;
       const wid = info?.wid as { _serialized?: string; $1?: string; user?: string; server?: string } | undefined;
@@ -1459,6 +1464,7 @@ export class WwebjsLifecycle {
       // dir. The lifecycle already tracks that removal through this method's own promise (see the
       // note above logoutInitiated), so nothing is registered here.
       await client.logout();
+      this.markProfileUnpairedOnUnlink();
     } catch (error) {
       this.host.logger.warn('Logout failed:', { error: String(error) });
       // Fall back to destroy so the session still dies locally — but rethrow so the caller
@@ -1525,6 +1531,65 @@ export class WwebjsLifecycle {
       proc?.kill?.('SIGKILL');
     } catch (err) {
       this.host.logger.warn('Failed to kill the browser process', { error: String(err) });
+    }
+  }
+
+  private markProfileUnpairedIfFresh(): void {
+    const dir = wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId);
+    try {
+      if (fs.readdirSync(dir).length > 0) return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+      try {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      } catch {
+        return;
+      }
+    }
+    try {
+      fs.writeFileSync(path.join(dir, OPENWA_WWEBJS_UNPAIRED_MARKER), '', { flag: 'wx', mode: 0o600 });
+    } catch {
+      // Best-effort: already marked or directory unavailable.
+    }
+  }
+
+  private markProfilePaired(): void {
+    const dir = wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId);
+    try {
+      if (!fs.statSync(dir).isDirectory()) return;
+    } catch {
+      return;
+    }
+    try {
+      fs.writeFileSync(path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER), '', { mode: 0o600 });
+    } catch {
+      // Best-effort: profile directory may be unavailable or already being removed.
+    }
+    try {
+      fs.rmSync(path.join(dir, OPENWA_WWEBJS_UNPAIRED_MARKER), { force: true });
+    } catch {
+      // Best-effort.
+    }
+  }
+
+  private markProfileUnpairedOnUnlink(): void {
+    const dir = wwjsAuthDir(this.host.config.sessionDataPath, this.host.config.sessionId);
+    try {
+      if (!fs.statSync(dir).isDirectory()) return;
+    } catch {
+      return;
+    }
+    try {
+      // Write the unpaired marker before removing the paired marker so there is no window
+      // where a populated Chromium profile carries neither marker and reads as legacy-paired.
+      fs.writeFileSync(path.join(dir, OPENWA_WWEBJS_UNPAIRED_MARKER), '', { mode: 0o600 });
+    } catch {
+      // Best-effort.
+    }
+    try {
+      fs.rmSync(path.join(dir, OPENWA_WWEBJS_PAIRED_MARKER), { force: true });
+    } catch {
+      // Best-effort.
     }
   }
 

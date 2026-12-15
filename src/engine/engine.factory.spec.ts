@@ -11,7 +11,12 @@ import { LidMappingStoreService } from './identity/lid-mapping-store.service';
 import { ChatStateStoreService } from './adapters/baileys-chat-state-store.service';
 import type { StoredChatPreviewService } from './adapters/baileys-stored-chat-previews.service';
 import type { BaileysPlugin } from './builtin/baileys';
-import { baileysAuthDir, wwjsAuthDir } from './auth-dir-paths';
+import {
+  baileysAuthDir,
+  OPENWA_WWEBJS_PAIRED_MARKER,
+  OPENWA_WWEBJS_UNPAIRED_MARKER,
+  wwjsAuthDir,
+} from './auth-dir-paths';
 
 describe('EngineFactory', () => {
   // The auth-dir key is Session.id (#1597), so the on-disk assertions below use a UUID and build the
@@ -667,27 +672,66 @@ describe('EngineFactory', () => {
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
     });
 
-    it('baileys: returns true when creds.json is a non-empty file (including via symlink)', () => {
+    it('baileys: returns true only when creds.json holds linked me.id and account (including via symlink)', () => {
       const { factory, baileysDir } = buildCredsFactory('baileys');
       fs.mkdirSync(baileysDir, { recursive: true });
-      fs.writeFileSync(path.join(baileysDir, 'creds.json'), '{"me":{"id":"628111"}}');
+      fs.writeFileSync(path.join(baileysDir, 'creds.json'), '{"me":{"id":"628111"},"account":{}}');
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
 
       const linkedTarget = path.join(tmpRoot, 'linked-volume', 'sess-link');
       fs.mkdirSync(linkedTarget, { recursive: true });
-      fs.writeFileSync(path.join(linkedTarget, 'creds.json'), '{"me":{"id":"628222"}}');
+      fs.writeFileSync(path.join(linkedTarget, 'creds.json'), '{"me":{"id":"628222"},"account":{}}');
       fs.symlinkSync(linkedTarget, baileysAuthDir(path.join(tmpRoot, 'baileys'), 'sess-link'));
       expect(factory.hasAuthCredentials('sess-link')).toBe(true);
     });
 
-    it('whatsapp-web.js: returns false when directory is absent or empty, true when populated', () => {
+    it.each<[string, string]>([
+      ['unpaired creds without me/account', '{"noiseKey":{},"registered":false}'],
+      ['pairing-code-only creds with me but no account', '{"me":{"id":"628111"}}'],
+      ['creds with null account', '{"me":{"id":"628111"},"account":null}'],
+      ['creds with blank me.id', '{"me":{"id":"   "},"account":{}}'],
+      ['JSON array', '[]'],
+      ['JSON null', 'null'],
+      ['corrupt JSON', '{corrupt'],
+    ])('baileys: returns false for %s', (_label, content) => {
+      const { factory, baileysDir } = buildCredsFactory('baileys');
+      fs.mkdirSync(baileysDir, { recursive: true });
+      fs.writeFileSync(path.join(baileysDir, 'creds.json'), content);
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+    });
+
+    it('baileys: returns false when creds.json exceeds the safe read size cap', () => {
+      const { factory, baileysDir } = buildCredsFactory('baileys');
+      fs.mkdirSync(baileysDir, { recursive: true });
+      const credsPath = path.join(baileysDir, 'creds.json');
+      const prefix = '{"me":{"id":"628111"},"account":{},"pad":"';
+      const suffix = '"}';
+      const padLen = 2 * 1024 * 1024 + 16;
+      fs.writeFileSync(credsPath, prefix + 'a'.repeat(padLen) + suffix);
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+    });
+
+    it('whatsapp-web.js: distinguishes fresh/unpaired, paired, and legacy pre-marker profiles', () => {
       const { factory, wwjsDir } = buildCredsFactory('whatsapp-web.js');
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
 
       fs.mkdirSync(wwjsDir, { recursive: true });
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
 
+      // Legacy pre-marker directory populated by Chromium without either marker stays true.
       fs.mkdirSync(path.join(wwjsDir, 'Default'), { recursive: true });
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
+
+      // An unpaired marker alongside Chromium's Default/ profile returns false.
+      fs.writeFileSync(path.join(wwjsDir, OPENWA_WWEBJS_UNPAIRED_MARKER), '');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(false);
+
+      // Once paired marker is present, returns true.
+      fs.writeFileSync(path.join(wwjsDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+      expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
+
+      // Removing unpaired marker while paired marker remains still returns true.
+      fs.rmSync(path.join(wwjsDir, OPENWA_WWEBJS_UNPAIRED_MARKER));
       expect(factory.hasAuthCredentials(SESSION_ID)).toBe(true);
     });
 
@@ -695,7 +739,7 @@ describe('EngineFactory', () => {
       const { factory } = buildCredsFactory('baileys');
       const lower = baileysAuthDir(path.join(tmpRoot, 'baileys'), 'alice');
       fs.mkdirSync(lower, { recursive: true });
-      fs.writeFileSync(path.join(lower, 'creds.json'), '{"me":{"id":"628111"}}');
+      fs.writeFileSync(path.join(lower, 'creds.json'), '{"me":{"id":"628111"},"account":{}}');
 
       expect(factory.hasAuthCredentials('alice')).toBe(true);
       expect(factory.hasAuthCredentials('Alice')).toBe(false);

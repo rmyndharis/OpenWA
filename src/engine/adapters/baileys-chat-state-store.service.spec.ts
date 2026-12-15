@@ -1100,6 +1100,68 @@ describe('ChatStateStoreService', () => {
       releaseWrite();
       await activeWrite;
     });
+
+    it('forget() skips DB delete and cache mutations when clearSession() runs before drop() starts', async () => {
+      const chatId = '6281234567890@c.us';
+      const repo = makeRepo();
+      const svc = svcWith(repo);
+      const internal = svc as unknown as {
+        states: Map<string, unknown>;
+        absent: Set<string>;
+      };
+
+      // Hold the key chain with a slow remember() write so forget() queues behind it.
+      let releaseWrite!: () => void;
+      const writeHeld = new Promise<void>(resolve => (releaseWrite = resolve));
+      repo.upsert.mockImplementationOnce(async () => {
+        await writeHeld;
+        return undefined;
+      });
+      const writing = svc.remember('s', chatId, { pinned: true });
+      await tick();
+
+      const forgetting = svc.forget('s', [chatId]);
+      // clearSession() bumps generation and awaits pending writes (writing + forgetting).
+      const clearing = svc.clearSession('s');
+      await tick();
+      releaseWrite();
+      await Promise.all([writing, forgetting, clearing]);
+
+      // Only clearSession's session-wide delete ran; forget's per-chat repo.delete was skipped.
+      expect(repo.delete).toHaveBeenCalledTimes(1);
+      expect(repo.delete).toHaveBeenCalledWith({ sessionId: 's' });
+
+      // A new account's write for the same chat persists cleanly in the cache.
+      await svc.remember('s', chatId, { archived: true });
+      expect(internal.states.has(`s\u0000${chatId}`)).toBe(true);
+      expect(internal.absent.has(`s\u0000${chatId}`)).toBe(false);
+      expect(svc.get('s', chatId)).toMatchObject({ archived: true });
+    });
+
+    it('forget() skips post-await cache mutations when clearSession() lands while repo.delete is in flight', async () => {
+      const chatId = '6281234567890@c.us';
+      const repo = makeRepo([{ sessionId: 's', chatId, pinned: true }]);
+      const svc = svcWith(repo);
+      const internal = svc as unknown as {
+        states: Map<string, unknown>;
+        absent: Set<string>;
+      };
+
+      let releaseDelete!: () => void;
+      repo.delete.mockImplementationOnce(() => new Promise(resolve => (releaseDelete = () => resolve(undefined))));
+
+      const forgetting = svc.forget('s', [chatId]);
+      await tick();
+      // clearSession bumps generation while forget's repo.delete is still in flight.
+      const clearing = svc.clearSession('s');
+      await tick();
+      // Remove the initial pre-enqueue absent mark to verify drop()'s post-await path does not re-add it.
+      internal.absent.delete(`s\u0000${chatId}`);
+      releaseDelete();
+      await Promise.all([forgetting, clearing]);
+
+      expect(internal.absent.has(`s\u0000${chatId}`)).toBe(false);
+    });
   });
 
   describe('unbounded cache mode (BAILEYS_CHAT_STATE_CACHE_MAX=0)', () => {

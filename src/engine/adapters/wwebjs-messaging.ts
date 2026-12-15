@@ -60,6 +60,7 @@ import { isNavigationError, isProtocolTimeout, toCapturedPageError } from './wwe
 import { recoverGroupChatById } from './wwebjs-chats';
 import { isNotice, isUnlistedContentless } from './wwebjs-message-events';
 import { noteVideoLoadTimeout } from './wwebjs-video-load-timeout';
+import { convertVideoToWebpSticker, FfmpegConversionError, FfmpegSpawnError } from '../../modules/media/ffmpeg';
 
 /** Upper bound on the per-session resolved-recipient LRU cache ({@link WwebjsMessaging}). */
 export const RESOLVED_SEND_IDS_MAX = 5000;
@@ -440,9 +441,12 @@ const FFMPEG_UNUSABLE =
   /^(?:Cannot find ffmpeg$|spawn .+ E[A-Z]+$|ffmpeg was killed with signal |Output formats? .+ not available$)/;
 /** What fluent-ffmpeg throws when ffmpeg ran and refused: it exited with an error, or the declared type is no format it reads. */
 const FFMPEG_REFUSED = /^(?:ffmpeg exited with code \d+|Input formats? .+ not available$)/;
-/** ffmpeg's own words when its build takes none of the options whatsapp-web.js passes, or cannot open its output. */
+/** ffmpeg's own words when its build takes none of the options passed, or cannot open its output. */
 const FFMPEG_OWN_OPTIONS =
   /Unrecognized option|Error splitting the argument list|Unknown encoder|Error opening output file/;
+/** ffmpeg's own words when the build lacks the webp muxer. */
+const FFMPEG_UNUSABLE_OUTPUT =
+  /Unknown output format|Requested output format .+ is not a suitable output format|Output formats? .+ not available/;
 
 /**
  * Build a MessageMedia from a MediaInput (URL → fetched, base64/Buffer → wrapped).
@@ -460,6 +464,7 @@ export async function toMessageMedia(
   sessionProxyUrl: string | undefined,
   opts?: { trustDeclaredType?: boolean; fallbackType?: string },
 ): Promise<MessageMedia> {
+  const normalizeMediaType = (value?: string): string => (value ?? '').split(';', 1)[0].trim().toLowerCase();
   if (typeof media.data === 'string' && isHttpUrl(media.data)) {
     const fetched = await loadRemoteMedia(media.data, sessionProxyUrl);
     // `loadRemoteMedia` derives both fields from the response (content-type, URL basename) because
@@ -474,13 +479,12 @@ export async function toMessageMedia(
     // image/* or video/* would otherwise be discarded — whatsapp-web.js then rejects the format
     // before running the sticker conversion. Fall back ONLY in that one shape: remote URL +
     // trustDeclaredType:false + generic fetched type + convertible declared type. Canonicalize the
-    // value handed downstream (lowercased, params stripped) so a mixed-case declared type is
+    // value handed downstream (lowercased, params stripped) so a mixed-case or parameterized type is
     // normalized exactly once. A declared image/webp IS accepted here when the fetched response
     // carries no usable MIME — the caller is asserting what the bytes actually are, so trusting it
     // only in the generic-fetched shape can't bypass the sticker conversion the way globally
     // trusting a declared WebP over a specific fetched type would. Arbitrary application/* is
     // rejected (e.g. the DTO's own octet-stream placeholder, or application/pdf).
-    const normalizeMediaType = (value?: string): string => (value ?? '').split(';', 1)[0].trim().toLowerCase();
     const fetchedType = normalizeMediaType(fetched.mimetype);
     const declaredType = normalizeMediaType(media.mimetype);
     const fetchedTypeIsGeneric =
@@ -488,6 +492,8 @@ export async function toMessageMedia(
     const declaredTypeIsConvertible = declaredType.startsWith('image/') || declaredType.startsWith('video/');
     if (opts?.trustDeclaredType === false && fetchedTypeIsGeneric && declaredTypeIsConvertible) {
       fetched.mimetype = declaredType;
+    } else if (opts?.trustDeclaredType === false && fetchedType) {
+      fetched.mimetype = fetchedType;
     }
     // An image, video or audio route already says what kind of media it carries. When neither the
     // caller nor the host says more (the placeholder over an empty or generic response, the S3
@@ -503,7 +509,9 @@ export async function toMessageMedia(
     return fetched;
   }
   const data = typeof media.data === 'string' ? media.data : media.data.toString('base64');
-  return new MessageMedia(media.mimetype, data, media.filename);
+  const mimetype =
+    opts?.trustDeclaredType === false ? normalizeMediaType(media.mimetype) || media.mimetype : media.mimetype;
+  return new MessageMedia(mimetype, data, media.filename);
 }
 
 /**
@@ -1095,22 +1103,28 @@ export class WwebjsMessaging {
     ensureSendable(chatId, 'sticker');
     // Keep the fetched content-type for a remote URL: here the mimetype selects the conversion, and
     // whatsapp-web.js returns the media unconverted once it reads as webp (Util.formatImageToWebpSticker).
-    const messageMedia = await toMessageMedia(media, this.host.config.proxy?.url, { trustDeclaredType: false });
+    let messageMedia = await toMessageMedia(media, this.host.config.proxy?.url, { trustDeclaredType: false });
     // whatsapp-web.js converts only a type it reads as an image or a video, and throws a bare 'Invalid media format'
     // for anything else before the page send (Util.formatToWebpSticker): a 500 the send breaker counted. Same test as
     // the library's, refused as the 400 Baileys gives.
-    const type = messageMedia.mimetype ?? '';
-    if (!type.includes('image') && !type.includes('video')) {
+    const rawType = messageMedia.mimetype ?? '';
+    const mediaType = rawType.split(';', 1)[0].trim().toLowerCase();
+    if (!mediaType.startsWith('image/') && !mediaType.startsWith('video/')) {
       throw markNothingSent(
         new BadRequestException(
-          `A sticker must be an image or a video whatsapp-web.js can convert. Received '${type}'.`,
+          `A sticker must be an image or a video whatsapp-web.js can convert. Received '${rawType}'.`,
         ),
       );
     }
 
-    // The library converts a video with the ffmpeg of this host, inside sendMessage and before it calls the page.
-    // It exports nothing to run that apart from the send, so a failure of it is told by what it throws. A retry
-    // after "No LID for user" follows an attempt that reached the page, so it proves nothing about the message.
+    // Convert video stickers through our bounded ffmpeg runner before handing them to whatsapp-web.js
+    // as image/webp so the library never invokes its unbounded fluent-ffmpeg helper.
+    if (mediaType.startsWith('video/')) {
+      messageMedia = await this.convertVideoSticker(messageMedia);
+    }
+
+    // Any fallback conversion failure inside sendMessage still maps cleanly; a retry after "No LID for user"
+    // follows an attempt that reached the page, so it proves nothing about the message.
     let attempts = 0;
     const handed: { to?: string } = {};
     const msg = await this.sendResolved(
@@ -1135,6 +1149,56 @@ export class WwebjsMessaging {
       handed,
     );
     return this.resolvedResult(chatId, handed.to, toMessageResult(msg));
+  }
+
+  private async convertVideoSticker(media: MessageMedia): Promise<MessageMedia> {
+    const base64Data = media.data.replace(/^data:[^,]*;base64,/i, '');
+    const input = Buffer.from(base64Data, 'base64');
+    if (input.length === 0) {
+      throw markNothingSent(new BadRequestException('The video sticker payload did not decode to any bytes.'));
+    }
+    try {
+      const webp = await convertVideoToWebpSticker(input);
+      return new MessageMedia('image/webp', webp.toString('base64'), media.filename);
+    } catch (error) {
+      throw markNothingSent(this.classifyBoundedVideoStickerError(error));
+    }
+  }
+
+  private classifyBoundedVideoStickerError(error: unknown): Error {
+    if (error instanceof Error && error.message === 'ConcurrencyLimiter queue full') {
+      return new EngineNotSentError('Video sticker conversion is busy, so nothing was sent. Retry shortly.');
+    }
+    if (error instanceof FfmpegSpawnError) {
+      this.host.logger.warn('ffmpeg could not convert a video sticker on this host', {
+        sessionId: this.host.config.sessionId,
+        reason: error.message.slice(0, 500),
+      });
+      return new EngineNotSentError(
+        'The ffmpeg of this host could not convert the video to a sticker, so nothing was sent. The reason is in the ' +
+          'gateway log; a video sticker needs a working ffmpeg on the host.',
+      );
+    }
+    if (error instanceof FfmpegConversionError) {
+      const detail = error.detail;
+      const reason = detail ? `${error.message}: ${detail}` : error.message;
+      const hostFault =
+        error.message === 'ffmpeg exited with code null' ||
+        FFMPEG_OWN_OPTIONS.test(detail) ||
+        FFMPEG_UNUSABLE_OUTPUT.test(detail);
+      if (hostFault) {
+        this.host.logger.warn('ffmpeg could not convert a video sticker on this host', {
+          sessionId: this.host.config.sessionId,
+          reason: reason.slice(0, 500),
+        });
+        return new EngineNotSentError(
+          'The ffmpeg of this host could not convert the video to a sticker, so nothing was sent. The reason is in the ' +
+            'gateway log; a video sticker needs a working ffmpeg on the host.',
+        );
+      }
+      return new BadRequestException(`The video could not be converted to a sticker: ${reason.slice(0, 300)}`);
+    }
+    return error instanceof Error ? error : new Error(String(error));
   }
 
   /**
