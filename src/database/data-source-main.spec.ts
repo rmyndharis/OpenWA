@@ -187,6 +187,21 @@ describe('main CLI DataSource', () => {
         DATABASE_NAME: '   ',
       }) as unknown as Record<string, unknown>;
       expect(bothBlankDbNames.database).toBe('openwa');
+
+      const blankNumericAndUser = mod.buildPostgresMainDataSourceOptions({
+        MAIN_DATABASE_TYPE: 'postgres',
+        MAIN_DATABASE_USERNAME: '   ',
+        DATABASE_USERNAME: ' \t ',
+        DATABASE_PORT: '   ',
+        DATABASE_POOL_SIZE: '   ',
+        DATABASE_IDLE_TIMEOUT_MS: '   ',
+        DATABASE_CONNECTION_TIMEOUT_MS: '   ',
+      }) as unknown as { port?: number; username?: string; extra?: Record<string, unknown> };
+      expect(blankNumericAndUser.username).toBeUndefined();
+      expect(blankNumericAndUser.port).toBe(5432);
+      expect(blankNumericAndUser.extra?.max).toBe(10);
+      expect(blankNumericAndUser.extra?.idleTimeoutMillis).toBe(30000);
+      expect(blankNumericAndUser.extra?.connectionTimeoutMillis).toBe(10000);
     } finally {
       for (const key of keys) {
         if (saved[key] !== undefined) process.env[key] = saved[key];

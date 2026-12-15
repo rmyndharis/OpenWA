@@ -5,6 +5,7 @@ import { postgresUtcExtra } from './postgres-utc';
 import { POSTGRES_MAIN_MIGRATIONS_TABLE } from './main-connection';
 import { createSqlitePrepareDatabase, parseStrictSqliteJournalMode } from './sqlite-pragmas';
 import { postgresSchemaError, sqliteDataMainPathCollision } from '../config/env.validation';
+import { resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../common/utils/env-int';
 
 // Load environment variables with the app's precedence (mirrors data-source.ts / main.ts).
 loadCliEnv();
@@ -21,7 +22,7 @@ if (sqlitePathCollision) {
   throw new Error(sqlitePathCollision);
 }
 
-const mainDbType = process.env.MAIN_DATABASE_TYPE || 'sqlite';
+const mainDbType = process.env.MAIN_DATABASE_TYPE?.trim() || 'sqlite';
 
 if (mainDbType === 'postgres') {
   const schemaToCheck = process.env.MAIN_DATABASE_SCHEMA || process.env.POSTGRES_SCHEMA;
@@ -51,17 +52,17 @@ const mainMigrations = [sourceGlob('migrations-main', '*{.ts,.js}')];
 export function buildPostgresMainDataSourceOptions(env: NodeJS.ProcessEnv = process.env): DataSourceOptions {
   const schema = env.MAIN_DATABASE_SCHEMA?.trim() || env.POSTGRES_SCHEMA?.trim() || 'public';
   const useCustomSearchPath = schema !== 'public';
-  const connectionTimeoutMillis = parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10);
+  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000);
   const database =
     env.MAIN_DATABASE_NAME?.trim() ||
-    (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
+    (env.DATABASE_TYPE?.trim() === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
     'openwa';
   return {
     type: 'postgres',
     schema,
     host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
-    port: parseInt(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT?.trim() || '5432', 10),
-    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim(),
+    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT, 5432),
+    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim() || undefined,
     password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
     database,
     entities: mainEntities,
@@ -77,8 +78,8 @@ export function buildPostgresMainDataSourceOptions(env: NodeJS.ProcessEnv = proc
         : false,
     extra: {
       ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
-      max: parseInt(env.DATABASE_POOL_SIZE || '10', 10),
-      idleTimeoutMillis: parseInt(env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
+      max: resolveNonNegativeIntEnv(env.DATABASE_POOL_SIZE, 10),
+      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000),
       connectionTimeoutMillis,
     },
   };

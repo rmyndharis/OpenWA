@@ -19,3 +19,25 @@ export function positiveIntOrDefault(raw: string | undefined, fallback: number):
   const i = Math.floor(n);
   return i >= 1 ? i : fallback;
 }
+
+/**
+ * Shared parser for numeric env knobs whose 0 is a documented opt-out (unlimited / disabled).
+ * `Number('')` is 0, so a blank or whitespace-only value (such as a compose `${KEY:-}` forward)
+ * falls back to `fallback` instead of landing on 0 or `NaN`. Requires plain decimal digits to
+ * match `env.validation.ts`.
+ */
+export function resolveNonNegativeIntEnv(raw: string | undefined, fallback: number): number {
+  const trimmed = raw?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Shared parser for strictly positive decimal-integer env knobs. Blank, whitespace-only, zero,
+ * negative, or non-decimal values fall back to `fallback` instead of producing `NaN` or 0.
+ */
+export function resolvePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  const n = resolveNonNegativeIntEnv(raw, -1);
+  return n > 0 ? n : fallback;
+}

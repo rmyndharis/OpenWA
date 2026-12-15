@@ -6,7 +6,7 @@ import { resolveRequestTimeoutMs } from './http-timeouts';
 import { readWsRateLimitConfig } from '../modules/events/ws-rate-limit';
 import { DEFAULT_WEBHOOK_SHUTDOWN_DRAIN_MS, MAX_TIMER_MS } from '../common/services/shutdown-budget';
 import { parseTrustedProxies } from '../common/utils/ip';
-import { positiveIntFromEnv } from '../common/utils/env-int';
+import { positiveIntFromEnv, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../common/utils/env-int';
 import { resolveSqliteJournalMode } from '../database/sqlite-pragmas';
 import { resolveBrowserSessionTtlMs } from '../modules/auth/browser-session.util';
 import { parsePuppeteerArgs } from './puppeteer-args';
@@ -53,11 +53,7 @@ export const LEGACY_PLUGINS_DIR = './plugins';
  * must be a plain decimal integer — the same rule env.validation.ts enforces — so the validated
  * and the parsed value always agree (`parseInt('1e6', 10)` would silently read 1).
  */
-export function resolveNonNegativeIntEnv(raw: string | undefined, fallback: number): number {
-  const trimmed = raw?.trim();
-  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
-  return Number(trimmed);
-}
+export { resolveNonNegativeIntEnv, resolvePositiveIntEnv };
 
 /**
  * Largest delay Node's timers accept. Above this a `setTimeout` overflows its 32-bit signed field,
@@ -106,11 +102,11 @@ export function withPinnedBrowserLocale(args: readonly string[]): string[] {
 }
 
 export default () => ({
-  port: parseInt(process.env.PORT || '2785', 10),
+  port: resolvePositiveIntEnv(process.env.PORT, 2785),
 
   // Root of the persistent state tree (see DEFAULT_DATA_DIR). Read by PluginStorageService for the
   // plugin registry and per-plugin storage; the other data paths keep their own env-specific keys.
-  dataDir: process.env.PLUGIN_STATE_DIR || DEFAULT_DATA_DIR,
+  dataDir: process.env.PLUGIN_STATE_DIR?.trim() || DEFAULT_DATA_DIR,
 
   // HTTP server timeouts (Node http.Server). Pinned explicitly so they are operator-tunable and
   // observable at boot rather than left at Node's implicit defaults. requestTimeout defaults to
@@ -119,8 +115,8 @@ export default () => ({
   // three, so a bound is never silently disabled.
   http: {
     requestTimeoutMs: resolveRequestTimeoutMs(process.env.REQUEST_TIMEOUT_MS),
-    headersTimeoutMs: parseInt(process.env.HEADERS_TIMEOUT_MS || '65000', 10),
-    keepAliveTimeoutMs: parseInt(process.env.KEEPALIVE_TIMEOUT_MS || '5000', 10),
+    headersTimeoutMs: resolvePositiveIntEnv(process.env.HEADERS_TIMEOUT_MS, 65000),
+    keepAliveTimeoutMs: resolvePositiveIntEnv(process.env.KEEPALIVE_TIMEOUT_MS, 5000),
     // Aggregate cap on request-body bytes buffered across ALL connections (the pre-body-parser
     // budget middleware in src/configure-app.ts). Defaults to 4 × the per-request BODY_SIZE_LIMIT so
     // the two scale together; explicit bytes override via INFLIGHT_BODY_BUDGET_BYTES.
@@ -136,7 +132,7 @@ export default () => ({
   // opt-in (SEARCH_CONTAINS_ENABLED=true): its trigram index costs about three times the message text.
   search: {
     enabled: process.env.SEARCH_ENABLED !== 'false',
-    provider: process.env.SEARCH_PROVIDER || 'auto',
+    provider: process.env.SEARCH_PROVIDER?.trim() || 'auto',
     containsEnabled: process.env.SEARCH_CONTAINS_ENABLED === 'true',
   },
 
@@ -145,7 +141,7 @@ export default () => ({
   // memoized in-process for this TTL to keep dashboard polling from re-running the scans on
   // every request. 0 disables the memo.
   stats: {
-    cacheTtlMs: parseInt(process.env.STATS_CACHE_TTL_MS || '30000', 10),
+    cacheTtlMs: resolveNonNegativeIntEnv(process.env.STATS_CACHE_TTL_MS, 30000),
   },
 
   // Runtime feature flags. Single source of truth: src/config/feature-flags.ts. Exposed here so the
@@ -159,10 +155,10 @@ export default () => ({
   // Redis configuration
   redis: {
     host: process.env.REDIS_HOST?.trim() || 'localhost',
-    port: parseInt(process.env.REDIS_PORT || '6379', 10),
+    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,
-    connectTimeoutMs: parseInt(process.env.REDIS_CONNECT_TIMEOUT_MS || '5000', 10),
+    connectTimeoutMs: resolveNonNegativeIntEnv(process.env.REDIS_CONNECT_TIMEOUT_MS, 5000),
   },
 
   // Queue configuration
@@ -177,7 +173,7 @@ export default () => ({
 
   // Main Database configuration (SQLite by default; opt-in PostgreSQL via MAIN_DATABASE_TYPE=postgres)
   database: {
-    type: (process.env.MAIN_DATABASE_TYPE || 'sqlite') as 'sqlite' | 'postgres',
+    type: (process.env.MAIN_DATABASE_TYPE?.trim() || 'sqlite') as 'sqlite' | 'postgres',
     // SQLite file for the auth/audit DB (used when MAIN_DATABASE_TYPE=sqlite). Overridable (e.g. e2e
     // points it at a temp file) so tests never write api keys into the developer's ./data/main.sqlite.
     database: process.env.MAIN_DATABASE_NAME?.trim() || './data/main.sqlite',
@@ -187,19 +183,19 @@ export default () => ({
     // MAIN_DATABASE_* overrides when separating the main DB.
     name:
       process.env.MAIN_DATABASE_NAME?.trim() ||
-      (process.env.DATABASE_TYPE === 'postgres' ? process.env.DATABASE_NAME?.trim() : undefined) ||
+      (process.env.DATABASE_TYPE?.trim() === 'postgres' ? process.env.DATABASE_NAME?.trim() : undefined) ||
       'openwa',
     schema: process.env.MAIN_DATABASE_SCHEMA?.trim() || process.env.POSTGRES_SCHEMA?.trim() || 'public',
     host: process.env.MAIN_DATABASE_HOST?.trim() || process.env.DATABASE_HOST?.trim() || 'localhost',
-    port: parseInt(process.env.MAIN_DATABASE_PORT?.trim() || process.env.DATABASE_PORT?.trim() || '5432', 10),
+    port: resolvePositiveIntEnv(process.env.MAIN_DATABASE_PORT?.trim() || process.env.DATABASE_PORT, 5432),
     username: process.env.MAIN_DATABASE_USERNAME?.trim() || process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.MAIN_DATABASE_PASSWORD?.trim()
       ? process.env.MAIN_DATABASE_PASSWORD
       : process.env.DATABASE_PASSWORD,
-    poolSize: parseInt(process.env.DATABASE_POOL_SIZE || '10', 10),
-    statementTimeoutMs: parseInt(process.env.DATABASE_STATEMENT_TIMEOUT_MS || '30000', 10),
-    idleTimeoutMs: parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
-    connectionTimeoutMs: parseInt(process.env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10),
+    poolSize: resolveNonNegativeIntEnv(process.env.DATABASE_POOL_SIZE, 10),
+    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000),
+    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000),
+    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000),
     ssl: process.env.DATABASE_SSL === 'true',
     sslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
     // Schema management for the auth/audit DB. By default the main-owned migrations run at boot
@@ -213,7 +209,7 @@ export default () => ({
 
   // Data Storage Database configuration (pluggable: SQLite, PostgreSQL, etc.)
   dataDatabase: {
-    type: process.env.DATABASE_TYPE || 'sqlite',
+    type: process.env.DATABASE_TYPE?.trim() || 'sqlite',
     // SQLite path (used when type is sqlite)
     database: process.env.DATABASE_NAME?.trim() || './data/openwa.sqlite',
     // SQLite journal mode (used when type is sqlite): WAL (default) or DELETE (NFS/SMB opt-out)
@@ -227,21 +223,21 @@ export default () => ({
     // dedicated schema (e.g. a managed-Postgres project schema, or to isolate OpenWA from other
     // apps sharing the database). The schema must already exist — a missing one fails fast at
     // migration time rather than silently falling back to public. SQLite ignores this.
-    schema: process.env.POSTGRES_SCHEMA || 'public',
+    schema: process.env.POSTGRES_SCHEMA?.trim() || 'public',
     // PostgreSQL/MySQL connection (used when type is postgres/mysql)
     host: process.env.DATABASE_HOST?.trim() || 'localhost',
-    port: parseInt(process.env.DATABASE_PORT || '5432', 10),
+    port: resolvePositiveIntEnv(process.env.DATABASE_PORT, 5432),
     username: process.env.DATABASE_USERNAME?.trim() || undefined,
     password: process.env.DATABASE_PASSWORD,
     synchronize: process.env.DATABASE_SYNCHRONIZE === 'true',
     logging: process.env.DATABASE_LOGGING === 'true',
     // Connection pooling (PostgreSQL)
-    poolSize: parseInt(process.env.DATABASE_POOL_SIZE || '10', 10),
+    poolSize: resolveNonNegativeIntEnv(process.env.DATABASE_POOL_SIZE, 10),
     // Pool/query timeouts (PostgreSQL). statement_timeout is server-side per query; idle/connection
     // are pool-side. Set any to 0 to disable. Applied to the runtime connection only (see app.module).
-    statementTimeoutMs: parseInt(process.env.DATABASE_STATEMENT_TIMEOUT_MS || '30000', 10),
-    idleTimeoutMs: parseInt(process.env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
-    connectionTimeoutMs: parseInt(process.env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10),
+    statementTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_STATEMENT_TIMEOUT_MS, 30000),
+    idleTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_IDLE_TIMEOUT_MS, 30000),
+    connectionTimeoutMs: resolveNonNegativeIntEnv(process.env.DATABASE_CONNECTION_TIMEOUT_MS, 10000),
     // SSL configuration
     ssl: process.env.DATABASE_SSL === 'true',
     sslRejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED !== 'false',
@@ -249,7 +245,7 @@ export default () => ({
 
   // WhatsApp engine configuration
   engine: {
-    type: process.env.ENGINE_TYPE || 'whatsapp-web.js',
+    type: process.env.ENGINE_TYPE?.trim() || 'whatsapp-web.js',
     puppeteer: {
       headless: process.env.PUPPETEER_HEADLESS !== 'false',
       // Accept either delimiter: .env/compose use commas, the dashboard Infrastructure form
@@ -264,7 +260,7 @@ export default () => ({
       // Optional path to a system Chromium/Chrome binary. When unset, whatsapp-web.js
       // uses Puppeteer's bundled Chromium. Required on hosts where the bundled binary
       // is missing or incompatible (Alpine, ARM, custom base images).
-      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+      executablePath: process.env.PUPPETEER_EXECUTABLE_PATH?.trim() || undefined,
       // How long one CDP command may take. An account with thousands of chats can push a single
       // chat-list read past Puppeteer's own budget; raising this is the escape hatch. Left
       // UNDEFINED rather than defaulted to Puppeteer's number, so an unset or out-of-range value
@@ -277,30 +273,30 @@ export default () => ({
         return Number.isFinite(n) && n > 0 && n <= MAX_TIMER_MS ? n : undefined;
       })(),
     },
-    sessionDataPath: process.env.SESSION_DATA_PATH || './data/sessions',
+    sessionDataPath: process.env.SESSION_DATA_PATH?.trim() || './data/sessions',
     // Baileys engine (used when ENGINE_TYPE=baileys). Multi-file auth state base dir; each session
     // gets its own subdirectory. Read by the Baileys plugin from the opaque engine config blob.
     baileys: {
-      authDir: process.env.BAILEYS_AUTH_DIR || './data/baileys',
+      authDir: process.env.BAILEYS_AUTH_DIR?.trim() || './data/baileys',
     },
   },
 
   sessions: {
     // 0 = unlimited/backwards-compatible. Set to a positive integer to cap concurrently running or
     // initializing WhatsApp engines, which protects memory/Chromium-constrained deployments.
-    maxConcurrent: parseInt(process.env.MAX_CONCURRENT_SESSIONS || '0', 10),
+    maxConcurrent: resolveNonNegativeIntEnv(process.env.MAX_CONCURRENT_SESSIONS, 0),
   },
 
   // Webhook configuration
   webhook: {
-    timeout: parseInt(process.env.WEBHOOK_TIMEOUT || '10000', 10),
-    retryDelay: parseInt(process.env.WEBHOOK_RETRY_DELAY || '5000', 10),
+    timeout: resolvePositiveIntEnv(process.env.WEBHOOK_TIMEOUT, 10000),
+    retryDelay: resolveNonNegativeIntEnv(process.env.WEBHOOK_RETRY_DELAY, 5000),
     // Cap on how many matching webhooks are delivered CONCURRENTLY for one event. Without it, an event
     // matching N webhooks opens N outbound sockets at once (no per-event bound). Default 16.
-    dispatchConcurrency: parseInt(process.env.WEBHOOK_DISPATCH_CONCURRENCY || '16', 10),
+    dispatchConcurrency: resolvePositiveIntEnv(process.env.WEBHOOK_DISPATCH_CONCURRENCY, 16),
     // Bound parked inline deliveries as well as active sockets. Queue-full dispatches are recorded in
     // webhook_delivery_failures instead of retaining payload closures without limit.
-    dispatchMaxQueued: parseInt(process.env.WEBHOOK_DISPATCH_MAX_QUEUED || '1000', 10),
+    dispatchMaxQueued: resolveNonNegativeIntEnv(process.env.WEBHOOK_DISPATCH_MAX_QUEUED, 1000),
     // How many deliveries to failing receivers one session may run at once, per node, in direct and
     // queued mode alike; healthy receivers are not limited. Unset or garbage leaves it undefined, and
     // each path then uses a quarter of its own pool (at least 1).
@@ -340,14 +336,14 @@ export default () => ({
   api: {
     rateLimit: {
       // Short burst protection: 10 requests per second
-      shortTtl: parseInt(process.env.RATE_LIMIT_SHORT_TTL || '1000', 10),
-      shortLimit: parseInt(process.env.RATE_LIMIT_SHORT_LIMIT || '10', 10),
+      shortTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_SHORT_TTL, 1000),
+      shortLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_SHORT_LIMIT, 10),
       // Medium protection: 100 requests per minute
-      mediumTtl: parseInt(process.env.RATE_LIMIT_MEDIUM_TTL || '60000', 10),
-      mediumLimit: parseInt(process.env.RATE_LIMIT_MEDIUM_LIMIT || '100', 10),
+      mediumTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_MEDIUM_TTL, 60000),
+      mediumLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_MEDIUM_LIMIT, 100),
       // Long protection: 1000 requests per hour
-      longTtl: parseInt(process.env.RATE_LIMIT_LONG_TTL || '3600000', 10),
-      longLimit: parseInt(process.env.RATE_LIMIT_LONG_LIMIT || '1000', 10),
+      longTtl: resolvePositiveIntEnv(process.env.RATE_LIMIT_LONG_TTL, 3600000),
+      longLimit: resolvePositiveIntEnv(process.env.RATE_LIMIT_LONG_LIMIT, 1000),
     },
   },
 
@@ -401,15 +397,16 @@ export default () => ({
     // exist and reported "Loaded 0 plugins" while the registry still listed every plugin as installed;
     // in Docker the install also landed in the ephemeral container layer instead of the /app/data
     // volume, destroying the code on the next recreate while its config and secrets survived.
-    dir: process.env.PLUGINS_DIR || DEFAULT_PLUGINS_DIR,
+    dir: process.env.PLUGINS_DIR?.trim() || DEFAULT_PLUGINS_DIR,
     // Compatibility only: the pre-fix default, scanned as a fallback so a host that installed plugins
     // there keeps loading them. Null once PLUGINS_DIR is set — an operator who named the directory
     // has said where plugins live, and nothing may second-guess that.
-    legacyDir: process.env.PLUGINS_DIR ? null : LEGACY_PLUGINS_DIR,
+    legacyDir: process.env.PLUGINS_DIR?.trim() ? null : LEGACY_PLUGINS_DIR,
     // Remote catalog of installable plugins (JSON array; the OpenWA-plugins repo's plugins.json).
     // Fetched through the SSRF guard — add its host to SSRF_ALLOWED_HOSTS if it is not publicly resolvable.
     catalogUrl:
-      process.env.PLUGIN_CATALOG_URL || 'https://raw.githubusercontent.com/rmyndharis/OpenWA-plugins/main/plugins.json',
+      process.env.PLUGIN_CATALOG_URL?.trim() ||
+      'https://raw.githubusercontent.com/rmyndharis/OpenWA-plugins/main/plugins.json',
     // Cap on a plugin .zip downloaded by install-from-URL (matches the 5 MB upload limit). Fail-safe:
     // a non-numeric or non-positive value (parseInt → NaN/0/-n) falls back to the default rather than
     // silently disabling the cap (a downstream `??` would not catch NaN).
@@ -513,12 +510,12 @@ export default () => ({
   session: {
     // Stable across restarts by design — a restarted process must recognise its own leftover rows
     // in order to reset them. Defaults to the hostname, which is the container or host boundary.
-    nodeId: process.env.NODE_ID || '',
+    nodeId: process.env.NODE_ID?.trim() || '',
     // Where THIS node answers HTTP for its peers (e.g. http://10.0.0.5:2785). Written onto every
     // session this node claims, so a peer can forward a request to the engine's host. Empty (the
     // default) disables request forwarding entirely — the right setting for single-node
     // deployments, where the lookup would be pure overhead.
-    nodeUrl: process.env.NODE_URL || '',
+    nodeUrl: process.env.NODE_URL?.trim() || '',
     // Ceiling for one forwarded request (default 60s): engine operations can legitimately take
     // tens of seconds (a send with typing simulation, a media fetch), but a peer must not hold a
     // caller forever when the owner hangs.
@@ -572,7 +569,7 @@ export default () => ({
     // enabling it on a host without ffmpeg degrades to a clear 503 rather than a spawn error.
     enabled: process.env.MEDIA_CONVERSION_ENABLED === 'true',
     // Absolute path to the binary, for hosts that keep it outside PATH. Resolved via PATH by default.
-    ffmpegPath: process.env.FFMPEG_PATH || 'ffmpeg',
+    ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
     // Wall-clock ceiling for one conversion (default 60s). A codec can spin on malformed input, and
     // this process is spawned on a request path, so the timeout kills it rather than tying up a slot.
     timeoutMs: (() => {
@@ -609,8 +606,8 @@ export default () => ({
 
   // Storage configuration
   storage: {
-    type: process.env.STORAGE_TYPE || 'local',
-    localPath: process.env.STORAGE_LOCAL_PATH || './data/media',
+    type: process.env.STORAGE_TYPE?.trim() || 'local',
+    localPath: process.env.STORAGE_LOCAL_PATH?.trim() || './data/media',
     s3: {
       bucket: process.env.S3_BUCKET?.trim() || undefined,
       region: process.env.S3_REGION?.trim() || undefined,

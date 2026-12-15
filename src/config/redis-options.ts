@@ -1,4 +1,5 @@
 import type { ConnectionOptions as TlsOptions } from 'node:tls';
+import { resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../common/utils/env-int';
 
 /**
  * A plain shape rather than ioredis's RedisOptions: BullMQ types its connection against its own
@@ -30,10 +31,10 @@ export const DEFAULT_REDIS_CONNECT_TIMEOUT_MS = 5000;
 export function redisConnectionOptions(): RedisConnectionOptions {
   return {
     host: process.env.REDIS_HOST?.trim() || 'localhost',
-    port: parseInt(process.env.REDIS_PORT || '6379', 10),
+    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,
-    connectTimeout: parseInt(process.env.REDIS_CONNECT_TIMEOUT_MS || String(DEFAULT_REDIS_CONNECT_TIMEOUT_MS), 10),
+    connectTimeout: resolveNonNegativeIntEnv(process.env.REDIS_CONNECT_TIMEOUT_MS, DEFAULT_REDIS_CONNECT_TIMEOUT_MS),
     ...(process.env.REDIS_TLS === 'true' ? { tls: {} } : {}),
   };
 }

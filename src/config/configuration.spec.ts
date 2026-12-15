@@ -736,4 +736,104 @@ describe('configuration database name and SQLite path trimming', () => {
       }
     }
   });
+
+  it('falls back cleanly on whitespace-only numeric and string env vars instead of NaN or blank literals', () => {
+    const testKeys = [
+      'PORT',
+      'PLUGIN_STATE_DIR',
+      'HEADERS_TIMEOUT_MS',
+      'KEEPALIVE_TIMEOUT_MS',
+      'SEARCH_PROVIDER',
+      'STATS_CACHE_TTL_MS',
+      'REDIS_PORT',
+      'REDIS_CONNECT_TIMEOUT_MS',
+      'MAIN_DATABASE_TYPE',
+      'DATABASE_TYPE',
+      'POSTGRES_SCHEMA',
+      'DATABASE_PORT',
+      'DATABASE_POOL_SIZE',
+      'DATABASE_STATEMENT_TIMEOUT_MS',
+      'DATABASE_IDLE_TIMEOUT_MS',
+      'DATABASE_CONNECTION_TIMEOUT_MS',
+      'ENGINE_TYPE',
+      'PUPPETEER_EXECUTABLE_PATH',
+      'SESSION_DATA_PATH',
+      'BAILEYS_AUTH_DIR',
+      'MAX_CONCURRENT_SESSIONS',
+      'WEBHOOK_TIMEOUT',
+      'WEBHOOK_RETRY_DELAY',
+      'WEBHOOK_DISPATCH_CONCURRENCY',
+      'WEBHOOK_DISPATCH_MAX_QUEUED',
+      'RATE_LIMIT_SHORT_TTL',
+      'RATE_LIMIT_SHORT_LIMIT',
+      'RATE_LIMIT_MEDIUM_TTL',
+      'RATE_LIMIT_MEDIUM_LIMIT',
+      'RATE_LIMIT_LONG_TTL',
+      'RATE_LIMIT_LONG_LIMIT',
+      'PLUGINS_DIR',
+      'PLUGIN_CATALOG_URL',
+      'NODE_ID',
+      'NODE_URL',
+      'FFMPEG_PATH',
+      'STORAGE_TYPE',
+      'STORAGE_LOCAL_PATH',
+    ] as const;
+    const savedExtra = Object.fromEntries(testKeys.map(k => [k, process.env[k]]));
+    try {
+      for (const k of testKeys) {
+        process.env[k] = '   \t ';
+      }
+      const cfg = configuration();
+      expect(cfg.port).toBe(2785);
+      expect(cfg.dataDir).toBe(DEFAULT_DATA_DIR);
+      expect(cfg.http.headersTimeoutMs).toBe(65000);
+      expect(cfg.http.keepAliveTimeoutMs).toBe(5000);
+      expect(cfg.search.provider).toBe('auto');
+      expect(cfg.stats.cacheTtlMs).toBe(30000);
+      expect(cfg.redis.port).toBe(6379);
+      expect(cfg.redis.connectTimeoutMs).toBe(5000);
+      expect(cfg.database.type).toBe('sqlite');
+      expect(cfg.database.poolSize).toBe(10);
+      expect(cfg.database.statementTimeoutMs).toBe(30000);
+      expect(cfg.database.idleTimeoutMs).toBe(30000);
+      expect(cfg.database.connectionTimeoutMs).toBe(10000);
+      expect(cfg.dataDatabase.type).toBe('sqlite');
+      expect(cfg.dataDatabase.schema).toBe('public');
+      expect(cfg.dataDatabase.port).toBe(5432);
+      expect(cfg.dataDatabase.poolSize).toBe(10);
+      expect(cfg.dataDatabase.statementTimeoutMs).toBe(30000);
+      expect(cfg.dataDatabase.idleTimeoutMs).toBe(30000);
+      expect(cfg.dataDatabase.connectionTimeoutMs).toBe(10000);
+      expect(cfg.engine.type).toBe('whatsapp-web.js');
+      expect(cfg.engine.puppeteer.executablePath).toBeUndefined();
+      expect(cfg.engine.sessionDataPath).toBe('./data/sessions');
+      expect(cfg.engine.baileys.authDir).toBe('./data/baileys');
+      expect(cfg.sessions.maxConcurrent).toBe(0);
+      expect(cfg.webhook.timeout).toBe(10000);
+      expect(cfg.webhook.retryDelay).toBe(5000);
+      expect(cfg.webhook.dispatchConcurrency).toBe(16);
+      expect(cfg.webhook.dispatchMaxQueued).toBe(1000);
+      expect(cfg.api.rateLimit).toEqual({
+        shortTtl: 1000,
+        shortLimit: 10,
+        mediumTtl: 60000,
+        mediumLimit: 100,
+        longTtl: 3600000,
+        longLimit: 1000,
+      });
+      expect(cfg.plugins.dir).toBe(path.join(DEFAULT_DATA_DIR, 'plugins'));
+      expect(cfg.plugins.legacyDir).toBe('./plugins');
+      expect(cfg.plugins.catalogUrl).toContain('OpenWA-plugins');
+      expect(cfg.session.nodeId).toBe('');
+      expect(cfg.session.nodeUrl).toBe('');
+      expect(cfg.mediaConversion.ffmpegPath).toBe('ffmpeg');
+      expect(cfg.storage.type).toBe('local');
+      expect(cfg.storage.localPath).toBe('./data/media');
+    } finally {
+      for (const k of testKeys) {
+        if (savedExtra[k] === undefined) delete process.env[k];
+        else process.env[k] = savedExtra[k];
+      }
+    }
+  });
 });

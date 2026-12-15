@@ -49,7 +49,7 @@ const isKnownLane = (line: JournalLine<string>): line is JournalLine => JOURNAL_
 
 /** The journal's file: RECOVERY_JOURNAL_PATH, else beside the other data under ./data. */
 export function resolveRecoveryJournalPath(): string {
-  return process.env.RECOVERY_JOURNAL_PATH || './data/recovery-journal.jsonl';
+  return process.env.RECOVERY_JOURNAL_PATH?.trim() || './data/recovery-journal.jsonl';
 }
 
 /** Past this much more than what is kept, the file is written again with only what is kept. */
