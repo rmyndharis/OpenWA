@@ -125,7 +125,6 @@ describe('dispatchConversationMedia', () => {
 });
 
 import * as fs from 'fs';
-import * as os from 'os';
 import { PLUGIN_SHUTDOWN_WAIT_MS, PluginLoaderService } from './plugin-loader.service';
 import { ConfigService } from '@nestjs/config';
 import { ModuleRef } from '@nestjs/core';
