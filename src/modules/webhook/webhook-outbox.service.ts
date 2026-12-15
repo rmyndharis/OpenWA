@@ -7,7 +7,7 @@ import type { MessageEngineRef } from '../message/entities/message.entity';
 import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
-import { resolveSignedIntEnv } from '../../common/utils/env-int';
+import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-int';
 import { RECOVERY_MAX_BYTES } from '../../common/utils/recovery-queue';
 import { RecoveryJournal } from '../../common/utils/recovery-journal';
 import { startGuardedInterval } from '../../common/utils/guarded-interval';
@@ -393,6 +393,8 @@ export class WebhookOutboxService implements OnModuleInit, OnModuleDestroy {
           `outbound delivery record grow without bound; falling back to ${DEFAULT_OUTBOX_RETENTION_DAYS} days`,
       );
       days = DEFAULT_OUTBOX_RETENTION_DAYS;
+    } else if (days > MAX_RETENTION_DAYS) {
+      days = MAX_RETENTION_DAYS;
     }
     const onError = (err: unknown): void => this.logger.error('Outbound delivery record prune failed', String(err));
     const run = async (): Promise<void> => {

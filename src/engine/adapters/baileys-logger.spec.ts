@@ -381,4 +381,9 @@ describe('createBaileysLogger writes any record the library hands it', () => {
     expect(line.err).toMatchObject({ name: 'Error', message: 'stream errored', attempts: '5', self: '[Circular]' });
     expect(line.err.stack).toContain('baileys-logger.spec.ts');
   });
+
+  it('trims surrounding whitespace on BAILEYS_LOG_LEVEL', () => {
+    process.env.BAILEYS_LOG_LEVEL = '  debug  ';
+    expect(createBaileysLogger().level).toBe('debug');
+  });
 });

@@ -36,6 +36,14 @@ describe('resolveWebhookReconcilerOptions', () => {
     expect(opts.batchSize).toBe(50);
     expect(opts.maxAttempts).toBe(5);
   });
+
+  it('clamps oversized WEBHOOK_RECONCILE_GRACE_MS to 36500 days', () => {
+    expect(
+      resolveWebhookReconcilerOptions({
+        WEBHOOK_RECONCILE_GRACE_MS: String(36500 * 86_400_000 + 1000),
+      }).graceMs,
+    ).toBe(36500 * 86_400_000);
+  });
 });
 
 describe('WebhookReconcilerService', () => {

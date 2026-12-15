@@ -45,7 +45,7 @@ const BAILEYS_LOG_LEVELS = ['trace', 'debug', 'info', 'warn', 'error'];
  * captured with `BAILEYS_LOG_LEVEL=trace node dist/main > baileys-wire.log`.
  */
 export function createBaileysLogger(): BaileysLogger {
-  const configured = (process.env.BAILEYS_LOG_LEVEL ?? 'silent').toLowerCase();
+  const configured = (process.env.BAILEYS_LOG_LEVEL ?? 'silent').trim().toLowerCase();
   if (!BAILEYS_LOG_LEVELS.includes(configured)) {
     return createSilentLogger();
   }

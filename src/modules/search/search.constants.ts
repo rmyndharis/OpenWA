@@ -1,4 +1,4 @@
-import { resolveNonNegativeIntEnv } from '../../config/configuration';
+import { resolvePositiveIntEnv } from '../../config/configuration';
 import type { SearchMatch } from './search.types';
 
 /**
@@ -12,7 +12,7 @@ import type { SearchMatch } from './search.types';
  * SEARCH_OFFSET_MAX is a fixed deep-pagination guard (an offset this large is almost always a scan
  * or abuse pattern), intentionally not env-driven to avoid expanding the config surface.
  */
-export const SEARCH_LIMIT_MAX = resolveNonNegativeIntEnv(process.env.SEARCH_LIMIT_MAX, 100) || 100;
+export const SEARCH_LIMIT_MAX = resolvePositiveIntEnv(process.env.SEARCH_LIMIT_MAX, 100);
 
 /** Generous upper bound on offset across every provider. */
 export const SEARCH_OFFSET_MAX = 100_000;

@@ -932,6 +932,29 @@ describe('configuration database name and SQLite path trimming', () => {
       expect(capped.plugins.capTimeoutMs).toBe(30_000);
       expect(capped.webhook.retryDelay).toBe(5_000);
       expect(capped.mediaConversion.timeoutMs).toBe(60_000);
+
+      // Date-cutoff bounds and S3_KEY_PREFIX trimming.
+      const prevHours = process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS;
+      const prevPrefix = process.env.S3_KEY_PREFIX;
+      try {
+        process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS = '36501';
+        process.env.SESSION_LEASE_TTL_MS = String(36500 * 86_400_000 + 1);
+        process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS = String(36500 * 24 + 50);
+        process.env.S3_KEY_PREFIX = '  staging/  ';
+        const bounded = configuration();
+        expect(bounded.chatMedia.ttlDays).toBe(0);
+        expect(bounded.session.leaseTtlMs).toBe(60_000);
+        expect(bounded.webhook.failurePayloadRetentionHours).toBe(36500 * 24);
+        expect(bounded.storage.s3.keyPrefix).toBe('staging/');
+
+        process.env.S3_KEY_PREFIX = '   ';
+        expect(configuration().storage.s3.keyPrefix).toBeUndefined();
+      } finally {
+        if (prevHours === undefined) delete process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS;
+        else process.env.WEBHOOK_FAILURE_PAYLOAD_RETENTION_HOURS = prevHours;
+        if (prevPrefix === undefined) delete process.env.S3_KEY_PREFIX;
+        else process.env.S3_KEY_PREFIX = prevPrefix;
+      }
     } finally {
       for (const k of keys) {
         if (saved[k] === undefined) delete process.env[k];

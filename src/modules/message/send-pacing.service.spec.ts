@@ -339,10 +339,13 @@ describe('computeSendPacingConfig', () => {
   // A schedule with one bad entry falls back WHOLESALE rather than skipping the entry: a ramp with a
   // hole in it would apply a different policy than the operator wrote, and quietly sending more than
   // intended is the one outcome this feature exists to prevent.
-  it.each(['5,abc,20', '5,0,20', '', '   ', '5,-1'])('falls back to the default schedule for %p', raw => {
-    const parsed = computeSendPacingConfig({ SEND_PACING_WARMUP_SCHEDULE: raw }).warmupSchedule;
-    expect(parsed).toEqual(computeSendPacingConfig({}).warmupSchedule);
-  });
+  it.each(['5,abc,20', '5,0,20', '', '   ', '5,-1', '5,10.9,20', '1e2,20', '0x10,20'])(
+    'falls back to the default schedule for %p',
+    raw => {
+      const parsed = computeSendPacingConfig({ SEND_PACING_WARMUP_SCHEDULE: raw }).warmupSchedule;
+      expect(parsed).toEqual(computeSendPacingConfig({}).warmupSchedule);
+    },
+  );
 
   // A container env cannot carry the empty value: the blank-clearing at boot deletes it, and the
   // default schedule applies instead. `0` and `off` survive that, so they are the portable off switch.
@@ -358,12 +361,23 @@ describe('computeSendPacingConfig', () => {
   it.each([
     ['SEND_PACING_BREAKER_THRESHOLD', 'breakerThreshold'],
     ['SEND_PACING_BREAKER_COOLDOWN_MS', 'breakerCooldownMs'],
-  ])('falls back on a nonsensical %s', (envKey, field) => {
-    const withGarbage = computeSendPacingConfig({ [envKey]: 'nonsense' });
-    const withZero = computeSendPacingConfig({ [envKey]: '0' });
+  ])('falls back on a nonsensical, fractional, non-decimal, or unsafe %s', (envKey, field) => {
     const defaults = computeSendPacingConfig({});
-    expect(withGarbage[field as 'breakerThreshold']).toBe(defaults[field as 'breakerThreshold']);
-    expect(withZero[field as 'breakerThreshold']).toBe(defaults[field as 'breakerThreshold']);
+    for (const bad of ['nonsense', '0', '-5', '1.9', '1e4', '0x100', '1e30', '9007199254740992', '   ']) {
+      const cfg = computeSendPacingConfig({ [envKey]: bad });
+      expect(cfg[field as 'breakerThreshold']).toBe(defaults[field as 'breakerThreshold']);
+    }
+  });
+
+  it('enforces minimum and date-safe maximum bounds on SEND_PACING_BREAKER_COOLDOWN_MS', () => {
+    const defaults = computeSendPacingConfig({});
+    expect(computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: '999' }).breakerCooldownMs).toBe(
+      defaults.breakerCooldownMs,
+    );
+    expect(computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: '1000' }).breakerCooldownMs).toBe(1000);
+    expect(
+      computeSendPacingConfig({ SEND_PACING_BREAKER_COOLDOWN_MS: String(36500 * 86_400_000 + 1) }).breakerCooldownMs,
+    ).toBe(defaults.breakerCooldownMs);
   });
 });
 

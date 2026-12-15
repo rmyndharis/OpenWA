@@ -10,7 +10,7 @@ import { createLogger } from '../../common/services/logger.service';
 import { WEBHOOK_PRUNE_SHUTDOWN_WAIT_MS } from '../../common/services/shutdown-budget';
 import { resolveSessionScope } from '../../common/security/session-scope';
 import { pruneInBatches } from '../../common/utils/batched-prune';
-import { resolveSignedIntEnv } from '../../common/utils/env-int';
+import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-int';
 import { startGuardedInterval } from '../../common/utils/guarded-interval';
 import { ListOptions, resolveListWindow } from '../../common/utils/paginate';
 import { generateDeliveryId } from './utils/idempotency.util';
@@ -74,7 +74,10 @@ export class WebhookService implements OnModuleInit, OnModuleDestroy {
    */
   onModuleInit(): void {
     this.schedulePayloadPrune();
-    const retentionDays = Math.max(0, resolveSignedIntEnv(process.env.WEBHOOK_FAILURE_RETENTION_DAYS, 90));
+    const retentionDays = Math.min(
+      MAX_RETENTION_DAYS,
+      Math.max(0, resolveSignedIntEnv(process.env.WEBHOOK_FAILURE_RETENTION_DAYS, 90)),
+    );
     if (retentionDays <= 0) {
       this.logger.log('Webhook delivery-failure retention disabled (WEBHOOK_FAILURE_RETENTION_DAYS <= 0)');
       return;

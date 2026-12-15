@@ -12,7 +12,12 @@ import {
 } from './webhook-delivery.service';
 import { isDeliverableWebhook } from './utils/deliver-once';
 import { createLogger } from '../../common/services/logger.service';
-import { MAX_TIMER_MS, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../../config/configuration';
+import {
+  MAX_RETENTION_MS,
+  MAX_TIMER_MS,
+  resolveNonNegativeIntEnv,
+  resolvePositiveIntEnv,
+} from '../../config/configuration';
 
 export interface WebhookReconcilerOptions {
   /** 0 disables the sweep entirely. */
@@ -30,7 +35,7 @@ export interface WebhookReconcilerOptions {
 export function resolveWebhookReconcilerOptions(env: NodeJS.ProcessEnv = process.env): WebhookReconcilerOptions {
   return {
     intervalMs: resolveNonNegativeIntEnv(env.WEBHOOK_RECONCILE_INTERVAL_MS, 60_000, MAX_TIMER_MS),
-    graceMs: resolveNonNegativeIntEnv(env.WEBHOOK_RECONCILE_GRACE_MS, 60_000),
+    graceMs: Math.min(resolveNonNegativeIntEnv(env.WEBHOOK_RECONCILE_GRACE_MS, 60_000), MAX_RETENTION_MS),
     batchSize: resolvePositiveIntEnv(env.WEBHOOK_RECONCILE_BATCH_SIZE, 50),
     maxAttempts: resolvePositiveIntEnv(env.WEBHOOK_RECONCILE_MAX_ATTEMPTS, 5),
   };

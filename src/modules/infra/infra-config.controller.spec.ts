@@ -4251,6 +4251,8 @@ describe('InfraConfigController access', () => {
       'DATABASE_POOL_SIZE',
       'REDIS_HOST',
       'REDIS_PORT',
+      'ENGINE_TYPE',
+      'PUPPETEER_ARGS',
     ] as const;
     const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
     try {
@@ -4263,6 +4265,8 @@ describe('InfraConfigController access', () => {
       process.env.DATABASE_POOL_SIZE = '  25  ';
       process.env.REDIS_HOST = '  redis.internal  ';
       process.env.REDIS_PORT = '  6380  ';
+      process.env.ENGINE_TYPE = '   ';
+      process.env.PUPPETEER_ARGS = '   ';
       recordPinnedEnvKeys(process.env);
 
       const cfg = new InfraConfigController({} as never, {} as never, {} as never).getConfig();
@@ -4274,6 +4278,8 @@ describe('InfraConfigController access', () => {
       expect(cfg.database.poolSize).toBe(25);
       expect(cfg.redis.host).toBe('redis.internal');
       expect(cfg.redis.port).toBe('6380');
+      expect(cfg.engine.type).toBe('whatsapp-web.js');
+      expect(cfg.engine.browserArgs).toBe('');
 
       for (const badPool of ['0', '1e2', '0x10', '9007199254740992', '   ']) {
         process.env.DATABASE_POOL_SIZE = badPool;

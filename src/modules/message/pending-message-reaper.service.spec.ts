@@ -464,6 +464,14 @@ describe('resolvePendingMessageReaperOptions', () => {
       }),
     ).toEqual({ intervalMs: 600_000, graceMs: 3_600_000, batchSize: 50 });
   });
+
+  it('clamps oversized MESSAGE_REAPER_GRACE_MS to 36500 days', () => {
+    expect(
+      resolvePendingMessageReaperOptions({
+        MESSAGE_REAPER_GRACE_MS: String(36500 * 86_400_000 + 1000),
+      }).graceMs,
+    ).toBe(36500 * 86_400_000);
+  });
 });
 
 describe('PendingMessageReaperService.onModuleInit (scheduling)', () => {

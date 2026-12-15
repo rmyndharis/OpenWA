@@ -7,7 +7,7 @@ import { IngressReconcilerService } from './ingress-reconciler.service';
 import { createLogger } from '../../common/services/logger.service';
 import { SHUTDOWN_MAINTENANCE_WAIT_MS } from '../../common/services/shutdown-budget';
 import { pruneInBatches } from '../../common/utils/batched-prune';
-import { resolveSignedIntEnv } from '../../common/utils/env-int';
+import { MAX_RETENTION_DAYS, resolveSignedIntEnv } from '../../common/utils/env-int';
 
 // Dedup rows are a delivery-id oracle, not an audit log: provider retries arrive within minutes, so
 // a short window (default 7 days) bounds the table without weakening dedup. Failure rows carry the
@@ -50,9 +50,9 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
   ) {}
 
   onModuleInit(): void {
-    const retentionDays = Math.max(
-      0,
-      resolveSignedIntEnv(process.env.INGRESS_RETENTION_DAYS, DEFAULT_FAILURE_RETENTION_DAYS),
+    const retentionDays = Math.min(
+      MAX_RETENTION_DAYS,
+      Math.max(0, resolveSignedIntEnv(process.env.INGRESS_RETENTION_DAYS, DEFAULT_FAILURE_RETENTION_DAYS)),
     );
 
     let dedupDays = resolveSignedIntEnv(process.env.INGRESS_DEDUP_RETENTION_DAYS, DEFAULT_DEDUP_RETENTION_DAYS);
@@ -63,6 +63,8 @@ export class IntegrationRetentionService implements OnModuleInit, OnModuleDestro
         { action: 'ingress_dedup_retention_clamped' },
       );
       dedupDays = DEFAULT_DEDUP_RETENTION_DAYS;
+    } else if (dedupDays > MAX_RETENTION_DAYS) {
+      dedupDays = MAX_RETENTION_DAYS;
     }
     if (retentionDays <= 0) {
       this.logger.log(

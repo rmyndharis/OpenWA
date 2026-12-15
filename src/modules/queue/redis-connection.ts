@@ -1,5 +1,5 @@
 import type { Queue } from 'bullmq';
-import { MAX_TIMER_MS, resolveNonNegativeIntEnv } from '../../config/configuration';
+import { MAX_TIMER_MS, resolvePositiveIntEnv } from '../../config/configuration';
 import {
   DEFAULT_REDIS_CONNECT_TIMEOUT_MS,
   redisConnectionOptions,
@@ -141,7 +141,7 @@ const DEFAULT_WEBHOOK_WORKER_CONCURRENCY = 10;
  * workerConnectionOptions above.)
  */
 export function webhookWorkerConcurrency(): number {
-  return resolveNonNegativeIntEnv(process.env.WEBHOOK_WORKER_CONCURRENCY, 0) || DEFAULT_WEBHOOK_WORKER_CONCURRENCY;
+  return resolvePositiveIntEnv(process.env.WEBHOOK_WORKER_CONCURRENCY, DEFAULT_WEBHOOK_WORKER_CONCURRENCY);
 }
 
 /** Default number of ingress events the Worker processes in parallel. */
@@ -160,5 +160,5 @@ const DEFAULT_INGRESS_WORKER_CONCURRENCY = 10;
  * validation (env.validation.ts).
  */
 export function ingressWorkerConcurrency(): number {
-  return resolveNonNegativeIntEnv(process.env.INGRESS_WORKER_CONCURRENCY, 0) || DEFAULT_INGRESS_WORKER_CONCURRENCY;
+  return resolvePositiveIntEnv(process.env.INGRESS_WORKER_CONCURRENCY, DEFAULT_INGRESS_WORKER_CONCURRENCY);
 }

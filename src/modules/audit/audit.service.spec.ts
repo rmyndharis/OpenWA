@@ -381,4 +381,16 @@ describe('AuditService.onModuleInit retention env parsing', () => {
       }
     },
   );
+
+  it('clamps oversized AUDIT_RETENTION_DAYS to 36500 days to avoid SQLite date truncation or Invalid Date', () => {
+    process.env.AUDIT_RETENTION_DAYS = '200000000';
+    const svc = makeService();
+    const cleanupSpy = jest.spyOn(svc, 'cleanup').mockResolvedValue(0);
+    svc.onModuleInit();
+    try {
+      expect(cleanupSpy).toHaveBeenCalledWith(36500);
+    } finally {
+      svc.onModuleDestroy();
+    }
+  });
 });

@@ -422,6 +422,12 @@ describe('WebhookOutboxService retention', () => {
         expect(pruneSpy).toHaveBeenCalledWith(7);
         await service.onModuleDestroy();
       }
+      pruneSpy.mockClear();
+      process.env.WEBHOOK_OUTBOX_RETENTION_DAYS = '200000000';
+      service.onModuleInit();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(pruneSpy).toHaveBeenCalledWith(36500);
+      await service.onModuleDestroy();
     } finally {
       pruneSpy.mockRestore();
       await service.onModuleDestroy();

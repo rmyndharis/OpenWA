@@ -1267,4 +1267,29 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
       /BAILEYS_WA_VERSION must be a valid WhatsApp Web version/,
     );
   });
+
+  it('rejects SESSION_LEASE_TTL_MS past 36500 days and avoids duplicate secondary range errors on non-decimal inputs', () => {
+    expect(() => validateEnv({ SESSION_LEASE_TTL_MS: String(36500 * 86_400_000 + 1) })).toThrow(
+      /SESSION_LEASE_TTL_MS must be at most 3153600000000 ms, 36500 days/,
+    );
+    expect(() => validateEnv({ SESSION_LEASE_TTL_MS: String(36500 * 86_400_000) })).not.toThrow();
+
+    let nonDecimalLeaseMsg = '';
+    try {
+      validateEnv({ SESSION_LEASE_TTL_MS: '1e3' });
+    } catch (err) {
+      nonDecimalLeaseMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(nonDecimalLeaseMsg).toMatch(/SESSION_LEASE_TTL_MS must be a positive integer/);
+    expect(nonDecimalLeaseMsg).not.toMatch(/less than half/);
+
+    let nonDecimalAuditMsg = '';
+    try {
+      validateEnv({ AUDIT_RETENTION_DAYS: '1e9' });
+    } catch (err) {
+      nonDecimalAuditMsg = err instanceof Error ? err.message : String(err);
+    }
+    expect(nonDecimalAuditMsg).toMatch(/AUDIT_RETENTION_DAYS must be an integer/);
+    expect(nonDecimalAuditMsg).not.toMatch(/must be at most 36500/);
+  });
 });
