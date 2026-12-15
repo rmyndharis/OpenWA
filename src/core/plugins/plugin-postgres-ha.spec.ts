@@ -3984,4 +3984,182 @@ describe('PluginLoaderService remote HA reconciliation and durable lifecycle', (
       storage.onModuleDestroy();
     }
   });
+
+  it('does not mutate in-memory registry on NUL rejection across best-effort PostgreSQL patch methods and rethrows when mustPersist is true', async () => {
+    const pg = createFakePostgresMainDataSource();
+    const cfg = {
+      get: (key: string) =>
+        key === 'dataDir' ? dataDir : key === 'plugins.dir' ? path.join(dataDir, 'plugins') : undefined,
+    } as unknown as ConfigService;
+
+    const errorSpy = jest.spyOn(LoggerService.prototype, 'error').mockImplementation(() => undefined);
+    const storage = new PluginStorageService(cfg, pg.dataSource);
+    try {
+      await storage.onModuleInit();
+
+      const initialConfig = { token: 'clean' };
+      const initialSessions = ['sess-1'];
+      const initialSessionConfig = { 'sess-1': { note: 'ok' } };
+      storage.setPluginEntry(
+        makeEntry('nul-patch-target', {
+          name: 'NUL Patch Target',
+          config: { ...initialConfig },
+          activeSessions: [...initialSessions],
+          sessionConfig: { 'sess-1': { ...initialSessionConfig['sess-1'] } },
+        }),
+      );
+      await storage.flushRegistryWrites();
+
+      // 1. enqueueBestEffortPostgresPatch (setPluginConfig without mustPersist)
+      storage.setPluginConfig('nul-patch-target', { token: 'bad\u0000best-effort' });
+      await storage.flushRegistryWrites();
+      expect(storage.getPluginEntry('nul-patch-target')?.config).toEqual(initialConfig);
+
+      // 2. commitEntryChangeDurable (setPluginConfigDurable)
+      await storage.setPluginConfigDurable('nul-patch-target', { token: 'bad\u0000durable' }, { mustPersist: false });
+      expect(storage.getPluginEntry('nul-patch-target')?.config).toEqual(initialConfig);
+      await expect(
+        storage.setPluginConfigDurable('nul-patch-target', { token: 'bad\u0000durable' }, { mustPersist: true }),
+      ).rejects.toThrow(PluginRegistryWriteError);
+      expect(storage.getPluginEntry('nul-patch-target')?.config).toEqual(initialConfig);
+
+      // 3. patchPluginConfigDurable
+      const patchRes = await storage.patchPluginConfigDurable(
+        'nul-patch-target',
+        () => ({ config: { token: 'bad\u0000patch' } }),
+        { mustPersist: false },
+      );
+      expect(patchRes).toBeUndefined();
+      expect(storage.getPluginEntry('nul-patch-target')?.config).toEqual(initialConfig);
+      await expect(
+        storage.patchPluginConfigDurable('nul-patch-target', () => ({ config: { token: 'bad\u0000patch' } }), {
+          mustPersist: true,
+        }),
+      ).rejects.toThrow(PluginRegistryWriteError);
+      expect(storage.getPluginEntry('nul-patch-target')?.config).toEqual(initialConfig);
+
+      // 4. updatePluginSessionsDurable
+      const sessionsRes = await storage.updatePluginSessionsDurable(
+        'nul-patch-target',
+        { add: ['sess\u0000bad'] },
+        { mustPersist: false },
+      );
+      expect(sessionsRes).toBeUndefined();
+      expect(storage.getPluginEntry('nul-patch-target')?.activeSessions).toEqual(initialSessions);
+      await expect(
+        storage.updatePluginSessionsDurable('nul-patch-target', { add: ['sess\u0000bad'] }, { mustPersist: true }),
+      ).rejects.toThrow(PluginRegistryWriteError);
+      expect(storage.getPluginEntry('nul-patch-target')?.activeSessions).toEqual(initialSessions);
+
+      // 5. updatePluginSessionConfigEntryDurable
+      const sessCfgRes = await storage.updatePluginSessionConfigEntryDurable(
+        'nul-patch-target',
+        'sess-1',
+        { note: 'bad\u0000val' },
+        { mustPersist: false },
+      );
+      expect(sessCfgRes).toBeUndefined();
+      expect(storage.getPluginEntry('nul-patch-target')?.sessionConfig).toEqual(initialSessionConfig);
+      await expect(
+        storage.updatePluginSessionConfigEntryDurable(
+          'nul-patch-target',
+          'sess-1',
+          { note: 'bad\u0000val' },
+          { mustPersist: true },
+        ),
+      ).rejects.toThrow(PluginRegistryWriteError);
+      expect(storage.getPluginEntry('nul-patch-target')?.sessionConfig).toEqual(initialSessionConfig);
+
+      // 6. patchPluginSessionConfigEntryDurable
+      const patchSessCfgRes = await storage.patchPluginSessionConfigEntryDurable(
+        'nul-patch-target',
+        'sess-1',
+        () => ({ note: 'bad\u0000patched' }),
+        { mustPersist: false },
+      );
+      expect(patchSessCfgRes).toBeUndefined();
+      expect(storage.getPluginEntry('nul-patch-target')?.sessionConfig).toEqual(initialSessionConfig);
+      await expect(
+        storage.patchPluginSessionConfigEntryDurable(
+          'nul-patch-target',
+          'sess-1',
+          () => ({ note: 'bad\u0000patched' }),
+          {
+            mustPersist: true,
+          },
+        ),
+      ).rejects.toThrow(PluginRegistryWriteError);
+      expect(storage.getPluginEntry('nul-patch-target')?.sessionConfig).toEqual(initialSessionConfig);
+    } finally {
+      errorSpy.mockRestore();
+      storage.onModuleDestroy();
+    }
+  });
+
+  it('treats PostgreSQL jsonb-reordered config keys as unchanged in syncFromRegistry and setPluginSessionConfigDurable', async () => {
+    const { pg, cache, storage, loader } = createHarness();
+    await storage.onModuleInit();
+    await loader.onModuleInit();
+
+    const onConfigChange = jest.fn();
+    loader.registerBuiltInPlugin(
+      {
+        id: 'key-order-plugin',
+        name: 'Key Order Plugin',
+        version: '1.0.0',
+        type: PluginType.EXTENSION,
+        main: 'index.js',
+      },
+      { onConfigChange },
+      { alpha: 'a', nested: { first: 1, second: 2 }, beta: 'b' },
+    );
+    await storage.flushRegistryWrites();
+    await loader.enablePlugin('key-order-plugin');
+    expect(onConfigChange).not.toHaveBeenCalled();
+
+    // Simulate PostgreSQL jsonb returning the exact same config with reordered top-level and nested keys.
+    const existingRow = JSON.parse(pg.registryRows.get('key-order-plugin')!.entryJson) as PluginRegistryEntry;
+    const reorderedEntry: PluginRegistryEntry = {
+      ...existingRow,
+      config: { beta: 'b', nested: { second: 2, first: 1 }, alpha: 'a' },
+    };
+    pg.registryRows.set('key-order-plugin', {
+      pluginId: 'key-order-plugin',
+      entryJson: JSON.stringify(reorderedEntry),
+      updatedAt: new Date(),
+    });
+
+    // 1. syncFromRegistry must not emit spurious onConfigChange.
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'key-order-plugin' }),
+    );
+    await storage.flushRegistryWrites();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onConfigChange).not.toHaveBeenCalled();
+
+    // 2. setPluginSessionConfigDurable returning reordered base config must not emit spurious onConfigChange.
+    await loader.setPluginSessionConfigDurable('key-order-plugin', 'sess-1', { inboxId: 7 });
+    expect(onConfigChange).not.toHaveBeenCalled();
+
+    // 3. A real value change still emits onConfigChange.
+    pg.registryRows.set('key-order-plugin', {
+      pluginId: 'key-order-plugin',
+      entryJson: JSON.stringify({
+        ...reorderedEntry,
+        config: { beta: 'b-changed', nested: { second: 2, first: 1 }, alpha: 'a' },
+      }),
+      updatedAt: new Date(),
+    });
+    cache.emitMessage(
+      PLUGIN_REGISTRY_INVALIDATION_CHANNEL,
+      JSON.stringify({ origin: 'remote-peer', pluginId: 'key-order-plugin' }),
+    );
+    await storage.flushRegistryWrites();
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onConfigChange).toHaveBeenCalledTimes(1);
+
+    await loader.onModuleDestroy();
+    storage.onModuleDestroy();
+  });
 });

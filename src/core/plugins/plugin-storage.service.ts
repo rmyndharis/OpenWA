@@ -156,10 +156,32 @@ async function sameFile(a: string, b: string): Promise<boolean> {
 const LONE_SURROGATE = /\p{Cs}/u;
 const isStorableKey = (key: string): boolean => isSafeStorageKey(key) && !LONE_SURROGATE.test(key);
 
+/** Thrown when a registry write to PostgreSQL contains U+0000 (which PostgreSQL text/jsonb rejects). */
+class PluginRegistryNulError extends Error {
+  constructor(label: string) {
+    super(`${label} must not contain NUL characters`);
+    this.name = 'PluginRegistryNulError';
+  }
+}
+
 /** Reject U+0000 before writing JSON to PostgreSQL text columns that are later cast to jsonb (SQLSTATE 22P05). */
 function assertNoNulForPostgres(value: unknown, label = 'Plugin registry entry'): void {
   if (containsNul(value)) {
-    throw new Error(`${label} must not contain NUL characters`);
+    throw new PluginRegistryNulError(label);
+  }
+}
+
+/**
+ * Normalize a value through JSON serialization so explicit `undefined`-valued object properties
+ * and non-JSON representations compare identically to the JSONB row returned by PostgreSQL.
+ */
+export function normalizeForJsonComparison(value: unknown): unknown {
+  if (value === undefined) return null;
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized === undefined ? null : JSON.parse(serialized);
+  } catch {
+    return value;
   }
 }
 
@@ -819,6 +841,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     updatedAt: Date,
   ): Promise<{ kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> {
     if (!this.mainDataSource) return { kind: 'missing' };
+    assertNoNulForPostgres(pluginId, 'Plugin id');
+    assertNoNulForPostgres(sessionId, 'Session id');
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
@@ -853,6 +877,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     updatedAt: Date,
   ): Promise<PluginRegistryEntry | null> {
     if (!this.mainDataSource) return null;
+    assertNoNulForPostgres(pluginId, 'Plugin id');
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
@@ -899,6 +924,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     updatedAt: Date,
   ): Promise<{ kind: 'aborted' } | { kind: 'missing' } | { kind: 'updated'; entry: PluginRegistryEntry }> {
     if (!this.mainDataSource) return { kind: 'missing' };
+    assertNoNulForPostgres(pluginId, 'Plugin id');
     type RegistryRow = { pluginId: string; entryJson: string; updatedAt: Date | string };
     const runWithQuery = async (
       query: <T = unknown>(sql: string, params?: unknown[]) => Promise<T>,
@@ -935,18 +961,8 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
     return runWithQuery((sql, params) => this.mainDataSource!.query(sql, params));
   }
 
-  /**
-   * Normalize a value through JSON serialization so explicit `undefined`-valued object properties
-   * and non-JSON representations compare identically to the JSONB row returned by PostgreSQL.
-   */
   private normalizeForJsonComparison(value: unknown): unknown {
-    if (value === undefined) return null;
-    try {
-      const serialized = JSON.stringify(value);
-      return serialized === undefined ? null : JSON.parse(serialized);
-    } catch {
-      return value;
-    }
+    return normalizeForJsonComparison(value);
   }
 
   /**
@@ -994,9 +1010,12 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
       } catch (error) {
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
+        if (error instanceof PluginRegistryNulError) {
+          return;
+        }
         Object.assign(current, change, { updatedAt });
         this.registry.set(pluginId, current);
       }
@@ -1203,11 +1222,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       } catch (error) {
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
         if (mustPersist) {
           throw new PluginRegistryWriteError(error);
+        }
+        if (error instanceof PluginRegistryNulError) {
+          return;
         }
         if (current) {
           Object.assign(current, change, { updatedAt });
@@ -1736,11 +1758,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         if (error instanceof CallbackRejectedError) throw error.original;
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
         if (mustPersist) {
           throw new PluginRegistryWriteError(error);
+        }
+        if (error instanceof PluginRegistryNulError) {
+          return undefined;
         }
         if (current) {
           const fallbackChange = computedChange === undefined ? computeChange(current) : computedChange;
@@ -1844,11 +1869,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       } catch (error) {
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
         if (mustPersist) {
           throw new PluginRegistryWriteError(error);
+        }
+        if (error instanceof PluginRegistryNulError) {
+          return undefined;
         }
         if (current) {
           const next = applyPluginSessionsDelta(current.activeSessions, delta);
@@ -1945,11 +1973,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       } catch (error) {
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
         if (mustPersist) {
           throw new PluginRegistryWriteError(error);
+        }
+        if (error instanceof PluginRegistryNulError) {
+          return undefined;
         }
         if (current) {
           Object.assign(current, { sessionConfig: buildNextMap(current.sessionConfig), updatedAt });
@@ -2047,11 +2078,14 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         if (error instanceof CallbackRejectedError) throw error.original;
         if (error instanceof PluginRegistryWriteError) throw error;
         this.logger.error('Failed to save plugin registry row to PostgreSQL', String(error), {
-          pluginId,
+          pluginId: pluginId.split('\u0000').join('\\u0000'),
           action: 'registry_save_failed',
         });
         if (mustPersist) {
           throw new PluginRegistryWriteError(error);
+        }
+        if (error instanceof PluginRegistryNulError) {
+          return undefined;
         }
         if (current) {
           const fallbackValue = hasComputed ? computedValue : computeEntry(current);
@@ -2229,18 +2263,27 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
 
     type Frame =
       | { kind: 'enter'; value: unknown; inArray: boolean }
-      | { kind: 'array'; arr: unknown[]; index: number }
-      | { kind: 'exit'; obj: object };
+      | { kind: 'array'; arr: unknown[]; index: number; startBytes: number; startOmitted: number }
+      | { kind: 'exit'; obj: object; startBytes: number; startOmitted: number };
     const stack: Frame[] = [{ kind: 'enter', value: root, inArray: false }];
     const ancestors = new Set<object>();
+    const memoized = new Map<object, { bytes: number; omittedProps: number }>();
+    const maxMemoEntries = 200_000;
+    const recordMemo = (obj: object, bytes: number, omitted: number): void => {
+      if (memoized.size >= maxMemoEntries) {
+        memoized.clear();
+      }
+      memoized.set(obj, { bytes, omittedProps: omitted });
+    };
     let estimatedBytes = 0;
-    let inspectedEntries = 0;
-    const maxInspectedEntries = Math.min(Math.max(10_000, maxBytes), 200_000);
+    let omittedProps = 0;
+    const maxOmittedProps = Math.min(Math.max(10_000, maxBytes), 200_000);
 
     while (stack.length > 0) {
       const frame = stack.pop()!;
       if (frame.kind === 'exit') {
         ancestors.delete(frame.obj);
+        recordMemo(frame.obj, estimatedBytes - frame.startBytes, omittedProps - frame.startOmitted);
         continue;
       }
       if (frame.kind === 'array') {
@@ -2288,6 +2331,7 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
         }
         if (!pausedForChild) {
           ancestors.delete(arr);
+          recordMemo(arr, estimatedBytes - frame.startBytes, omittedProps - frame.startOmitted);
         }
         continue;
       }
@@ -2331,12 +2375,18 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
       }
 
       const obj: object = v;
-      inspectedEntries++;
-      if (inspectedEntries > maxInspectedEntries) {
-        throw quotaError();
-      }
       if (ancestors.has(obj)) {
         throw new TypeError('Converting circular structure to JSON');
+      }
+      const cached = memoized.get(obj);
+      if (cached !== undefined) {
+        estimatedBytes += cached.bytes;
+        checkBudget(estimatedBytes);
+        omittedProps += cached.omittedProps;
+        if (omittedProps > maxOmittedProps) {
+          throw quotaError();
+        }
+        continue;
       }
 
       if (types.isDate(obj)) {
@@ -2357,34 +2407,63 @@ export class PluginStorageService implements OnModuleInit, OnModuleDestroy {
           checkBudget(estimatedBytes);
           continue;
         }
+        const startBytes = estimatedBytes;
+        const startOmitted = omittedProps;
         checkBudget(estimatedBytes + len * 2 + 1);
         estimatedBytes += len + 1;
         checkBudget(estimatedBytes);
         ancestors.add(obj);
-        stack.push({ kind: 'array', arr: obj, index: 0 });
+        stack.push({ kind: 'array', arr: obj, index: 0, startBytes, startOmitted });
         continue;
       }
 
+      const startBytes = estimatedBytes;
+      const startOmitted = omittedProps;
       estimatedBytes += 2;
       checkBudget(estimatedBytes);
       ancestors.add(obj);
-      stack.push({ kind: 'exit', obj });
+      stack.push({ kind: 'exit', obj, startBytes, startOmitted });
       let propCount = 0;
+      let queuedObjects = 0;
       const record = obj as Record<string, unknown>;
       for (const key in record) {
         if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
-        inspectedEntries++;
-        if (inspectedEntries > maxInspectedEntries) {
-          throw quotaError();
-        }
         const propVal = record[key];
         if (propVal === undefined || typeof propVal === 'function' || typeof propVal === 'symbol') {
+          omittedProps++;
+          if (omittedProps > maxOmittedProps) {
+            throw quotaError();
+          }
           continue;
         }
         estimatedBytes += key.length + 3 + (propCount > 0 ? 1 : 0);
         propCount++;
-        checkBudget(estimatedBytes + propCount);
-        stack.push({ kind: 'enter', value: propVal, inArray: false });
+        if (propVal === null) {
+          estimatedBytes += 4;
+          checkBudget(estimatedBytes + queuedObjects);
+          continue;
+        }
+        switch (typeof propVal) {
+          case 'string':
+            estimatedBytes += propVal.length + 2;
+            checkBudget(estimatedBytes + queuedObjects);
+            continue;
+          case 'boolean':
+            estimatedBytes += propVal ? 4 : 5;
+            checkBudget(estimatedBytes + queuedObjects);
+            continue;
+          case 'number':
+            estimatedBytes += Number.isFinite(propVal) ? 1 : 4;
+            checkBudget(estimatedBytes + queuedObjects);
+            continue;
+          case 'bigint':
+            throw new TypeError('Do not know how to serialize a BigInt');
+          case 'object':
+            queuedObjects++;
+            checkBudget(estimatedBytes + queuedObjects);
+            stack.push({ kind: 'enter', value: propVal, inArray: false });
+            break;
+        }
       }
     }
   }

@@ -48,8 +48,8 @@ function workerText(value: unknown): string {
 
 /** Budgets bounding deterministic send-argument digesting so shared-reference DAGs cannot hang the host. */
 const MAX_DIGEST_NODES = 10_000;
-const MAX_DIGEST_BYTES = 1024 * 1024;
 const MAX_DIGEST_DEPTH = 32;
+const DIGEST_STRING_CHUNK_CHARS = 65_536;
 
 /** Budgets bounding expanded IPC hook-result and search-result payloads before host adoption. */
 const MAX_IPC_RESULT_NODES = 50_000;
@@ -87,169 +87,363 @@ class DigestBudgetExceededError extends Error {
 interface DigestBudget {
   nodes: number;
   bytes: number;
+  maxBytes: number;
+}
+
+function isArrayIndexInRange(key: string, len: number): boolean {
+  if (key.length === 0) return false;
+  const first = key.charCodeAt(0);
+  if (first < 48 || first > 57) return false;
+  if (key.length > 1 && first === 48) return false;
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n < len && String(n) === key;
 }
 
 function chargeDigestBytes(budget: DigestBudget, bytes: number): void {
   budget.bytes += bytes;
-  if (budget.bytes > MAX_DIGEST_BYTES) {
-    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+  if (budget.bytes > budget.maxBytes) {
+    throw new DigestBudgetExceededError(`expanded size exceeds ${budget.maxBytes} bytes`);
   }
 }
 
-function chargeDigestString(budget: DigestBudget, value: string): void {
+function chargeDigestString(budget: DigestBudget, value: string): number {
   // UTF-8 byte length is always >= UTF-16 code unit length, so fail O(1) on giant strings first.
-  if (value.length > MAX_DIGEST_BYTES - budget.bytes) {
-    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+  if (value.length > budget.maxBytes - budget.bytes) {
+    throw new DigestBudgetExceededError(`expanded size exceeds ${budget.maxBytes} bytes`);
   }
-  chargeDigestBytes(budget, value.length < 32 ? value.length : Buffer.byteLength(value, 'utf8'));
+  const byteLen = Buffer.byteLength(value, 'utf8');
+  chargeDigestBytes(budget, byteLen);
+  return byteLen;
 }
 
 function chargeDigestBigInt(budget: DigestBudget, value: bigint): void {
-  const bytes = measureBigIntBytesOrOverflow(value, MAX_DIGEST_BYTES - budget.bytes);
+  const bytes = measureBigIntBytesOrOverflow(value, budget.maxBytes - budget.bytes);
   if (bytes === null) {
-    throw new DigestBudgetExceededError(`expanded size exceeds ${MAX_DIGEST_BYTES} bytes`);
+    throw new DigestBudgetExceededError(
+      `expanded size exceeds ${Math.min(budget.maxBytes, MAX_IPC_BIGINT_BYTES)} bytes`,
+    );
   }
   chargeDigestBytes(budget, bytes);
 }
 
+function updateHashUtf8(hash: ReturnType<typeof createHash>, value: string): void {
+  if (value.length <= DIGEST_STRING_CHUNK_CHARS) {
+    hash.update(value, 'utf8');
+    return;
+  }
+  let offset = 0;
+  while (offset < value.length) {
+    let end = Math.min(offset + DIGEST_STRING_CHUNK_CHARS, value.length);
+    if (end < value.length) {
+      const lastCode = value.charCodeAt(end - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        end++;
+      }
+    }
+    hash.update(value.slice(offset, end), 'utf8');
+    offset = end;
+  }
+}
+
 /**
- * Recursively normalize plain object keys in sorted order with cycle protection and strict
- * visited-node, byte, and depth budgets for deterministic send digests. Shared DAG references
- * are counted on every visit because normalization reconstructs plain objects/arrays.
+ * Stream normalized capability send arguments directly into SHA-256 with deterministic type tags,
+ * length-prefixed delimiters, canonical sorted object keys, cycle protection, and strict visited-node,
+ * byte, and depth budgets. Streaming avoids materializing a serialized copy of large media payloads.
  */
-function normalizeForDigest(
-  value: unknown,
-  seen = new WeakSet<object>(),
-  budget: DigestBudget = { nodes: 0, bytes: 0 },
-  depth = 0,
-): unknown {
-  if (depth > MAX_DIGEST_DEPTH) {
-    throw new DigestBudgetExceededError(`nesting depth exceeds ${MAX_DIGEST_DEPTH}`);
-  }
-  budget.nodes++;
-  if (budget.nodes > MAX_DIGEST_NODES) {
-    throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
-  }
-  if (typeof value === 'string') {
-    chargeDigestString(budget, value);
-    return value;
-  }
-  if (typeof value === 'bigint') {
-    chargeDigestBigInt(budget, value);
-    return value;
-  }
-  if (value === null || typeof value !== 'object') {
-    chargeDigestBytes(budget, 8);
-    return value;
-  }
-  if (ArrayBuffer.isView(value)) {
-    chargeDigestBytes(budget, value.byteLength);
-    return value;
-  }
-  if (value instanceof ArrayBuffer || types.isArrayBuffer(value) || types.isSharedArrayBuffer(value)) {
-    chargeDigestBytes(budget, value.byteLength);
-    return value;
-  }
-  if (value instanceof Date || types.isDate(value)) {
-    chargeDigestBytes(budget, 8);
-    return value;
-  }
-  if (value instanceof RegExp || types.isRegExp(value)) {
-    chargeDigestString(budget, value.source);
-    chargeDigestBytes(budget, value.flags.length);
-    return value;
-  }
-  if (types.isStringObject(value)) {
-    chargeDigestString(budget, String.prototype.valueOf.call(value));
-    return value;
-  }
-  if (types.isBigIntObject(value)) {
-    chargeDigestBigInt(budget, BigInt.prototype.valueOf.call(value));
-    return value;
-  }
-  if (seen.has(value)) return '[Circular]';
-  if (Array.isArray(value)) {
-    if (value.length > MAX_DIGEST_NODES - budget.nodes) {
+export function computeSendArgsDigest(root: unknown, maxBytes: number = MAX_CAP_ARGS_BYTES): string {
+  const effectiveMaxBytes = Number.isFinite(maxBytes) ? maxBytes : MAX_CAP_MEDIA_ARGS_BYTES;
+  const hash = createHash('sha256');
+  const numBuf = Buffer.allocUnsafe(8);
+  const ancestors = new Map<object, number>();
+  const seenBuffers = new Set<ArrayBufferLike>();
+  const budget: DigestBudget = { nodes: 0, bytes: 0, maxBytes: effectiveMaxBytes };
+
+  const writeNumber = (tag: string, value: number): void => {
+    hash.update(tag);
+    if (Number.isNaN(value)) {
+      numBuf.writeBigUInt64BE(0x7ff8_0000_0000_0000n, 0);
+    } else {
+      numBuf.writeDoubleBE(value, 0);
+    }
+    hash.update(numBuf);
+  };
+
+  const hashOptionalString = (field: unknown, depth: number): void => {
+    if (typeof field === 'string') {
+      const len = chargeDigestString(budget, field);
+      hash.update(`S${len}:`);
+      updateHashUtf8(hash, field);
+    } else if (field === undefined) {
+      hash.update('U');
+    } else {
+      visit(field, depth + 1);
+    }
+  };
+
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > MAX_DIGEST_DEPTH) {
+      throw new DigestBudgetExceededError(`nesting depth exceeds ${MAX_DIGEST_DEPTH}`);
+    }
+    budget.nodes++;
+    if (budget.nodes > MAX_DIGEST_NODES) {
       throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
     }
-    seen.add(value);
-    try {
-      const out = new Array<unknown>(value.length);
-      for (let i = 0; i < value.length; i++) {
-        out[i] = normalizeForDigest(value[i], seen, budget, depth + 1);
+    if (value === null) {
+      chargeDigestBytes(budget, 8);
+      hash.update('N');
+      return;
+    }
+    switch (typeof value) {
+      case 'undefined':
+        chargeDigestBytes(budget, 8);
+        hash.update('U');
+        return;
+      case 'boolean':
+        chargeDigestBytes(budget, 8);
+        hash.update(value ? 'T' : 'F');
+        return;
+      case 'number':
+        chargeDigestBytes(budget, 8);
+        writeNumber('D', value);
+        return;
+      case 'string': {
+        const len = chargeDigestString(budget, value);
+        hash.update(`S${len}:`);
+        updateHashUtf8(hash, value);
+        return;
       }
-      return out;
-    } finally {
-      seen.delete(value);
-    }
-  }
-  if (types.isMap(value)) {
-    if (value.size * 2 > MAX_DIGEST_NODES - budget.nodes) {
-      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
-    }
-    seen.add(value);
-    try {
-      for (const [k, v] of value.entries()) {
-        normalizeForDigest(k, seen, budget, depth + 1);
-        normalizeForDigest(v, seen, budget, depth + 1);
+      case 'bigint': {
+        chargeDigestBigInt(budget, value);
+        const sign = value < 0n ? '-' : '+';
+        const hex = (value < 0n ? -value : value).toString(16);
+        hash.update(`I${sign}${hex.length}:`);
+        updateHashUtf8(hash, hex);
+        return;
       }
-    } finally {
-      seen.delete(value);
-    }
-    return value;
-  }
-  if (types.isSet(value)) {
-    if (value.size > MAX_DIGEST_NODES - budget.nodes) {
-      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
-    }
-    seen.add(value);
-    try {
-      for (const item of value.values()) {
-        normalizeForDigest(item, seen, budget, depth + 1);
+      case 'symbol': {
+        const desc = String(value);
+        const len = chargeDigestString(budget, desc);
+        hash.update(`Y${len}:`);
+        updateHashUtf8(hash, desc);
+        return;
       }
-    } finally {
-      seen.delete(value);
+      case 'function':
+        chargeDigestBytes(budget, 8);
+        hash.update('X');
+        return;
+      case 'object':
+        break;
     }
-    return value;
-  }
-  const proto = Object.getPrototypeOf(value) as object | null;
-  if (proto !== Object.prototype && proto !== null) {
-    if (types.isNativeError(value)) {
-      if (typeof value.name === 'string') chargeDigestString(budget, value.name);
-      if (typeof value.message === 'string') chargeDigestString(budget, value.message);
-      if (typeof value.stack === 'string') chargeDigestString(budget, value.stack);
-      if ('cause' in value) {
-        seen.add(value);
-        try {
-          normalizeForDigest((value as { cause?: unknown }).cause, seen, budget, depth + 1);
-        } finally {
-          seen.delete(value);
+
+    if (ArrayBuffer.isView(value)) {
+      const viewCharge = !seenBuffers.has(value.buffer)
+        ? (seenBuffers.add(value.buffer), Math.max(value.byteLength, value.buffer.byteLength))
+        : value.byteLength;
+      chargeDigestBytes(budget, viewCharge);
+      const typeName = Buffer.isBuffer(value)
+        ? 'Buffer'
+        : typeof value.constructor?.name === 'string'
+          ? value.constructor.name
+          : 'ArrayBufferView';
+      hash.update(`V${Buffer.byteLength(typeName, 'utf8')}:${typeName}:${value.byteLength}:`);
+      hash.update(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
+      return;
+    }
+    if (value instanceof ArrayBuffer || types.isArrayBuffer(value) || types.isSharedArrayBuffer(value)) {
+      seenBuffers.add(value);
+      chargeDigestBytes(budget, value.byteLength);
+      const tag = types.isSharedArrayBuffer(value) ? 'H' : 'B';
+      hash.update(`${tag}${value.byteLength}:`);
+      hash.update(new Uint8Array(value));
+      return;
+    }
+    if (value instanceof Date || types.isDate(value)) {
+      chargeDigestBytes(budget, 8);
+      writeNumber('t', Date.prototype.getTime.call(value));
+      return;
+    }
+    if (value instanceof RegExp || types.isRegExp(value)) {
+      const sourceLen = chargeDigestString(budget, value.source);
+      const flagsLen = chargeDigestString(budget, value.flags);
+      hash.update(`R${sourceLen}:`);
+      updateHashUtf8(hash, value.source);
+      hash.update(`:${flagsLen}:`);
+      updateHashUtf8(hash, value.flags);
+      return;
+    }
+    if (types.isStringObject(value)) {
+      const str = String.prototype.valueOf.call(value);
+      const len = chargeDigestString(budget, str);
+      hash.update(`s${len}:`);
+      updateHashUtf8(hash, str);
+      return;
+    }
+    if (types.isBigIntObject(value)) {
+      const bi = BigInt.prototype.valueOf.call(value);
+      chargeDigestBigInt(budget, bi);
+      const sign = bi < 0n ? '-' : '+';
+      const hex = (bi < 0n ? -bi : bi).toString(16);
+      hash.update(`i${sign}${hex.length}:`);
+      updateHashUtf8(hash, hex);
+      return;
+    }
+    if (types.isNumberObject(value)) {
+      chargeDigestBytes(budget, 8);
+      writeNumber('d', Number.prototype.valueOf.call(value));
+      return;
+    }
+    if (types.isBooleanObject(value)) {
+      chargeDigestBytes(budget, 8);
+      hash.update(Boolean.prototype.valueOf.call(value) ? 'b1' : 'b0');
+      return;
+    }
+
+    const ancestorDepth = ancestors.get(value);
+    if (ancestorDepth !== undefined) {
+      chargeDigestBytes(budget, 8);
+      hash.update(`C${depth - ancestorDepth};`);
+      return;
+    }
+
+    if (Array.isArray(value)) {
+      const len = value.length;
+      if (len > MAX_DIGEST_NODES - budget.nodes) {
+        throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+      }
+      const extraKeys = Object.keys(value).filter(k => !isArrayIndexInRange(k, len));
+      if (len + extraKeys.length > MAX_DIGEST_NODES - budget.nodes) {
+        throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+      }
+      extraKeys.sort();
+      ancestors.set(value, depth);
+      try {
+        hash.update(`A${len}:`);
+        for (let i = 0; i < len; i++) {
+          if (!(i in value)) {
+            budget.nodes++;
+            if (budget.nodes > MAX_DIGEST_NODES) {
+              throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+            }
+            chargeDigestBytes(budget, 4);
+            hash.update('_');
+          } else {
+            visit(value[i], depth + 1);
+          }
         }
+        if (extraKeys.length > 0) {
+          hash.update(`+${extraKeys.length}:`);
+          const rec = value as unknown as Record<string, unknown>;
+          for (const key of extraKeys) {
+            const keyLen = chargeDigestString(budget, key);
+            hash.update(`K${keyLen}:`);
+            updateHashUtf8(hash, key);
+            visit(rec[key], depth + 1);
+          }
+        }
+        hash.update(';');
+      } finally {
+        ancestors.delete(value);
       }
+      return;
     }
-    return value;
-  }
-  const keys = Object.keys(value);
-  if (keys.length > MAX_DIGEST_NODES - budget.nodes) {
-    throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
-  }
-  keys.sort();
-  seen.add(value);
-  try {
-    const sorted: Record<string, unknown> = {};
-    for (const key of keys) {
-      chargeDigestString(budget, key);
-      Object.defineProperty(sorted, key, {
-        value: normalizeForDigest((value as Record<string, unknown>)[key], seen, budget, depth + 1),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
+    if (types.isMap(value)) {
+      if (value.size * 2 > MAX_DIGEST_NODES - budget.nodes) {
+        throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+      }
+      ancestors.set(value, depth);
+      try {
+        hash.update(`M${value.size}:`);
+        for (const [k, v] of value.entries()) {
+          visit(k, depth + 1);
+          visit(v, depth + 1);
+        }
+        hash.update(';');
+      } finally {
+        ancestors.delete(value);
+      }
+      return;
     }
-    return sorted;
-  } finally {
-    seen.delete(value);
-  }
+    if (types.isSet(value)) {
+      if (value.size > MAX_DIGEST_NODES - budget.nodes) {
+        throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+      }
+      ancestors.set(value, depth);
+      try {
+        hash.update(`E${value.size}:`);
+        for (const item of value.values()) {
+          visit(item, depth + 1);
+        }
+        hash.update(';');
+      } finally {
+        ancestors.delete(value);
+      }
+      return;
+    }
+    if (types.isNativeError(value)) {
+      const extraKeys = Object.keys(value);
+      if (extraKeys.length > MAX_DIGEST_NODES - budget.nodes) {
+        throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+      }
+      extraKeys.sort();
+      ancestors.set(value, depth);
+      try {
+        hash.update('!');
+        hashOptionalString(value.name, depth);
+        hashOptionalString(value.message, depth);
+        hashOptionalString(value.stack, depth);
+        if ('cause' in value) {
+          hash.update('c');
+          visit((value as { cause?: unknown }).cause, depth + 1);
+        } else {
+          hash.update('n');
+        }
+        hash.update(`+${extraKeys.length}:`);
+        const rec = value as unknown as Record<string, unknown>;
+        for (const key of extraKeys) {
+          const keyLen = chargeDigestString(budget, key);
+          hash.update(`K${keyLen}:`);
+          updateHashUtf8(hash, key);
+          visit(rec[key], depth + 1);
+        }
+        hash.update(';');
+      } finally {
+        ancestors.delete(value);
+      }
+      return;
+    }
+
+    const keys = Object.keys(value);
+    if (keys.length > MAX_DIGEST_NODES - budget.nodes) {
+      throw new DigestBudgetExceededError(`visited node count exceeds ${MAX_DIGEST_NODES}`);
+    }
+    keys.sort();
+    const proto = Object.getPrototypeOf(value) as object | null;
+    ancestors.set(value, depth);
+    try {
+      if (proto === Object.prototype || proto === null) {
+        hash.update(`O${keys.length}:`);
+      } else {
+        const ctorName =
+          typeof (proto as { constructor?: { name?: unknown } }).constructor?.name === 'string'
+            ? (proto as { constructor: { name: string } }).constructor.name
+            : '';
+        hash.update(`P${Buffer.byteLength(ctorName, 'utf8')}:${ctorName}:${keys.length}:`);
+      }
+      const rec = value as Record<string, unknown>;
+      for (const key of keys) {
+        const keyLen = chargeDigestString(budget, key);
+        hash.update(`K${keyLen}:`);
+        updateHashUtf8(hash, key);
+        visit(rec[key], depth + 1);
+      }
+      hash.update(';');
+    } finally {
+      ancestors.delete(value);
+    }
+  };
+
+  visit(root, 0);
+  return hash.digest('hex').slice(0, 16);
 }
 
 /**
@@ -288,7 +482,7 @@ function checkExpandedPayloadBounds(
   };
 
   type WalkFrame =
-    | { kind: 'array'; arr: unknown[]; index: number; depth: number }
+    | { kind: 'array'; arr: unknown[]; index: number; extraKeys: string[]; extraIndex: number; depth: number }
     | { kind: 'object'; obj: Record<string, unknown>; keys: string[]; index: number; depth: number }
     | {
         kind: 'map';
@@ -302,6 +496,7 @@ function checkExpandedPayloadBounds(
 
   const stack: WalkFrame[] = [];
   const ancestors = new Set<object>();
+  const seenBuffers = new Set<ArrayBufferLike>();
 
   const enter = (value: unknown, depth: number): string | null => {
     nodes++;
@@ -330,9 +525,14 @@ function checkExpandedPayloadBounds(
     if (ancestors.has(obj)) return chargeBytes(10);
 
     if (ArrayBuffer.isView(obj)) {
+      if (!seenBuffers.has(obj.buffer)) {
+        seenBuffers.add(obj.buffer);
+        return chargeBytes(Math.max(obj.byteLength, obj.buffer.byteLength) + 2);
+      }
       return chargeBytes(obj.byteLength + 2);
     }
     if (types.isArrayBuffer(obj) || types.isSharedArrayBuffer(obj)) {
+      seenBuffers.add(obj);
       return chargeBytes(obj.byteLength + 2);
     }
     if (types.isDate(obj)) {
@@ -356,10 +556,12 @@ function checkExpandedPayloadBounds(
       const err = chargeBytes(len === 0 ? 2 : len + 1);
       if (err) return err;
       if (len > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
-      if (len > 0) {
+      const extraKeys = Object.keys(obj).filter(k => !isArrayIndexInRange(k, len));
+      if (len + extraKeys.length > maxNodes - nodes) return `expanded node count exceeds ${maxNodes}`;
+      if (len > 0 || extraKeys.length > 0) {
         if (depth + 1 > maxDepth) return `nesting depth exceeds ${maxDepth}`;
         ancestors.add(obj);
-        stack.push({ kind: 'array', arr: obj, index: 0, depth: depth + 1 });
+        stack.push({ kind: 'array', arr: obj, index: 0, extraKeys, extraIndex: 0, depth: depth + 1 });
       }
       return null;
     }
@@ -412,6 +614,12 @@ function checkExpandedPayloadBounds(
     if (frame.kind === 'array') {
       if (frame.index < frame.arr.length) {
         const err = enter(frame.arr[frame.index++], frame.depth);
+        if (err) return err;
+      } else if (frame.extraIndex < frame.extraKeys.length) {
+        const key = frame.extraKeys[frame.extraIndex++];
+        const keyErr = chargeString(key, 3);
+        if (keyErr) return keyErr;
+        const err = enter((frame.arr as unknown as Record<string, unknown>)[key], frame.depth);
         if (err) return err;
       } else {
         ancestors.delete(frame.arr);
@@ -1836,7 +2044,14 @@ export class PluginWorkerHost {
         this.runWithHookGuard && guardedEvents.length > 0 ? this.runWithHookGuard(guardedEvents, run) : run();
       const work =
         dispatchEntry?.kind === 'webhook' && SEND_CAP_VERBS.has(message.verb)
-          ? this.runWebhookSendWithDedup(dispatchEntry, message.dispatchId!, message.verb, message.args, execute)
+          ? this.runWebhookSendWithDedup(
+              dispatchEntry,
+              message.dispatchId!,
+              message.verb,
+              message.args,
+              execute,
+              maxCapBytes,
+            )
           : execute();
       const result = await this.withCapTimeout(
         message.verb,
@@ -1872,6 +2087,7 @@ export class PluginWorkerHost {
     verb: string,
     args: unknown[],
     execute: () => Promise<unknown>,
+    maxDigestBytes: number = MAX_CAP_ARGS_BYTES,
   ): Promise<unknown> {
     const firstArg = (Array.isArray(args) ? args[0] : undefined) as { idempotencyKey?: unknown } | undefined;
     const explicitKey =
@@ -1882,10 +2098,7 @@ export class PluginWorkerHost {
     if (!explicitKey && dispatchEntry.deliveryKey) {
       let argsDigest: string;
       try {
-        argsDigest = createHash('sha256')
-          .update(serialize(normalizeForDigest(args)))
-          .digest('hex')
-          .slice(0, 16);
+        argsDigest = computeSendArgsDigest(args, maxDigestBytes);
       } catch (error) {
         if (error instanceof DigestBudgetExceededError) {
           return Promise.reject(error);

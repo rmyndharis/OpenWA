@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { isDeepStrictEqual } from 'util';
 import { ConfigService } from '@nestjs/config';
 import { createLogger } from '../../common/services/logger.service';
 import { HookManager } from '../hooks';
@@ -12,6 +13,7 @@ import {
 } from './plugin.interfaces';
 import {
   applyPluginSessionsDelta,
+  normalizeForJsonComparison,
   PluginStorageService,
   type PluginSessionsDelta,
   type RegistryWriteOptions,
@@ -899,7 +901,10 @@ export class PluginLifecycle {
         );
         if (persisted) {
           const nextEffective = this.effectiveConfigForStored(plugin, pluginId, persisted.config ?? {});
-          const configChanged = JSON.stringify(plugin.config) !== JSON.stringify(nextEffective);
+          const configChanged = !isDeepStrictEqual(
+            normalizeForJsonComparison(plugin.config),
+            normalizeForJsonComparison(nextEffective),
+          );
           plugin.config = nextEffective;
           plugin.sessionConfig = persisted.sessionConfig ?? {};
           if (configChanged) {
@@ -978,7 +983,10 @@ export class PluginLifecycle {
       const nextConfig = base
         ? deepMerge(restorableConfig(base, stored, plugin.manifest) ?? {}, stored)
         : seedConfigDefaults(plugin.manifest.configSchema, { ...stored });
-      const configChanged = JSON.stringify(plugin.config) !== JSON.stringify(nextConfig);
+      const configChanged = !isDeepStrictEqual(
+        normalizeForJsonComparison(plugin.config),
+        normalizeForJsonComparison(nextConfig),
+      );
 
       if (configChanged) {
         plugin.config = nextConfig;

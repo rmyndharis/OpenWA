@@ -1102,8 +1102,28 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
       const prefixStart = performance.now();
       await expect(storage.list(prefixDag as unknown as string)).rejects.toThrow(/prefix must be a string/i);
       expect(performance.now() - prefixStart).toBeLessThan(2000);
+
+      // A single flat object with >200,000 undefined-valued keys also fails fast without calling JSON.stringify.
+      const flatUndefinedObj: Record<string, unknown> = {};
+      for (let i = 0; i < 210_000; i++) flatUndefinedObj[`u${i}`] = undefined;
+      const flatStart = performance.now();
+      await expect(storage.set('flat-undef', flatUndefinedObj)).rejects.toThrow(/storage quota exceeded/);
+      expect(performance.now() - flatStart).toBeLessThan(2000);
+      expect(stringifySpy).not.toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('permits a valid ~1.4 MiB JSON dataset with more than 200,000 real keys and objects under default 50 MiB quota', async () => {
+    const storage = makeStorage();
+    // 55,000 objects * 4 real keys = 220,000 real keys + 55,000 objects (~1.4 MiB compact JSON).
+    const rows = Array.from({ length: 55_000 }, (_, i) => ({ a: i, b: 1, c: 'x', d: true }));
+    await expect(storage.set('many-real-keys', rows)).resolves.toBeUndefined();
+
+    const loaded = await storage.get<typeof rows>('many-real-keys');
+    expect(loaded).toHaveLength(55_000);
+    expect(loaded?.[0]).toEqual({ a: 0, b: 1, c: 'x', d: true });
+    expect(loaded?.[54_999]).toEqual({ a: 54_999, b: 1, c: 'x', d: true });
   });
 });
