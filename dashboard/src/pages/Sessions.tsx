@@ -510,7 +510,7 @@ export function Sessions() {
       // modal open over a connected session and then poll for a QR that can never arrive. A stopped session keeps
       // its link, and a start answers before the engine connects, so `initializing` with a phone is linked too.
       if (row?.status === 'ready') return;
-      if (canPair && (!row || (isSessionStarted(row) && awaitsPairing(row)))) handleShowQR(id);
+      if (canPair && (!row || (isSessionStarted(row) && (awaitsPairing(row) || options?.relink)))) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
       // A credential teardown for this name is still settling: the backend fails closed with 409 +
@@ -531,14 +531,14 @@ export function Sessions() {
         return;
       }
       if (status === 409 && code === 'SESSION_CREDENTIALS_ON_OTHER_NODE' && !options?.relink) {
-        setRelinkConfirmId(id);
         await fetchSessions();
+        if (!relinkingRef.current) setRelinkConfirmId(id);
         return;
       }
       const fresh = await fetchSessions();
       const current = fresh.find(s => s.id === id);
       if (current && isSessionStarted(current)) {
-        if (canPair && awaitsPairing(current)) handleShowQR(id);
+        if (canPair && (awaitsPairing(current) || (options?.relink && current.status !== 'ready'))) handleShowQR(id);
         return;
       }
       // The answer to this request, not the row's lastError: that is shown on the card, and it can be the
@@ -566,7 +566,7 @@ export function Sessions() {
     } finally {
       relinkingRef.current = false;
       setRelinkingId(null);
-      setRelinkConfirmId(null);
+      setRelinkConfirmId(cur => (cur === id ? null : cur));
     }
   };
 
