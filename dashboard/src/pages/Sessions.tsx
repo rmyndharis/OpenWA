@@ -606,9 +606,12 @@ export function Sessions() {
     };
   }, [selectedSessionId]);
 
+  const savingConfigIdsRef = useRef<Set<string>>(new Set());
   const handleAutoRejectToggle = async (next: boolean) => {
     if (!selectedSessionId || !sessionConfig) return;
     const id = selectedSessionId;
+    if (savingConfigIdsRef.current.has(id)) return;
+    savingConfigIdsRef.current.add(id);
     const previous = sessionConfig;
     setSessionConfig({ ...sessionConfig, autoRejectCalls: next });
     setSavingConfigIds(current => new Set(current).add(id));
@@ -621,6 +624,7 @@ export function Sessions() {
       if (configSessionId.current === id) setSessionConfig(previous);
       toast.error(t('sessions.details.autoRejectCalls'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      savingConfigIdsRef.current.delete(id);
       setSavingConfigIds(current => {
         const next = new Set(current);
         next.delete(id);
