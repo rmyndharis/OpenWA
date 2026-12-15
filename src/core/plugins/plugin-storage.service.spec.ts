@@ -1126,4 +1126,22 @@ describe('PluginStorageService pre-stringify size and binary guards', () => {
     expect(loaded?.[0]).toEqual({ a: 0, b: 1, c: 'x', d: true });
     expect(loaded?.[54_999]).toEqual({ a: 54_999, b: 1, c: 'x', d: true });
   });
+
+  it('estimates boxed primitives like JSON.stringify without per-character key traversal', async () => {
+    const storage = makeStorage(16);
+    // "hello" is 7 bytes in JSON; iterating index keys '0'..'4' would falsely estimate 39 bytes and reject under a 16-byte quota.
+    await expect(storage.set('boxed-str', new String('hello'))).resolves.toBeUndefined();
+    expect(await storage.get('boxed-str')).toBe('hello');
+    await expect(storage.set('boxed-num', new Number(42))).resolves.toBeUndefined();
+    expect(await storage.get('boxed-num')).toBe(42);
+    await expect(storage.set('boxed-bool', new Boolean(false))).resolves.toBeUndefined();
+    expect(await storage.get('boxed-bool')).toBe(false);
+
+    const stringifySpy = jest.spyOn(JSON, 'stringify');
+    const start = performance.now();
+    await expect(storage.set('boxed-big', new String('x'.repeat(2_000_000)))).rejects.toThrow(/storage quota exceeded/);
+    expect(performance.now() - start).toBeLessThan(500);
+    await expect(storage.set('boxed-bigint', Object(1n))).rejects.toThrow(/BigInt/i);
+    expect(stringifySpy).not.toHaveBeenCalled();
+  });
 });

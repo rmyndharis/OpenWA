@@ -1,5 +1,6 @@
 import { BufferJSON, type WAMessage, type WASocket } from '@whiskeysockets/baileys';
 import { BaileysHistory, type BaileysHistoryHost, toUnixSeconds } from './baileys-history';
+import { toEditUnixSeconds } from './baileys-event-types';
 import { BaileysSessionStore } from './baileys-session-store';
 
 describe('history chat previews', () => {
@@ -445,5 +446,15 @@ describe('toUnixSeconds shared timestamp normalization', () => {
       muted: true,
       lastMessage: 'round-tripped',
     });
+  });
+
+  it('normalizes plain { low, high, unsigned } Long timestamps in toEditUnixSeconds', () => {
+    // 1_700_000_000_000 ms -> { low: -807_049_216, high: 395, unsigned: true } -> 1_700_000_000 s.
+    const plainLongMs = { low: -807_049_216, high: 395, unsigned: true };
+    expect(toEditUnixSeconds(plainLongMs, 1_600_000_000)).toBe(1_700_000_000);
+    expect(toEditUnixSeconds('1700000123456', 1_600_000_000)).toBe(1_700_000_123);
+    expect(
+      toEditUnixSeconds({ low: NaN, high: 0, unsigned: true }, { low: 1_650_000_000, high: 0, unsigned: true }),
+    ).toBe(1_650_000_000);
   });
 });

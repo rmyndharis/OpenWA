@@ -48,15 +48,15 @@
       "type": ["object", "null"]
     },
     "ingress": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": true
     },
     "podDisruptionBudget": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": true
     },
     "serviceMonitor": {
-      "type": "object",
+      "type": ["object", "null"],
       "additionalProperties": true
     },
     "serviceAccount": {

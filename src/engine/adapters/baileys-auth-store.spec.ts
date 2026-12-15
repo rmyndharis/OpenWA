@@ -660,6 +660,15 @@ describe('useAtomicMultiFileAuthState', () => {
     await first.close();
   });
 
+  it('preserves the original write failure error when temp-file cleanup also fails', async () => {
+    const first = await load({ flushDebounceMs: 500 });
+    jest.spyOn(fs.promises, 'rename').mockRejectedValueOnce(new Error('ENOSPC original'));
+    jest.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('EACCES cleanup'));
+
+    await expect(first.state.keys.set({ session: { '1': Buffer.from('x') } })).rejects.toThrow('ENOSPC original');
+    await first.close();
+  });
+
   it('drains and quarantines an in-flight Signal key write from a prior store before returning a fresh store', async () => {
     const first = await load();
     const sessionTarget = path.join(dir, 'session-1.json');

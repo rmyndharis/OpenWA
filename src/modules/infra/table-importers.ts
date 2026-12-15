@@ -116,7 +116,8 @@ export function isRedactedPluginSecret(secret: unknown): boolean {
 /** Apply the terminal index's keeper order to archives created before that index existed. */
 export function deduplicateArchivedWebhookFailures(rows: WebhookDeliveryFailureRow[]): WebhookDeliveryFailureRow[] {
   const owners = new Map<string, WebhookDeliveryFailureRow>();
-  const identity = (row: WebhookDeliveryFailureRow): string => JSON.stringify([row.webhookId, row.idempotencyKey]);
+  const identity = (row: WebhookDeliveryFailureRow): string =>
+    JSON.stringify([row.webhookId, row.idempotencyKey, row.event]);
   // SQLite's zone-less datetime strings represent UTC, just like PostgreSQL's explicit UTC exports.
   const timestamp = (value: string): number =>
     new Date(

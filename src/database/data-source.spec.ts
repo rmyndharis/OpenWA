@@ -179,6 +179,19 @@ describe('PostgreSQL schema selection (POSTGRES_SCHEMA)', () => {
     expect(blank.host).toBe('localhost');
     expect(blank.username).toBeUndefined();
   });
+
+  it('falls back to default port and pool timeouts when numeric env vars are whitespace-only', () => {
+    const opts = buildPostgresDataSourceOptions({
+      DATABASE_PORT: '   ',
+      DATABASE_POOL_SIZE: ' \t ',
+      DATABASE_IDLE_TIMEOUT_MS: '   ',
+      DATABASE_CONNECTION_TIMEOUT_MS: '   ',
+    }) as { port?: number; extra?: Record<string, unknown> };
+    expect(opts.port).toBe(5432);
+    expect(opts.extra?.max).toBe(10);
+    expect(opts.extra?.idleTimeoutMillis).toBe(30000);
+    expect(opts.extra?.connectionTimeoutMillis).toBe(10000);
+  });
 });
 
 describe('SQLite DATABASE_NAME trimming', () => {

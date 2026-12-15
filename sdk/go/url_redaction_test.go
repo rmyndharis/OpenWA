@@ -775,6 +775,91 @@ func TestURLErrorAndLogsRedactQueryAndCredentials(t *testing.T) {
 			t.Errorf("manyParens unexpectedly modified")
 		}
 	})
+
+	t.Run("typed nil errors do not panic in loggingMiddleware, isTimeout, retryMiddleware, or Client.Do", func(t *testing.T) {
+		var typedNil *url.Error
+		if isTimeout(typedNil) {
+			t.Fatalf("isTimeout(typedNil) = true, want false")
+		}
+		wrappedTypedNil := customWrapErr{msg: "outer", err: typedNil}
+		if isTimeout(wrappedTypedNil) {
+			t.Fatalf("isTimeout(wrappedTypedNil) = true, want false")
+		}
+		urlWrapTypedNil := &url.Error{Op: "Get", URL: "https://example.com", Err: typedNil}
+		if isTimeout(urlWrapTypedNil) {
+			t.Fatalf("isTimeout(urlWrapTypedNil) = true, want false")
+		}
+		multiWithRealTimeout := customMultiErr{
+			msg:  "multi",
+			errs: []error{typedNil, directTimeoutError{msg: "timed out"}},
+		}
+		if !isTimeout(multiWithRealTimeout) {
+			t.Fatalf("isTimeout(multiWithRealTimeout) = false, want true")
+		}
+		multiWithDeadline := customMultiErr{
+			msg:  "multi",
+			errs: []error{typedNil, context.DeadlineExceeded},
+		}
+		if !isTimeout(multiWithDeadline) {
+			t.Fatalf("isTimeout(multiWithDeadline) = false, want true")
+		}
+
+		// loggingMiddleware + retryMiddleware + Client.Do must not panic when transport returns typed-nil *url.Error.
+		var loggedErrors []string
+		recLogger := testFuncLogger(func(_ context.Context, _ string, msg string, kv ...any) {
+			if msg == "openwa request failed" {
+				for i := 0; i+1 < len(kv); i += 2 {
+					if kv[i] == "error" {
+						if s, ok := kv[i+1].(string); ok {
+							loggedErrors = append(loggedErrors, s)
+						}
+					}
+				}
+			}
+		})
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"direct typed-nil *url.Error", typedNil},
+			{"wrapped typed-nil *url.Error", wrappedTypedNil},
+			{"url.Error wrapping typed-nil *url.Error", urlWrapTypedNil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				loggedErrors = nil
+				attempts := 0
+				rt := RoundTripperFunc(func(req *http.Request) (*http.Response, error) {
+					attempts++
+					return nil, tc.err
+				})
+				policy := RetryPolicy{MaxRetries: 1, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond}
+				c, err := New("http://api.example.com", "k",
+					WithTransport(rt),
+					WithLogger(recLogger),
+					WithRetry(policy),
+				)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+				callErr := c.Do(context.Background(), http.MethodGet, "/api/health/live", nil, nil, nil)
+				if callErr == nil {
+					t.Fatalf("expected non-nil error")
+				}
+				if attempts != 2 {
+					t.Errorf("attempts = %d, want 2", attempts)
+				}
+				if len(loggedErrors) == 0 {
+					t.Errorf("expected error log entry")
+				}
+			})
+		}
+	})
+}
+
+type testFuncLogger func(ctx context.Context, level, msg string, kv ...any)
+
+func (f testFuncLogger) Log(ctx context.Context, level, msg string, kv ...any) {
+	f(ctx, level, msg, kv...)
 }
 
 type customMultiErr struct {

@@ -1401,7 +1401,7 @@ export class PluginWorkerHost {
   }): Promise<{ status: number; headers?: Record<string, string>; body?: string; ok: boolean; error?: string }> {
     // Fail fast on a dead worker — mirrors the in-flight crash-drain's 502 (handleExit) so a post-crash
     // dispatchWebhook returns immediately instead of waiting the full timeout for a worker that's gone.
-    if (this.dead) return Promise.resolve({ ok: false, status: 502 });
+    if (this.dead || this.terminated) return Promise.resolve({ ok: false, status: 502 });
     const id = this.nextId++;
     const dispatchId = randomUUID();
     const effectiveDedupId = options.dedupKey ?? options.deliveryId;
@@ -1496,7 +1496,8 @@ export class PluginWorkerHost {
     query: SearchQuery;
     timeoutMs: number;
   }): Promise<{ ok: true; results: SearchResults } | { ok: false; error: string }> {
-    if (this.dead) return Promise.resolve({ ok: false, error: 'plugin worker is no longer running' });
+    if (this.dead || this.terminated)
+      return Promise.resolve({ ok: false, error: 'plugin worker is no longer running' });
     const id = this.nextId++;
     return new Promise(resolve => {
       const timer = setTimeout(() => {
@@ -1522,7 +1523,7 @@ export class PluginWorkerHost {
    */
   load(mainPath: string, context?: SandboxStaticContext, timeoutMs?: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (this.dead) return reject(new Error('plugin worker is no longer running'));
+      if (this.dead || this.terminated) return reject(new Error('plugin worker is no longer running'));
       if (this.ready) return resolve();
       const waiter: { resolve: () => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout> } = {
         resolve,
@@ -1554,7 +1555,7 @@ export class PluginWorkerHost {
    */
   runLifecycle(method: PluginLifecycleMethod, timeoutMs?: number): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (this.dead) return reject(new Error('plugin worker is no longer running'));
+      if (this.dead || this.terminated) return reject(new Error('plugin worker is no longer running'));
       const id = this.nextId++;
       const entry: { resolve: () => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout> } = {
         resolve,
@@ -1579,7 +1580,7 @@ export class PluginWorkerHost {
 
   /** Push a config update to the worker so it refreshes ctx.config and runs onConfigChange. Fire-and-forget. */
   sendConfigChange(config: Record<string, unknown>): void {
-    if (this.dead) return;
+    if (this.dead || this.terminated) return;
     try {
       this.channel.postMessage({ kind: 'config-change', config });
     } catch (error) {
@@ -1594,7 +1595,8 @@ export class PluginWorkerHost {
    * unhealthy rather than hanging the health endpoint.
    */
   healthCheck(timeoutMs: number): Promise<{ healthy: boolean; message?: string }> {
-    if (this.dead) return Promise.resolve({ healthy: false, message: 'plugin worker is no longer running' });
+    if (this.dead || this.terminated)
+      return Promise.resolve({ healthy: false, message: 'plugin worker is no longer running' });
     const id = this.nextId++;
     return new Promise(resolve => {
       const timer = setTimeout(() => {

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -280,7 +279,7 @@ func retryMiddlewareWithSleep(p RetryPolicy, log Logger, sleepFn func(context.Co
 				case err != nil:
 					// Never retry a context cancellation/deadline; the
 					// caller has already stopped waiting.
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					if errorMatchesTarget(err, context.Canceled) || errorMatchesTarget(err, context.DeadlineExceeded) {
 						return resp, err
 					}
 					// Network error: only retry idempotent methods, since we

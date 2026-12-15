@@ -47,6 +47,10 @@ describe('RecoveryJournal', () => {
     expect(resolveRecoveryJournalPath()).toBe('./data/recovery-journal.jsonl');
     process.env.RECOVERY_JOURNAL_PATH = '/var/lib/openwa/journal.jsonl';
     expect(resolveRecoveryJournalPath()).toBe('/var/lib/openwa/journal.jsonl');
+    process.env.RECOVERY_JOURNAL_PATH = '  /var/lib/openwa/padded.jsonl  ';
+    expect(resolveRecoveryJournalPath()).toBe('/var/lib/openwa/padded.jsonl');
+    process.env.RECOVERY_JOURNAL_PATH = '   \t ';
+    expect(resolveRecoveryJournalPath()).toBe('./data/recovery-journal.jsonl');
     if (saved === undefined) delete process.env.RECOVERY_JOURNAL_PATH;
     else process.env.RECOVERY_JOURNAL_PATH = saved;
   });

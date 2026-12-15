@@ -240,7 +240,7 @@ export interface VideoStickerConvertOptions extends Partial<FfmpegRunOptions> {
 export function convertVideoToWebpSticker(input: Buffer, options: VideoStickerConvertOptions = {}): Promise<Buffer> {
   const limiter = options.limiter ?? getVideoStickerLimiter();
   const runOptions: FfmpegRunOptions = {
-    ffmpegPath: options.ffmpegPath ?? (process.env.FFMPEG_PATH || 'ffmpeg'),
+    ffmpegPath: options.ffmpegPath ?? (process.env.FFMPEG_PATH?.trim() || 'ffmpeg'),
     timeoutMs:
       options.timeoutMs ??
       resolvePositiveIntEnv(process.env.MEDIA_CONVERSION_TIMEOUT_MS, DEFAULT_VIDEO_STICKER_TIMEOUT_MS),

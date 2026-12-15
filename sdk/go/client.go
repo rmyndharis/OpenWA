@@ -369,14 +369,10 @@ func (c *Client) timeoutErr(ctx context.Context, err error) *TimeoutError {
 }
 
 func isTimeout(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errorMatchesTarget(err, context.DeadlineExceeded) {
 		return true
 	}
-	var timeouter interface{ Timeout() bool }
-	if errors.As(err, &timeouter) {
-		return timeouter.Timeout()
-	}
-	return false
+	return hasTimeoutError(err)
 }
 
 // pathEscape percent-encodes a single path segment so a value containing "/",

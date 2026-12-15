@@ -740,25 +740,65 @@ for (const [label, args] of [
     problems.push(`podDisruptionBudget.minAvailable=0 rendered ${pdbZero ?? '(absent)'}, expected 0`);
   }
   try {
-    const saNullOut = render('--set', 'serviceAccount=null');
-    const saDocs = byKind(saNullOut, 'ServiceAccount');
-    const sts = byKind(saNullOut, 'StatefulSet')[0] ?? '';
+    const nullBlocksOut = render(
+      '--set',
+      'ingress=null',
+      '--set',
+      'podDisruptionBudget=null',
+      '--set',
+      'serviceMonitor=null',
+      '--set',
+      'serviceAccount=null',
+    );
+    const saDocs = byKind(nullBlocksOut, 'ServiceAccount');
+    const ingDocs = byKind(nullBlocksOut, 'Ingress');
+    const pdbDocs = byKind(nullBlocksOut, 'PodDisruptionBudget');
+    const smDocs = byKind(nullBlocksOut, 'ServiceMonitor');
+    const sts = byKind(nullBlocksOut, 'StatefulSet')[0] ?? '';
     const saName = /^\s*serviceAccountName:\s*(\S+)/m.exec(sts)?.[1];
     if (saDocs.length !== 0) {
       problems.push(`serviceAccount=null rendered ${saDocs.length} ServiceAccount object(s), expected 0`);
     }
+    if (ingDocs.length !== 0 || pdbDocs.length !== 0 || smDocs.length !== 0) {
+      problems.push(
+        `null optional blocks rendered unexpected objects (Ingress=${ingDocs.length}, PDB=${pdbDocs.length}, SM=${smDocs.length})`,
+      );
+    }
     if (saName !== 'default') {
       problems.push(`serviceAccount=null rendered serviceAccountName=${saName ?? '(absent)'}, expected default`);
     }
+    execFileSync(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '-v',
+        `${CHARTS}:/charts:ro`,
+        HELM_IMAGE,
+        'install',
+        'ci',
+        '/charts/openwa',
+        '--dry-run=client',
+        '--set',
+        'ingress=null',
+        '--set',
+        'podDisruptionBudget=null',
+        '--set',
+        'serviceMonitor=null',
+        '--set',
+        'serviceAccount=null',
+      ],
+      { encoding: 'utf8', maxBuffer: 1 << 24 },
+    );
   } catch (error) {
-    problems.push(`serviceAccount=null failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
+    problems.push(`null optional chart blocks failed to render: ${String(error.stderr ?? error.message).split('\n')[0]}`);
   }
   check(
     'pdb-minavailable-and-serviceaccount-null-safe',
     problems.length === 0,
     problems.length
       ? problems.join('; ')
-      : 'PDB minAvailable=null defaults to 1 while preserving 0, and serviceAccount=null renders with serviceAccountName default',
+      : 'PDB minAvailable=null defaults to 1 while preserving 0, and null ingress/PDB/serviceMonitor/serviceAccount render cleanly',
   );
 }
 

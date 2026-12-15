@@ -1,4 +1,4 @@
-import { TABLE_IMPORTERS } from './table-importers';
+import { TABLE_IMPORTERS, deduplicateArchivedWebhookFailures } from './table-importers';
 
 /**
  * The sessions importer is the one restore path that writes a value later used to build an on-disk
@@ -311,5 +311,41 @@ describe('pluginInstances table importer: redacted secret and verifyToken handli
     const params = pluginInstances.map(baseRow as never);
     expect(params[4]).toBe('hmac-secret');
     expect(params[7]).toBe(true);
+  });
+});
+
+describe('deduplicateArchivedWebhookFailures', () => {
+  const row = (overrides: Record<string, unknown>) => ({
+    id: 'wf-1',
+    webhookId: 'wh-1',
+    sessionId: 's1',
+    event: 'message.received',
+    url: 'https://example.com/hook',
+    statusCode: 500,
+    attempts: 3,
+    lastError: 'HTTP 500',
+    payload: '{"event":"message.received"}',
+    idempotencyKey: 's1:wa-msg-1',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    ...overrides,
+  });
+
+  it('preserves Note-to-Self terminal failures sharing (webhookId, idempotencyKey) across distinct events', () => {
+    const sent = row({ id: 'wf-sent', event: 'message.sent', payload: '{"event":"message.sent"}' });
+    const received = row({ id: 'wf-recv', event: 'message.received', payload: '{"event":"message.received"}' });
+    const kept = deduplicateArchivedWebhookFailures([sent, received] as never);
+    expect(kept.map(r => r.id)).toEqual(['wf-sent', 'wf-recv']);
+  });
+
+  it('still deduplicates terminal failures matching (webhookId, idempotencyKey, event)', () => {
+    const olderWithoutPayload = row({ id: 'wf-1', attempts: 2, payload: null, createdAt: '2026-01-01T00:00:00.000Z' });
+    const newerWithPayload = row({
+      id: 'wf-2',
+      attempts: 3,
+      payload: '{"ok":1}',
+      createdAt: '2026-01-01T00:01:00.000Z',
+    });
+    const kept = deduplicateArchivedWebhookFailures([olderWithoutPayload, newerWithPayload] as never);
+    expect(kept.map(r => r.id)).toEqual(['wf-2']);
   });
 });

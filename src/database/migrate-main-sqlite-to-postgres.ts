@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { DataSourceOptions } from 'typeorm';
-import { DEFAULT_DATA_DIR } from '../config/configuration';
+import { DEFAULT_DATA_DIR, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../config/configuration';
 import { postgresSchemaError } from '../config/env.validation';
 import { isSafeStorageKey } from '../common/utils/path-safety';
 import { containsNul } from '../common/validation/no-nul-character';
@@ -628,10 +628,10 @@ function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOpti
   if (schemaErr) throw new Error(schemaErr);
 
   const useCustomSearchPath = schema !== 'public';
-  const connectionTimeoutMillis = parseInt(env.DATABASE_CONNECTION_TIMEOUT_MS || '10000', 10);
+  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000);
   const database =
     env.MAIN_DATABASE_NAME?.trim() ||
-    (env.DATABASE_TYPE === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
+    (env.DATABASE_TYPE?.trim() === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
     'openwa';
   const sourceGlob = (...segments: string[]): string => path.join(__dirname, ...segments).replace(/\\/g, '/');
 
@@ -639,8 +639,8 @@ function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOpti
     type: 'postgres',
     schema,
     host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
-    port: parseInt(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT?.trim() || '5432', 10),
-    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim(),
+    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT?.trim() || env.DATABASE_PORT, 5432),
+    username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim() || undefined,
     password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
     database,
     entities: [
@@ -660,8 +660,8 @@ function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSourceOpti
         : false,
     extra: {
       ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
-      max: parseInt(env.DATABASE_POOL_SIZE || '10', 10),
-      idleTimeoutMillis: parseInt(env.DATABASE_IDLE_TIMEOUT_MS || '30000', 10),
+      max: resolveNonNegativeIntEnv(env.DATABASE_POOL_SIZE, 10),
+      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000),
       connectionTimeoutMillis,
     },
   };
