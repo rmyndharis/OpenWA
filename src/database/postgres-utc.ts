@@ -127,7 +127,13 @@ export interface PostgresSessionSettings {
 
 function sessionStatements({ statementTimeoutMs, searchPath }: PostgresSessionSettings): string {
   const statements = [SET_SESSION_UTC];
-  const timeout = parseInt(String(statementTimeoutMs ?? ''), 10);
+  const timeout =
+    typeof statementTimeoutMs === 'number' &&
+    Number.isSafeInteger(statementTimeoutMs) &&
+    statementTimeoutMs > 0 &&
+    statementTimeoutMs <= 2_147_483_647
+      ? statementTimeoutMs
+      : 0;
   if (timeout) statements.push(`SET statement_timeout = ${timeout}`);
   // set_config keeps the value's text as the startup parameter gave it, which SET would reformat.
   if (searchPath) statements.push(`SELECT set_config('search_path', '${searchPath.replace(/'/g, "''")}', false)`);

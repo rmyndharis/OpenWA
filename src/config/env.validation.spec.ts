@@ -1252,4 +1252,19 @@ describe('validateEnv pre-egress hook and browser session knobs', () => {
     }
     expect(bothBundledMsg.match(/DATABASE_SSL=true cannot reach the built-in PostgreSQL container/g)).toHaveLength(1);
   });
+
+  it('rejects integers outside Number.MAX_SAFE_INTEGER across positive, non-negative, signed, and version checks', () => {
+    expect(() => validateEnv({ WEBHOOK_MAX_PAYLOAD_BYTES: '9007199254740992' })).toThrow(
+      /WEBHOOK_MAX_PAYLOAD_BYTES must be a positive integer/,
+    );
+    expect(() => validateEnv({ DATABASE_POOL_SIZE: '9007199254740992' })).toThrow(
+      /DATABASE_POOL_SIZE must be a non-negative integer/,
+    );
+    expect(() => validateEnv({ AUDIT_RETENTION_DAYS: '-9007199254740992' })).toThrow(
+      /AUDIT_RETENTION_DAYS must be an integer/,
+    );
+    expect(() => validateEnv({ BAILEYS_WA_VERSION: '2.3000.9007199254740992' })).toThrow(
+      /BAILEYS_WA_VERSION must be a valid WhatsApp Web version/,
+    );
+  });
 });

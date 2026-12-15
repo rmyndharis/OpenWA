@@ -839,18 +839,104 @@ describe('configuration database name and SQLite path trimming', () => {
     }
   });
 
-  it('falls back to DATABASE_PORT before 5432 when MAIN_DATABASE_PORT is non-numeric', () => {
+  it('falls back to DATABASE_PORT before 5432 when MAIN_DATABASE_PORT is non-numeric or out of range', () => {
     const prevMainPort = process.env.MAIN_DATABASE_PORT;
     const prevDataPort = process.env.DATABASE_PORT;
     try {
       process.env.MAIN_DATABASE_PORT = 'not-a-port';
       process.env.DATABASE_PORT = '6432';
       expect(configuration().database.port).toBe(6432);
+
+      process.env.MAIN_DATABASE_PORT = '65536';
+      expect(configuration().database.port).toBe(6432);
+
+      process.env.DATABASE_PORT = '65536';
+      expect(configuration().database.port).toBe(5432);
+      expect(configuration().dataDatabase.port).toBe(5432);
     } finally {
       if (prevMainPort === undefined) delete process.env.MAIN_DATABASE_PORT;
       else process.env.MAIN_DATABASE_PORT = prevMainPort;
       if (prevDataPort === undefined) delete process.env.DATABASE_PORT;
       else process.env.DATABASE_PORT = prevDataPort;
+    }
+  });
+
+  it('rejects unit-suffixed, scientific, hex, unsafe, and timer-overflowing values across remaining numeric knobs', () => {
+    const keys = [
+      'PUPPETEER_PROTOCOL_TIMEOUT_MS',
+      'WEBHOOK_DEGRADED_SESSION_CONCURRENCY',
+      'WEBHOOK_TIMEOUT',
+      'WEBHOOK_RETRY_DELAY',
+      'PLUGIN_DOWNLOAD_MAX_BYTES',
+      'PLUGIN_CAP_TIMEOUT_MS',
+      'PLUGIN_STORAGE_MAX_BYTES',
+      'PLUGIN_REGISTRY_RESYNC_INTERVAL_MS',
+      'STATUS_MEDIA_MAX_BYTES',
+      'STATUS_ORPHAN_SWEEP_INTERVAL_MS',
+      'STATUS_ORPHAN_GRACE_MS',
+      'CHAT_MEDIA_ARCHIVE_MAX_BYTES',
+      'CHAT_MEDIA_ARCHIVE_TTL_DAYS',
+      'CHAT_MEDIA_ORPHAN_SWEEP_INTERVAL_MS',
+      'CHAT_MEDIA_ORPHAN_GRACE_MS',
+      'SESSION_PROXY_TIMEOUT_MS',
+      'SESSION_LEASE_TTL_MS',
+      'SESSION_LEASE_HEARTBEAT_MS',
+      'SESSION_TAKEOVER_SWEEP_MS',
+      'AUTOMATION_MAX_PER_SESSION',
+      'MEDIA_CONVERSION_TIMEOUT_MS',
+      'MEDIA_CONVERSION_MAX_OUTPUT_BYTES',
+      'MEDIA_CONVERSION_CONCURRENCY',
+      'TEMPLATE_RENDER_MAX_CHARS',
+    ] as const;
+    const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+    try {
+      for (const bad of ['50mb', '30s', '1h', '1e6', '0x100', '9007199254740992', '   ']) {
+        for (const k of keys) process.env[k] = bad;
+        const cfg = configuration();
+        expect(cfg.engine.puppeteer.protocolTimeoutMs).toBeUndefined();
+        expect(cfg.webhook.degradedSessionConcurrency).toBeUndefined();
+        expect(cfg.webhook.timeout).toBe(10_000);
+        expect(cfg.webhook.retryDelay).toBe(5_000);
+        expect(cfg.plugins.downloadMaxBytes).toBe(5 * 1024 * 1024);
+        expect(cfg.plugins.capTimeoutMs).toBe(30_000);
+        expect(cfg.plugins.storageMaxBytes).toBe(50 * 1024 * 1024);
+        expect(cfg.plugins.registryResyncIntervalMs).toBe(15_000);
+        expect(cfg.status.mediaMaxBytes).toBe(10 * 1024 * 1024);
+        expect(cfg.status.orphanSweepIntervalMs).toBe(60 * 60 * 1000);
+        expect(cfg.status.orphanGraceMs).toBe(60 * 60 * 1000);
+        expect(cfg.chatMedia.maxBytes).toBe(25 * 1024 * 1024);
+        expect(cfg.chatMedia.ttlDays).toBe(0);
+        expect(cfg.chatMedia.orphanSweepIntervalMs).toBe(60 * 60 * 1000);
+        expect(cfg.chatMedia.orphanGraceMs).toBe(60 * 60 * 1000);
+        expect(cfg.session.proxyTimeoutMs).toBe(60_000);
+        expect(cfg.session.leaseTtlMs).toBe(60_000);
+        expect(cfg.session.leaseHeartbeatMs).toBe(20_000);
+        expect(cfg.session.takeoverSweepMs).toBe(30_000);
+        expect(cfg.automation.maxPerSession).toBe(32);
+        expect(cfg.mediaConversion.timeoutMs).toBe(60_000);
+        expect(cfg.mediaConversion.maxOutputBytes).toBe(50 * 1024 * 1024);
+        expect(cfg.mediaConversion.concurrency).toBe(2);
+        expect(cfg.template.renderMaxChars).toBe(64 * 1024);
+      }
+
+      // Preserve documented 0 disable semantics and enforce timer caps.
+      for (const k of keys) delete process.env[k];
+      process.env.CHAT_MEDIA_ARCHIVE_TTL_DAYS = '0';
+      process.env.AUTOMATION_MAX_PER_SESSION = '0';
+      process.env.PLUGIN_CAP_TIMEOUT_MS = String(Math.floor(2_147_483_647 / 4) + 1);
+      process.env.WEBHOOK_RETRY_DELAY = String(Math.floor(2_147_483_647 / 8) + 1);
+      process.env.MEDIA_CONVERSION_TIMEOUT_MS = '2147483648';
+      const capped = configuration();
+      expect(capped.chatMedia.ttlDays).toBe(0);
+      expect(capped.automation.maxPerSession).toBe(0);
+      expect(capped.plugins.capTimeoutMs).toBe(30_000);
+      expect(capped.webhook.retryDelay).toBe(5_000);
+      expect(capped.mediaConversion.timeoutMs).toBe(60_000);
+    } finally {
+      for (const k of keys) {
+        if (saved[k] === undefined) delete process.env[k];
+        else process.env[k] = saved[k];
+      }
     }
   });
 });

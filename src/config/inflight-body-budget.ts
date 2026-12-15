@@ -45,6 +45,7 @@
  */
 import { Request, Response, NextFunction } from 'express';
 import { resolveBodyLimit } from './bootstrap-security';
+import { resolvePositiveIntEnv } from '../common/utils/env-int';
 import { limiterKeyForIp, resolveClientIp } from '../common/utils/ip';
 import { markDroppedResponse } from '../common/middleware/request-metrics.middleware';
 import { createLogger } from '../common/services/logger.service';
@@ -130,11 +131,8 @@ export function parseBodyLimitBytes(limit: string): number {
  * BODY_SIZE_LIMIT so tuning the per-request cap keeps the aggregate proportional.
  */
 export function resolveInflightBodyBudgetBytes(budgetEnv?: string, bodyLimitEnv?: string): number {
-  const raw = budgetEnv?.trim();
-  if (raw) {
-    const explicit = Number(raw);
-    if (Number.isInteger(explicit) && explicit > 0) return explicit;
-  }
+  const explicit = resolvePositiveIntEnv(budgetEnv, 0);
+  if (explicit > 0) return explicit;
   return DEFAULT_BUDGET_MULTIPLIER * parseBodyLimitBytes(resolveBodyLimit(bodyLimitEnv));
 }
 

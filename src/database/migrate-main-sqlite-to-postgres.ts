@@ -1,7 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { DataSourceOptions } from 'typeorm';
-import { DEFAULT_DATA_DIR, resolveNonNegativeIntEnv, resolvePositiveIntEnv } from '../config/configuration';
+import {
+  DEFAULT_DATA_DIR,
+  MAX_TIMER_MS,
+  resolveNonNegativeIntEnv,
+  resolvePositiveIntEnv,
+} from '../config/configuration';
 import { postgresSchemaError } from '../config/env.validation';
 import { isSafeStorageKey } from '../common/utils/path-safety';
 import { containsNul } from '../common/validation/no-nul-character';
@@ -628,7 +633,7 @@ export function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSou
   if (schemaErr) throw new Error(schemaErr);
 
   const useCustomSearchPath = schema !== 'public';
-  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000);
+  const connectionTimeoutMillis = resolveNonNegativeIntEnv(env.DATABASE_CONNECTION_TIMEOUT_MS, 10000, MAX_TIMER_MS);
   const database =
     env.MAIN_DATABASE_NAME?.trim() ||
     (env.DATABASE_TYPE?.trim() === 'postgres' ? env.DATABASE_NAME?.trim() : undefined) ||
@@ -639,7 +644,7 @@ export function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSou
     type: 'postgres',
     schema,
     host: env.MAIN_DATABASE_HOST?.trim() || env.DATABASE_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(env.DATABASE_PORT, 5432)),
+    port: resolvePositiveIntEnv(env.MAIN_DATABASE_PORT, resolvePositiveIntEnv(env.DATABASE_PORT, 5432, 65535), 65535),
     username: env.MAIN_DATABASE_USERNAME?.trim() || env.DATABASE_USERNAME?.trim() || undefined,
     password: env.MAIN_DATABASE_PASSWORD?.trim() ? env.MAIN_DATABASE_PASSWORD : env.DATABASE_PASSWORD,
     database,
@@ -661,7 +666,7 @@ export function buildPostgresMainOptionsFromEnv(env: NodeJS.ProcessEnv): DataSou
     extra: {
       ...postgresUtcExtra(connectionTimeoutMillis, useCustomSearchPath ? { searchPath: `${schema},public` } : {}),
       max: resolveNonNegativeIntEnv(env.DATABASE_POOL_SIZE, 10),
-      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000),
+      idleTimeoutMillis: resolveNonNegativeIntEnv(env.DATABASE_IDLE_TIMEOUT_MS, 30000, MAX_TIMER_MS),
       connectionTimeoutMillis,
     },
   };

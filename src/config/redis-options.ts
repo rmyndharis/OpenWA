@@ -31,7 +31,7 @@ export const DEFAULT_REDIS_CONNECT_TIMEOUT_MS = 5000;
 export function redisConnectionOptions(): RedisConnectionOptions {
   return {
     host: process.env.REDIS_HOST?.trim() || 'localhost',
-    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379),
+    port: resolvePositiveIntEnv(process.env.REDIS_PORT, 6379, 65535),
     username: process.env.REDIS_USERNAME,
     password: process.env.REDIS_PASSWORD,
     connectTimeout: resolveNonNegativeIntEnv(process.env.REDIS_CONNECT_TIMEOUT_MS, DEFAULT_REDIS_CONNECT_TIMEOUT_MS),
