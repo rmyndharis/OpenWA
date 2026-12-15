@@ -37,9 +37,14 @@ import com.rmyndharis.openwa.schema.OpenApiSchemas;
 import java.io.IOException;
 import java.lang.reflect.Array;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The single entry point to the OpenWA SDK. Holds configuration and exposes
@@ -227,6 +232,32 @@ public final class OpenWAClient {
         return message != null ? message : e.getClass().getSimpleName();
     }
 
+    private static boolean hasRedactedMessage(Throwable root, String rawUrl) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Deque<Throwable> stack = new ArrayDeque<>();
+        stack.push(root);
+        while (!stack.isEmpty()) {
+            Throwable current = stack.pop();
+            if (current == null || !visited.add(current)) {
+                continue;
+            }
+            String msg = current.getMessage();
+            if (msg != null && !Http.redactMessageUrls(msg, rawUrl).equals(msg)) {
+                return true;
+            }
+            Throwable cause = current.getCause();
+            if (cause != null) {
+                stack.push(cause);
+            }
+            for (Throwable suppressed : current.getSuppressed()) {
+                if (suppressed != null) {
+                    stack.push(suppressed);
+                }
+            }
+        }
+        return false;
+    }
+
     private HttpResponseData execute(HttpMethod method, String path, Object query, Object body) {
         return execute(method, path, query, body, null);
     }
@@ -256,10 +287,18 @@ public final class OpenWAClient {
             // A timeout surfaces as OpenWATimeoutError (unchecked) and propagates.
             res = transport.send(reqData);
         } catch (IOException e) {
-            throw new OpenWAError("Transport error — " + method + " " + safePath + ": " + Http.redactMessageUrls(reason(e), url), e);
+            String message = "Transport error — " + method + " " + safePath + ": " + Http.redactMessageUrls(reason(e), url);
+            if (hasRedactedMessage(e, url)) {
+                throw new OpenWAError(message);
+            }
+            throw new OpenWAError(message, e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new OpenWAError("Transport interrupted — " + method + " " + safePath, e);
+            String message = "Transport interrupted — " + method + " " + safePath;
+            if (hasRedactedMessage(e, url)) {
+                throw new OpenWAError(message);
+            }
+            throw new OpenWAError(message, e);
         } catch (IllegalArgumentException e) {
             // e.g. a JDK-restricted header name in defaultHeaders, or a URI-illegal char — keep it
             // inside the OpenWAError contract instead of leaking a raw JDK exception to the caller.

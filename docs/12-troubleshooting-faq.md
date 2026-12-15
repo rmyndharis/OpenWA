@@ -118,13 +118,13 @@ and `docker-compose.dev.yml` already do; this applies to a healthcheck you wrote
 
 ```dockerfile
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD curl -f http://localhost:2785/api/health/ready || exit 1
+    CMD curl -f http://127.0.0.1:2785/api/health/ready || exit 1
 ```
 
 ```yaml
 # docker-compose healthcheck
 healthcheck:
-  test: ['CMD', 'curl', '-f', 'http://localhost:2785/api/health/ready']
+  test: ['CMD', 'curl', '-f', 'http://127.0.0.1:2785/api/health/ready']
 ```
 
 Ensure `curl` is installed in the production stage:

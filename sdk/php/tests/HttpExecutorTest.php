@@ -525,4 +525,295 @@ class HttpExecutorTest extends TestCase
             $this->assertStringContainsString('bad, {"detail":"x"}, null, true, false, 42', $e->getMessage());
         }
     }
+
+    public function testHandlerContextSecretsAreRedactedEvenWhenMessageAndRequestUriAreClean(): void
+    {
+        $cleanReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions');
+        $dirtyCtx = [
+            'errno' => 6,
+            'url' => 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag',
+            'redirect_url' => 'https://rediruser:redirpass@target.example.com/cb?code=redirsecret#rfrag',
+            'error' => 'Could not resolve proxy socks5h://socksuser:sockspass@proxy.internal:1080/p?auth=hidden',
+            'nested' => [
+                'url' => 'https://nesteduser:nestedpass@inner.example.com/x?secret=nestedsecret',
+                'note' => 'via http://noteuser:notepass@note.example.com/n?k=notesecret',
+            ],
+        ];
+        $secrets = [
+            'proxyuser', 'proxypass', 'topsecret', 'frag',
+            'rediruser', 'redirpass', 'redirsecret', 'rfrag',
+            'socksuser', 'sockspass', 'hidden',
+            'nesteduser', 'nestedpass', 'nestedsecret',
+            'noteuser', 'notepass', 'notesecret',
+        ];
+
+        // Verify sanitizeHandlerContext directly on both Guzzle 7 and Guzzle 8.
+        $sanitizeCtx = new \ReflectionMethod(\OpenWA\Http\HttpExecutor::class, 'sanitizeHandlerContext');
+        [$cleanCtx, $changed] = $sanitizeCtx->invoke(null, $dirtyCtx, '');
+        $this->assertTrue($changed);
+        $encodedDirect = (string) json_encode($cleanCtx);
+        foreach ($secrets as $secret) {
+            $this->assertStringNotContainsString($secret, $encodedDirect, "sanitizeHandlerContext leaked {$secret}");
+        }
+        $this->assertSame('https://api.example.com/api/sessions', $cleanCtx['url']);
+        $this->assertSame('https://target.example.com/cb', $cleanCtx['redirect_url']);
+        $this->assertStringContainsString('socks5h://proxy.internal:1080/p', $cleanCtx['error']);
+        $this->assertSame('https://inner.example.com/x', $cleanCtx['nested']['url']);
+        $this->assertSame('via http://note.example.com/n', $cleanCtx['nested']['note']);
+
+        [, $cleanChanged] = $sanitizeCtx->invoke(null, $cleanCtx, '');
+        $this->assertFalse($cleanChanged);
+
+        // Verify ConnectException and RequestException reconstruct when only handlerContext is dirty.
+        if (method_exists(\GuzzleHttp\Exception\ConnectException::class, 'getHandlerContext')) {
+            $cases = [
+                'connect_ctx_only' => new \GuzzleHttp\Exception\ConnectException('Clean connect message', $cleanReq, null, $dirtyCtx),
+                'request_ctx_only' => new \GuzzleHttp\Exception\RequestException('Clean request message', $cleanReq, null, null, $dirtyCtx),
+            ];
+        } else {
+            $cases = [
+                'connect_ctx_only' => new class('Clean connect message', $cleanReq, $dirtyCtx) extends \GuzzleHttp\Exception\ConnectException {
+                    /** @var array<mixed> */
+                    private array $ctx;
+
+                    /** @param array<mixed> $ctx */
+                    public function __construct(string $message, \Psr\Http\Message\RequestInterface $request, array $ctx)
+                    {
+                        parent::__construct($message, $request);
+                        $this->ctx = $ctx;
+                    }
+
+                    /** @return array<mixed> */
+                    public function getHandlerContext(): array
+                    {
+                        return $this->ctx;
+                    }
+                },
+                'request_ctx_only' => new class('Clean request message', $cleanReq, $dirtyCtx) extends \GuzzleHttp\Exception\RequestException {
+                    /** @var array<mixed> */
+                    private array $ctx;
+
+                    /** @param array<mixed> $ctx */
+                    public function __construct(string $message, \Psr\Http\Message\RequestInterface $request, array $ctx)
+                    {
+                        parent::__construct($message, $request);
+                        $this->ctx = $ctx;
+                    }
+
+                    /** @return array<mixed> */
+                    public function getHandlerContext(): array
+                    {
+                        return $this->ctx;
+                    }
+                },
+            ];
+        }
+
+        foreach ($cases as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+
+            try {
+                $client->request('GET', '/api/sessions');
+                $this->fail("Expected exception for {$name}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertNotSame($failure, $e, "{$name} should reconstruct exception when handlerContext has secrets");
+                if (method_exists($e, 'getHandlerContext')) {
+                    $ctx = $e->getHandlerContext();
+                    $encoded = (string) json_encode($ctx);
+                    foreach ($secrets as $secret) {
+                        $this->assertStringNotContainsString($secret, $encoded, "{$name} handlerContext leaked {$secret}");
+                    }
+                    $this->assertSame('https://api.example.com/api/sessions', $ctx['url']);
+                    $this->assertSame('https://target.example.com/cb', $ctx['redirect_url']);
+                    $this->assertStringContainsString('socks5h://proxy.internal:1080/p', $ctx['error']);
+                    $this->assertSame('https://inner.example.com/x', $ctx['nested']['url']);
+                    $this->assertSame('via http://note.example.com/n', $ctx['nested']['note']);
+                }
+            }
+        }
+    }
+
+    public function testCustomExceptionSubclassesWithNonPublicOrIncompatibleConstructorsFallBackCleanly(): void
+    {
+        $rawUrl = 'https://proxyuser:proxypass@api.example.com/api/sessions?token=topsecret#frag';
+        $dirtyReq = new \GuzzleHttp\Psr7\Request('GET', $rawUrl);
+        $resp = new \GuzzleHttp\Psr7\Response(502, [], 'bad gateway');
+
+        // 1. TransferException subclass with private constructor falls back cleanly to TransferException.
+        $privateTransfer = \OpenWA\Tests\Fixtures\NonPublicTransferException::create("boom {$rawUrl}", $dirtyReq);
+
+        // 2. TransferException subclass with extra required constructor parameter falls back cleanly.
+        $extraRequiredTransfer = new class("boom {$rawUrl}", 'required-tag') extends \GuzzleHttp\Exception\TransferException {
+            public string $tag;
+
+            public function __construct(string $message, string $tag)
+            {
+                $this->tag = $tag;
+                if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+                    parent::__construct($message, new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com'));
+                } else {
+                    parent::__construct($message);
+                }
+            }
+        };
+
+        foreach (['private_transfer' => $privateTransfer, 'extra_required_transfer' => $extraRequiredTransfer] as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions?token=topsecret#frag');
+                $this->fail("Expected TransferException for {$name}");
+            } catch (\GuzzleHttp\Exception\TransferException $e) {
+                $this->assertSame(\GuzzleHttp\Exception\TransferException::class, get_class($e));
+                foreach (['proxyuser', 'proxypass', 'topsecret', 'frag'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage(), "{$name} leaked {$secret}");
+                }
+                $this->assertStringContainsString('https://api.example.com/api/sessions', $e->getMessage());
+            }
+        }
+
+        // 3. Request-bearing TransferException subclass with optional non-nullable 3rd arg reconstructs with 2 args.
+        $optionalNonNullTransfer = new class("boom {$rawUrl}", $dirtyReq, 'custom') extends \GuzzleHttp\Exception\TransferException {
+            private \Psr\Http\Message\RequestInterface $req;
+            public string $tag;
+
+            public function __construct(string $message, \Psr\Http\Message\RequestInterface $request, string $tag = 'default')
+            {
+                $this->req = $request;
+                $this->tag = $tag;
+                if (method_exists(\GuzzleHttp\Exception\TransferException::class, 'getRequest')) {
+                    parent::__construct($message, $request);
+                } else {
+                    parent::__construct($message);
+                }
+            }
+
+            public function getRequest(): \Psr\Http\Message\RequestInterface
+            {
+                return $this->req;
+            }
+        };
+        $mockOpt = new \GuzzleHttp\Handler\MockHandler([$optionalNonNullTransfer]);
+        $clientOpt = new \OpenWA\Client([
+            'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+            'apiKey' => 'fixture-key',
+            'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mockOpt)]),
+        ]);
+        try {
+            $clientOpt->request('GET', '/api/sessions?token=topsecret#frag');
+            $this->fail('Expected reconstructed custom TransferException');
+        } catch (\GuzzleHttp\Exception\TransferException $e) {
+            $this->assertSame(get_class($optionalNonNullTransfer), get_class($e));
+            $this->assertSame('default', $e->tag);
+            $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+            foreach (['proxyuser', 'proxypass', 'topsecret', 'frag'] as $secret) {
+                $this->assertStringNotContainsString($secret, $e->getMessage());
+            }
+        }
+
+        // 4. RequestException (and Guzzle 7 BadResponseException) subclasses with private or incompatible constructors fall back to RequestException.
+        $reqCases = [
+            'private_request' => \OpenWA\Tests\Fixtures\NonPublicRequestException::make("bad req {$rawUrl}", $dirtyReq),
+            'extra_required_request' => new class("bad req {$rawUrl}", $dirtyReq, 'must-provide') extends \GuzzleHttp\Exception\RequestException {
+                public string $extra;
+
+                public function __construct(string $message, \Psr\Http\Message\RequestInterface $request, string $extra)
+                {
+                    $this->extra = $extra;
+                    if (method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')) {
+                        parent::__construct($message, $request);
+                    } else {
+                        parent::__construct($message, $request, 0, null);
+                    }
+                }
+            },
+        ];
+        if (method_exists(\GuzzleHttp\Exception\RequestException::class, 'getResponse')) {
+            $reqCases['private_bad_resp'] = \OpenWA\Tests\Fixtures\NonPublicBadResponseException::make(
+                "bad resp {$rawUrl}",
+                $dirtyReq,
+                $resp,
+                ['url' => $rawUrl]
+            );
+            $reqCases['extra_required_bad_resp'] = new class("bad resp {$rawUrl}", $dirtyReq, $resp, 'must-provide') extends \GuzzleHttp\Exception\BadResponseException {
+                public string $extra;
+
+                public function __construct(
+                    string $message,
+                    \Psr\Http\Message\RequestInterface $request,
+                    \Psr\Http\Message\ResponseInterface $response,
+                    string $extra
+                ) {
+                    $this->extra = $extra;
+                    parent::__construct($message, $request, $response);
+                }
+            };
+        }
+
+        foreach ($reqCases as $name => $failure) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([$failure]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://proxyuser:proxypass@api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions?token=topsecret#frag');
+                $this->fail("Expected RequestException fallback for {$name}");
+            } catch (\GuzzleHttp\Exception\RequestException $e) {
+                $this->assertSame(\GuzzleHttp\Exception\RequestException::class, get_class($e));
+                $this->assertSame('https://api.example.com/api/sessions', (string) $e->getRequest()->getUri());
+                foreach (['proxyuser', 'proxypass', 'topsecret', 'frag'] as $secret) {
+                    $this->assertStringNotContainsString($secret, $e->getMessage(), "{$name} leaked {$secret}");
+                }
+                if (method_exists($e, 'getHandlerContext')) {
+                    $encoded = (string) json_encode($e->getHandlerContext());
+                    foreach (['proxyuser', 'proxypass', 'topsecret', 'frag'] as $secret) {
+                        $this->assertStringNotContainsString($secret, $encoded, "{$name} ctx leaked {$secret}");
+                    }
+                }
+            }
+        }
+    }
+
+    public function testAdjacentAndNestedUrlsAreRedactedWithoutTruncatingQueryCommas(): void
+    {
+        $cases = [
+            'https://u:p@h/a,https://u2:p2@h2/b' => 'https://h/a,https://h2/b',
+            'https://u:p@h/a;https://u2:p2@h2/b' => 'https://h/a;https://h2/b',
+            '[https://u:p@h/a,https://u2:p2@h2/b]' => '[https://h/a,https://h2/b]',
+            'http://http://u:p@h/a' => 'http://http://h/a',
+            'https://h/proxy/https://u:p@t/b' => 'https://h/proxy/https://t/b',
+            'https://u:p@h/a?tokens=secret1,secret2' => 'https://h/a',
+            'https://u:p@h/a?next=https://u2:p2@h2/b&x=1' => 'https://h/a',
+            'https://u:p@h/a#https://u2:p2@h2/b' => 'https://h/a',
+        ];
+        $cleanReq = new \GuzzleHttp\Psr7\Request('GET', 'https://api.example.com/api/sessions');
+
+        foreach ($cases as $input => $expected) {
+            $mock = new \GuzzleHttp\Handler\MockHandler([
+                new \GuzzleHttp\Exception\ConnectException($input, $cleanReq),
+            ]);
+            $client = new \OpenWA\Client([
+                'baseUrl' => 'https://api.example.com',
+                'apiKey' => 'fixture-key',
+                'httpClient' => new \GuzzleHttp\Client(['handler' => \GuzzleHttp\HandlerStack::create($mock)]),
+            ]);
+            try {
+                $client->request('GET', '/api/sessions');
+                $this->fail("Expected ConnectException for {$input}");
+            } catch (\GuzzleHttp\Exception\ConnectException $e) {
+                $this->assertSame($expected, $e->getMessage(), "Failed redacting {$input}");
+            }
+        }
+    }
 }

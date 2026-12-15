@@ -457,6 +457,17 @@ class HttpExecutor
         return substr($path, 0, $pos);
     }
 
+    private static function isAsciiAlphaByte(int $o): bool
+    {
+        return ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122);
+    }
+
+    private static function isSchemeChar(string $ch): bool
+    {
+        $o = ord($ch);
+        return self::isAsciiAlphaByte($o) || ($o >= 48 && $o <= 57) || $ch === '+' || $ch === '-' || $ch === '.';
+    }
+
     private static function redactMessageUrls(string $message, string $rawUrl): string
     {
         if ($rawUrl !== '') {
@@ -471,38 +482,117 @@ class HttpExecutor
         }
         $emitted = 0;
         $out = '';
+        $delimiters = " \t\r\n\f\v'\"<>()";
         while ($sep !== false) {
             $schemeStart = $sep;
-            while ($schemeStart > $emitted) {
-                $ch = $message[$schemeStart - 1];
-                $o = ord($ch);
-                $isScheme = ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)
-                    || ($o >= 48 && $o <= 57) || $ch === '+' || $ch === '-' || $ch === '.';
-                if (!$isScheme) {
-                    break;
-                }
+            while ($schemeStart > $emitted && self::isSchemeChar($message[$schemeStart - 1])) {
                 $schemeStart--;
             }
-            while ($schemeStart < $sep) {
-                $o = ord($message[$schemeStart]);
-                if (($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122)) {
-                    break;
-                }
+            while ($schemeStart < $sep && !self::isAsciiAlphaByte(ord($message[$schemeStart]))) {
                 $schemeStart++;
             }
+            $nextSep = strpos($message, '://', $sep + 3);
             if ($schemeStart < $sep) {
-                $urlEnd = $sep + 3 + strcspn($message, " \t\r\n\f\v'\"<>()", $sep + 3);
+                if ($nextSep === false) {
+                    $urlEnd = $sep + 3 + strcspn($message, $delimiters, $sep + 3);
+                } else {
+                    $spanToNext = $nextSep - ($sep + 3);
+                    $delimOffset = $spanToNext === 0 ? 0 : strcspn($message, $delimiters, $sep + 3, $spanToNext);
+                    if ($delimOffset < $spanToNext) {
+                        $urlEnd = $sep + 3 + $delimOffset;
+                    } else {
+                        $qfOffset = $spanToNext === 0 ? 0 : strcspn($message, '?#', $sep + 3, $spanToNext);
+                        if ($qfOffset < $spanToNext) {
+                            $urlEnd = $nextSep + strcspn($message, $delimiters, $nextSep);
+                        } else {
+                            $nextSchemeStart = $nextSep;
+                            while ($nextSchemeStart > $sep + 3 && self::isSchemeChar($message[$nextSchemeStart - 1])) {
+                                $nextSchemeStart--;
+                            }
+                            while ($nextSchemeStart < $nextSep && !self::isAsciiAlphaByte(ord($message[$nextSchemeStart]))) {
+                                $nextSchemeStart++;
+                            }
+                            $urlEnd = $nextSchemeStart;
+                        }
+                    }
+                }
                 if ($urlEnd > $sep + 3) {
                     $out .= substr($message, $emitted, $schemeStart - $emitted)
                         . self::redactUrl(substr($message, $schemeStart, $urlEnd - $schemeStart));
                     $emitted = $urlEnd;
-                    $sep = strpos($message, '://', $urlEnd);
+                    $sep = ($nextSep !== false && $nextSep >= $urlEnd)
+                        ? $nextSep
+                        : strpos($message, '://', $urlEnd);
                     continue;
                 }
             }
-            $sep = strpos($message, '://', $sep + 3);
+            $sep = $nextSep;
         }
         return $emitted === 0 ? $message : $out . substr($message, $emitted);
+    }
+
+    /**
+     * @param array<mixed> $ctx
+     * @return array{0: array<mixed>, 1: bool}
+     */
+    private static function sanitizeHandlerContext(array $ctx, string $rawUrl): array
+    {
+        $changed = false;
+        $clean = [];
+        foreach ($ctx as $key => $value) {
+            if (is_string($value)) {
+                $redacted = ($key === 'url' || $key === 'redirect_url')
+                    ? self::redactUrl($value)
+                    : self::redactMessageUrls($value, $rawUrl);
+                if ($redacted !== $value) {
+                    $changed = true;
+                }
+                $clean[$key] = $redacted;
+            } elseif (is_array($value)) {
+                [$subClean, $subChanged] = self::sanitizeHandlerContext($value, $rawUrl);
+                if ($subChanged) {
+                    $changed = true;
+                }
+                $clean[$key] = $subClean;
+            } else {
+                $clean[$key] = $value;
+            }
+        }
+        return [$changed ? $clean : $ctx, $changed];
+    }
+
+    private static function paramAcceptsValue(\ReflectionParameter $param, mixed $value): bool
+    {
+        if ($value === null) {
+            return $param->allowsNull();
+        }
+        $type = $param->getType();
+        if ($type === null) {
+            return true;
+        }
+        $types = $type instanceof \ReflectionUnionType ? $type->getTypes() : [$type];
+        foreach ($types as $member) {
+            if (!$member instanceof \ReflectionNamedType) {
+                continue;
+            }
+            $name = $member->getName();
+            if ($name === 'mixed') {
+                return true;
+            }
+            if (is_string($value) && $name === 'string') {
+                return true;
+            }
+            if (is_int($value) && ($name === 'int' || $name === 'float')) {
+                return true;
+            }
+            if (is_array($value) && ($name === 'array' || $name === 'iterable')) {
+                return true;
+            }
+            if (is_object($value) && ($name === 'object' || $value instanceof $name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private function sanitizeConnectException(ConnectException $e, string $rawUrl): ConnectException
@@ -511,14 +601,15 @@ class HttpExecutor
         $uri = $request->getUri();
         $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
-        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage()) {
+        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
+        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged) {
             return $e;
         }
         $cleanRequest = $uriNeedsRedaction
             ? $request->withUri($uri->withUserInfo('')->withQuery('')->withFragment(''))
             : $request;
-        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
-        return new ConnectException($cleanMessage, $cleanRequest, null, $ctx);
+        return new ConnectException($cleanMessage, $cleanRequest, null, $cleanCtx);
     }
 
     private function sanitizeRequestException(RequestException $e, string $rawUrl): RequestException
@@ -527,7 +618,9 @@ class HttpExecutor
         $uri = $request->getUri();
         $uriNeedsRedaction = $uri->getUserInfo() !== '' || $uri->getQuery() !== '' || $uri->getFragment() !== '';
         $cleanMessage = self::redactMessageUrls($e->getMessage(), $rawUrl);
-        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage()) {
+        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
+        [$cleanCtx, $ctxChanged] = self::sanitizeHandlerContext($ctx, $rawUrl);
+        if (!$uriNeedsRedaction && $cleanMessage === $e->getMessage() && !$ctxChanged) {
             return $e;
         }
         $cleanRequest = $uriNeedsRedaction
@@ -535,19 +628,78 @@ class HttpExecutor
             : $request;
         $hasGuzzle7Signature = method_exists(RequestException::class, 'getResponse');
         $response = method_exists($e, 'getResponse') ? $e->getResponse() : null;
-        $ctx = method_exists($e, 'getHandlerContext') ? $e->getHandlerContext() : [];
         $cls = get_class($e);
         if ($cls !== RequestException::class && $response !== null) {
-            if ($hasGuzzle7Signature && is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true)) {
-                return new $cls($cleanMessage, $cleanRequest, $response, null, $ctx);
-            }
-            if (!$hasGuzzle7Signature && is_a($cls, ResponseException::class, true)) {
-                return new $cls($cleanMessage, $cleanRequest, $response, null);
+            $ctor = (new \ReflectionClass($cls))->getConstructor();
+            if ($ctor !== null && $ctor->isPublic()) {
+                $params = $ctor->getParameters();
+                $required = $ctor->getNumberOfRequiredParameters();
+                if ($hasGuzzle7Signature
+                    && is_a($cls, \GuzzleHttp\Exception\BadResponseException::class, true)
+                    && count($params) >= 3
+                    && $required <= 5
+                    && self::paramAcceptsValue($params[0], $cleanMessage)
+                    && self::paramAcceptsValue($params[1], $cleanRequest)
+                    && self::paramAcceptsValue($params[2], $response)
+                ) {
+                    $args = [$cleanMessage, $cleanRequest, $response];
+                    $canBuild = true;
+                    if (isset($params[3])) {
+                        if (self::paramAcceptsValue($params[3], null)) {
+                            $args[] = null;
+                            if (isset($params[4])) {
+                                if (self::paramAcceptsValue($params[4], $cleanCtx)) {
+                                    $args[] = $cleanCtx;
+                                } elseif (!$params[4]->isOptional() || $ctxChanged) {
+                                    $canBuild = false;
+                                }
+                            } elseif ($ctxChanged) {
+                                $canBuild = false;
+                            }
+                        } elseif (!$params[3]->isOptional() || $ctxChanged) {
+                            $canBuild = false;
+                        }
+                    } elseif ($ctxChanged) {
+                        $canBuild = false;
+                    }
+                    if ($canBuild && count($args) >= $required) {
+                        try {
+                            return new $cls(...$args);
+                        } catch (\TypeError | \Error) {
+                            // Fall through to base RequestException below.
+                        }
+                    }
+                }
+                if (!$hasGuzzle7Signature
+                    && is_a($cls, ResponseException::class, true)
+                    && count($params) >= 3
+                    && $required <= 4
+                    && self::paramAcceptsValue($params[0], $cleanMessage)
+                    && self::paramAcceptsValue($params[1], $cleanRequest)
+                    && self::paramAcceptsValue($params[2], $response)
+                ) {
+                    $args = [$cleanMessage, $cleanRequest, $response];
+                    $canBuild = true;
+                    if (isset($params[3])) {
+                        if (self::paramAcceptsValue($params[3], null)) {
+                            $args[] = null;
+                        } elseif (!$params[3]->isOptional()) {
+                            $canBuild = false;
+                        }
+                    }
+                    if ($canBuild && count($args) >= $required) {
+                        try {
+                            return new $cls(...$args);
+                        } catch (\TypeError | \Error) {
+                            // Fall through to base RequestException below.
+                        }
+                    }
+                }
             }
         }
         // Guzzle 7 takes (?ResponseInterface, ?Throwable, array); Guzzle 8 takes (int $code, ?Throwable).
         if ($hasGuzzle7Signature) {
-            return new RequestException($cleanMessage, $cleanRequest, $response, null, $ctx);
+            return new RequestException($cleanMessage, $cleanRequest, $response, null, $cleanCtx);
         }
         return new RequestException($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
     }
@@ -569,15 +721,38 @@ class HttpExecutor
         $ctor = (new \ReflectionClass($cls))->getConstructor();
         $params = $ctor !== null ? $ctor->getParameters() : [];
         if ($cleanRequest !== null) {
-            if ($ctor !== null && $ctor->getNumberOfRequiredParameters() <= 2) {
-                $secondType = ($params[1] ?? null)?->getType();
-                if ($secondType instanceof \ReflectionNamedType
-                    && is_a($secondType->getName(), \Psr\Http\Message\RequestInterface::class, true)) {
-                    $thirdType = ($params[2] ?? null)?->getType();
-                    if ($thirdType instanceof \ReflectionNamedType && $thirdType->getName() === 'int') {
-                        return new $cls($cleanMessage, $cleanRequest, (int) $e->getCode(), null);
+            if ($ctor !== null
+                && $ctor->isPublic()
+                && count($params) >= 2
+                && $ctor->getNumberOfRequiredParameters() <= 4
+                && self::paramAcceptsValue($params[0], $cleanMessage)
+                && self::paramAcceptsValue($params[1], $cleanRequest)
+                && !self::paramAcceptsValue($params[1], 0)
+            ) {
+                $args = [$cleanMessage, $cleanRequest];
+                $canBuild = true;
+                if (isset($params[2])) {
+                    if (self::paramAcceptsValue($params[2], (int) $e->getCode()) && !self::paramAcceptsValue($params[2], null)) {
+                        $args[] = (int) $e->getCode();
+                        if (isset($params[3])) {
+                            if (self::paramAcceptsValue($params[3], null)) {
+                                $args[] = null;
+                            } elseif (!$params[3]->isOptional()) {
+                                $canBuild = false;
+                            }
+                        }
+                    } elseif (self::paramAcceptsValue($params[2], null)) {
+                        $args[] = null;
+                    } elseif (!$params[2]->isOptional()) {
+                        $canBuild = false;
                     }
-                    return new $cls($cleanMessage, $cleanRequest, null);
+                }
+                if ($canBuild && count($args) >= $ctor->getNumberOfRequiredParameters()) {
+                    try {
+                        return new $cls(...$args);
+                    } catch (\TypeError | \Error) {
+                        // Fall through to standard exception below.
+                    }
                 }
             }
             if (class_exists(\GuzzleHttp\Exception\NetworkException::class)
@@ -591,10 +766,39 @@ class HttpExecutor
         if ($cls === TransferException::class) {
             return new TransferException($cleanMessage, (int) $e->getCode(), null);
         }
-        if ($ctor === null || $ctor->getNumberOfRequiredParameters() <= 1) {
-            $secondType = ($params[1] ?? null)?->getType();
-            if ($secondType === null || ($secondType instanceof \ReflectionNamedType && $secondType->getName() === 'int')) {
+        if ($ctor === null) {
+            try {
                 return new $cls($cleanMessage, (int) $e->getCode(), null);
+            } catch (\TypeError | \Error) {
+                // Fall through to base TransferException below.
+            }
+        } elseif ($ctor->isPublic()
+            && count($params) >= 1
+            && $ctor->getNumberOfRequiredParameters() <= 3
+            && self::paramAcceptsValue($params[0], $cleanMessage)
+        ) {
+            $args = [$cleanMessage];
+            $canBuild = true;
+            if (isset($params[1])) {
+                if (self::paramAcceptsValue($params[1], (int) $e->getCode())) {
+                    $args[] = (int) $e->getCode();
+                    if (isset($params[2])) {
+                        if (self::paramAcceptsValue($params[2], null)) {
+                            $args[] = null;
+                        } elseif (!$params[2]->isOptional()) {
+                            $canBuild = false;
+                        }
+                    }
+                } elseif (!$params[1]->isOptional()) {
+                    $canBuild = false;
+                }
+            }
+            if ($canBuild && count($args) >= $ctor->getNumberOfRequiredParameters()) {
+                try {
+                    return new $cls(...$args);
+                } catch (\TypeError | \Error) {
+                    // Fall through to base TransferException below.
+                }
             }
         }
         return new TransferException($cleanMessage, (int) $e->getCode(), null);
