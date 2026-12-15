@@ -611,12 +611,25 @@ func (e *redactedMultiNetError) Timeout() bool   { return e.timeout }
 func (e *redactedMultiNetError) Temporary() bool { return e.temporary }
 
 func hasDirectTimeout(err error) bool {
+	if isNilError(err) {
+		return false
+	}
+	if ue, ok := err.(*url.Error); ok {
+		return hasTimeoutError(ue.Err)
+	}
 	t, ok := err.(interface{ Timeout() bool })
 	return ok && t.Timeout()
 }
 
 func wrapRedactedError(orig error, msg string, inner error) error {
 	wrapped := redactedError{msg: msg, err: inner}
+	if ue, ok := orig.(*url.Error); ok && ue != nil && isNilError(ue.Err) {
+		return &redactedNetError{
+			redactedError: wrapped,
+			timeout:       false,
+			temporary:     false,
+		}
+	}
 	if ne, ok := orig.(net.Error); ok {
 		return &redactedNetError{
 			redactedError: wrapped,
@@ -741,12 +754,111 @@ func sanitizeURLErrorWithRawURL(err error, rawURL string) error {
 	return sanitized
 }
 
-func isNilError(err error) bool {
-	if err == nil {
+func isNilValue(v any) bool {
+	if v == nil {
 		return true
 	}
-	rv := reflect.ValueOf(err)
+	rv := reflect.ValueOf(v)
 	return !rv.IsValid() || (rv.Kind() == reflect.Pointer && rv.IsNil())
+}
+
+func isNilError(err error) bool {
+	return isNilValue(err)
+}
+
+func safeErrorText(err error) string {
+	if isNilError(err) {
+		return "<nil>"
+	}
+	if ue, ok := err.(*url.Error); ok && isNilError(ue.Err) {
+		return ue.Op + " " + strconv.Quote(ue.URL) + ": <nil>"
+	}
+	return err.Error()
+}
+
+func errorMatchesTarget(err, target error) bool {
+	return errorMatchesTargetWalk(err, target, make(map[errorVisitKey]struct{}))
+}
+
+func errorMatchesTargetWalk(err, target error, visited map[errorVisitKey]struct{}) bool {
+	if target == nil {
+		return err == nil
+	}
+	if isNilError(err) {
+		return false
+	}
+	rv := reflect.ValueOf(err)
+	if rv.IsValid() && rv.Kind() == reflect.Pointer {
+		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+		if _, seen := visited[key]; seen {
+			return false
+		}
+		visited[key] = struct{}{}
+	}
+	if reflect.TypeOf(err).Comparable() && err == target {
+		return true
+	}
+	if x, ok := err.(interface{ Is(error) bool }); ok && x.Is(target) {
+		return true
+	}
+	switch x := err.(type) {
+	case interface{ Unwrap() error }:
+		return errorMatchesTargetWalk(x.Unwrap(), target, visited)
+	case interface{ Unwrap() []error }:
+		for _, child := range x.Unwrap() {
+			if errorMatchesTargetWalk(child, target, visited) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasTimeoutError(err error) bool {
+	return hasTimeoutErrorWalk(err, make(map[errorVisitKey]struct{}))
+}
+
+func hasTimeoutErrorWalk(err error, visited map[errorVisitKey]struct{}) bool {
+	if isNilError(err) {
+		return false
+	}
+	rv := reflect.ValueOf(err)
+	if rv.IsValid() && rv.Kind() == reflect.Pointer {
+		key := errorVisitKey{typ: rv.Type(), ptr: rv.Pointer()}
+		if _, seen := visited[key]; seen {
+			return false
+		}
+		visited[key] = struct{}{}
+	}
+	if ue, ok := err.(*url.Error); ok {
+		return hasTimeoutErrorWalk(ue.Err, visited)
+	}
+	if t, ok := err.(interface{ Timeout() bool }); ok && t.Timeout() {
+		return true
+	}
+	if x, ok := err.(interface{ As(any) bool }); ok {
+		var timeouter interface{ Timeout() bool }
+		if x.As(&timeouter) && !isNilValue(timeouter) {
+			if ue, ok := timeouter.(*url.Error); ok {
+				if hasTimeoutErrorWalk(ue.Err, visited) {
+					return true
+				}
+			} else if timeouter.Timeout() {
+				return true
+			}
+		}
+	}
+	switch x := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasTimeoutErrorWalk(x.Unwrap(), visited)
+	case interface{ Unwrap() []error }:
+		for _, child := range x.Unwrap() {
+			if hasTimeoutErrorWalk(child, visited) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func appendRawURL(rawURLs []string, u string) []string {
@@ -801,7 +913,7 @@ func sanitizeURLErrorTree(
 	}
 	*visits++
 	if depth >= maxSanitizeDepth || *visits > maxSanitizeVisits {
-		cleanMsg := redactMessageURLsMulti(err.Error(), rawURLs)
+		cleanMsg := redactMessageURLsMulti(safeErrorText(err), rawURLs)
 		return wrapRedactedError(err, cleanMsg, nil), true, nil
 	}
 	if ue, ok := err.(*url.Error); ok {
@@ -912,9 +1024,10 @@ func loggingMiddleware(log Logger) Middleware {
 				if req.URL != nil {
 					rawURL = req.URL.String()
 				}
+				sanitized := sanitizeURLErrorWithRawURL(err, rawURL)
 				log.Log(req.Context(), LevelError, "openwa request failed",
 					"method", req.Method, "url", redactURL(req.URL),
-					"duration_ms", dur.Milliseconds(), "error", sanitizeURLErrorWithRawURL(err, rawURL).Error())
+					"duration_ms", dur.Milliseconds(), "error", safeErrorText(sanitized))
 				return resp, err
 			}
 			log.Log(req.Context(), LevelDebug, "openwa request",
