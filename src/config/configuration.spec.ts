@@ -41,6 +41,10 @@ describe('configuration — Postgres database name', () => {
     expect(configuration().dataDatabase.name).toBe('openwa');
     process.env.DATABASE_NAME = 'prod_db';
     expect(configuration().dataDatabase.name).toBe('prod_db');
+    process.env.DATABASE_NAME = '  padded_db  ';
+    expect(configuration().dataDatabase.name).toBe('padded_db');
+    process.env.DATABASE_NAME = '   ';
+    expect(configuration().dataDatabase.name).toBe('openwa');
   });
 });
 
@@ -603,5 +607,46 @@ describe('configuration session proxy secret', () => {
   it('reads and trims SESSION_PROXY_SECRET into session.proxySecret', () => {
     process.env.SESSION_PROXY_SECRET = '  inter-node-hmac-secret-0123456789  ';
     expect(configuration().session.proxySecret).toBe('inter-node-hmac-secret-0123456789');
+  });
+});
+
+describe('configuration storage S3 field trimming', () => {
+  const keys = ['S3_BUCKET', 'S3_REGION', 'S3_ENDPOINT'] as const;
+  const saved: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    for (const key of keys) {
+      saved[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    for (const key of keys) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  });
+
+  it('normalizes whitespace-only S3 bucket, region, and endpoint to undefined', () => {
+    process.env.S3_BUCKET = '   ';
+    process.env.S3_REGION = '   ';
+    process.env.S3_ENDPOINT = '   ';
+
+    const { s3 } = configuration().storage;
+    expect(s3.bucket).toBeUndefined();
+    expect(s3.region).toBeUndefined();
+    expect(s3.endpoint).toBeUndefined();
+  });
+
+  it('trims padded S3 bucket, region, and endpoint values', () => {
+    process.env.S3_BUCKET = '  prod-bucket  ';
+    process.env.S3_REGION = '  ap-southeast-1  ';
+    process.env.S3_ENDPOINT = '  https://s3.example.com  ';
+
+    const { s3 } = configuration().storage;
+    expect(s3.bucket).toBe('prod-bucket');
+    expect(s3.region).toBe('ap-southeast-1');
+    expect(s3.endpoint).toBe('https://s3.example.com');
   });
 });

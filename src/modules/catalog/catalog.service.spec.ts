@@ -5,6 +5,8 @@ import { EngineNotSupportedError } from '../../common/errors/engine-not-supporte
 import { EngineRefusedError } from '../../common/errors/engine-refused.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
 import { markNothingSent, markOutcomeUnknown } from '../../common/errors/engine-not-sent.error';
+import { SSRF_BLOCKED_CLIENT_MESSAGE, SsrfBlockedError } from '../../common/security/ssrf-guard';
+import { LoggerService } from '../../common/services/logger.service';
 import type { SendPacingService } from '../message/send-pacing.service';
 import { HookManager } from '../../core/hooks';
 import type {
@@ -323,6 +325,27 @@ describe('CatalogService', () => {
       await expect(svc.sendProduct('s1', '628123@c.us', 'prod-404')).rejects.toBeInstanceOf(NotFoundException);
       await expect(svc.sendProduct('s1', '628123@c.us', 'prod-1')).rejects.toBeInstanceOf(EngineNotSupportedError);
       expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+    });
+
+    it('maps SsrfBlockedError from engine.sendProduct to a generic 400, logs the refusal, and releases pacing', async () => {
+      const detail = 'Host img.internal resolves to a blocked internal address: 169.254.169.254';
+      const warn = jest.spyOn(LoggerService.prototype, 'warn').mockImplementation(() => undefined);
+      const release = jest.fn();
+      const sendProduct = jest.fn().mockRejectedValue(new SsrfBlockedError(detail));
+      const { svc, pacing } = makeService({ sendProduct }, { assertSendAllowed: jest.fn().mockResolvedValue(release) });
+
+      try {
+        const error = await svc.sendProduct('s1', '628123@c.us', 'prod-1').catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(BadRequestException);
+        expect((error as BadRequestException).getStatus()).toBe(400);
+        expect((error as BadRequestException).message).toBe(SSRF_BLOCKED_CLIENT_MESSAGE);
+        expect(JSON.stringify((error as BadRequestException).getResponse())).not.toContain('169.254.169.254');
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(detail));
+        expect(release.mock.calls).toEqual([[false]]);
+        expect(pacing.recordSendFailure).not.toHaveBeenCalled();
+      } finally {
+        warn.mockRestore();
+      }
     });
 
     // A JSON null body passes the DTO (IsOptional) and, with no plugin installed, the gate hands the

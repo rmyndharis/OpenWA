@@ -183,6 +183,46 @@ describe('StorageService (s3) client init', () => {
     expect(lastConfig().credentials).toEqual({ accessKeyId: 'ENVKEY', secretAccessKey: 'ENVSECRET' });
     expect(s3AvailableOf(svc)).toBe(true);
   });
+
+  it('treats whitespace-only S3 endpoint, region, and bucket as unset and trims padded values', async () => {
+    const headBucketMock = HeadBucketCommand as unknown as jest.Mock;
+    headBucketMock.mockClear();
+
+    process.env.S3_ENDPOINT = '   ';
+    process.env.S3_REGION = '   ';
+    process.env.S3_BUCKET = '   ';
+    const blankSvc = new StorageService(
+      makeConfig({
+        accessKeyId: 'AKIAEXAMPLE',
+        secretAccessKey: 'shhh-secret',
+        endpoint: '   ',
+        region: '   ',
+        bucket: '   ',
+      }),
+    );
+    await flush();
+
+    const blankCfg = lastConfig();
+    expect(blankCfg.endpoint).toBeUndefined();
+    expect(blankCfg.forcePathStyle).toBeFalsy();
+    expect(blankCfg.region).toBe('us-east-1');
+    expect(headBucketMock).toHaveBeenCalledWith({ Bucket: 'openwa' });
+    expect(s3AvailableOf(blankSvc)).toBe(true);
+
+    headBucketMock.mockClear();
+    process.env.S3_ENDPOINT = '  https://s3.custom.example  ';
+    process.env.S3_REGION = '  eu-central-1  ';
+    process.env.S3_BUCKET = '  media-archive  ';
+    const paddedSvc = new StorageService(makeConfig({ accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'shhh-secret' }));
+    await flush();
+
+    const paddedCfg = lastConfig();
+    expect(paddedCfg.endpoint).toBe('https://s3.custom.example');
+    expect(paddedCfg.forcePathStyle).toBe(true);
+    expect(paddedCfg.region).toBe('eu-central-1');
+    expect(headBucketMock).toHaveBeenCalledWith({ Bucket: 'media-archive' });
+    expect(s3AvailableOf(paddedSvc)).toBe(true);
+  });
 });
 
 // The local directory is not an s3-only leftover: it is the fallback while the bucket is unreachable, and it still holds

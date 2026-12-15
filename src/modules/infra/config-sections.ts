@@ -224,7 +224,7 @@ export function applyDatabaseSection(
             ? process.env.DATABASE_PASSWORD
             : undefined;
       updates.DATABASE_PASSWORD = database.password || storedPassword || 'openwa';
-      updates.DATABASE_NAME = kept.DATABASE_NAME || 'openwa';
+      updates.DATABASE_NAME = kept.DATABASE_NAME?.trim() || 'openwa';
       // A newly initialized bundled database starts in public; an existing one keeps its schema.
       updates.POSTGRES_SCHEMA = kept.POSTGRES_SCHEMA || 'public';
     } else if (!dbBuiltIn) {
@@ -244,7 +244,7 @@ export function applyDatabaseSection(
       }
       if (database.username !== undefined) updates.DATABASE_USERNAME = database.username.trim() || 'postgres';
       setSecret(updates, 'DATABASE_PASSWORD', database.password);
-      if (database.database !== undefined) updates.DATABASE_NAME = database.database || 'openwa';
+      if (database.database !== undefined) updates.DATABASE_NAME = database.database.trim() || 'openwa';
       // Left from SQLite, the key holds a file path, which the next boot would open as a PostgreSQL database name.
       // A file with no type beside a PostgreSQL pin holds a name the pinned server uses, so that one stays.
       else if (existing.DATABASE_TYPE !== 'postgres' && nextBootValue('DATABASE_TYPE', existing) !== 'postgres') {
@@ -483,29 +483,37 @@ export function applyStorageSection(
         nextBootValue('STORAGE_TYPE', existing) === 's3' &&
         namesBundledContainer('minio', nextBootValue('S3_ENDPOINT', existing));
       const kept: Partial<Record<string, string>> = servesStored ? existing : servesRunning ? process.env : {};
-      updates.S3_BUCKET = kept.S3_BUCKET || 'openwa';
-      updates.S3_REGION = kept.S3_REGION || 'us-east-1';
+      updates.S3_BUCKET = kept.S3_BUCKET?.trim() || 'openwa';
+      updates.S3_REGION = kept.S3_REGION?.trim() || 'us-east-1';
     } else if (!storageBuiltIn) {
       // Only an already selected external S3 service owns the stored credentials and endpoint.
       // A new external selection must not reuse bundled or inactive local-storage details.
+      const trimmedEndpoint = storage.s3Endpoint?.trim();
       if (existing.STORAGE_TYPE !== 's3' || namesBundledContainer('minio', existing.S3_ENDPOINT)) {
         if (!storage.s3AccessKey) staleKeys.add('S3_ACCESS_KEY_ID');
         if (!storage.s3SecretKey) staleKeys.add('S3_SECRET_ACCESS_KEY');
         staleKeys.add('S3_ACCESS_KEY');
         staleKeys.add('S3_SECRET_KEY');
-        if (!storage.s3Endpoint) staleKeys.add('S3_ENDPOINT');
+        if (!trimmedEndpoint) staleKeys.add('S3_ENDPOINT');
       }
-      if (storage.s3Bucket !== undefined) updates.S3_BUCKET = storage.s3Bucket;
-      if (storage.s3Region !== undefined) updates.S3_REGION = storage.s3Region || 'ap-southeast-1';
+      if (storage.s3Bucket !== undefined) {
+        const trimmedBucket = storage.s3Bucket.trim();
+        if (trimmedBucket) {
+          updates.S3_BUCKET = trimmedBucket;
+        } else {
+          staleKeys.add('S3_BUCKET');
+        }
+      }
+      if (storage.s3Region !== undefined) updates.S3_REGION = storage.s3Region.trim() || 'ap-southeast-1';
       setSecret(updates, 'S3_ACCESS_KEY_ID', storage.s3AccessKey);
       setSecret(updates, 'S3_SECRET_ACCESS_KEY', storage.s3SecretKey);
       if (storage.s3Endpoint !== undefined) {
-        // Unlike the credentials, the endpoint IS echoed back to the form, so an empty
-        // submission is a real "clear it" (moving to the default AWS endpoint), not
-        // "unchanged" — leaving a stale MinIO endpoint behind would silently keep
-        // pointing S3 traffic at the old host.
-        if (storage.s3Endpoint) {
-          updates.S3_ENDPOINT = storage.s3Endpoint;
+        // Unlike the credentials, the endpoint IS echoed back to the form, so an empty or
+        // whitespace-only submission is a real "clear it" (moving to the default AWS endpoint),
+        // not "unchanged". Leaving a stale MinIO endpoint behind would silently keep pointing
+        // S3 traffic at the old host.
+        if (trimmedEndpoint) {
+          updates.S3_ENDPOINT = trimmedEndpoint;
         } else {
           staleKeys.add('S3_ENDPOINT');
         }

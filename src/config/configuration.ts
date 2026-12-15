@@ -221,7 +221,7 @@ export default () => ({
     // Postgres database NAME (used when type is postgres). Resolved from the same
     // DATABASE_NAME env as the migration CLI (data-source.ts) so the runtime factory and
     // migrations never target different databases. Distinct sqlite-vs-pg defaults.
-    name: process.env.DATABASE_NAME || 'openwa',
+    name: process.env.DATABASE_NAME?.trim() || 'openwa',
     // PostgreSQL schema (used when type is postgres). Default 'public' preserves the historical
     // behavior; set POSTGRES_SCHEMA to place OpenWA's tables + the TypeORM migration ledger in a
     // dedicated schema (e.g. a managed-Postgres project schema, or to isolate OpenWA from other
@@ -612,11 +612,11 @@ export default () => ({
     type: process.env.STORAGE_TYPE || 'local',
     localPath: process.env.STORAGE_LOCAL_PATH || './data/media',
     s3: {
-      bucket: process.env.S3_BUCKET,
-      region: process.env.S3_REGION,
+      bucket: process.env.S3_BUCKET?.trim() || undefined,
+      region: process.env.S3_REGION?.trim() || undefined,
       accessKeyId: process.env.S3_ACCESS_KEY_ID,
       secretAccessKey: process.env.S3_SECRET_ACCESS_KEY,
-      endpoint: process.env.S3_ENDPOINT,
+      endpoint: process.env.S3_ENDPOINT?.trim() || undefined,
       keyPrefix: process.env.S3_KEY_PREFIX,
     },
   },

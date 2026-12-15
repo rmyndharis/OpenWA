@@ -53,6 +53,7 @@ const WALK_REFUSED_DESCRIPTION =
 export class InfraStorageController implements OnApplicationBootstrap {
   private readonly logger = createLogger('InfraStorageController');
   private exportInFlight = false;
+  private importInFlight = false;
 
   constructor(
     private readonly storageService: StorageService,
@@ -195,13 +196,18 @@ export class InfraStorageController implements OnApplicationBootstrap {
   })
   @ApiResponse({
     status: 409,
-    description: `${WALK_REFUSED_DESCRIPTION} Also returned when another storage export is already in progress.`,
+    description: `${WALK_REFUSED_DESCRIPTION} Also returned when another storage export or import is already in progress.`,
   })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async exportStorage(): Promise<{ message: string; download: string }> {
     if (this.exportInFlight) {
       throw new ConflictException(
         'A storage export is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    if (this.importInFlight) {
+      throw new ConflictException(
+        'A storage import is already in progress; wait for it to finish before starting an export.',
       );
     }
     this.exportInFlight = true;
@@ -308,9 +314,34 @@ export class InfraStorageController implements OnApplicationBootstrap {
       '`filePath` is outside the data directory or does not exist, or the archive could not be read or ' +
       'broke a resource cap. Entries written before an abort are kept.',
   })
+  @ApiResponse({
+    status: 409,
+    description: 'Another storage import or export is already in progress.',
+  })
   @ApiResponse({ status: 503, description: S3_UNAVAILABLE_DESCRIPTION })
   async importStorage(
     @Body() body: ImportStorageDto,
+  ): Promise<{ imported: boolean; count: number; failed: number; storageType: string }> {
+    if (this.importInFlight) {
+      throw new ConflictException(
+        'A storage import is already in progress; wait for it to finish before starting another.',
+      );
+    }
+    if (this.exportInFlight) {
+      throw new ConflictException(
+        'A storage export is already in progress; wait for it to finish before starting an import.',
+      );
+    }
+    this.importInFlight = true;
+    try {
+      return await this.runImportStorage(body);
+    } finally {
+      this.importInFlight = false;
+    }
+  }
+
+  private async runImportStorage(
+    body: ImportStorageDto,
   ): Promise<{ imported: boolean; count: number; failed: number; storageType: string }> {
     await this.assertStorageBackendReady();
     const { filePath } = body;
@@ -356,6 +387,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
     try {
       ({ imported: count, failed } = await this.storageService.importFromStream(readStream));
     } catch (error) {
+      readStream.destroy();
       const message = error instanceof Error ? error.message : String(error);
       // An abort keeps the entries written before it (there is no rollback), so it is audited too,
       // with the partial counts when the import attaches them to its rejection, so the row says how much changed.

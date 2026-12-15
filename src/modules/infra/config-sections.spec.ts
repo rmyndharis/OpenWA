@@ -524,6 +524,96 @@ describe('PostgreSQL database name', () => {
     applyDatabaseSection({ type: 'postgres', builtIn: false, ...external, database: 'other' }, existing, sent);
     expect(savedValues(existing, sent).DATABASE_NAME).toBe('other');
   });
+
+  it('trims padded database names and falls back to openwa when whitespace-only', () => {
+    const existing = { DATABASE_TYPE: 'postgres', DATABASE_NAME: 'appdb' };
+    const padded = context();
+    applyDatabaseSection({ type: 'postgres', builtIn: false, ...external, database: '  prod_db  ' }, existing, padded);
+    expect(savedValues(existing, padded).DATABASE_NAME).toBe('prod_db');
+
+    const blank = context();
+    applyDatabaseSection({ type: 'postgres', builtIn: false, ...external, database: '   ' }, existing, blank);
+    expect(savedValues(existing, blank).DATABASE_NAME).toBe('openwa');
+  });
+});
+
+describe('External S3 field trimming', () => {
+  const existing = {
+    STORAGE_TYPE: 's3',
+    MINIO_BUILTIN: 'false',
+    S3_ENDPOINT: 'https://s3.old.example',
+    S3_BUCKET: 'old-bucket',
+    S3_REGION: 'eu-west-1',
+    S3_ACCESS_KEY_ID: 'StoredKey123456',
+    S3_SECRET_ACCESS_KEY: 'StoredSecret1234567890',
+  };
+
+  it('trims padded s3Endpoint, s3Bucket, and s3Region values', () => {
+    const ctx = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3Endpoint: '  https://s3.new.example  ',
+        s3Bucket: '  media-prod  ',
+        s3Region: '  us-west-2  ',
+      },
+      existing,
+      ctx,
+    );
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.S3_ENDPOINT).toBe('https://s3.new.example');
+    expect(saved.S3_BUCKET).toBe('media-prod');
+    expect(saved.S3_REGION).toBe('us-west-2');
+  });
+
+  it('clears whitespace-only s3Endpoint and s3Bucket and defaults whitespace-only s3Region', () => {
+    const ctx = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3Endpoint: '   ',
+        s3Bucket: '   ',
+        s3Region: '   ',
+      },
+      existing,
+      ctx,
+    );
+
+    const saved = savedValues(existing, ctx);
+    expect(saved.S3_ENDPOINT).toBeUndefined();
+    expect(saved.S3_BUCKET).toBeUndefined();
+    expect(saved.S3_REGION).toBe('ap-southeast-1');
+  });
+
+  it('clears a stale bundled MinIO endpoint when switching to external S3 with whitespace-only s3Endpoint', () => {
+    const bundled = {
+      STORAGE_TYPE: 's3',
+      MINIO_BUILTIN: 'true',
+      S3_ENDPOINT: 'http://minio:9000',
+      S3_BUCKET: 'openwa',
+      S3_REGION: 'us-east-1',
+    };
+    const ctx = context();
+    applyStorageSection(
+      {
+        type: 's3',
+        builtIn: false,
+        s3Endpoint: '   ',
+        s3Bucket: '  prod-bucket  ',
+        s3AccessKey: 'AKIANEWEXAMPLE',
+        s3SecretKey: 'NewSecret1234567890',
+      },
+      bundled,
+      ctx,
+    );
+
+    const saved = savedValues(bundled, ctx);
+    expect(saved.S3_ENDPOINT).toBeUndefined();
+    expect(saved.S3_BUCKET).toBe('prod-bucket');
+  });
 });
 
 describe('PostgreSQL pool size', () => {

@@ -9,6 +9,7 @@ import type {
 import { SendPacingService, countsTowardSendBreaker, sentNothing } from '../message/send-pacing.service';
 import { HookManager, applySendingGate } from '../../core/hooks';
 import { sendChatId } from '../../engine/identity/wa-id';
+import { clientFacingSsrfError } from '../../common/media/client-facing-ssrf-error';
 
 @Injectable()
 export class CatalogService {
@@ -96,7 +97,7 @@ export class CatalogService {
       // One whose outcome is unknown stays held for a window from now: its own-send echo may still write
       // the row.
       settle?.(engineAsked && !sentNothing(error));
-      throw error;
+      throw clientFacingSsrfError(error);
     }
   }
 

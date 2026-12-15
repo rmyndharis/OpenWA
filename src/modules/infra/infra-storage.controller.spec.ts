@@ -651,4 +651,127 @@ describe('InfraStorageController export setup failure', () => {
     expect(second.download).toMatch(/^data\/exports\/storage-export-/);
     expect(createExportStream).toHaveBeenCalledTimes(2);
   });
+
+  it('rejects concurrent importStorage calls with ConflictException and releases the lock after completion or failure', async () => {
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue('/srv/openwa');
+    (fs.existsSync as jest.Mock).mockImplementation((p: string) => p === '/srv/openwa/data/exports/x.tar.gz');
+    let releaseFirst!: (result: { imported: number; failed: number }) => void;
+    const firstImport = new Promise<{ imported: number; failed: number }>(resolve => {
+      releaseFirst = resolve;
+    });
+    const importFromStream = jest
+      .fn()
+      .mockReturnValueOnce(firstImport)
+      .mockRejectedValueOnce(new Error('bad archive'))
+      .mockResolvedValueOnce({ imported: 2, failed: 0 });
+    const controller = new InfraStorageController({
+      getCurrentStorageType: () => 'local',
+      importFromStream,
+    } as never);
+
+    try {
+      const inFlight = controller.importStorage({ filePath: 'data/exports/x.tar.gz' });
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(importFromStream).toHaveBeenCalledTimes(1);
+
+      releaseFirst({ imported: 1, failed: 0 });
+      await expect(inFlight).resolves.toEqual({ imported: true, count: 1, failed: 0, storageType: 'local' });
+
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).resolves.toEqual({
+        imported: true,
+        count: 2,
+        failed: 0,
+        storageType: 'local',
+      });
+      expect(importFromStream).toHaveBeenCalledTimes(3);
+    } finally {
+      cwdSpy.mockRestore();
+      (fs.existsSync as jest.Mock).mockReturnValue(false);
+    }
+  });
+
+  it('rejects importStorage while exportStorage is in flight and allows it once export completes', async () => {
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue('/srv/openwa');
+    let releaseExport!: () => void;
+    const exportStream = new Promise<Readable>(resolve => {
+      releaseExport = () => resolve(Readable.from(['archive']));
+    });
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.createWriteStream as jest.Mock).mockReturnValueOnce(sink);
+    const importFromStream = jest.fn().mockResolvedValue({ imported: 4, failed: 0 });
+    const controller = new InfraStorageController({
+      getCurrentStorageType: () => 'local',
+      createExportStream: jest.fn().mockReturnValueOnce(exportStream),
+      importFromStream,
+    } as never);
+
+    try {
+      const exporting = controller.exportStorage();
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).rejects.toBeInstanceOf(
+        ConflictException,
+      );
+      expect(importFromStream).not.toHaveBeenCalled();
+
+      releaseExport();
+      await exporting;
+
+      await expect(controller.importStorage({ filePath: 'data/exports/x.tar.gz' })).resolves.toEqual({
+        imported: true,
+        count: 4,
+        failed: 0,
+        storageType: 'local',
+      });
+      expect(importFromStream).toHaveBeenCalledTimes(1);
+    } finally {
+      cwdSpy.mockRestore();
+      (fs.existsSync as jest.Mock).mockReturnValue(false);
+    }
+  });
+
+  it('rejects exportStorage while importStorage is in flight and allows it once import completes', async () => {
+    const cwdSpy = jest.spyOn(process, 'cwd').mockReturnValue('/srv/openwa');
+    let releaseImport!: (result: { imported: number; failed: number }) => void;
+    const importPromise = new Promise<{ imported: number; failed: number }>(resolve => {
+      releaseImport = resolve;
+    });
+    const sink = new Writable({
+      write(_chunk, _enc, cb) {
+        cb();
+      },
+    });
+    (fs.existsSync as jest.Mock).mockReturnValue(true);
+    (fs.createWriteStream as jest.Mock).mockReturnValueOnce(sink);
+    const createExportStream = jest.fn().mockResolvedValue(Readable.from(['archive']));
+    const controller = new InfraStorageController({
+      getCurrentStorageType: () => 'local',
+      createExportStream,
+      importFromStream: jest.fn().mockReturnValueOnce(importPromise),
+    } as never);
+
+    try {
+      const importing = controller.importStorage({ filePath: 'data/exports/x.tar.gz' });
+      await expect(controller.exportStorage()).rejects.toBeInstanceOf(ConflictException);
+      expect(createExportStream).not.toHaveBeenCalled();
+
+      releaseImport({ imported: 2, failed: 0 });
+      await importing;
+
+      const exported = await controller.exportStorage();
+      expect(exported.download).toMatch(/^data\/exports\/storage-export-/);
+      expect(createExportStream).toHaveBeenCalledTimes(1);
+    } finally {
+      cwdSpy.mockRestore();
+      (fs.existsSync as jest.Mock).mockReturnValue(false);
+    }
+  });
 });
