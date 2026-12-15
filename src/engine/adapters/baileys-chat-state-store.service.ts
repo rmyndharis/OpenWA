@@ -669,36 +669,50 @@ export class ChatStateStoreService implements ChatStateStore, OnModuleInit {
   /**
    * A write the database refused, replayed once it answers: over a row stamped before it only, so a newer live write
    * stands, and as a new row where none is (when the write may create one). A write the unlinked account made, hidden
-   * until its clear lands, is not replayed. Throws while the database still fails.
+   * until its clear lands or fenced by a session clear, is not replayed. Serialized per chat with live writes, folds,
+   * and forgets. Throws while the database still fails.
    */
-  async replayWrite(write: KeptChatStateWrite): Promise<void> {
+  replayWrite(write: KeptChatStateWrite): Promise<void> {
     const { sessionId, chatId, columns, create, at } = write;
-    const hidden = this.clearedUpTo.get(sessionId);
-    if (hidden && at <= hidden.getTime()) return;
-    const updatedAt = new Date(at);
-    if (create) {
-      await this.repo
-        .createQueryBuilder()
-        .insert()
-        .values({
-          sessionId,
-          chatId,
-          ...(write.observed !== undefined ? { observed: write.observed } : {}),
-          ...columns,
-          updatedAt,
-        })
-        .orIgnore()
-        .execute();
-    }
-    await this.repo.update({ sessionId, chatId, updatedAt: LessThan(updatedAt) }, { ...columns, updatedAt });
-    // What the cache holds of the chat may be what the write replaced: drop any cached value or absence mark
-    // and fence overlapping reads so the next read warms the replayed row from the table.
+    const initialHidden = this.clearedUpTo.get(sessionId);
+    if (initialHidden && at <= initialHidden.getTime()) return Promise.resolve();
     const k = this.key(sessionId, chatId);
-    this.bumpWriteSeq(sessionId);
-    this.states.delete(k);
-    this.absent.delete(k);
-    this.completeSessions.delete(sessionId);
-    this.touch(k);
+    const generation = this.writesOf(sessionId).generation;
+    return this.enqueue(sessionId, [k], async () => {
+      if (this.cleared(sessionId, generation)) return;
+      const hidden = this.clearedUpTo.get(sessionId);
+      if (hidden && at <= hidden.getTime()) return;
+      const updatedAt = new Date(at);
+      let touchedDb = false;
+      try {
+        touchedDb = true;
+        if (create) {
+          await this.repo
+            .createQueryBuilder()
+            .insert()
+            .values({
+              sessionId,
+              chatId,
+              ...(write.observed !== undefined ? { observed: write.observed } : {}),
+              ...columns,
+              updatedAt,
+            })
+            .orIgnore()
+            .execute();
+        }
+        await this.repo.update({ sessionId, chatId, updatedAt: LessThan(updatedAt) }, { ...columns, updatedAt });
+      } finally {
+        if (touchedDb) {
+          // What the cache holds of the chat may be what the write replaced: drop any cached value or absence mark
+          // and fence overlapping reads so the next read warms the replayed row from the table.
+          this.bumpWriteSeq(sessionId);
+          this.states.delete(k);
+          this.absent.delete(k);
+          this.completeSessions.delete(sessionId);
+          this.touch(k);
+        }
+      }
+    });
   }
 
   /**

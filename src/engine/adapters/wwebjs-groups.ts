@@ -458,15 +458,27 @@ export class WwebjsGroups {
       if (lidUser) selfIds.add(`${lidUser}@lid`);
     };
 
-    const info = client.info as { wid?: SerializedWid & { user?: string }; lid?: SerializedWid | string } | undefined;
+    const info = client.info as
+      { wid?: SerializedWid & { user?: string; server?: string }; lid?: SerializedWid | string } | undefined;
     const selfWid = readWid(info?.wid);
-    if (selfWid) {
-      selfIds.add(selfWid);
-    }
     const parsedWid = selfWid ? parseWaId(selfWid) : undefined;
-    const phone =
-      (parsedWid?.kind === 'user' ? parsedWid.userPart : undefined) ??
-      (typeof info?.wid?.user === 'string' && info.wid.user ? info.wid.user : undefined);
+    const widServer = info?.wid?.server?.toLowerCase();
+    const isLidServer = widServer === 'lid' || widServer === 'hosted.lid';
+    let phone: string | undefined;
+    if (parsedWid?.kind === 'lid') {
+      addLid(selfWid);
+    } else {
+      if (selfWid) {
+        selfIds.add(selfWid);
+      }
+      if (parsedWid?.kind === 'user') {
+        phone = parsedWid.userPart;
+      } else if (!parsedWid && !isLidServer && typeof info?.wid?.user === 'string' && info.wid.user) {
+        phone = info.wid.user;
+      } else if (!parsedWid && isLidServer && typeof info?.wid?.user === 'string' && info.wid.user) {
+        addLid(`${info.wid.user}@lid`);
+      }
+    }
     if (phone) {
       selfIds.add(`${phone}@c.us`);
       selfIds.add(`${phone}@s.whatsapp.net`);
@@ -585,7 +597,8 @@ export class WwebjsGroups {
             findPersistedLids,
             pageLookupState,
           );
-          if (!participantIds.some(id => matchesSelfId(id, selfIds))) {
+          const isMember = participantIds.some(id => matchesSelfId(id, selfIds));
+          if (!isMember) {
             let hasLidParticipant = false;
             let hasUserParticipant = false;
             for (const id of participantIds) {
@@ -601,12 +614,16 @@ export class WwebjsGroups {
               else if (kind === 'user') hasSelfPhone = true;
             }
             const canProveAbsence =
-              selfIds.size > 0 && (!hasLidParticipant || hasSelfLid) && (!hasUserParticipant || hasSelfPhone);
+              participantIds.length === participants.length &&
+              selfIds.size > 0 &&
+              (!hasLidParticipant || hasSelfLid) &&
+              (!hasUserParticipant || hasSelfPhone);
             if (canProveAbsence) {
               continue;
             }
+          } else {
+            isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
           }
-          isAdmin = participants.some(p => (p.isAdmin || p.isSuperAdmin) && matchesSelfId(readWid(p.id), selfIds));
         }
       }
       results.push({

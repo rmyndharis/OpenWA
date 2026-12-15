@@ -24,6 +24,8 @@ import { reportRunningWebBuild } from './wwebjs-running-build';
 import { type WhatsAppWebJsConfig } from './whatsapp-web-js.adapter';
 import { AUTH_FAILURE_REASON, STALE_PROFILE_ADVICE } from '../terminal-engine-failure';
 import { wwjsAuthDir } from '../auth-dir-paths';
+import { parseWaId } from '../identity/wa-id';
+import { readWid } from '../types/whatsapp-web-js.types';
 
 /**
  * Runs in the page on every new document, before WhatsApp Web loads. whatsapp-web.js answers each unread-count
@@ -1312,7 +1314,11 @@ export class WwebjsLifecycle {
     this.host.clearReadyReconcile();
     try {
       const info = this.client?.info;
-      this.phoneNumber = info?.wid?.user || null;
+      const wid = info?.wid as { _serialized?: string; $1?: string; user?: string; server?: string } | undefined;
+      const widServer = wid?.server?.toLowerCase();
+      const isLidWid =
+        parseWaId(readWid(wid) ?? '').kind === 'lid' || widServer === 'lid' || widServer === 'hosted.lid';
+      this.phoneNumber = !isLidWid && wid?.user ? wid.user : null;
       this.pushName = info?.pushname || null;
       this.setStatus(EngineStatus.READY);
       this.host.getCallbacks().onReady?.(this.phoneNumber || '', this.pushName || '');

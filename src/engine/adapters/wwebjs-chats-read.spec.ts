@@ -415,7 +415,7 @@ describe('the chat and group lists read the page walk', () => {
     const groups = await new WwebjsGroups(host).getGroups();
 
     expect(groups).toEqual([
-      { id: '120371@g.us', name: 'Active Group', participantsCount: 1, isAdmin: false, linkedParentJID: null },
+      { id: '120371@g.us', name: 'Active Group', participantsCount: 1, isAdmin: undefined, linkedParentJID: null },
     ]);
   });
 
@@ -465,7 +465,7 @@ describe('the chat and group lists read the page walk', () => {
     const groups = await new WwebjsGroups(host).getGroups();
 
     expect(groups).toEqual([
-      { id: '120372@g.us', name: 'LID Active Group', participantsCount: 2, isAdmin: false, linkedParentJID: null },
+      { id: '120372@g.us', name: 'LID Active Group', participantsCount: 2, isAdmin: undefined, linkedParentJID: null },
       {
         id: '120373@g.us',
         name: 'Unreadable Roster Group',
@@ -517,6 +517,144 @@ describe('the chat and group lists read the page walk', () => {
 
     expect(groups).toEqual([
       { id: '120375@g.us', name: 'Active LID Group', participantsCount: 2, isAdmin: true, linkedParentJID: null },
+    ]);
+  });
+
+  it('getGroups treats a @lid client.info.wid as LID only, preserves phone groups, and never writes self-LID as phone', async () => {
+    const phoneGroup = {
+      id: { _serialized: '120380@g.us' },
+      formattedTitle: 'Phone Active Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: { _serialized: '628222@c.us' }, isAdmin: false },
+        ],
+      },
+    };
+    const fakePhoneMatchingLidDigits = {
+      id: { _serialized: '120381@g.us' },
+      formattedTitle: 'Same Digits Phone Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '123456789012345@c.us' }, isAdmin: true }],
+      },
+    };
+    const activeLidGroup = {
+      id: { _serialized: '120382@g.us' },
+      formattedTitle: 'Active LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '123456789012345@lid' }, isAdmin: true },
+          { id: { _serialized: '999888777@lid' }, isAdmin: false },
+        ],
+      },
+    };
+    const leftLidGroup = {
+      id: { _serialized: '120383@g.us' },
+      formattedTitle: 'Left LID Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [{ id: { _serialized: '999888777@lid' }, isAdmin: true }],
+      },
+    };
+    const evaluate = jest.fn((fn: unknown) =>
+      fn === readChatModels
+        ? Promise.resolve([phoneGroup, fakePhoneMatchingLidDigits, activeLidGroup, leftLidGroup])
+        : Promise.resolve({ ok: true, lid: '123456789012345@lid' }),
+    );
+    const lidMappingStore = {
+      lidsForPhone: jest.fn(() => []),
+      findLidsForPhone: jest.fn().mockResolvedValue([]),
+      remember: jest.fn().mockResolvedValue(true),
+    };
+    const client = {
+      info: { wid: { _serialized: '123456789012345@lid', user: '123456789012345', server: 'lid' } },
+      pupPage: { evaluate },
+      getChats: jest.fn(),
+    };
+    const host = {
+      ensureReady: jest.fn(),
+      getClient: () => client as unknown as Client,
+      isPageTransportError: () => false,
+      reportIfPageTransportError: jest.fn(),
+      config: { sessionId: 'sess-lid', lidMappingStore },
+      logger,
+    } as unknown as WwebjsEngineHost;
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      {
+        id: '120380@g.us',
+        name: 'Phone Active Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120381@g.us',
+        name: 'Same Digits Phone Group',
+        participantsCount: 1,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120382@g.us',
+        name: 'Active LID Group',
+        participantsCount: 2,
+        isAdmin: true,
+        linkedParentJID: null,
+      },
+    ]);
+    expect(lidMappingStore.lidsForPhone).not.toHaveBeenCalled();
+    expect(lidMappingStore.findLidsForPhone).not.toHaveBeenCalled();
+    expect(lidMappingStore.remember).not.toHaveBeenCalled();
+  });
+
+  it('getGroups does not drop a group mixing readable non-self WIDs with an unreadable participant WID', async () => {
+    const partialUnreadable = {
+      id: { _serialized: '120384@g.us' },
+      formattedTitle: 'Partial Unreadable Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628111@c.us' }, isAdmin: true },
+          { id: {}, isAdmin: false },
+        ],
+      },
+    };
+    const selfWithUnreadable = {
+      id: { _serialized: '120385@g.us' },
+      formattedTitle: 'Self With Unreadable Group',
+      isGroup: true,
+      groupMetadata: {
+        participants: [
+          { id: { _serialized: '628000@c.us' }, isAdmin: true },
+          { id: {}, isAdmin: false },
+        ],
+      },
+    };
+    const { host } = makeHost([partialUnreadable, selfWithUnreadable]);
+
+    const groups = await new WwebjsGroups(host).getGroups();
+
+    expect(groups).toEqual([
+      {
+        id: '120384@g.us',
+        name: 'Partial Unreadable Group',
+        participantsCount: 2,
+        isAdmin: undefined,
+        linkedParentJID: null,
+      },
+      {
+        id: '120385@g.us',
+        name: 'Self With Unreadable Group',
+        participantsCount: 2,
+        isAdmin: true,
+        linkedParentJID: null,
+      },
     ]);
   });
 
