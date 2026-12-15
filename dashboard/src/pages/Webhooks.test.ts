@@ -716,31 +716,44 @@ test('a second click on the delete confirm while the first delete is in flight s
 
 // A late success resets whichever modal is open by then, so a modal must not close and give way to
 // another while its own request is in flight.
-test('the edit modal stays open while its save is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
+test('the edit modal stays open and hides Close while its save is in flight, and blocks same-tick double-save', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
   const save = await openEditModal();
-  fireEvent.click(save);
+  act(() => {
+    fireEvent.click(save);
+    fireEvent.click(save);
+  });
   await waitFor(() => assert.equal(updateCalls, 1));
   const dialog = screen.getByRole('dialog');
   const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
   assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the edit modal closed mid-save');
+  assert.equal(updateCalls, 1);
 });
 
-test('the create modal stays open while its create is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
-  fireEvent.click(await openCreateModal());
+test('the create modal stays open and hides Close while its create is in flight, and blocks same-tick double-create', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
+  const create = await openCreateModal();
+  act(() => {
+    fireEvent.click(create);
+    fireEvent.click(create);
+  });
   await waitFor(() => assert.equal(createCalls, 1));
   const dialog = screen.getByRole('dialog');
-  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+  assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the create modal closed mid-create');
+  assert.equal(createCalls, 1);
 });
 
-test('the delete confirmation stays open while its delete is in flight', async () => {
-  const { screen, fireEvent, waitFor, within } = rtl;
+test('the delete confirmation stays open and hides Close while its delete is in flight, and blocks same-tick double-delete', async () => {
+  const { screen, fireEvent, waitFor, within, act } = rtl;
   webhooksStatus = 200;
   webhookList = [{ id: 'w1', sessionId: 'sess-1', url: 'https://example.test/hook', events: [], active: true }];
   window.sessionStorage.setItem('openwa_user_role', 'operator');
@@ -748,11 +761,19 @@ test('the delete confirmation stays open while its delete is in flight', async (
   renderWebhooks();
   fireEvent.click(await screen.findByTitle('Delete'));
   const dialog = screen.getByRole('dialog');
-  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  const confirm = within(dialog).getByRole('button', { name: 'Delete' });
+  act(() => {
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+  });
   await waitFor(() => assert.equal(deleteCalls.length, 1));
-  assert.equal(within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled, true);
+  const cancel = within(dialog).getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+  assert.equal(cancel.disabled, true);
+  assert.equal(within(dialog).queryByRole('button', { name: 'Close' }) === null, true);
   fireEvent.keyDown(document, { key: 'Escape' });
+  fireEvent.click(cancel);
   assert.ok(screen.queryByRole('dialog'), 'the delete confirmation closed mid-delete');
+  assert.equal(deleteCalls.length, 1);
   releaseRequests();
   await screen.findByText('Webhook deleted successfully');
 });

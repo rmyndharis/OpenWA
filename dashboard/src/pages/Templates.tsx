@@ -146,11 +146,12 @@ export function Templates() {
     setForm(emptyForm);
     setEditingTemplate(null);
     setPreviewValues({});
-    if (!deleteMutation.isPending) setDeleteTarget(null);
+    if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
   }, [selectedSessionId, sessions, deleteMutation.isPending]);
 
   useEffect(() => {
     if (
+      !deletingRef.current &&
       !deleteMutation.isPending &&
       deleteTarget &&
       deleteTarget.sessionId &&
@@ -276,7 +277,7 @@ export function Templates() {
             onChange={event => {
               setSelectedSessionId(event.target.value);
               resetForm();
-              if (!deleteMutation.isPending) setDeleteTarget(null);
+              if (!deletingRef.current && !deleteMutation.isPending) setDeleteTarget(null);
             }}
           >
             {sessions.length === 0 && (

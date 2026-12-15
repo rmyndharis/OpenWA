@@ -9,6 +9,7 @@ let rtl: typeof import('@testing-library/react');
 let render: (
   engineType?: string,
   deniedPermissions?: string[],
+  onClose?: () => void,
 ) => ReturnType<typeof import('@testing-library/react').render>;
 let queryClient: import('@tanstack/react-query').QueryClient;
 
@@ -75,7 +76,7 @@ before(async () => {
     scoped: false,
     setScoped: () => undefined,
   });
-  render = (engineType = 'whatsapp-web.js', deniedPermissions: string[] = []) =>
+  render = (engineType = 'whatsapp-web.js', deniedPermissions: string[] = [], onClose: () => void = () => undefined) =>
     rtl.render(
       createElement(
         QueryClientProvider,
@@ -86,7 +87,7 @@ before(async () => {
           createElement(
             ToastProvider,
             null,
-            createElement(StatusComposeModal, { sessionId: 's1', onClose: () => undefined, onPosted: () => undefined }),
+            createElement(StatusComposeModal, { sessionId: 's1', onClose, onPosted: () => undefined }),
           ),
         ),
       ),
@@ -339,4 +340,49 @@ test('allows manually adding, deduplicating, removing, and posting Baileys statu
     text: 'Manual status broadcast',
     recipients: ['628123456789@c.us', '12345678@lid'],
   });
+});
+
+test('same-tick double-click on Post fires once and same-tick Escape/Cancel cannot dismiss while posting', async () => {
+  const { screen, fireEvent, waitFor, act } = rtl;
+  const origFetch = globalThis.fetch;
+  let releasePost!: () => void;
+  const postGate = new Promise<void>(resolve => (releasePost = resolve));
+  let postCount = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (init?.method === 'POST' && url.includes('/status/')) {
+      postCount += 1;
+      return postGate.then(
+        () => new Response(JSON.stringify({ success: true }), { headers: { 'Content-Type': 'application/json' } }),
+      );
+    }
+    return origFetch(input, init);
+  }) as typeof fetch;
+
+  let closeCount = 0;
+  try {
+    render('whatsapp-web.js', [], () => {
+      closeCount += 1;
+    });
+    const text = document.getElementById('scm-1') as HTMLTextAreaElement;
+    fireEvent.change(text, { target: { value: 'Single status post' } });
+    const postBtn = screen.getByRole('button', { name: 'Post' });
+    const cancelBtn = screen.getByRole('button', { name: 'Cancel' });
+
+    act(() => {
+      fireEvent.click(postBtn);
+      fireEvent.click(postBtn);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      fireEvent.click(cancelBtn);
+    });
+
+    await waitFor(() => assert.equal(postCount, 1));
+    assert.equal(closeCount, 0, 'same-tick Escape/Cancel dismissed StatusComposeModal while posting');
+    releasePost();
+    await waitFor(() => assert.equal(closeCount, 1));
+    assert.equal(postCount, 1, 'same-tick double-click fired duplicate status posts');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

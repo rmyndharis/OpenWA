@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { infraApi, type SaveConfigPayload } from '../services/api';
 import { useToast } from './useToast';
@@ -26,8 +26,11 @@ export function useConfigSave({ buildPayload, onSaved }: UseConfigSaveArgs): Con
   const { t } = useTranslation();
   const toast = useToast();
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
 
   const saveConfig = async () => {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const payload = buildPayload();
@@ -40,6 +43,7 @@ export function useConfigSave({ buildPayload, onSaved }: UseConfigSaveArgs): Con
     } catch (err) {
       toast.error(t('infrastructure.toasts.saveFailed'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };

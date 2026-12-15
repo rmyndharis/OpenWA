@@ -552,3 +552,115 @@ test('GroupInfoDialog skips contactApi.checkNumber on addMember when contacts:re
   assert.deepEqual(addCall?.body, { participants: ['628123456789@c.us'] });
   await rtl.waitFor(() => assert.equal(telInput.value, ''));
 });
+
+test('GroupInfoDialog skips group refetch after save/member action when groups:read is revoked mid-flight and skips avatar error refetch when contacts:read is revoked', async () => {
+  let releaseSubject!: () => void;
+  const subjectGate = new Promise<void>(resolve => (releaseSubject = resolve));
+  let groupGets = 0;
+  let picGets = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = init?.method ?? 'GET';
+    if (url.endsWith('/profile-picture')) {
+      picGets += 1;
+      return Promise.resolve(json({ url: 'https://cdn.example.test/group.jpg' }));
+    }
+    if (url.endsWith('/subject') && method === 'PUT') {
+      return subjectGate.then(() => json({ success: true }));
+    }
+    if (url.includes('/groups/') && method === 'GET') {
+      groupGets += 1;
+      return Promise.resolve(
+        json({
+          id: GROUP.id,
+          name: 'Team',
+          description: 'Orig',
+          locked: false,
+          participants: [{ id: '15550000000@c.us', number: '15550000000', isAdmin: true, isSuperAdmin: false }],
+        }),
+      );
+    }
+    return Promise.resolve(json({}));
+  }) as typeof fetch;
+
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const roleValue = (deniedPermissions: readonly string[]) => ({
+    role: 'operator' as const,
+    setRole: () => {},
+    isAdmin: false,
+    isOperator: true,
+    isViewer: false,
+    canWrite: true,
+    engineType: 'baileys',
+    setEngineType: () => {},
+    scoped: false,
+    setScoped: () => {},
+    deniedPermissions,
+  });
+
+  const view = rtl.render(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        RoleContext.Provider,
+        { value: roleValue([]) },
+        createElement(
+          ToastProvider,
+          null,
+          createElement(GroupInfoDialog, {
+            session: SESSION,
+            group: GROUP,
+            onClose: () => {},
+            onRenamed: () => {},
+          }),
+        ),
+      ),
+    ),
+  );
+
+  const nameInput = (await rtl.screen.findByLabelText(/Group Name/i)) as HTMLInputElement;
+  const avatarImg = await rtl.waitFor(() => {
+    const img = document.querySelector('.group-info-picture img') as HTMLImageElement | null;
+    assert.ok(img);
+    return img;
+  });
+
+  const groupGetsBeforeSave = groupGets;
+  const picGetsBeforeRevoke = picGets;
+  rtl.fireEvent.change(nameInput, { target: { value: 'Renamed Team' } });
+  rtl.fireEvent.click(rtl.screen.getByRole('button', { name: 'Save changes' }));
+  await rtl.waitFor(() => assert.equal(nameInput.disabled, true));
+
+  // Revoke both groups:read and contacts:read while save() is in flight.
+  view.rerender(
+    createElement(
+      QueryClientProvider,
+      { client: queryClient },
+      createElement(
+        RoleContext.Provider,
+        { value: roleValue(['groups:read', 'contacts:read']) },
+        createElement(
+          ToastProvider,
+          null,
+          createElement(GroupInfoDialog, {
+            session: SESSION,
+            group: GROUP,
+            onClose: () => {},
+            onRenamed: () => {},
+          }),
+        ),
+      ),
+    ),
+  );
+
+  rtl.fireEvent.error(avatarImg);
+  await rtl.act(async () => {
+    releaseSubject();
+    await subjectGate;
+  });
+  await rtl.waitFor(() => assert.equal(nameInput.disabled, false));
+  assert.equal(groupGets, groupGetsBeforeSave, 'save refetched group info after groups:read was revoked');
+  assert.equal(picGets, picGetsBeforeRevoke, 'avatar error refetched picture after contacts:read was revoked');
+});

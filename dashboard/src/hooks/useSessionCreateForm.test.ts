@@ -134,3 +134,18 @@ test('a create answered after the modal was closed and opened again leaves the n
     ['dummy-a'],
   );
 });
+
+test('same-tick duplicate handleCreate calls fire only one POST /api/sessions', async () => {
+  const { result } = renderForm();
+  const answer = holdAnswer();
+  rtl.act(() => result.current.setShowCreateModal(true));
+  rtl.act(() => result.current.setNewSessionName('dummy-double'));
+  await rtl.act(async () => {
+    void result.current.handleCreate();
+    void result.current.handleCreate();
+  });
+  assert.deepEqual(sentNames, ['dummy-double']);
+  answer('dummy-double');
+  await settle();
+  assert.equal(result.current.showCreateModal, false);
+});

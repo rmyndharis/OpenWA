@@ -3365,3 +3365,228 @@ test('relink on a previously ready HA session returning qr_ready opens QR modal 
     SESSIONS.splice(SESSIONS.indexOf(haSession), 1);
   }
 });
+
+test('a slow second 409 does not swap an already-open relink confirmation modal to another session', async () => {
+  resetFetchCalls();
+  const sessA: Session = {
+    id: 'sess-swap-a',
+    name: 'swap-alpha',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const sessB: Session = {
+    id: 'sess-swap-b',
+    name: 'swap-beta',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sessA, sessB);
+
+  let releaseB!: () => void;
+  startGates = new Map([[sessB.id, new Promise<void>(resolve => (releaseB = resolve))]]);
+  startFailure = {
+    status: 409,
+    code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+    message: 'Session credentials are on another node',
+  };
+
+  try {
+    renderSessions();
+    const cardA = (await rtl.screen.findByText('swap-alpha')).closest('.session-card') as HTMLElement;
+    const cardB = rtl.screen.getByText('swap-beta').closest('.session-card') as HTMLElement;
+
+    rtl.fireEvent.click(rtl.within(cardB).getByRole('button', { name: 'Start' }));
+    rtl.fireEvent.click(rtl.within(cardA).getByRole('button', { name: 'Start' }));
+
+    const openModal = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(openModal.textContent ?? '', /swap-alpha/);
+
+    // B's 409 resolves while A's confirmation modal is open awaiting operator decision.
+    releaseB();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const stillOpen = rtl.screen.getByRole('dialog', { name: 'Relink Session on This Node' });
+    assert.match(stillOpen.textContent ?? '', /swap-alpha/, 'slow second 409 swapped the open relink modal');
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sessA), 1);
+    SESSIONS.splice(SESSIONS.indexOf(sessB), 1);
+  }
+});
+
+test('same-tick Escape and Cancel right after Confirm Relink do not dismiss the relink modal', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-relink-lock',
+    name: 'relink-lock',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  startFailure = {
+    status: 409,
+    code: 'SESSION_CREDENTIALS_ON_OTHER_NODE',
+    message: 'Session credentials are on another node',
+  };
+  let releaseRelink: (() => void) | undefined;
+
+  try {
+    renderSessions();
+    const card = (await rtl.screen.findByText('relink-lock')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    const dialog = await rtl.screen.findByRole('dialog', { name: 'Relink Session on This Node' });
+    const gate = pendingResponse();
+    releaseRelink = gate.release;
+    startGate = gate.promise;
+    const confirmBtn = rtl.within(dialog).getByRole('button', { name: 'Relink Session' });
+    const cancelBtn = rtl.within(dialog).getByRole('button', { name: 'Cancel' });
+
+    rtl.act(() => {
+      rtl.fireEvent.click(confirmBtn);
+      rtl.fireEvent.keyDown(document, { key: 'Escape' });
+      rtl.fireEvent.click(cancelBtn);
+    });
+
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start?relink=true`)));
+    assert.ok(
+      rtl.screen.queryByRole('dialog', { name: 'Relink Session on This Node' }),
+      'same-tick Escape/Cancel dismissed active relink modal',
+    );
+    await finishResponse(gate);
+    await rtl.waitFor(() =>
+      assert.equal(rtl.screen.queryByRole('dialog', { name: 'Relink Session on This Node' }) === null, true),
+    );
+  } finally {
+    releaseRelink?.();
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('transient fetchSessions failure after starting an already-ready session does not open the QR modal', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-already-ready',
+    name: 'already-ready',
+    status: 'disconnected',
+    engineLoaded: false,
+    phone: '15550003333',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  startResult = {
+    answer: { status: 'ready', engineLoaded: true, phone: '15550003333' },
+  };
+
+  try {
+    renderSessions();
+    const card = (await rtl.screen.findByText('already-ready')).closest('.session-card') as HTMLElement;
+    sessionListFailures = 1;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start`)));
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(
+      rtl.screen.queryByRole('dialog', { name: /Scan QR Code/ }),
+      null,
+      'QR modal opened for a session whose start response already reported ready',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('unmounting Sessions while start is in flight does not issue GET /qr after start settles', async () => {
+  resetFetchCalls();
+  const sess: Session = {
+    id: 'sess-unmount-start',
+    name: 'unmount-start',
+    status: 'created',
+    engineLoaded: false,
+    phone: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  SESSIONS.push(sess);
+  let releaseStart!: () => void;
+  startGate = new Promise<void>(resolve => (releaseStart = resolve));
+  startResult = {
+    answer: { status: 'qr_ready', engineLoaded: true, phone: null },
+  };
+
+  try {
+    const view = renderSessions();
+    const card = (await rtl.screen.findByText('unmount-start')).closest('.session-card') as HTMLElement;
+    rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Start' }));
+    await rtl.waitFor(() => assert.ok(findFetchCall('POST', `/api/sessions/${sess.id}/start`)));
+
+    (view as { unmount?: () => void }).unmount?.();
+    rtl.cleanup();
+    releaseStart();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(
+      findFetchCall('GET', `/api/sessions/${sess.id}/qr`),
+      undefined,
+      'late start completion must not open QR or fetch /qr after unmount',
+    );
+  } finally {
+    SESSIONS.splice(SESSIONS.indexOf(sess), 1);
+  }
+});
+
+test('same-tick double-click on Delete, Force-Kill, Unlink, and Proxy Save fires only one request and keeps modals locked', async () => {
+  resetFetchCalls();
+  let releaseConfirm!: () => void;
+  confirmGate = new Promise<void>(resolve => (releaseConfirm = resolve));
+  renderSessions();
+
+  const card = (await rtl.screen.findByText('stale-engine')).closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(card).getByRole('button', { name: 'Kill Stuck' }));
+  const killDialog = await rtl.screen.findByRole('dialog');
+  const killBtn = rtl.within(killDialog).getByRole('button', { name: 'Kill Session' });
+  const killCancel = rtl.within(killDialog).getByRole('button', { name: 'Cancel' });
+
+  rtl.act(() => {
+    rtl.fireEvent.click(killBtn);
+    rtl.fireEvent.click(killBtn);
+    rtl.fireEvent.keyDown(document, { key: 'Escape' });
+    rtl.fireEvent.click(killCancel);
+  });
+
+  await rtl.waitFor(() =>
+    assert.equal(fetchCalls.filter(c => c.path === `/api/sessions/${SESSION_STALE_ENGINE.id}/force-kill`).length, 1),
+  );
+  assert.ok(rtl.screen.queryByRole('dialog'), 'same-tick Escape/Cancel dismissed active Force Kill modal');
+  releaseConfirm();
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+
+  let releaseProxy!: () => void;
+  proxyPatchGate = new Promise<void>(resolve => (releaseProxy = resolve));
+  const qrCard = rtl.screen.getByText('new-device').closest('.session-card') as HTMLElement;
+  rtl.fireEvent.click(rtl.within(qrCard).getByRole('button', { name: 'Proxy' }));
+  const proxyDialog = await rtl.screen.findByRole('dialog');
+  rtl.fireEvent.click(await rtl.within(proxyDialog).findByRole('checkbox'));
+  rtl.fireEvent.change(rtl.within(proxyDialog).getByLabelText('Proxy URL'), {
+    target: { value: 'http://proxy.internal:8080' },
+  });
+  const saveProxyBtn = rtl.within(proxyDialog).getByRole('button', { name: 'Save' });
+  rtl.act(() => {
+    rtl.fireEvent.click(saveProxyBtn);
+    rtl.fireEvent.click(saveProxyBtn);
+    rtl.fireEvent.keyDown(document, { key: 'Escape' });
+  });
+  await rtl.waitFor(() =>
+    assert.equal(fetchCalls.filter(c => c.method === 'PATCH' && c.path.endsWith('/proxy')).length, 1),
+  );
+  assert.ok(rtl.screen.queryByRole('dialog'), 'same-tick Escape dismissed busy Proxy modal');
+  releaseProxy();
+  await rtl.waitFor(() => assert.equal(rtl.screen.queryByRole('dialog') === null, true));
+});

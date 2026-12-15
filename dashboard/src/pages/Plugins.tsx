@@ -707,13 +707,19 @@ export default function Plugins() {
   // Ids of plugins with a lifecycle action in flight. One per plugin, so another plugin's action
   // settling first does not re-enable this plugin's buttons while its own request is pending.
   const [actionLoading, setActionLoading] = useState<ReadonlySet<string>>(new Set());
-  const startAction = (id: string) => setActionLoading(s => new Set(s).add(id));
-  const endAction = (id: string) =>
+  const actionLoadingRef = useRef(new Set<string>());
+  const startAction = (id: string) => {
+    actionLoadingRef.current.add(id);
+    setActionLoading(s => new Set(s).add(id));
+  };
+  const endAction = (id: string) => {
+    actionLoadingRef.current.delete(id);
     setActionLoading(s => {
       const next = new Set(s);
       next.delete(id);
       return next;
     });
+  };
   const schemaFormRef = useRef<HTMLFormElement>(null);
 
   const [showConfigModal, setShowConfigModal] = useState(false);
@@ -725,7 +731,9 @@ export default function Plugins() {
   const [savingConfig, setSavingConfig] = useState(false);
   const savingConfigRef = useRef(false);
   const [childBusyCount, setChildBusyCount] = useState(0);
+  const childBusyCountRef = useRef(0);
   const onChildBusyDelta = useCallback((delta: number) => {
+    childBusyCountRef.current = Math.max(0, childBusyCountRef.current + delta);
     setChildBusyCount(c => Math.max(0, c + delta));
   }, []);
   // Values for a schema-driven (non-engine) plugin's config form, keyed by configSchema property.
@@ -750,6 +758,7 @@ export default function Plugins() {
   // Open the config modal instead so the user completes the fields first — cures the whole class
   // (after-hours `schedule`/`awayMessage`, faq-bot `rules`, any catalog plugin with required fields).
   const handleToggle = async (plugin: Plugin) => {
+    if (actionLoadingRef.current.has(plugin.id)) return;
     if (plugin.status !== 'enabled') {
       const missing = missingRequiredConfig(plugin);
       if (missing.length > 0) {
@@ -788,6 +797,7 @@ export default function Plugins() {
   };
 
   const handleHealthCheck = async (pluginId: string) => {
+    if (actionLoadingRef.current.has(pluginId)) return;
     startAction(pluginId);
     try {
       const result = await pluginsApi.healthCheck(pluginId);
@@ -947,6 +957,7 @@ export default function Plugins() {
   };
 
   const handleUninstall = async (plugin: Plugin) => {
+    if (actionLoadingRef.current.has(plugin.id)) return;
     if (!window.confirm(t('plugins.uninstallConfirm', { name: localizePlugin(plugin, i18n.language).name }))) return;
     startAction(plugin.id);
     try {
@@ -1196,7 +1207,7 @@ export default function Plugins() {
       {showInstallModal && (
         <Modal
           open
-          onClose={() => !installModalBusy && setShowInstallModal(false)}
+          onClose={() => !installBusyRef.current && !installModalBusy && setShowInstallModal(false)}
           hideCloseButton={installModalBusy}
           title={t('plugins.installModal.title', 'Install a plugin')}
           className="install-modal"
@@ -1209,7 +1220,7 @@ export default function Plugins() {
                 tabIndex={installMode === 'upload' ? 0 : -1}
                 disabled={installModalBusy}
                 className={`install-tab${installMode === 'upload' ? ' active' : ''}`}
-                onClick={() => !installModalBusy && setInstallMode('upload')}
+                onClick={() => !installBusyRef.current && !installModalBusy && setInstallMode('upload')}
               >
                 <Upload size={15} /> {t('plugins.installModal.tabUpload', 'Upload .zip')}
               </button>
@@ -1219,7 +1230,7 @@ export default function Plugins() {
                 tabIndex={installMode === 'catalog' ? 0 : -1}
                 disabled={installModalBusy}
                 className={`install-tab${installMode === 'catalog' ? ' active' : ''}`}
-                onClick={() => !installModalBusy && setInstallMode('catalog')}
+                onClick={() => !installBusyRef.current && !installModalBusy && setInstallMode('catalog')}
               >
                 <Globe size={15} /> {t('plugins.installModal.tabCatalog', 'Catalog')}
               </button>
@@ -1230,7 +1241,7 @@ export default function Plugins() {
               <>
                 <button
                   className="btn-secondary"
-                  onClick={() => !installModalBusy && setShowInstallModal(false)}
+                  onClick={() => !installBusyRef.current && !installModalBusy && setShowInstallModal(false)}
                   disabled={installModalBusy}
                 >
                   {t('common.cancel', 'Cancel')}
@@ -1247,7 +1258,7 @@ export default function Plugins() {
             ) : (
               <button
                 className="btn-secondary"
-                onClick={() => !installModalBusy && setShowInstallModal(false)}
+                onClick={() => !installBusyRef.current && !installModalBusy && setShowInstallModal(false)}
                 disabled={installModalBusy}
               >
                 {t('common.close', 'Close')}
@@ -1291,7 +1302,7 @@ export default function Plugins() {
                   type="button"
                   className="install-inline-link"
                   disabled={installModalBusy}
-                  onClick={() => !installModalBusy && setInstallMode('catalog')}
+                  onClick={() => !installBusyRef.current && !installModalBusy && setInstallMode('catalog')}
                 >
                   {t('plugins.installModal.tabCatalog', 'Catalog')}
                 </button>{' '}
@@ -1409,10 +1420,12 @@ export default function Plugins() {
           // Instances tab when the key can manage integrations. Either (or both) turns the modal into a tabbed view.
           const showTabs = configPlugin.sessionScoped !== false || showInstancesTab;
           const activeConfigTab = configTab === 'instances' && !showInstancesTab ? 'config' : configTab;
+          const isConfigModalBusyNow = () =>
+            savingConfigRef.current || childBusyCountRef.current > 0 || configModalBusy;
           return (
             <Modal
               open
-              onClose={() => !configModalBusy && setShowConfigModal(false)}
+              onClose={() => !isConfigModalBusyNow() && setShowConfigModal(false)}
               hideCloseButton={configModalBusy}
               title={t('plugins.config.title', { name: lz.name })}
               className="config-modal"
@@ -1426,7 +1439,7 @@ export default function Plugins() {
                       tabIndex={activeConfigTab === 'config' ? 0 : -1}
                       disabled={configModalBusy}
                       className={`modal-tab ${activeConfigTab === 'config' ? 'active' : ''}`}
-                      onClick={() => !configModalBusy && setConfigTab('config')}
+                      onClick={() => !isConfigModalBusyNow() && setConfigTab('config')}
                     >
                       {t('plugins.config.tabConfig')}
                     </button>
@@ -1437,7 +1450,7 @@ export default function Plugins() {
                         tabIndex={activeConfigTab === 'sessions' ? 0 : -1}
                         disabled={configModalBusy}
                         className={`modal-tab ${activeConfigTab === 'sessions' ? 'active' : ''}`}
-                        onClick={() => !configModalBusy && setConfigTab('sessions')}
+                        onClick={() => !isConfigModalBusyNow() && setConfigTab('sessions')}
                       >
                         {t('plugins.config.tabSessions')}
                       </button>
@@ -1449,7 +1462,7 @@ export default function Plugins() {
                         tabIndex={activeConfigTab === 'instances' ? 0 : -1}
                         disabled={configModalBusy}
                         className={`modal-tab ${activeConfigTab === 'instances' ? 'active' : ''}`}
-                        onClick={() => !configModalBusy && setConfigTab('instances')}
+                        onClick={() => !isConfigModalBusyNow() && setConfigTab('instances')}
                       >
                         {t('plugins.instances.title')}
                       </button>
@@ -1461,7 +1474,7 @@ export default function Plugins() {
                 <>
                   <button
                     className="btn-secondary"
-                    onClick={() => !configModalBusy && setShowConfigModal(false)}
+                    onClick={() => !isConfigModalBusyNow() && setShowConfigModal(false)}
                     disabled={configModalBusy}
                   >
                     {t('common.close')}

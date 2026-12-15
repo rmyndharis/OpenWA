@@ -639,3 +639,21 @@ test('a key blocked from sessions:read opening the Sessions tab is not sent the 
   await openSessionsTab(['sessions:read']);
   assert.ok(!requested.includes('/api/sessions'), 'the session list was requested');
 });
+
+test('same-tick double-click on plugin toggle fires only one disable request', async () => {
+  const { screen, fireEvent, waitFor, act } = rtl;
+  let releaseDisable!: () => void;
+  disableGate = new Promise<void>(resolve => (releaseDisable = resolve));
+  renderPlugins();
+
+  const toggleBtn = await screen.findByRole('button', { name: 'Disable' });
+  act(() => {
+    fireEvent.click(toggleBtn);
+    fireEvent.click(toggleBtn);
+  });
+
+  await waitFor(() => assert.equal(requested.filter(p => p === `/api/plugins/${PLUGIN.id}/disable`).length, 1));
+  releaseDisable();
+  await waitFor(() => assert.equal((toggleBtn as HTMLButtonElement).disabled, false));
+  assert.equal(requested.filter(p => p === `/api/plugins/${PLUGIN.id}/disable`).length, 1);
+});

@@ -83,6 +83,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
   const [groupName, setGroupName] = useState('');
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   // A lookup or a group creation can answer after the panel was closed (Back, or a session switch, which
   // unmounts it). Its result then belongs to nothing on screen and is dropped. Setup sets the flag again:
   // StrictMode replays setup after a cleanup on a panel that stays mounted.
@@ -205,7 +206,8 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
   // meanwhile; only opening it is skipped then, as the session on screen may be another one.
   const handleCreateGroup = async () => {
     const name = groupName.trim();
-    if (!name || participants.length === 0 || creating) return;
+    if (!name || participants.length === 0 || creating || creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     try {
       const group = await sessionApi.createGroup(
@@ -220,6 +222,7 @@ function NewChatPanel({ sessionId, onOpenChat, findListedChat, onClose }: NewCha
     } catch (err) {
       showErrorToast(t('chats.newGroup.createFailed'), err instanceof Error ? err.message : undefined);
     } finally {
+      creatingRef.current = false;
       if (openRef.current) setCreating(false);
     }
   };

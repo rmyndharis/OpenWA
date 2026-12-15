@@ -22,17 +22,22 @@ export function useDataBackup(): DataBackup {
   const toast = useToast();
   const [migrating, setMigrating] = useState(false);
   const importOwnerRef = useRef<object | null>(null);
+  const activeImportRef = useRef<object | null>(null);
+  const exportingRef = useRef(false);
 
   useEffect(() => {
     importOwnerRef.current = {};
     return () => {
       importOwnerRef.current = null;
+      activeImportRef.current = null;
     };
   }, []);
 
   // Download a JSON backup of all Data-DB tables. Called BEFORE a DB switch (while still on the old
   // database) so the data can be re-imported into the new one (switching otherwise starts empty, #488).
   const exportBackup = async (includePluginSecrets = false) => {
+    if (exportingRef.current || activeImportRef.current !== null) return;
+    exportingRef.current = true;
     setMigrating(true);
     const sameKey = keepsSameKey();
     try {
@@ -77,7 +82,8 @@ export function useDataBackup(): DataBackup {
         err instanceof Error ? err.message : t('common.unknownError'),
       );
     } finally {
-      setMigrating(false);
+      exportingRef.current = false;
+      if (activeImportRef.current === null) setMigrating(false);
     }
   };
 
@@ -154,10 +160,11 @@ export function useDataBackup(): DataBackup {
   // Restore a previously-exported backup into the CURRENT database (use after switching + restart).
   // Import REPLACES all current data, so validate + confirm (showing the row count) before any call.
   const importBackup = async (file: File) => {
-    if (!getActiveApiKeyId() || importOwnerRef.current === null) return;
+    if (exportingRef.current || !getActiveApiKeyId() || importOwnerRef.current === null) return;
     // A newer selection or an unmount retires what has not been sent yet, including a delayed refusal retry.
     const owner = {};
     importOwnerRef.current = owner;
+    activeImportRef.current = owner;
     const sameKey = keepsSameKey();
     const isCurrent = () => importOwnerRef.current === owner && sameKey();
     setMigrating(true);
@@ -182,7 +189,8 @@ export function useDataBackup(): DataBackup {
       if (!window.confirm(t('infrastructure.migration.importConfirm', { rows })) || !isCurrent()) return;
       await runImport(parsed.tables, isCurrent, sameKey);
     } finally {
-      if (importOwnerRef.current === owner) setMigrating(false);
+      if (activeImportRef.current === owner) activeImportRef.current = null;
+      if (importOwnerRef.current === owner && !exportingRef.current) setMigrating(false);
     }
   };
 

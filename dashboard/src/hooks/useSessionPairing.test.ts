@@ -133,9 +133,35 @@ test('a poll refreshes the QR code while the session waits for a scan', async ()
 });
 
 test('a poll that learns the session is ready closes the modal and reloads the list', async () => {
-  const outcome = await pollWithQr('qr_ready', () => Promise.resolve({ qrCode: '', status: 'ready' }));
+  let reads = 0;
+  const outcome = await pollWithQr('qr_ready', () =>
+    Promise.resolve(++reads === 1 ? { qrCode: 'FIRST', status: 'qr_ready' } : { qrCode: '', status: 'ready' }),
+  );
   assert.equal(outcome.qrData, null);
   assert.ok(outcome.reloads >= 1);
+});
+
+test('opening the QR modal for a session whose eager QR read reports ready closes and reloads immediately', async () => {
+  const api = sessionApi as unknown as { getQR: () => Promise<unknown> };
+  mock.restoreAll();
+  mock.method(api, 'getQR', () => Promise.resolve({ qrCode: '', status: 'ready' }));
+  const sessions = [session];
+  let reloads = 0;
+  const { result } = rtl.renderHook(() =>
+    useSessionPairing({
+      sessions,
+      sessionsRef: { current: sessions },
+      reloadSessions: async () => {
+        reloads += 1;
+        return sessions;
+      },
+    }),
+  );
+  await rtl.act(async () => {
+    await result.current.handleShowQR('s1');
+  });
+  assert.equal(result.current.qrData, null);
+  assert.equal(reloads, 1);
 });
 
 test('no QR is requested before the engine has produced one', async () => {
@@ -523,4 +549,85 @@ test('phone pairing keeps its visit generation when a QR push arrives', async ()
   });
   assert.equal(result.current.pairingCode, 'NEW-PAIR');
   assert.equal(result.current.requestingPairing, false);
+});
+
+test('dismissQrForSession with onlyIfBlank keeps an active modal visit intact when a QR code is present', async () => {
+  const refreshed = pendingQrReply();
+  planQrReplies(
+    { path: '/api/sessions/s1/qr', answer: qrReply('FIRST') },
+    { path: '/api/sessions/s1/qr', answer: refreshed.promise },
+  );
+  const { result } = renderQrVisit();
+  await rtl.act(async () => {
+    await result.current.handleShowQR('s1');
+  });
+  assert.equal(result.current.qrData?.qrCode, 'FIRST');
+
+  // Start a poll, then attempt a blank-only dismiss while a scannable QR is already displayed.
+  await rtl.act(async () => {
+    mock.timers.tick(5000);
+    await settleQrReply();
+  });
+  rtl.act(() => result.current.dismissQrForSession('s1', true));
+  assert.equal(result.current.qrData?.qrCode, 'FIRST');
+
+  await rtl.act(async () => {
+    refreshed.resolve(qrReply('SECOND'));
+    await settleQrReply();
+  });
+  assert.equal(result.current.qrData?.qrCode, 'SECOND');
+});
+
+test('same-tick duplicate handleGeneratePairingCode calls fire only one pairing-code request', async () => {
+  const pending = pendingQrReply();
+  let pairingPosts = 0;
+  mock.method(globalThis, 'fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), 'http://localhost').pathname;
+    if (path === '/api/sessions/s1/qr') return Promise.resolve(qrReply('FIRST'));
+    if (path === '/api/sessions/s1/pairing-code' && init?.method === 'POST') {
+      pairingPosts += 1;
+      return pending.promise;
+    }
+    return Promise.resolve(new Response('{}', { status: 404 }));
+  });
+  const sessions = [session];
+  const { result } = rtl.renderHook(() =>
+    useSessionPairing({ sessions, sessionsRef: { current: sessions }, reloadSessions: async () => sessions }),
+  );
+  await rtl.act(async () => {
+    await result.current.handleShowQR('s1');
+  });
+  rtl.act(() => {
+    result.current.selectPairingTab(true);
+    result.current.setPhoneNumber('15550000001');
+  });
+  let first!: Promise<void>;
+  let second!: Promise<void>;
+  await rtl.act(async () => {
+    first = result.current.handleGeneratePairingCode();
+    second = result.current.handleGeneratePairingCode();
+    await settleQrReply();
+  });
+  assert.equal(pairingPosts, 1);
+  await rtl.act(async () => {
+    pending.resolve(new Response(JSON.stringify({ pairingCode: '12345678', status: 'qr_ready' })));
+    await Promise.all([first, second]);
+  });
+  assert.equal(result.current.pairingCode, '12345678');
+});
+
+test('calling handleShowQR after unmount does not issue a QR request', async () => {
+  let qrCalls = 0;
+  mock.method(globalThis, 'fetch', (input: RequestInfo | URL) => {
+    const path = new URL(String(input), 'http://localhost').pathname;
+    if (path === '/api/sessions/s1/qr') qrCalls += 1;
+    return Promise.resolve(qrReply('LATE'));
+  });
+  const sessions = [session];
+  const { result, unmount } = rtl.renderHook(() =>
+    useSessionPairing({ sessions, sessionsRef: { current: sessions }, reloadSessions: async () => sessions }),
+  );
+  unmount();
+  await result.current.handleShowQR('s1');
+  assert.equal(qrCalls, 0);
 });

@@ -453,11 +453,13 @@ export function useChatsSessionList({ activeChat, setActiveChat, canReadContacts
   // A render asked for by such an alert: a reload that failed, or that a newer list overtook, commits nothing itself.
   const [, requestCommit] = useReducer((renders: number) => renders + 1, 0);
   const activeChatIdRef = useRef<string | undefined>(undefined);
+  const canReadContactsRef = useRef(canReadContacts);
   useLayoutEffect(() => {
     chatsRef.current = chats;
     chatsOwnerRef.current = listedSession;
     activeChatIdRef.current = activeChat?.id;
     selectedSessionRef.current = selectedSessionId;
+    canReadContactsRef.current = canReadContacts;
     // Rows a switch leaves on screen until the next list lands are another session's by then, so the list is handed
     // over only while it is the selected session's own, and only when it changed: a render must not undo a change made
     // since to the list kept for a session left. Besides it, only the sessions alerting off screen keep a list.
@@ -497,32 +499,33 @@ export function useChatsSessionList({ activeChat, setActiveChat, canReadContacts
       const spelled = chatsRef.current.find(c => contactKey(c.id) === contactKey(phoneId));
       if (spelled) return spelled.id;
       // The phone behind a privacy id is a contacts:read lookup, which a key blocked from it would be refused.
-      if (!canReadContacts) return null;
+      const canLookupLid = () => isCurrent() && canReadContactsRef.current;
+      if (!canLookupLid()) return null;
       const phone = phoneId.split('@')[0].replace(/\D/g, '');
       const privacyChats = chatsRef.current
         .filter(c => c.kind === 'individual' && c.id.endsWith('@lid'))
         .slice(0, LID_CHATS_SEARCHED);
       let lastAskedAt = 0;
       for (let i = 0; i < privacyChats.length; i += LID_LOOKUPS_AT_ONCE) {
-        if (!isCurrent()) return null;
+        if (!canLookupLid()) return null;
         const batch = privacyChats.slice(i, i + LID_LOOKUPS_AT_ONCE);
         // A group the page already holds answers for goes ahead at once; only one that reaches the gateway waits.
         if (batch.some(c => !isResolvedPhoneHeld(queryClient, sessionId, c.id))) {
           const wait = lastAskedAt + LID_LOOKUP_GAP_MS - Date.now();
           if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
-          if (!isCurrent()) return null;
+          if (!canLookupLid()) return null;
           lastAskedAt = Date.now();
         }
         const phones = await Promise.all(
           batch.map(c => queryClient.fetchQuery(resolvedPhoneQuery(sessionId, c.id)).catch(() => null)),
         );
-        if (!isCurrent()) return null;
+        if (!canLookupLid()) return null;
         const hit = batch.find((_, j) => phones[j]?.replace(/\D/g, '') === phone);
         if (hit) return hit.id;
       }
       return null;
     },
-    [queryClient, canReadContacts],
+    [queryClient],
   );
 
   return {

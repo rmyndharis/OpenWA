@@ -88,11 +88,14 @@ export function NumberChecker() {
   // the chosen session leaves the ready list and returns during the run, and a single check goes to it too.
   const shownSession = isCheckingBatch ? run.session : currentSession;
   const singleRun = useRef(0);
+  const checkingSingleRef = useRef(false);
   useEffect(() => {
     singleRun.current += 1;
+    checkingSingleRef.current = false;
     setIsCheckingSingle(false);
     return () => {
       singleRun.current += 1;
+      checkingSingleRef.current = false;
     };
   }, [shownSession]);
   const [batchFilter, setBatchFilter] = useState<'all' | 'registered' | 'unregistered' | 'failed'>('all');
@@ -186,7 +189,7 @@ export function NumberChecker() {
 
   // Perform single check
   const handleSingleCheck = async () => {
-    if (!canWrite || isCheckingSingle) return;
+    if (!canWrite || checkingSingleRef.current || isCheckingSingle) return;
     const formatted = formatNumberForCheck(phoneNumber);
     if (!formatted) {
       toast.error(t('numberChecker.toast.enterNumber'));
@@ -204,6 +207,7 @@ export function NumberChecker() {
     const request = ++singleRun.current;
     const sameKey = keepsSameKey();
     const isCurrent = () => singleRun.current === request && sameKey();
+    checkingSingleRef.current = true;
     setIsCheckingSingle(true);
     try {
       const res = await contactApi.checkNumber(shownSession, formatted);
@@ -237,6 +241,7 @@ export function NumberChecker() {
       );
     } finally {
       if (singleRun.current === request) {
+        checkingSingleRef.current = false;
         setIsCheckingSingle(false);
         if (isCurrent() && (document.activeElement === null || document.activeElement === document.body)) {
           singlePhoneRef.current?.focus({ preventScroll: true });

@@ -138,6 +138,10 @@ export function Sessions() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [killingId, setKillingId] = useState<string | null>(null);
   const [relinkingId, setRelinkingId] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const deletingRef = useRef(false);
+  const killingRef = useRef(false);
+  const unlinkingRef = useRef(false);
   const relinkingRef = useRef(false);
   // Sessions whose Start or Reconnect click is still being handled. A start can wait seconds before its
   // engine exists, and a second click in that window is refused as "already starting" while the first
@@ -422,9 +426,13 @@ export function Sessions() {
   });
 
   useEffect(() => {
+    mountedRef.current = true;
     fetchSessions();
     // A read still waiting for its window goes with the page, so nothing reads the list for a page that is gone.
-    return () => clearTimeout(pushedRead.current?.timer);
+    return () => {
+      mountedRef.current = false;
+      clearTimeout(pushedRead.current?.timer);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -460,7 +468,8 @@ export function Sessions() {
   const handleDelete = async (id: string) => {
     // The confirm modal stays open until the request answers, so a double-click would delete twice and
     // report the second, failed delete after the first one's success.
-    if (deletingId) return;
+    if (deletingRef.current || deletingId) return;
+    deletingRef.current = true;
     setDeletingId(id);
     const session = sessions.find(s => s.id === id);
     try {
@@ -480,6 +489,7 @@ export function Sessions() {
       console.error('Failed to delete:', err);
       toast.error(t('sessions.delete.errorTitle'), msg);
     } finally {
+      deletingRef.current = false;
       setDeletingId(null);
       setDeleteConfirmId(null);
     }
@@ -498,21 +508,22 @@ export function Sessions() {
       // from before the start, which now includes `engineLoaded` and would leave the card offering
       // Start for a session that just acquired an engine.
       const started = await sessionApi.start(id, options);
+      if (!mountedRef.current) return;
       rowWrites.current += 1;
       updateSessions(current => replaceSession(current, started));
       // A 200 does not promise the engine is still there when the list is read back: a concurrent stop
       // retires the start, and an engine can fail right after answering. Skip the modal when the re-read
-      // shows the session without one. A failed re-read gives no answer, so the start's success decides.
+      // shows the session without one. A failed re-read gives no answer, so the start response decides.
       const row = (await fetchSessions()).find(s => s.id === id);
-      // A session that came back already linked has nothing to scan. Decided from the re-read rather
-      // than left to handleShowQR's own guard, which reads the sessions state this render still
-      // holds: that state predates both the start response and the re-read, so it would let the
-      // modal open over a connected session and then poll for a QR that can never arrive. A stopped session keeps
-      // its link, and a start answers before the engine connects, so `initializing` with a phone is linked too.
-      if (row?.status === 'ready') return;
-      if (canPair && (!row || (isSessionStarted(row) && (awaitsPairing(row) || options?.relink)))) handleShowQR(id);
+      if (!mountedRef.current) return;
+      // A session that came back already linked has nothing to scan. Decided from the re-read (or the
+      // start response when the re-read fails transiently) rather than left to handleShowQR's own guard.
+      const effective = row ?? started;
+      if (effective.status === 'ready') return;
+      if (canPair && isSessionStarted(effective) && (awaitsPairing(effective) || options?.relink)) handleShowQR(id);
     } catch (err) {
       console.error('Failed to start:', err);
+      if (!mountedRef.current) return;
       // A credential teardown for this name is still settling: the backend fails closed with 409 +
       // SESSION_NAME_TEARDOWN_PENDING. It is retryable, so warn with the server message and do NOT
       // open a QR modal (there is no engine to scan yet). When credentials live on another node
@@ -532,10 +543,12 @@ export function Sessions() {
       }
       if (status === 409 && code === 'SESSION_CREDENTIALS_ON_OTHER_NODE' && !options?.relink) {
         await fetchSessions();
-        if (!relinkingRef.current) setRelinkConfirmId(id);
+        if (!mountedRef.current) return;
+        setRelinkConfirmId(cur => (relinkingRef.current || cur !== null ? cur : id));
         return;
       }
       const fresh = await fetchSessions();
+      if (!mountedRef.current) return;
       const current = fresh.find(s => s.id === id);
       if (current && isSessionStarted(current)) {
         if (canPair && (awaitsPairing(current) || (options?.relink && current.status !== 'ready'))) handleShowQR(id);
@@ -625,8 +638,10 @@ export function Sessions() {
   // Cancel stays enabled while a save runs, so a save that answers after its modal closed must neither
   // close nor unlock whichever proxy modal is open by then.
   const proxyVisit = useRef(0);
+  const proxySavingVisitRef = useRef<number | null>(null);
   useEffect(() => {
     proxyVisit.current += 1;
+    proxySavingVisitRef.current = null;
     setProxySaving(false);
     setProxyInfo(null);
     setProxyEnabled(false);
@@ -664,6 +679,8 @@ export function Sessions() {
 
   const handleProxySave = async () => {
     if (!proxySession) return;
+    const visit = proxyVisit.current;
+    if (proxySaving || proxySavingVisitRef.current === visit) return;
     if (proxyEnabled) {
       const trimmed = proxyUrl.trim();
       if (!trimmed && !proxyInfo?.enabled) {
@@ -677,7 +694,7 @@ export function Sessions() {
     }
     setProxyUrlError(null);
     const id = proxySession.id;
-    const visit = proxyVisit.current;
+    proxySavingVisitRef.current = visit;
     setProxySaving(true);
     try {
       if (!proxyEnabled) {
@@ -695,6 +712,7 @@ export function Sessions() {
     } catch (err) {
       toast.error(t('sessions.proxy.saveError'), err instanceof Error ? err.message : t('common.unknownError'));
     } finally {
+      if (proxySavingVisitRef.current === visit) proxySavingVisitRef.current = null;
       if (proxyVisit.current === visit) setProxySaving(false);
     }
   };
@@ -724,7 +742,8 @@ export function Sessions() {
 
   const handleForceKill = async (id: string) => {
     // Same double-click guard as handleDelete.
-    if (killingId) return;
+    if (killingRef.current || killingId) return;
+    killingRef.current = true;
     setKillingId(id);
     try {
       const updated = await sessionApi.forceKill(id);
@@ -742,6 +761,7 @@ export function Sessions() {
       );
       await fetchSessions();
     } finally {
+      killingRef.current = false;
       setKillingId(null);
       setKillConfirmId(null);
     }
@@ -750,7 +770,8 @@ export function Sessions() {
   const handleUnlink = async (id: string) => {
     // Guard against a second concurrent request: the button is disabled while in flight, but a
     // rapid double-click would otherwise fire overlapping logouts and race the teardown tracking.
-    if (unlinkingId) return;
+    if (unlinkingRef.current || unlinkingId) return;
+    unlinkingRef.current = true;
     setUnlinkingId(id);
     try {
       const updated = await sessionApi.logout(id);
@@ -777,6 +798,7 @@ export function Sessions() {
         toast.error(t('sessions.unlink.failedTitle'), t('sessions.unlink.failed'));
       }
     } finally {
+      unlinkingRef.current = false;
       setUnlinkConfirmId(null);
       setUnlinkingId(null);
     }
@@ -1195,7 +1217,8 @@ export function Sessions() {
       {proxySession && canEditProxy && (
         <Modal
           open
-          onClose={() => setProxySession(null)}
+          onClose={() => !proxySaving && proxySavingVisitRef.current !== proxyVisit.current && setProxySession(null)}
+          hideCloseButton={proxySaving}
           title={
             <span className="modal-title">
               {t('sessions.proxy.title')}
@@ -1299,14 +1322,18 @@ export function Sessions() {
       {deleteConfirmId && (
         <Modal
           open
-          onClose={() => deletingId === null && setDeleteConfirmId(null)}
+          onClose={() => !deletingRef.current && deletingId === null && setDeleteConfirmId(null)}
           hideCloseButton={deletingId !== null}
           title={t('sessions.delete.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setDeleteConfirmId(null)} disabled={deletingId !== null}>
+              <button
+                className="btn-secondary"
+                onClick={() => !deletingRef.current && deletingId === null && setDeleteConfirmId(null)}
+                disabled={deletingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1333,14 +1360,18 @@ export function Sessions() {
       {killConfirmId && (
         <Modal
           open
-          onClose={() => killingId === null && setKillConfirmId(null)}
+          onClose={() => !killingRef.current && killingId === null && setKillConfirmId(null)}
           hideCloseButton={killingId !== null}
           title={t('sessions.forceKill.title')}
           className="confirm-modal"
           closeLabel={t('common.close')}
           footer={
             <>
-              <button className="btn-secondary" onClick={() => setKillConfirmId(null)} disabled={killingId !== null}>
+              <button
+                className="btn-secondary"
+                onClick={() => !killingRef.current && killingId === null && setKillConfirmId(null)}
+                disabled={killingId !== null}
+              >
                 {t('common.cancel')}
               </button>
               <button
@@ -1367,7 +1398,7 @@ export function Sessions() {
       {unlinkConfirmId && (
         <Modal
           open
-          onClose={() => unlinkingId === null && setUnlinkConfirmId(null)}
+          onClose={() => !unlinkingRef.current && unlinkingId === null && setUnlinkConfirmId(null)}
           hideCloseButton={unlinkingId !== null}
           title={t('sessions.unlink.title')}
           className="confirm-modal"
@@ -1376,7 +1407,7 @@ export function Sessions() {
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setUnlinkConfirmId(null)}
+                onClick={() => !unlinkingRef.current && unlinkingId === null && setUnlinkConfirmId(null)}
                 disabled={unlinkingId !== null}
               >
                 {t('common.cancel')}
@@ -1405,7 +1436,7 @@ export function Sessions() {
       {relinkConfirmId && (
         <Modal
           open
-          onClose={() => relinkingId === null && setRelinkConfirmId(null)}
+          onClose={() => !relinkingRef.current && relinkingId === null && setRelinkConfirmId(null)}
           hideCloseButton={relinkingId !== null}
           title={t('sessions.relink.title')}
           className="confirm-modal"
@@ -1414,7 +1445,7 @@ export function Sessions() {
             <>
               <button
                 className="btn-secondary"
-                onClick={() => setRelinkConfirmId(null)}
+                onClick={() => !relinkingRef.current && relinkingId === null && setRelinkConfirmId(null)}
                 disabled={relinkingId !== null}
               >
                 {t('common.cancel')}

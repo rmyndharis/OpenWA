@@ -71,6 +71,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   const [manualRecipientInput, setManualRecipientInput] = useState<string>('');
   const [manualRecipientError, setManualRecipientError] = useState<string | null>(null);
   const [composePosting, setComposePosting] = useState<boolean>(false);
+  const composePostingRef = useRef(false);
   const composeFileInputRef = useRef<HTMLInputElement | null>(null);
   // Monotonic token invalidating an in-flight FileReader: picking a file reads asynchronously, and
   // a URL edit (or form reset) before `onload` fires must win over the late-arriving file bytes.
@@ -206,7 +207,8 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     (!isBaileysEngine || composeRecipients.length > 0);
 
   const handleComposeSubmit = async () => {
-    if (!sessionId || !composeCanSubmit) return;
+    if (!sessionId || !composeCanSubmit || composePostingRef.current) return;
+    composePostingRef.current = true;
     setComposePosting(true);
     try {
       // whatsapp-web.js ignores `recipients` entirely (it broadcasts to status@broadcast), so none
@@ -232,6 +234,7 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
     } catch (err) {
       showErrorToast(t('chats.status.postFailed'), err instanceof Error ? err.message : undefined);
     } finally {
+      composePostingRef.current = false;
       setComposePosting(false);
     }
   };
@@ -239,14 +242,18 @@ function StatusComposeModal({ sessionId, onClose, onPosted }: Props) {
   return (
     <Modal
       open
-      onClose={() => !composePosting && closeComposeModal()}
+      onClose={() => !composePostingRef.current && !composePosting && closeComposeModal()}
       hideCloseButton={composePosting}
       title={t('chats.status.compose')}
       closeLabel={t('common.close')}
       className="status-compose-modal"
       footer={
         <>
-          <button className="btn-secondary" onClick={closeComposeModal} disabled={composePosting}>
+          <button
+            className="btn-secondary"
+            onClick={() => !composePostingRef.current && !composePosting && closeComposeModal()}
+            disabled={composePosting}
+          >
             {t('common.cancel')}
           </button>
           <button className="btn-primary" onClick={handleComposeSubmit} disabled={!composeCanSubmit}>

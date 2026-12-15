@@ -1,7 +1,8 @@
-import { useState, useRef, useEffect, type ReactNode } from 'react';
+import { useState, useRef, useEffect, useCallback, useContext, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { contactApi } from '../services/api';
 import { isGatewayRefusal } from '../utils/groupSelection';
+import { RoleContext } from '../hooks/useRole';
 import { useToast } from '../hooks/useToast';
 import {
   IDLE_RUN,
@@ -17,11 +18,26 @@ import {
 export function NumberCheckProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const toast = useToast();
+  const roleContext = useContext(RoleContext);
+  const canCheckNumbers =
+    (roleContext?.canWrite ?? true) && !(roleContext?.deniedPermissions ?? []).includes('contacts:read');
+  const canCheckNumbersRef = useRef(canCheckNumbers);
   const [run, setRun] = useState<NumberCheckRun>(IDLE_RUN);
   // Every await in a run re-checks this, so Stop, a newer run and the unmount all end a run the same way.
   const runIdRef = useRef(0);
   // Set at once, where `run.running` only changes on the next render: a second Start in the same tick is refused.
   const runningRef = useRef(false);
+
+  const stop = useCallback(() => {
+    runIdRef.current++;
+    runningRef.current = false;
+    setRun(prev => ({ ...prev, running: false, session: '' }));
+  }, []);
+
+  useEffect(() => {
+    canCheckNumbersRef.current = canCheckNumbers;
+    if (!canCheckNumbers && runningRef.current) stop();
+  }, [canCheckNumbers, stop]);
 
   useEffect(() => {
     const runRef = runIdRef;
@@ -33,7 +49,7 @@ export function NumberCheckProvider({ children }: { children: ReactNode }) {
   const update = (patch: Partial<NumberCheckRun>) => setRun(prev => ({ ...prev, ...patch }));
 
   const start: NumberCheckContextType['start'] = async (numbers, session, delay) => {
-    if (runningRef.current || numbers.length === 0) return;
+    if (!canCheckNumbersRef.current || runningRef.current || numbers.length === 0) return;
     runningRef.current = true;
     const runId = ++runIdRef.current;
     setRun({ ...IDLE_RUN, running: true, session, numbers, delay, progress: { current: 0, total: numbers.length } });
@@ -43,12 +59,12 @@ export function NumberCheckProvider({ children }: { children: ReactNode }) {
     let refusedCode: string | undefined;
 
     for (let i = 0; i < numbers.length; i++) {
-      if (runIdRef.current !== runId) return;
+      if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
 
       const num = numbers[i];
       try {
         const res = await contactApi.checkNumber(session, num);
-        if (runIdRef.current !== runId) return;
+        if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
 
         const item: CheckResultItem = {
           ...res,
@@ -59,7 +75,7 @@ export function NumberCheckProvider({ children }: { children: ReactNode }) {
         results.push(item);
         update({ results: [...results] });
       } catch (err) {
-        if (runIdRef.current !== runId) return;
+        if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
 
         const errorMsg = err instanceof Error ? err.message : t('numberChecker.toast.lookupFailed');
         results.push({
@@ -87,16 +103,16 @@ export function NumberCheckProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      if (runIdRef.current !== runId) return;
+      if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
       update({ progress: { current: i + 1, total: numbers.length } });
 
       if (i < numbers.length - 1 && delay > 0) {
         await new Promise(resolve => setTimeout(resolve, delay));
-        if (runIdRef.current !== runId) return;
+        if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
       }
     }
 
-    if (runIdRef.current !== runId) return;
+    if (runIdRef.current !== runId || !canCheckNumbersRef.current) return;
     runningRef.current = false;
     const stopped =
       refusedWith === undefined
@@ -112,12 +128,6 @@ export function NumberCheckProvider({ children }: { children: ReactNode }) {
       return;
     }
     toast.success(t('numberChecker.toast.completed', { count: results.length }));
-  };
-
-  const stop = () => {
-    runIdRef.current++;
-    runningRef.current = false;
-    update({ running: false, session: '' });
   };
 
   return <NumberCheckContext.Provider value={{ ...run, start, stop }}>{children}</NumberCheckContext.Provider>;

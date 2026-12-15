@@ -945,3 +945,46 @@ test('a failed attachment reply does not restore replyingTo without the attachme
     globalThis.fetch = fetchOriginal;
   }
 });
+
+test('same-tick double-Enter in ChatComposer fires only one send request per thread', async () => {
+  const { fireEvent, waitFor, act } = rtl;
+  const fetchOriginal = globalThis.fetch;
+  let releaseSend!: () => void;
+  const sendGate = new Promise<void>(resolve => {
+    releaseSend = resolve;
+  });
+  let sendPosts = 0;
+
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const path = new URL(typeof input === 'string' ? input : input.toString(), 'http://localhost').pathname;
+    if (path.includes('/templates')) {
+      return Promise.resolve(new Response('[]', { headers: { 'Content-Type': 'application/json' } }));
+    }
+    sendPosts += 1;
+    return sendGate.then(
+      () =>
+        new Response(JSON.stringify({ messageId: 'sent-once', timestamp: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    );
+  }) as typeof fetch;
+
+  try {
+    const { container } = rtl.render(wrap(createElement(Harness)));
+    const field = container.querySelector('.message-text-input') as HTMLTextAreaElement;
+    fireEvent.change(field, { target: { value: 'hello once' } });
+
+    act(() => {
+      fireEvent.keyDown(field, { key: 'Enter' });
+      fireEvent.keyDown(field, { key: 'Enter' });
+    });
+
+    await waitFor(() => assert.equal(sendPosts, 1));
+    releaseSend();
+    await waitFor(() => assert.equal(field.value, ''));
+    assert.equal(sendPosts, 1, 'same-tick double-Enter must not fire two send requests');
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
