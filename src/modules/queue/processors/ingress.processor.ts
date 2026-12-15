@@ -2,7 +2,7 @@ import { Optional } from '@nestjs/common';
 import { InjectQueue, OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { DelayedError, Job, Queue, RATE_LIMIT_ERROR } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { QUEUE_NAMES } from '../queue-names';
 import { workerConnectionOptions, ingressWorkerConcurrency, producerReady } from '../redis-connection';
 import { closeWorkerIfStarted, MAX_WORKER_CLOSE_WAIT_MS, startedWorker } from './close-worker';
@@ -178,8 +178,8 @@ export class IngressProcessor extends WorkerHost {
   }
 
   /**
-   * The delivery reached the plugin, or its dead letter is written: the event row, which kept its payload so a job
-   * that Redis loses could be replayed from it, no longer needs it. Only while the row is 'pending', so one that a
+   * The delivery reached the plugin: the event row, which kept its payload so a job that Redis loses
+   * could be replayed from it, no longer needs it. Only while the row is 'pending', so one that a
    * recovery pass already failed or settled is not touched. Never rejects: the dispatch succeeded and a retry would
    * deliver it again, and a row left 'pending' is settled by the reconciler once it finds the job completed.
    */
@@ -187,7 +187,7 @@ export class IngressProcessor extends WorkerHost {
     try {
       await this.events.update(
         { pluginId: d.pluginId, instanceId: d.instanceId, providerDeliveryId: d.deliveryId, dispatchState: 'pending' },
-        { dispatchState: 'dispatched', payload: null },
+        { dispatchState: 'dispatched', lastDispatchAt: new Date(), payload: null },
       );
     } catch (err) {
       this.logger.error(
@@ -204,6 +204,35 @@ export class IngressProcessor extends WorkerHost {
   }
 
   /**
+   * The dead letter is the payload's home now: mark the event row 'failed' and release its payload so
+   * RedriveService never mistakes a dead-lettered job (or a re-failed redrive) for a dispatched delivery.
+   */
+  private async retireDeadLettered(d: IngressJobData): Promise<void> {
+    try {
+      await this.events.update(
+        {
+          pluginId: d.pluginId,
+          instanceId: d.instanceId,
+          providerDeliveryId: d.deliveryId,
+          dispatchState: In(['pending', 'dispatched']),
+        },
+        { dispatchState: 'failed', payload: null },
+      );
+    } catch (err) {
+      this.logger.error(
+        'Could not record a dead-lettered ingress delivery',
+        err instanceof Error ? err.message : String(err),
+        {
+          pluginId: d.pluginId,
+          instanceId: d.instanceId,
+          deliveryId: d.deliveryId,
+          action: 'ingress_dead_letter_retire_failed',
+        },
+      );
+    }
+  }
+
+  /**
    * A re-queued copy runs while the original job stays 'failed' under the original id. The reconciler
    * takes a live or completed copy for the job, but one it misses (pruned once completed) reads as
    * dead-lettered: for an event still 'pending' it writes a DLQ row and marks the event 'failed'.
@@ -214,7 +243,7 @@ export class IngressProcessor extends WorkerHost {
     try {
       await this.events.update(
         { pluginId: d.pluginId, instanceId: d.instanceId, providerDeliveryId: d.deliveryId },
-        { dispatchState: 'dispatched', payload: null },
+        { dispatchState: 'dispatched', lastDispatchAt: new Date(), payload: null },
       );
       await this.failures.update(
         {
@@ -277,9 +306,9 @@ export class IngressProcessor extends WorkerHost {
     const d = job.data;
     try {
       await this.deadLetter(d, attempts, errorMessage, REQUEUED_JOB_ID.test(String(job.id)));
-      // The dead letter is the payload's home now, so the event row lets go of it. Not when the write failed: the
-      // delivery then goes back on the queue and the row keeps its payload.
-      await this.retireSettled(d);
+      // The dead letter is the payload's home now, so the event row lets go of it as 'failed'. Not when the
+      // write failed: the delivery then goes back on the queue and the row keeps its payload.
+      await this.retireDeadLettered(d);
     } catch (err) {
       const meta = { jobId: job.id, pluginId: d.pluginId, instanceId: d.instanceId, deliveryId: d.deliveryId };
       const reason = err instanceof Error ? err.message : String(err);

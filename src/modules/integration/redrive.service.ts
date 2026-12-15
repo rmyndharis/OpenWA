@@ -29,6 +29,20 @@ interface StoredDlqPayload {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+const LIVE_JOB_STATES = new Set<string>(['waiting', 'active', 'delayed', 'prioritized', 'waiting-children']);
+
+function toEpochMs(value: Date | string | null | undefined): number | null {
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isNaN(ms) ? null : ms;
+  }
+  if (typeof value === 'string') {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  return null;
+}
+
 function isValidStoredIngress(value: unknown): value is IngressJobData['payload'] {
   if (!isPlainObject(value)) return false;
   return typeof value.rawBody === 'string' && isPlainObject(value.headers) && isPlainObject(value.query);
@@ -179,16 +193,49 @@ export class RedriveService implements OnModuleDestroy {
             throw error;
           })
         : false;
+      const jobData: IngressJobData = {
+        pluginId,
+        instanceId,
+        route: stored.route ?? '',
+        method: stored.method ?? 'POST',
+        deliveryId: row.deliveryId ?? row.id,
+        sessionId: row.sessionId ?? undefined,
+        providerConversationId: stored.providerConversationId,
+        payload: stored.ingress,
+      };
+      // If the reconciler just queued a job under the original deliveryId before this redrive held the
+      // event, avoid enqueueing a duplicate redrive job alongside it.
+      if (heldEvent && row.deliveryId) {
+        const existing = await this.ingressEnqueue.existingJobState?.(jobData, row.deliveryId);
+        if (existing === 'completed') {
+          await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
+          await this.events
+            .update(
+              { pluginId, instanceId, providerDeliveryId: row.deliveryId, dispatchState: 'dispatched' },
+              { payload: null },
+            )
+            .catch(() => undefined);
+          continue;
+        }
+        if (existing && LIVE_JOB_STATES.has(existing)) {
+          await this.restoreEvent(row);
+          await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
+          continue;
+        }
+      }
       // When holding the event found no matching 'pending' row on a fresh claim, check whether another
-      // delivery path (reconciler or queue worker) already dispatched and retired the event before retiring
-      // this dead letter. If so, retire the dead letter now and skip enqueue to avoid duplicate delivery.
+      // delivery path (reconciler or queue worker) already dispatched and retired the event at or after
+      // this dead letter was created. If so, retire the dead letter now and skip enqueue to avoid duplicate delivery.
       if (row.deliveryId && !heldEvent && !row.claimedAt) {
-        const alreadyDispatched = await this.isEventAlreadyDispatched(pluginId, instanceId, row.deliveryId).catch(
-          async (error: unknown) => {
-            await this.putBack(row, false).catch(() => undefined);
-            throw error;
-          },
-        );
+        const alreadyDispatched = await this.isEventAlreadyDispatched(
+          pluginId,
+          instanceId,
+          row.deliveryId,
+          row.createdAt,
+        ).catch(async (error: unknown) => {
+          await this.putBack(row, false).catch(() => undefined);
+          throw error;
+        });
         if (alreadyDispatched) {
           await this.repo.update({ id: row.id }, { redriven: true, claimedAt: null }).catch(() => undefined);
           continue;
@@ -209,25 +256,10 @@ export class RedriveService implements OnModuleDestroy {
       const jobId = `redrive:${row.id}:${Math.max(0, row.attempts ?? 0)}:${randomUUID()}`;
       // Given the stop signal, enqueue() throws instead of dispatching inline once it has aborted, since the plugin may
       // already be torn down: nothing went out, so what this redrive took is put back.
-      const result = await this.ingressEnqueue
-        .enqueue(
-          {
-            pluginId,
-            instanceId,
-            route: stored.route ?? '',
-            method: stored.method ?? 'POST',
-            deliveryId: row.deliveryId ?? row.id,
-            sessionId: row.sessionId ?? undefined,
-            providerConversationId: stored.providerConversationId,
-            payload: stored.ingress,
-          },
-          jobId,
-          this.stop.signal,
-        )
-        .catch(err => {
-          if (this.stop.signal.aborted) return undefined;
-          throw err;
-        });
+      const result = await this.ingressEnqueue.enqueue(jobData, jobId, this.stop.signal).catch(err => {
+        if (this.stop.signal.aborted) return undefined;
+        throw err;
+      });
       if (!result) {
         await this.putBack(row, heldEvent);
         break;
@@ -272,13 +304,16 @@ export class RedriveService implements OnModuleDestroy {
     return Boolean(affected);
   }
 
-  /** Whether another delivery path already dispatched and retired the payload for this delivery. */
+  /** Whether another delivery path already dispatched and retired the payload at or after this dead letter was created. */
   private async isEventAlreadyDispatched(
     pluginId: string,
     instanceId: string,
     providerDeliveryId: string,
+    dlqCreatedAt: Date | string | null | undefined,
   ): Promise<boolean> {
-    const settled = await this.events.count({
+    const createdMs = toEpochMs(dlqCreatedAt);
+    if (createdMs === null) return false;
+    const event = await this.events.findOne({
       where: {
         pluginId,
         instanceId,
@@ -286,8 +321,10 @@ export class RedriveService implements OnModuleDestroy {
         dispatchState: 'dispatched',
         payload: IsNull(),
       },
+      select: { lastDispatchAt: true },
     });
-    return settled > 0;
+    const dispatchedMs = toEpochMs(event?.lastDispatchAt);
+    return dispatchedMs !== null && dispatchedMs >= createdMs;
   }
 
   /** A row free to take: no redrive holds it, or the one that took it never settled it. */
