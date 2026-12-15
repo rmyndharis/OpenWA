@@ -25,7 +25,6 @@ import {
 } from '../auth/decorators/auth.decorators';
 import { ApiKeyCapability } from '../auth/api-key-permissions';
 import { ApiKeyRole } from '../auth/entities/api-key.entity';
-import { isPathWithin } from '../../common/utils/path-safety';
 import { ensurePrivateDir } from '../../common/utils/private-dir.util';
 import { StorageService } from '../../common/storage/storage.service';
 import { StorageWalkRefusedError } from '../../common/storage/storage-local-files';
@@ -322,7 +321,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
     // and the file sink.
     const dataDir = path.resolve(process.cwd(), 'data');
     const resolved = path.resolve(process.cwd(), filePath || '');
-    if (!filePath || !isPathWithin(dataDir, resolved) || !resolved.startsWith(dataDir + path.sep)) {
+    if (!filePath || !resolved.startsWith(dataDir + path.sep)) {
       throw new BadRequestException('filePath must reference a file inside the data directory');
     }
 
@@ -342,7 +341,7 @@ export class InfraStorageController implements OnApplicationBootstrap {
       throw error;
     }
 
-    if (!isPathWithin(realDataDir, realTarget) || !realTarget.startsWith(realDataDir + path.sep)) {
+    if (!realTarget.startsWith(realDataDir + path.sep)) {
       throw new BadRequestException('filePath must reference a file inside the data directory');
     }
 

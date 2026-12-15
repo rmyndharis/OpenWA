@@ -163,8 +163,9 @@ export class EngineFactory implements OnModuleInit {
     if (!isSafeSessionName(sessionId)) return false;
     if (this.engineType === 'baileys') {
       const root = path.resolve(this.baileysAuthBase());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
       const dir = path.resolve(root, sessionId);
-      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return false;
       const credsPath = path.resolve(dir, 'creds.json');
       if (!credsPath.startsWith(dir + path.sep)) return false;
       try {
@@ -176,8 +177,9 @@ export class EngineFactory implements OnModuleInit {
     }
     if (this.engineType === 'whatsapp-web.js') {
       const root = path.resolve(this.sessionDataPath());
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
       const dir = path.resolve(root, `session-${sessionId}`);
-      if (!dir.startsWith(root + path.sep) || !this.authDirExists(dir)) return false;
+      if (dir === root || !dir.startsWith(rootPrefix) || !this.authDirExists(dir)) return false;
       try {
         return fs.readdirSync(dir).length > 0;
       } catch {
@@ -246,8 +248,9 @@ export class EngineFactory implements OnModuleInit {
       dirs.push(...legacyDirs.filter(({ dir }) => this.authDirExists(dir)));
     }
     for (const { engine, root, dir } of dirs) {
+      const rootPrefix = root.endsWith(path.sep) ? root : root + path.sep;
       const resolvedDir = path.resolve(dir);
-      if (!resolvedDir.startsWith(root + path.sep)) {
+      if (resolvedDir === root || !resolvedDir.startsWith(rootPrefix)) {
         this.logger.warn('Refusing to purge session auth directory outside its root', {
           action: 'engine_purge_unsafe',
           engine,
