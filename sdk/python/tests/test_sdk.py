@@ -859,7 +859,7 @@ class TestClientCore:
         # Dirty __notes__ on root exception triggers reconstruction without copying dirty notes.
         def raise_root_notes(req: httpx.Request) -> httpx.Response:
             err = httpx.ConnectError("connection failed", request=req)
-            err.__notes__ = [f"attempted via {proxy_url}"]
+            setattr(err, "__notes__", [f"attempted via {proxy_url}"])
             raise err
 
         notes_client = OpenWAClient(
@@ -875,7 +875,7 @@ class TestClientCore:
         # Dirty __notes__ on a clean __cause__ drops the dirty chain.
         def raise_cause_notes(req: httpx.Request) -> httpx.Response:
             inner = OSError("dial refused")
-            inner.__notes__ = [f"proxy {proxy_url}"]
+            setattr(inner, "__notes__", [f"proxy {proxy_url}"])
             raise httpx.ConnectError("connection failed", request=req) from inner
 
         cause_notes_client = OpenWAClient(
