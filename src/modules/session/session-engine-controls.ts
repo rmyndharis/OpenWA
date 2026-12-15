@@ -324,6 +324,8 @@ export interface SessionEngineControlsHost {
   /** Where a session row write the database refused is kept until it answers. */
   rows?: SessionRows;
   cancelReconnect(id: string): void;
+  /** Whether `engine` has ever reached READY in this process (monotonic across transient disconnects). */
+  hasEngineBeenReady?(engine: IWhatsAppEngine): boolean;
   initializeEngine(id: string, session: Session): Promise<void>;
   isSessionRetired(id: string): Promise<boolean>;
   prepareStart(id: string, desiredState: Session['desiredState']): Promise<boolean>;
@@ -669,6 +671,16 @@ export class SessionEngineControls {
       // Boot auto-start reaches here through this same method, so it re-arms too.
       this.stuckAuthRecoveryUsed.delete(id);
 
+      // Strip any pre-relink paired-node affinity from a parked phone write before initializing the
+      // relink engine, so a reused claim generation on the same node cannot replay stale affinity
+      // onto a QR session or trip alreadyPairedHere during post-init cleanup.
+      if (relink) {
+        const preRelink = this.host.rows?.kept(id, 'phone');
+        if (preRelink?.write.with?.pairedNodeId != null || preRelink?.write.with?.pairedNodeUrl != null) {
+          this.host.rows?.pairedNodeWritten(id, preRelink);
+        }
+      }
+
       // initializeEngine registers its engine synchronously, before its first await, so the entry
       // read right after the call is this start's own engine (undefined if creation threw first).
       // The catch must use this capture, not a later lookup: a disconnect of this engine mid-init can
@@ -787,7 +799,7 @@ export class SessionEngineControls {
         mine &&
         (!this.engines.isLive(id, mine) ||
           mine.getStatus?.() === EngineStatus.READY ||
-          this.reconnectStates.get(id)?.readyAt !== undefined),
+          this.host.hasEngineBeenReady?.(mine) === true),
       );
     const clear = async (): Promise<void> => {
       const live = this.host.rows?.begin(id, 'phone');

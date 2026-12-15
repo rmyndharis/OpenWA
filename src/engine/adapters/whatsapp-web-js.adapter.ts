@@ -565,8 +565,8 @@ export class WhatsAppWebJsAdapter implements IWhatsAppEngine {
     return this.lifecycle.disconnect();
   }
 
-  async logout(): Promise<void> {
-    return this.lifecycle.logout();
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
   }
 
   async destroy(): Promise<void> {

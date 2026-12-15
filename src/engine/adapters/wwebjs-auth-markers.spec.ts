@@ -223,4 +223,83 @@ describe('whatsapp-web.js pairing markers', () => {
 
     expect(fs.existsSync(profileDir)).toBe(false);
   });
+
+  it('clears local auth and marks unpaired on logout({ refusedLink: true }) when no live client exists', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+
+    await expect(adapter.logout({ refusedLink: true })).rejects.toThrow('No live WhatsApp Web client');
+
+    expect(fs.existsSync(profileDir)).toBe(false);
+  });
+
+  it('keeps local auth intact on ordinary logout() when no live client exists', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+
+    await expect(adapter.logout()).rejects.toThrow('No live WhatsApp Web client');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+  });
+
+  it('destroys the client then clears local auth on logout({ refusedLink: true }) failure', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const order: string[] = [];
+    const adapter = createAdapter();
+    const stuckAuth = (adapter as unknown as { stuckAuth: { clearLocalAuth: () => Promise<void> } }).stuckAuth;
+    const origClear = stuckAuth.clearLocalAuth.bind(stuckAuth);
+    jest.spyOn(stuckAuth, 'clearLocalAuth').mockImplementation(async () => {
+      order.push('clearLocalAuth');
+      await origClear();
+    });
+    attachFakeClient(adapter, {
+      logout: jest.fn().mockRejectedValue(new Error('Evaluation failed')),
+      destroy: jest.fn(() => {
+        order.push('destroy');
+        return Promise.resolve();
+      }),
+    });
+
+    await expect(adapter.logout({ refusedLink: true })).rejects.toThrow('Evaluation failed');
+
+    expect(order).toEqual(['destroy', 'clearLocalAuth']);
+    expect(fs.existsSync(profileDir)).toBe(false);
+  });
+
+  it('marks unpaired and preserves the logout error when clearLocalAuth fails on refusedLink', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    const stuckAuth = (adapter as unknown as { stuckAuth: { clearLocalAuth: () => Promise<void> } }).stuckAuth;
+    jest.spyOn(stuckAuth, 'clearLocalAuth').mockRejectedValueOnce(new Error('EBUSY'));
+    attachFakeClient(adapter, {
+      logout: jest.fn().mockRejectedValue(new Error('Target closed')),
+    });
+
+    await expect(adapter.logout({ refusedLink: true })).rejects.toThrow('Target closed');
+
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(false);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(true);
+  });
+
+  it('leaves local auth and paired marker intact on ordinary logout() failure so the operator can retry', async () => {
+    fs.mkdirSync(path.join(profileDir, 'Default'), { recursive: true });
+    fs.writeFileSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER), '');
+    const adapter = createAdapter();
+    const stuckAuth = (adapter as unknown as { stuckAuth: { clearLocalAuth: () => Promise<void> } }).stuckAuth;
+    const clearSpy = jest.spyOn(stuckAuth, 'clearLocalAuth');
+    attachFakeClient(adapter, {
+      logout: jest.fn().mockRejectedValue(new Error('Network down')),
+    });
+
+    await expect(adapter.logout()).rejects.toThrow('Network down');
+
+    expect(clearSpy).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_PAIRED_MARKER))).toBe(true);
+    expect(fs.existsSync(path.join(profileDir, OPENWA_WWEBJS_UNPAIRED_MARKER))).toBe(false);
+  });
 });

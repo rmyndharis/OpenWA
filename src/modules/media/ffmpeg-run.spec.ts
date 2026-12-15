@@ -19,6 +19,12 @@ jest.mock('node:child_process', () => {
   return { ...actual, spawn: jest.fn(actual.spawn) };
 });
 
+// Wrap rm so cleanup-failure tests can simulate EBUSY/ENOTEMPTY while leaving real removal intact.
+jest.mock('node:fs/promises', () => {
+  const actual = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises');
+  return { ...actual, rm: jest.fn(actual.rm) };
+});
+
 /**
  * Exercises the process wrapper itself — the timeout, the output ceiling, and the temp-directory
  * cleanup — none of which the argument-shape tests touch.
@@ -385,6 +391,50 @@ printf 'webp-bytes' > "$out"
         else process.env.MEDIA_CONVERSION_TIMEOUT_MS = prevTimeout;
         if (prevMaxBytes === undefined) delete process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES;
         else process.env.MEDIA_CONVERSION_MAX_OUTPUT_BYTES = prevMaxBytes;
+      }
+    });
+  });
+
+  describe('temp-directory cleanup resilience', () => {
+    it('retries rm and does not fail a succeeded conversion when temp-dir cleanup rejects', async () => {
+      const rmMock = rm as jest.MockedFunction<typeof rm>;
+      const actualRm = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').rm;
+      let leakedDir: string | undefined;
+      rmMock.mockImplementationOnce((target, options) => {
+        leakedDir = String(target);
+        expect(options).toEqual({ recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+        return Promise.reject(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }));
+      });
+      try {
+        const output = await runFfmpeg(Buffer.from('in'), 'bin', 'ogg', [], {
+          ffmpegPath: stubPath,
+          timeoutMs: 5_000,
+          maxOutputBytes: 2048,
+        });
+        expect(output).toEqual(Buffer.from('converted-output'));
+      } finally {
+        if (leakedDir) await actualRm(leakedDir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves FfmpegConversionError when temp-dir cleanup also rejects', async () => {
+      const rmMock = rm as jest.MockedFunction<typeof rm>;
+      const actualRm = jest.requireActual<typeof import('node:fs/promises')>('node:fs/promises').rm;
+      let leakedDir: string | undefined;
+      rmMock.mockImplementationOnce(target => {
+        leakedDir = String(target);
+        return Promise.reject(Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' }));
+      });
+      try {
+        await expect(
+          runFfmpeg(Buffer.from('in'), 'bin', 'ogg', ['MODE=fail'], {
+            ffmpegPath: stubPath,
+            timeoutMs: 5_000,
+            maxOutputBytes: 2048,
+          }),
+        ).rejects.toBeInstanceOf(FfmpegConversionError);
+      } finally {
+        if (leakedDir) await actualRm(leakedDir, { recursive: true, force: true });
       }
     });
   });
