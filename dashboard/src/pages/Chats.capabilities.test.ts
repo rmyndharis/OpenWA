@@ -307,7 +307,7 @@ function renderLiveAs(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 1_000 } } });
   let updateDenied: (next: readonly string[]) => void = () => undefined;
   function RoleBridge() {
-    updateDenied = useRole().setDeniedPermissions;
+    updateDenied = useRole().setDeniedPermissions ?? (() => undefined);
     return createElement(Chats);
   }
   const { container } = rtl.render(
