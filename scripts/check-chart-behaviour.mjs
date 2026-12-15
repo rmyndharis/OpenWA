@@ -648,6 +648,28 @@ for (const [label, args] of [
   );
 }
 
+// terminationGracePeriodSeconds falls back to 90 when null/absent (for example during
+// `helm upgrade --reuse-values`), while preserving an explicit 0 instead of treating 0 as empty.
+{
+  const graceOf = (...args) => {
+    const sts = byKind(render(...args), 'StatefulSet')[0] ?? '';
+    return /^\s*terminationGracePeriodSeconds:\s*(\S+)/m.exec(sts)?.[1];
+  };
+  const whenNull = graceOf('--set', 'terminationGracePeriodSeconds=null');
+  const whenZero = graceOf('--set', 'terminationGracePeriodSeconds=0');
+  const problems = [
+    whenNull !== '90' && `terminationGracePeriodSeconds=null rendered ${whenNull ?? '(absent)'}, expected 90`,
+    whenZero !== '0' && `terminationGracePeriodSeconds=0 rendered ${whenZero ?? '(absent)'}, expected 0`,
+  ].filter(Boolean);
+  check(
+    'termination-grace-period-fallback-preserves-zero',
+    problems.length === 0,
+    problems.length
+      ? problems.join('; ')
+      : 'terminationGracePeriodSeconds=null falls back to 90 and explicit 0 renders as 0',
+  );
+}
+
 const failed = results.filter(r => !r.ok);
 if (failed.length) {
   console.error('\n✖ Chart behaviour check failed:');

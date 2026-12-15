@@ -212,7 +212,7 @@ curl -X POST 'http://localhost:2785/api/infra/import-data' \
 > that takes a plugin off a session where it holds a taken-over chat waits for the restore to commit
 > before it answers, at most `DATABASE_STATEMENT_TIMEOUT_MS`. When the restore outlasts that, the
 > chats go back to the bot once the import commits, or at the next start of the gateway if the restore
-> rolls back. Another gateway on the same PostgreSQL database, which docs/13 does not support yet, holds none of
+> rolls back. Another gateway on the same PostgreSQL database holds none of
 > its instance changes: one waits for the restore to commit, then acts on the restored rows, or answers
 > `503` without writing anything when the restore outlasts `DATABASE_STATEMENT_TIMEOUT_MS`. Its plugin
 > bindings stay as they were. Restart it to bind the restored instances, then check each plugin there
@@ -573,13 +573,17 @@ async function migrateSqliteToPostgres(config: MigrationConfig): Promise<Migrati
   const tables = await getSqliteTables(sqliteDb);
   console.log(`📋 Found ${tables.length} tables to migrate`);
 
-  // 3. Migration order (respect foreign keys). Data-DB tables only — the Main DB
-  //    (api_keys, audit_logs) is always local SQLite and is never migrated.
+  // 3. Migration order (respect foreign keys). Data-DB tables only: the Main DB
+  //    (api_keys, audit_logs, browser_sessions, plugin_registry, plugin_kv) defaults to
+  //    local SQLite and is migrated separately via `migrate:main-to-postgres`
+  //    (`node --run migrate:main-to-postgres:prod`) when moving to opt-in
+  //    MAIN_DATABASE_TYPE=postgres.
   const migrationOrder = [
     'sessions',
     'webhooks',
     'messages',
     'message_batches',
+    'message_batch_results',
     'templates',
     'baileys_stored_messages',
     'lid_mappings',
@@ -776,7 +780,10 @@ curl http://localhost:2785/api/health
 
 ```sql
 -- Compare row counts
--- Run on both SQLite and PostgreSQL. Data DB only — api_keys and audit_logs stay in the local Main DB.
+-- Run on both SQLite and PostgreSQL. Data DB only: the Main DB (api_keys, audit_logs,
+-- browser_sessions, plugin_registry, plugin_kv) defaults to local SQLite and is migrated
+-- separately via `migrate:main-to-postgres` (`node --run migrate:main-to-postgres:prod`)
+-- when moving to opt-in MAIN_DATABASE_TYPE=postgres.
 
 -- Sessions
 SELECT 'sessions' as table_name, COUNT(*) as count FROM sessions
@@ -1498,7 +1505,9 @@ async function fullExport(options: ExportOptions): Promise<void> {
   const exportDir = path.join(options.outputDir, `export-${Date.now()}`);
   await fs.ensureDir(exportDir);
 
-  // 1. Export database tables (Data DB only — api_keys/audit_logs stay in the local Main DB)
+  // 1. Export database tables (Data DB only; the Main DB defaults to local SQLite and is
+  //    migrated separately via `migrate:main-to-postgres` / `node --run migrate:main-to-postgres:prod`
+  //    when moving to opt-in MAIN_DATABASE_TYPE=postgres)
   console.log('📊 Exporting database...');
   const tables = ['sessions', 'webhooks', 'messages', 'message_batches', 'templates'];
 

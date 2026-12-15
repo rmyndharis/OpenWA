@@ -754,6 +754,7 @@ metadata:
   namespace: openwa
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app: openwa
   ports:
